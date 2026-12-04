@@ -444,44 +444,50 @@ pub(crate) fn provider_secret_key_row(
         "Saved to Windows DPAPI; never enters settings.json"
     };
 
-    let status_indicator: View = if set && draft.is_empty() {
-        status_pill("Configured", palette.ok, palette.card_strong)
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+    let mut action_children: Vec<View> = Vec::with_capacity(4);
+    if set && draft.is_empty() {
+        action_children.push(status_pill("Configured", palette.ok, palette.card_strong));
+    }
+    action_children.push(
+        PasswordBox::new()
+            .width(180.0)
+            .height(32.0)
+            .password(draft.clone())
+            .placeholder_text(placeholder)
+            .is_enabled(editable && !key_busy)
+            .on_password_changed(move |value: std::rc::Rc<str>| {
+                draft_changed.call((key_index, value.to_string()));
+            })
+            .automation_name(format!("{label} API key"))
+            .into(),
+    );
+    action_children.push(
+        Button::new()
+            .height(32.0)
+            .width(58.0)
+            .is_enabled(editable && !key_busy && !draft.is_empty())
+            .on_click(move || {
+                store.call(key_index);
+            })
+            .content("Stage")
+            .into(),
+    );
+    action_children.push(
+        Button::new()
+            .height(32.0)
+            .width(68.0)
+            .is_enabled(editable && !key_busy && set)
+            .on_click(move || {
+                clear.call(key_index);
+            })
+            .content("Remove")
+            .into(),
+    );
 
     let actions = StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
-        .children((
-            status_indicator,
-            PasswordBox::new()
-                .width(180.0)
-                .height(32.0)
-                .password(draft.clone())
-                .placeholder_text(placeholder)
-                .is_enabled(editable && !key_busy)
-                .on_password_changed(move |value: std::rc::Rc<str>| {
-                    draft_changed.call((key_index, value.to_string()));
-                })
-                .automation_name(format!("{label} API key")),
-            Button::new()
-                .height(32.0)
-                .width(58.0)
-                .is_enabled(editable && !key_busy && !draft.is_empty())
-                .on_click(move || {
-                    store.call(key_index);
-                })
-                .content("Stage"),
-            Button::new()
-                .height(32.0)
-                .width(68.0)
-                .is_enabled(editable && !key_busy && set)
-                .on_click(move || {
-                    clear.call(key_index);
-                })
-                .content("Remove"),
-        ));
+        .children(action_children);
 
     settings_wrapped_row(palette, label, Some(hint), actions, 58.0)
 }
@@ -1951,103 +1957,121 @@ pub(crate) fn chatgpt_accounts_view(
             .on_click(callback)
             .content(label)
     };
-    let welcome: View = if snapshot.welcome {
-        StackPanel::new().spacing(8.0).children((
-            TextBlock::new().text("ChatGPT is connected. AI requests share your ChatGPT plan allowance and send your question and selected diagnostic context to OpenAI. You can manage usage or disconnect here. Your preferred provider stays the same.").text_wrapping(TextWrapping::Wrap).foreground(palette.muted),
-            button("Got it", enabled, vc.callback(|()| Message::Settings(SettingsMsg::ChatGpt(AccountCommand::DismissWelcome)))),
-        )).into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+    let mut chatgpt_children: Vec<View> = vec![
+        TextBlock::new()
+            .text(status)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+    ];
+    if snapshot.welcome {
+        chatgpt_children.push(
+            StackPanel::new().spacing(8.0).children((
+                TextBlock::new().text("ChatGPT is connected. AI requests share your ChatGPT plan allowance and send your question and selected diagnostic context to OpenAI. You can manage usage or disconnect here. Your preferred provider stays the same.").text_wrapping(TextWrapping::Wrap).foreground(palette.muted),
+                button("Got it", enabled, vc.callback(|()| Message::Settings(SettingsMsg::ChatGpt(AccountCommand::DismissWelcome)))),
+            )).into(),
+        );
+    }
+    chatgpt_children.push(
+        ComboBox::new()
+            .items_source(account_labels)
+            .selected_index(active)
+            .is_enabled(enabled && !account_ids.is_empty())
+            .automation_name("ChatGPT account")
+            .on_selection_changed(vc.callback(move |index: Option<usize>| {
+                Message::Settings(SettingsMsg::ChatGpt(
+                    index
+                        .and_then(|i| account_ids.get(i).cloned())
+                        .map_or(AccountCommand::Refresh, AccountCommand::SelectAccount),
+                ))
+            }))
+            .into(),
+    );
+    chatgpt_children.push(
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                button(
+                    if consent {
+                        "Enable ChatGPT plan usage"
+                    } else if selected.is_some() {
+                        "Reconnect"
+                    } else {
+                        "Continue with ChatGPT"
+                    },
+                    enabled,
+                    vc.callback(move |()| {
+                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
+                            account: reconnect.clone(),
+                            consent,
+                        }))
+                    }),
+                ),
+                button(
+                    "Add account",
+                    enabled,
+                    vc.callback(|()| {
+                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
+                            account: None,
+                            consent: false,
+                        }))
+                    }),
+                ),
+                button(
+                    "Sign out",
+                    enabled && selected.is_some(),
+                    vc.callback(move |()| {
+                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::SignOut(
+                            signout.clone(),
+                        )))
+                    }),
+                ),
+                button(
+                    "Cancel",
+                    snapshot.busy,
+                    vc.callback(|()| {
+                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Cancel))
+                    }),
+                ),
+            ))
+            .into(),
+    );
+    chatgpt_children.push(
+        ComboBox::new()
+            .items_source(model_labels)
+            .selected_index(model_index)
+            .is_enabled(enabled && !model_ids.is_empty())
+            .automation_name("ChatGPT model")
+            .on_selection_changed(vc.callback(move |index: Option<usize>| {
+                Message::Settings(SettingsMsg::ChatGpt(
+                    index
+                        .and_then(|i| model_ids.get(i).cloned())
+                        .map_or(AccountCommand::Refresh, AccountCommand::SelectModel),
+                ))
+            }))
+            .into(),
+    );
+    chatgpt_children.push(
+        button(
+            "Manage usage in ChatGPT",
+            true,
+            vc.callback(|()| Message::Settings(SettingsMsg::ChatGptUsage)),
+        )
+        .into(),
+    );
+    if let Some(detail) = detail {
+        chatgpt_children.push(
+            TextBlock::new()
+                .text(detail)
+                .text_wrapping(TextWrapping::Wrap)
+                .foreground(palette.muted)
+                .into(),
+        );
+    }
     StackPanel::new()
         .spacing(10.0)
         .automation_name("ChatGPT plan account")
-        .children((
-            TextBlock::new()
-                .text(status)
-                .text_wrapping(TextWrapping::Wrap),
-            welcome,
-            ComboBox::new()
-                .items_source(account_labels)
-                .selected_index(active)
-                .is_enabled(enabled && !account_ids.is_empty())
-                .automation_name("ChatGPT account")
-                .on_selection_changed(vc.callback(move |index: Option<usize>| {
-                    Message::Settings(SettingsMsg::ChatGpt(
-                        index
-                            .and_then(|i| account_ids.get(i).cloned())
-                            .map_or(AccountCommand::Refresh, AccountCommand::SelectAccount),
-                    ))
-                })),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    button(
-                        if consent {
-                            "Enable ChatGPT plan usage"
-                        } else if selected.is_some() {
-                            "Reconnect"
-                        } else {
-                            "Continue with ChatGPT"
-                        },
-                        enabled,
-                        vc.callback(move |()| {
-                            Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
-                                account: reconnect.clone(),
-                                consent,
-                            }))
-                        }),
-                    ),
-                    button(
-                        "Add account",
-                        enabled,
-                        vc.callback(|()| {
-                            Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
-                                account: None,
-                                consent: false,
-                            }))
-                        }),
-                    ),
-                    button(
-                        "Sign out",
-                        enabled && selected.is_some(),
-                        vc.callback(move |()| {
-                            Message::Settings(SettingsMsg::ChatGpt(AccountCommand::SignOut(
-                                signout.clone(),
-                            )))
-                        }),
-                    ),
-                    button(
-                        "Cancel",
-                        snapshot.busy,
-                        vc.callback(|()| {
-                            Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Cancel))
-                        }),
-                    ),
-                )),
-            ComboBox::new()
-                .items_source(model_labels)
-                .selected_index(model_index)
-                .is_enabled(enabled && !model_ids.is_empty())
-                .automation_name("ChatGPT model")
-                .on_selection_changed(vc.callback(move |index: Option<usize>| {
-                    Message::Settings(SettingsMsg::ChatGpt(
-                        index
-                            .and_then(|i| model_ids.get(i).cloned())
-                            .map_or(AccountCommand::Refresh, AccountCommand::SelectModel),
-                    ))
-                })),
-            button(
-                "Manage usage in ChatGPT",
-                true,
-                vc.callback(|()| Message::Settings(SettingsMsg::ChatGptUsage)),
-            ),
-            TextBlock::new()
-                .text(detail.unwrap_or_default())
-                .text_wrapping(TextWrapping::Wrap)
-                .foreground(palette.muted),
-        ))
+        .children(chatgpt_children)
         .into()
 }
 

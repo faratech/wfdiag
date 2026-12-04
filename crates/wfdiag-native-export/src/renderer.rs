@@ -190,12 +190,11 @@ pub fn format_json_value(value: &serde_json::Value, indent_level: usize) -> Stri
                     }
                     serde_json::Value::Null => {}
                     _ => {
-                        result.push_str(&format!(
-                            "{}{} : {}\n",
-                            indent,
-                            formatted_key,
-                            val.as_str().unwrap_or(&val.to_string())
-                        ));
+                        if let Some(text) = val.as_str() {
+                            result.push_str(&format!("{indent}{formatted_key} : {text}\n"));
+                        } else {
+                            result.push_str(&format!("{indent}{formatted_key} : {val}\n"));
+                        }
                     }
                 }
             }
@@ -211,20 +210,28 @@ pub fn format_json_value(value: &serde_json::Value, indent_level: usize) -> Stri
             }
             result
         }
-        _ => format!(
-            "{}{}\n",
-            indent,
-            value.as_str().unwrap_or(&value.to_string())
-        ),
+        _ => {
+            if let Some(text) = value.as_str() {
+                format!("{indent}{text}\n")
+            } else {
+                format!("{indent}{value}\n")
+            }
+        }
     }
 }
 
 fn html_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 fn redacted_json_results<R>(results: &HashMap<String, R>) -> HashMap<String, serde_json::Value>

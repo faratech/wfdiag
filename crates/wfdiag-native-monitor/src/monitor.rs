@@ -555,7 +555,7 @@ struct FastStats {
 // SYSTEM MONITOR
 // ============================================================================
 
-type NetworkBytes = HashMap<String, (u64, u64)>;
+type NetworkBytes = HashMap<u64, (u64, u64)>;
 type ProcessCpuTimes = HashMap<u32, (u64, u64, Instant)>;
 
 const FAST_STATS_MIN_AGE: Duration = Duration::from_millis(750);
@@ -1857,11 +1857,7 @@ async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64,
                     continue;
                 }
 
-                let name = String::from_utf16_lossy(&entry.Alias)
-                    .trim_end_matches('\0')
-                    .to_string();
-
-                current_stats.insert(name, (entry.OutOctets, entry.InOctets));
+                current_stats.insert(entry.InterfaceLuid.Value, (entry.OutOctets, entry.InOctets));
             }
 
             FreeMibTable(table as *const _);
@@ -2364,14 +2360,10 @@ fn filetime_to_unix(filetime: u64) -> u64 {
 // NETWORK CONNECTIONS
 // ============================================================================
 
-// The shells await this through the shared port trait; the enumeration itself
-// is synchronous today, but the signature is part of the crate's public API.
-#[allow(
-    clippy::unused_async,
-    reason = "public async API shared with the UI shells"
-)]
 pub async fn get_network_connections() -> Vec<NetworkConnection> {
-    query_native_network_connections()
+    tokio::task::spawn_blocking(query_native_network_connections)
+        .await
+        .unwrap_or_default()
 }
 
 const AF_INET_V4: u32 = 2;
@@ -2683,16 +2675,20 @@ fn discover_npu_luid_with_wmi(wmi_con: &wfdiag_native_core::wmi::WmiConnection) 
             }
         }
 
-        // First: find device with ONLY Compute engine (definitely NPU)
+        let has_npu_engine = |engine_types: &HashSet<String>| {
+            engine_types.contains("Compute") || engine_types.contains("NPU")
+        };
+
+        // First: find device with ONLY Compute/NPU engine (definitely NPU)
         for (luid, engine_types) in &luid_engines {
-            if engine_types.len() == 1 && engine_types.contains("Compute") {
+            if engine_types.len() == 1 && has_npu_engine(engine_types) {
                 return Some(luid.clone());
             }
         }
 
-        // Second: find device without 3D but with Compute (likely NPU)
+        // Second: find device without 3D but with Compute/NPU (likely NPU)
         for (luid, engine_types) in &luid_engines {
-            if !engine_types.contains("3D") && engine_types.contains("Compute") {
+            if !engine_types.contains("3D") && has_npu_engine(engine_types) {
                 return Some(luid.clone());
             }
         }

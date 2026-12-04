@@ -931,34 +931,37 @@ pub(crate) fn issue_prioritization_panel(
     palette: Palette,
     prioritization: &IssuePrioritizationDisplay,
 ) -> View {
-    let body: View = if prioritization.busy && prioritization.text.is_none() {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(10.0)
-            .children((
-                ProgressRing::new().width(20.0).height(20.0).is_active(true),
-                TextBlock::new()
-                    .text("Prioritizing issues…")
-                    .font_size(12.5)
-                    .foreground(palette.muted)
-                    .vertical_alignment(VerticalAlignment::Center),
-            ))
-            .into()
+    let mut panel_children: Vec<View> = Vec::with_capacity(2);
+    if prioritization.busy && prioritization.text.is_none() {
+        panel_children.push(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(10.0)
+                .children((
+                    ProgressRing::new().width(20.0).height(20.0).is_active(true),
+                    TextBlock::new()
+                        .text("Prioritizing issues…")
+                        .font_size(12.5)
+                        .foreground(palette.muted)
+                        .vertical_alignment(VerticalAlignment::Center),
+                ))
+                .into(),
+        );
     } else if let Some(error) = prioritization.error.as_deref() {
-        TextBlock::new()
-            .text(format!("AI triage failed · {error}"))
-            .font_size(12.5)
-            .foreground(palette.err)
-            .text_wrapping(TextWrapping::Wrap)
-            .into()
+        panel_children.push(
+            TextBlock::new()
+                .text(format!("AI triage failed · {error}"))
+                .font_size(12.5)
+                .foreground(palette.err)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
     } else if let Some(text) = prioritization.text.as_deref() {
-        render_markdown_lite(
+        panel_children.push(render_markdown_lite(
             text,
             MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
-        )
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+        ));
+    }
     let attribution =
         prioritization
             .provider_use
@@ -970,15 +973,15 @@ pub(crate) fn issue_prioritization_panel(
                 }
                 text
             });
-    let attribution: View = if attribution.is_empty() {
-        crate::widgets::chrome::empty_view()
-    } else {
-        TextBlock::new()
-            .text(attribution)
-            .font_size(10.5)
-            .foreground(palette.muted)
-            .into()
-    };
+    if !attribution.is_empty() {
+        panel_children.push(
+            TextBlock::new()
+                .text(attribution)
+                .font_size(10.5)
+                .foreground(palette.muted)
+                .into(),
+        );
+    }
 
     Border::new()
         .padding(Thickness::uniform(16.0))
@@ -986,7 +989,7 @@ pub(crate) fn issue_prioritization_panel(
         .border_brush(palette.border)
         .border_thickness(1.0)
         .corner_radius(9.0)
-        .content(StackPanel::new().spacing(8.0).children((body, attribution)))
+        .content(StackPanel::new().spacing(8.0).children(panel_children))
         .into()
 }
 
@@ -1191,18 +1194,39 @@ pub(crate) fn fix_plan_panel(
     } else {
         StackPanel::new().spacing(8.0).keyed_children(rows).into()
     };
-    let notes: View = if !plan.notes.trim().is_empty() && !plan.entries.is_empty() {
-        render_markdown_lite(
-            &plan.notes,
-            MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
-        )
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+    let notes: Option<View> =
+        (!plan.notes.trim().is_empty() && !plan.entries.is_empty()).then(|| {
+            render_markdown_lite(
+                &plan.notes,
+                MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
+            )
+        });
     let provider = report_provider_attribution(
         Some(plan.provider_use.provider_id.as_str()),
         Some(&plan.provider_use),
     );
+    let mut plan_children: Vec<View> = vec![
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .children((
+                TextBlock::new()
+                    .text("Vetted fix plan")
+                    .font_size(14.0)
+                    .font_weight(FontWeight::BOLD),
+                TextBlock::new()
+                    .grid_column(1)
+                    .text(provider)
+                    .font_size(10.5)
+                    .foreground(palette.muted)
+                    .vertical_alignment(VerticalAlignment::Center),
+            ))
+            .into(),
+        batch_button,
+        entries,
+    ];
+    if let Some(notes) = notes {
+        plan_children.push(notes);
+    }
 
     Border::new()
         .padding(Thickness::uniform(16.0))
@@ -1210,27 +1234,7 @@ pub(crate) fn fix_plan_panel(
         .border_brush(palette.border)
         .border_thickness(1.0)
         .corner_radius(9.0)
-        .content(
-            StackPanel::new().spacing(9.0).children((
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .children((
-                        TextBlock::new()
-                            .text("Vetted fix plan")
-                            .font_size(14.0)
-                            .font_weight(FontWeight::BOLD),
-                        TextBlock::new()
-                            .grid_column(1)
-                            .text(provider)
-                            .font_size(10.5)
-                            .foreground(palette.muted)
-                            .vertical_alignment(VerticalAlignment::Center),
-                    )),
-                batch_button,
-                entries,
-                notes,
-            )),
-        )
+        .content(StackPanel::new().spacing(9.0).children(plan_children))
         .into()
 }
 
@@ -1401,70 +1405,85 @@ pub(crate) fn issue_card(
     min_height: f64,
     action_width: f64,
 ) -> View {
-    let recommendation: View = if let Some(text) = recommendation {
-        Border::new()
-            .background(palette.card)
-            .border_brush(accent)
-            .border_thickness(Thickness::new(3.0, 0.0, 0.0, 0.0))
-            .padding(Thickness::new(10.0, 7.0, 10.0, 7.0))
-            .content(
-                TextBlock::new()
-                    .text(format!("Recommended: {text}"))
-                    .font_size(12.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .text_wrapping(TextWrapping::Wrap),
-            )
-            .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+    let mut middle_children: Vec<View> = vec![
+        TextBlock::new()
+            .text(title)
+            .font_weight(FontWeight::BOLD)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        TextBlock::new()
+            .text(description)
+            .text_wrapping(TextWrapping::Wrap)
+            .font_size(12.5)
+            .foreground(palette.muted)
+            .max_width(560.0)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .into(),
+    ];
+    if let Some(text) = recommendation {
+        middle_children.push(
+            Border::new()
+                .background(palette.card)
+                .border_brush(accent)
+                .border_thickness(Thickness::new(3.0, 0.0, 0.0, 0.0))
+                .padding(Thickness::new(10.0, 7.0, 10.0, 7.0))
+                .content(
+                    TextBlock::new()
+                        .text(format!("Recommended: {text}"))
+                        .font_size(12.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+                .into(),
+        );
+    }
+    if let Some((category, severity)) = chips {
+        middle_children.push(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(7.0)
+                .children((
+                    issue_chip(
+                        palette,
+                        category,
+                        palette.muted,
+                        palette.card,
+                        Some(category_icon_data),
+                    ),
+                    issue_chip(palette, severity, accent, tint, None),
+                ))
+                .into(),
+        );
+    }
 
-    let chips: View = if let Some((category, severity)) = chips {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(7.0)
-            .children((
-                issue_chip(
-                    palette,
-                    category,
-                    palette.muted,
-                    palette.card,
-                    Some(category_icon_data),
-                ),
-                issue_chip(palette, severity, accent, tint, None),
-            ))
-            .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
-
-    let secondary_action: View = if let Some((label, enabled, on_click)) = secondary_action {
-        Button::new()
-            .width(action_width)
-            .style(ButtonStyle::Subtle)
-            .is_enabled(enabled)
-            .on_click(on_click)
-            .resource_overrides(
-                ResourceOverrides::new().set("ButtonForegroundDisabled", palette.muted),
-            )
-            .content(fa_icon_label(FaIcon::CommentDots, label))
-            .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
-    let primary_action: View = if let Some((label, icon, on_click)) = primary_action {
+    let mut action_children: Vec<View> = Vec::with_capacity(2);
+    if let Some((label, icon, on_click)) = primary_action {
         let automation = format!("Run {label}");
-        Button::new()
-            .width(action_width)
-            .height(32.0)
-            .on_click(on_click)
-            .automation_name(automation)
-            .resource_overrides(issue_primary_button_resources())
-            .content(fa_icon_label(icon, label))
-            .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+        action_children.push(
+            Button::new()
+                .width(action_width)
+                .height(32.0)
+                .on_click(on_click)
+                .automation_name(automation)
+                .resource_overrides(issue_primary_button_resources())
+                .content(fa_icon_label(icon, label))
+                .into(),
+        );
+    }
+    if let Some((label, enabled, on_click)) = secondary_action {
+        action_children.push(
+            Button::new()
+                .width(action_width)
+                .style(ButtonStyle::Subtle)
+                .is_enabled(enabled)
+                .on_click(on_click)
+                .resource_overrides(
+                    ResourceOverrides::new().set("ButtonForegroundDisabled", palette.muted),
+                )
+                .content(fa_icon_label(FaIcon::CommentDots, label))
+                .into(),
+        );
+    }
 
     Border::new()
         .min_height(min_height)
@@ -1493,25 +1512,11 @@ pub(crate) fn issue_card(
                         .grid_column(1)
                         .margin(Thickness::xy(15.0, 0.0))
                         .spacing(7.0)
-                        .children((
-                            TextBlock::new()
-                                .text(title)
-                                .font_weight(FontWeight::BOLD)
-                                .text_wrapping(TextWrapping::Wrap),
-                            TextBlock::new()
-                                .text(description)
-                                .text_wrapping(TextWrapping::Wrap)
-                                .font_size(12.5)
-                                .foreground(palette.muted)
-                                .max_width(560.0)
-                                .horizontal_alignment(HorizontalAlignment::Left),
-                            recommendation,
-                            chips,
-                        )),
+                        .children(middle_children),
                     StackPanel::new()
                         .grid_column(2)
                         .spacing(6.0)
-                        .children((primary_action, secondary_action)),
+                        .children(action_children),
                 )),
         )
         .into()

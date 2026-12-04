@@ -374,26 +374,25 @@ pub fn clear_ui_wake_handler() {
 /// the window processes the message coalesce into a single wake.
 #[must_use]
 pub fn post_ui_wake() -> bool {
-    // Coalesce via the pending flag, but never blindly trust it: the poster
-    // that set it may still fail below (window not yet registered, PostMessage
-    // refused) or not have posted yet. When a window is resolvable, post
-    // anyway — a duplicate UI-wake message is a harmless no-op drain, while a
-    // swallowed wake strands workers until the next unrelated event.
-    let pending = UI_WAKE_PENDING.swap(true, Ordering::AcqRel);
+    // Coalesce repeated worker wakes into a single posted Win32 message.
+    // `dispatch_ui_wake` clears the flag before draining, so any work queued
+    // after drain begins will post a fresh wake.
+    if UI_WAKE_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return true;
+    }
     // Worker notifications must never enumerate desktop windows. The UI
     // thread discovers and registers the exact Reactor window during hook
     // installation; its initial lifecycle transition then drains anything
     // queued before registration.
     let Some(window) = instance::registered_main_window_hwnd() else {
-        if !pending {
-            UI_WAKE_PENDING.store(false, Ordering::Release);
-        }
+        UI_WAKE_PENDING.store(false, Ordering::Release);
         return false;
     };
     if unsafe { PostMessageW(Some(window), ui_wake_message(), WPARAM(0), LPARAM(0)) }.is_err() {
-        if !pending {
-            UI_WAKE_PENDING.store(false, Ordering::Release);
-        }
+        UI_WAKE_PENDING.store(false, Ordering::Release);
         return false;
     }
     true

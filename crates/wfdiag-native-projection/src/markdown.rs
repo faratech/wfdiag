@@ -77,13 +77,12 @@ pub fn parse_markdown_lite(text: &str) -> MarkdownDocument {
     let mut blocks = Vec::new();
     for segment in fenced_segments(text) {
         if segment.code {
-            blocks.push(MarkdownBlock::CodeBlock(
-                segment
-                    .text
-                    .strip_suffix('\n')
-                    .unwrap_or(segment.text)
-                    .to_string(),
-            ));
+            let trimmed = segment
+                .text
+                .strip_suffix("\r\n")
+                .or_else(|| segment.text.strip_suffix('\n'))
+                .unwrap_or(segment.text);
+            blocks.push(MarkdownBlock::CodeBlock(trimmed.to_string()));
         } else {
             parse_prose_blocks(segment.text, &mut blocks);
         }
@@ -173,7 +172,12 @@ fn fenced_segments(text: &str) -> Vec<FencedSegment<'_>> {
             .bytes()
             .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
             .count();
-        if text.as_bytes().get(after + label_len) == Some(&b'\n') {
+        let bytes = text.as_bytes();
+        if bytes.get(after + label_len) == Some(&b'\r')
+            && bytes.get(after + label_len + 1) == Some(&b'\n')
+        {
+            after += label_len + 2;
+        } else if bytes.get(after + label_len) == Some(&b'\n') {
             after += label_len + 1;
         }
         cursor = after;
@@ -389,7 +393,7 @@ fn parse_non_code_inline(text: &str, output: &mut Vec<MarkdownInline>) {
             // quadratic on the UI thread (the same class the `**` span
             // lookup-ahead fix removed).
             if let Some(target_end_relative) =
-                link_target_end(bounded_tail(text, target_start, MAX_INLINE_SPAN_CHARS))
+                link_target_end(bounded_tail(text, target_start, MAX_LINK_CHARS))
             {
                 let target_end = target_start + target_end_relative;
                 let label = &text[cursor + 1..label_end];

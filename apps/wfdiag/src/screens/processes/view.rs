@@ -638,18 +638,26 @@ pub(crate) fn process_header_cell_258(
     sort_processes: Callback<ProcessSortKey>,
 ) -> View {
     let active = column_key == active_key;
-    let arrow: View = if active {
+    let mut header_children: Vec<View> = vec![
         TextBlock::new()
-            .text(match direction {
-                ProcessSortDirection::Asc => "↑",
-                ProcessSortDirection::Desc => "↓",
-            })
+            .text(label)
             .font_size(10.5)
-            .foreground(palette.accent)
-            .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+            .font_weight(FontWeight::SEMI_BOLD)
+            .foreground(palette.muted)
+            .into(),
+    ];
+    if active {
+        header_children.push(
+            TextBlock::new()
+                .text(match direction {
+                    ProcessSortDirection::Asc => "↑",
+                    ProcessSortDirection::Desc => "↓",
+                })
+                .font_size(10.5)
+                .foreground(palette.accent)
+                .into(),
+        );
+    }
     Button::new()
         .grid_column(column)
         .height(37.0)
@@ -677,14 +685,7 @@ pub(crate) fn process_header_cell_258(
                 .orientation(Orientation::Horizontal)
                 .spacing(4.0)
                 .vertical_alignment(VerticalAlignment::Center)
-                .children((
-                    TextBlock::new()
-                        .text(label)
-                        .font_size(10.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(palette.muted),
-                    arrow,
-                )),
+                .children(header_children),
         )
         .into()
 }

@@ -189,9 +189,30 @@ const fn windows_has_package_identity() -> bool {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
+fn ensure_winrt_mta() {
+    use std::cell::Cell;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+
+    thread_local! {
+        static WINRT_INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    }
+    WINRT_INITIALIZED.with(|initialized| {
+        if !initialized.get() {
+            // SAFETY: RoInitialize is safe to call on a worker thread; if the
+            // thread already joined an apartment (RPC_E_CHANGED_MODE) we leave
+            // it intact and mark initialized to avoid repeated probes.
+            let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+            initialized.set(true);
+        }
+    });
+}
+
+#[cfg(windows)]
 fn windows_package_signature() -> Result<PackageSignature, String> {
     use windows::ApplicationModel::{Package, PackageSignatureKind};
 
+    ensure_winrt_mta();
     Package::Current()
         .and_then(|package| package.SignatureKind())
         .map(|kind| {

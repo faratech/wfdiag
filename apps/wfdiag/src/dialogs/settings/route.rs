@@ -52,11 +52,19 @@ impl WfdiagShell {
                 self.request_provider_model_refresh(false);
             }
             SettingsMsg::ToggleQuickScanTask(task_id) => {
-                let tasks = self
-                    .settings
-                    .draft
-                    .quick_scan_tasks
-                    .get_or_insert_with(Vec::new);
+                let tasks = self.settings.draft.quick_scan_tasks.get_or_insert_with(|| {
+                    crate::app::consts::QUICK_SCAN_TASK_IDS
+                        .iter()
+                        .map(|id| (*id).to_string())
+                        .collect()
+                });
+                if tasks.is_empty() {
+                    tasks.extend(
+                        crate::app::consts::QUICK_SCAN_TASK_IDS
+                            .iter()
+                            .map(|id| (*id).to_string()),
+                    );
+                }
                 match tasks.iter().position(|existing| existing == &task_id) {
                     Some(position) => {
                         tasks.remove(position);

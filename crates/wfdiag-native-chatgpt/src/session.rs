@@ -293,26 +293,39 @@ impl ChatGptService {
         command: AccountCommand,
         cancel: CancellationToken,
     ) -> Result<(), String> {
+        struct BusyGuard<'a> {
+            count: Option<&'a std::sync::atomic::AtomicUsize>,
+        }
+        impl Drop for BusyGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(count) = self.count.take() {
+                    count.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        }
         let storage_probe = matches!(command, AccountCommand::Refresh);
         let signing_out = match &command {
             AccountCommand::SignOut(id) => Some(id.clone()),
             _ => None,
         };
         let interactive = !storage_probe;
-        if interactive {
+        let busy_guard = if interactive {
             self.busy_count.fetch_add(1, Ordering::AcqRel);
             let mut snapshot = self.snapshot();
             snapshot.busy = true;
             snapshot.error = None;
             self.emit(AccountEvent::Changed(snapshot));
-        }
+            BusyGuard {
+                count: Some(&self.busy_count),
+            }
+        } else {
+            BusyGuard { count: None }
+        };
         let result = tokio::select! {
             () = cancel.cancelled() => Err("ChatGPT account action cancelled".into()),
             result = self.execute_inner(command, &cancel) => result,
         };
-        if interactive {
-            self.busy_count.fetch_sub(1, Ordering::AcqRel);
-        }
+        drop(busy_guard);
         if result.is_err()
             && cancel.is_cancelled()
             && signing_out.is_some_and(|id| {

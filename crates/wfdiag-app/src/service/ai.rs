@@ -122,8 +122,9 @@ pub struct CatalogDraft {
 /// [`AIProvider`]'s `Display` writes, which is also what the settings document
 /// and every host payload use.
 fn parse_provider(wire: &str) -> Result<AIProvider, RejectReason> {
-    const PROVIDERS: [AIProvider; 11] = [
+    const PROVIDERS: [AIProvider; 12] = [
         AIProvider::OpenAI,
+        AIProvider::ChatGPT,
         AIProvider::AionInstruct,
         AIProvider::PhiSilica,
         AIProvider::FoundryLocal,
@@ -1806,15 +1807,15 @@ impl AppService {
                 )
                 .is_accepted()
         {
-            // Armed but not ready: only a projection built after this
-            // rerun's evidence commits may complete the verdict (2026-09-03
-            // audit - a host RefreshIssues mid-rerun used to report the
-            // pre-fix state as the verdict).
+            // Armed with the actual filtered task list `start_scan` admitted,
+            // not the raw requested list, so skipped admin/network tasks stay
+            // `not_rechecked` rather than falsely resolving.
+            let actual_rerun_tasks = self.scan.snapshot().task_ids.clone();
             self.verification = Some(arm_verification(
                 run_id,
                 issue_ids,
                 &self.snapshot.issues,
-                rerun_tasks,
+                actual_rerun_tasks,
                 /* evidence_ready */ false,
             ));
             return true;

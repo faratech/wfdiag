@@ -519,14 +519,15 @@ async fn search_sources(
     query: &str,
     mode: GroundingMode,
 ) -> Result<Vec<GroundingSource>, String> {
+    let mut client = McpHttpClient::new(endpoint);
+    client.initialize().await?;
     let mut sources = Vec::new();
     if mode == GroundingMode::General {
-        let forum = call_tool(
-            endpoint,
+        let forum = client.call_tool(
             "search",
             json!({ "query": query, "source": "auto", "limit": 4 }),
         );
-        let kb = call_tool(endpoint, "search_kb", json!({ "query": query, "limit": 8 }));
+        let kb = client.call_tool("search_kb", json!({ "query": query, "limit": 8 }));
         let (forum, kb) = tokio::join!(forum, kb);
         match (forum, kb) {
             (Err(forum_err), Err(kb_err)) => {
@@ -555,8 +556,9 @@ async fn search_sources(
         // contain old Insider articles for nearby build numbers and are too
         // noisy for this decision, and a failed KB lookup must not be masked
         // by forum chatter.
-        let result =
-            call_tool(endpoint, "search_kb", json!({ "query": query, "limit": 8 })).await?;
+        let result = client
+            .call_tool("search_kb", json!({ "query": query, "limit": 8 }))
+            .await?;
         sources.extend(kb_proxy_sources(&result));
     }
 
@@ -570,7 +572,7 @@ async fn search_sources(
     };
     let kb_futures: Vec<_> = kb_ids(query, kb_article_limit)
         .into_iter()
-        .map(|kb_id| call_tool(endpoint, "get_kb_article", json!({ "kb_id": kb_id })))
+        .map(|kb_id| client.call_tool("get_kb_article", json!({ "kb_id": kb_id })))
         .collect();
     for result in futures::future::join_all(kb_futures)
         .await
@@ -879,6 +881,19 @@ fn is_safe_query_value(raw: &str) -> bool {
         if token.parse::<IpAddr>().is_ok() {
             return false;
         }
+        // Catch IPv6 literals wrapped in `key=...`, zone IDs (`%12`), or CIDR
+        // masks (`/64`) that fail plain `IpAddr::parse`.
+        let ip_candidate = token
+            .rsplit_once('=')
+            .map_or(token, |(_, rhs)| rhs)
+            .trim_matches(|c: char| matches!(c, '[' | ']'));
+        let ip_candidate = ip_candidate
+            .split(['%', '/'])
+            .next()
+            .unwrap_or(ip_candidate);
+        if ip_candidate.contains(':') && ip_candidate.parse::<IpAddr>().is_ok() {
+            return false;
+        }
         // `HOST\user` (optionally followed by further path segments).
         if let Some((host, user)) = token.split_once('\\') {
             let user_head = user.split(['\\', '/']).next().unwrap_or_default();
@@ -919,7 +934,7 @@ struct McpHttpClient {
     endpoint: String,
     client: reqwest::Client,
     session_id: Option<String>,
-    request_id: u64,
+    request_id: std::sync::atomic::AtomicU64,
 }
 
 impl McpHttpClient {
@@ -938,27 +953,32 @@ impl McpHttpClient {
             endpoint: endpoint.to_string(),
             client,
             session_id: None,
-            request_id: 1,
+            request_id: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
     async fn initialize(&mut self) -> Result<(), String> {
         let id = self.next_id();
-        self.post(json!({
-            "jsonrpc": "2.0",
-            "method": "initialize",
-            "id": id,
-            "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
-            },
-        }))
-        .await?;
+        let (value, session_id) = self
+            .post_raw(json!({
+                "jsonrpc": "2.0",
+                "method": "initialize",
+                "id": id,
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
+                },
+            }))
+            .await?;
+        let _ = value;
+        if let Some(session_id) = session_id {
+            self.session_id = Some(session_id);
+        }
         // Some servers return 202 Accepted for this notification. It is a
         // protocol courtesy, not useful data, so only fail hard on transport.
         let _ = self
-            .post(json!({
+            .post_raw(json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/initialized",
                 "params": {},
@@ -967,24 +987,25 @@ impl McpHttpClient {
         Ok(())
     }
 
-    async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
         let id = self.next_id();
-        self.post(json!({
-            "jsonrpc": "2.0",
-            "method": "tools/call",
-            "id": id,
-            "params": {"name": name, "arguments": arguments},
-        }))
-        .await
+        let (value, _) = self
+            .post_raw(json!({
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "id": id,
+                "params": {"name": name, "arguments": arguments},
+            }))
+            .await?;
+        Ok(value)
     }
 
-    const fn next_id(&mut self) -> u64 {
-        let id = self.request_id;
-        self.request_id += 1;
-        id
+    fn next_id(&self) -> u64 {
+        self.request_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
-    async fn post(&mut self, body: Value) -> Result<Value, String> {
+    async fn post_raw(&self, body: Value) -> Result<(Value, Option<String>), String> {
         let mut request = self
             .client
             .post(&self.endpoint)
@@ -998,21 +1019,14 @@ impl McpHttpClient {
             .send()
             .await
             .map_err(|error| format!("MCP request failed: {error}"))?;
-        if let Some(session_id) = response
+        let session_id = response
             .headers()
             .get("mcp-session-id")
             .and_then(|value| value.to_str().ok())
-        {
-            self.session_id = Some(session_id.to_string());
-        }
-        parse_response(response).await
+            .map(ToString::to_string);
+        let value = parse_response(response).await?;
+        Ok((value, session_id))
     }
-}
-
-async fn call_tool(endpoint: &str, name: &str, arguments: Value) -> Result<Value, String> {
-    let mut client = McpHttpClient::new(endpoint);
-    client.initialize().await?;
-    client.call_tool(name, arguments).await
 }
 
 async fn parse_response(response: reqwest::Response) -> Result<Value, String> {

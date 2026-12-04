@@ -321,21 +321,23 @@ impl SecureCommandExecutor {
             }
         } else {
             // For non-existent files, check parent directory
-            if let Some(parent) = path_buf.parent() {
-                let parent_in_temp = parent == temp_dir
-                    || parent
-                        .canonicalize()
-                        .is_ok_and(|canonical| canonical.starts_with(&temp_dir_canonical));
-                if !parent_in_temp {
-                    return Err(anyhow::anyhow!("Path must be in temp directory"));
-                }
+            let Some(parent) = path_buf.parent() else {
+                return Err(anyhow::anyhow!("Path must be in temp directory"));
+            };
+            let parent_in_temp = parent == temp_dir
+                || parent
+                    .canonicalize()
+                    .is_ok_and(|canonical| canonical.starts_with(&temp_dir_canonical));
+            if !parent_in_temp {
+                return Err(anyhow::anyhow!("Path must be in temp directory"));
             }
         }
 
         // Check filename starts with safe prefix
-        if let Some(filename) = path_buf.file_name().and_then(|f| f.to_str())
-            && !filename.starts_with("wfdiag_")
-        {
+        let Some(filename) = path_buf.file_name().and_then(|f| f.to_str()) else {
+            return Err(anyhow::anyhow!("Temp path must include a valid filename"));
+        };
+        if !filename.starts_with("wfdiag_") {
             return Err(anyhow::anyhow!("Temp filename must start with 'wfdiag_'"));
         }
 
@@ -512,6 +514,7 @@ impl Drop for TempOutputFiles {
 }
 
 fn unique_output_path(label: &str, stream: &str) -> PathBuf {
+    static OUTPUT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let safe_label: String = label
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -520,8 +523,9 @@ fn unique_output_path(label: &str, stream: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = OUTPUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "wfdiag_{}_{nonce}_{safe_label}_{stream}.tmp",
+        "wfdiag_{}_{nonce}_{seq}_{safe_label}_{stream}.tmp",
         std::process::id(),
     ))
 }

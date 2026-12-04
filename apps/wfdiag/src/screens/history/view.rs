@@ -330,30 +330,32 @@ pub(crate) fn history_live_page(
     } else {
         count
     };
-    let list_error_notice: View = if let Some(error) = error
+    let list_error_notice: Option<View> = if let Some(error) = error
         && !summaries.is_empty()
     {
-        Border::new()
-            .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
-            .background(palette.err_bg)
-            .border_brush(palette.err)
-            .border_thickness(1.0)
-            .corner_radius(7.0)
-            .content(
-                TextBlock::new()
-                    .text(format!(
-                        "History refresh failed · {error} · showing the last successful list"
-                    ))
-                    .font_size(11.5)
-                    .foreground(palette.err)
-                    .text_wrapping(TextWrapping::Wrap),
-            )
-            .into()
+        Some(
+            Border::new()
+                .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
+                .background(palette.err_bg)
+                .border_brush(palette.err)
+                .border_thickness(1.0)
+                .corner_radius(7.0)
+                .content(
+                    TextBlock::new()
+                        .text(format!(
+                            "History refresh failed · {error} · showing the last successful list"
+                        ))
+                        .font_size(11.5)
+                        .foreground(palette.err)
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+                .into(),
+        )
     } else {
-        crate::widgets::chrome::empty_view()
+        None
     };
 
-    let page = StackPanel::new().spacing(16.0).children((
+    let mut page_children: Vec<View> = vec![
         page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
         {
             let actions = StackPanel::new()
@@ -421,120 +423,122 @@ pub(crate) fn history_live_page(
             };
             toolbar
         },
-        list_error_notice,
-        body,
-        {
-            let load_trends_button = Button::new()
-                .height(32.0)
-                .is_enabled(!trends_loading)
-                .on_click(load_trends)
-                .content(if trends_loading {
-                    fa_icon_label(FaIcon::Refresh, "Loading…")
-                } else {
-                    fa_icon_label(FaIcon::ChartLine, "Failure trends")
-                });
-            let trends_panel: View = if let Some(error) = trends_error {
-                TextBlock::new()
-                    .text(format!("Failure trends unavailable · {error}"))
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into()
+    ];
+    if let Some(notice) = list_error_notice {
+        page_children.push(notice);
+    }
+    page_children.push(body);
+    page_children.push({
+        let load_trends_button = Button::new()
+            .height(32.0)
+            .is_enabled(!trends_loading)
+            .on_click(load_trends)
+            .content(if trends_loading {
+                fa_icon_label(FaIcon::Refresh, "Loading…")
             } else {
-                match trends {
-                    None => View::from(
-                        TextBlock::new()
-                            .text(if trends_loading {
-                                "Loading failure trends across recent scans…"
-                            } else {
-                                "Load failure trends across recent scans."
-                            })
-                            .font_size(12.0)
-                            .foreground(palette.muted),
-                    ),
-                    Some(items) => {
-                        let mut sorted: Vec<&TaskTrend> = items.iter().collect();
-                        sorted.sort_by(|a, b| {
-                            b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id))
-                        });
-                        let rows: Vec<KeyedView> = sorted
-                            .iter()
-                            .take(8)
-                            .filter(|trend| trend.failed > 0)
-                            .enumerate()
-                            .map(|(index, trend)| {
-                                KeyedView::new(
-                                    index,
-                                    Grid::new()
-                                        .columns([GridLength::Star(1.0), GridLength::Pixel(120.0)])
-                                        .children((
-                                            TextBlock::new()
-                                                .text(trend.task_id.clone())
-                                                .font_size(11.5)
-                                                .text_trimming(TextTrimming::CharacterEllipsis),
-                                            TextBlock::new()
-                                                .text(format!(
-                                                    "{} failed / {} scans",
-                                                    trend.failed, trend.scans_considered
-                                                ))
-                                                .grid_column(1)
-                                                .font_size(11.5)
-                                                .foreground(palette.err),
-                                        )),
-                                )
-                            })
-                            .collect();
-                        if rows.is_empty() {
-                            View::from(
-                                TextBlock::new()
-                                    .text("No recurring failures in recent scans.")
-                                    .font_size(12.0)
-                                    .foreground(palette.muted),
-                            )
+                fa_icon_label(FaIcon::ChartLine, "Failure trends")
+            });
+        let trends_panel: View = if let Some(error) = trends_error {
+            TextBlock::new()
+                .text(format!("Failure trends unavailable · {error}"))
+                .font_size(12.0)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        } else {
+            match trends {
+                None => View::from(
+                    TextBlock::new()
+                        .text(if trends_loading {
+                            "Loading failure trends across recent scans…"
                         } else {
-                            StackPanel::new().spacing(3.0).keyed_children(rows).into()
-                        }
+                            "Load failure trends across recent scans."
+                        })
+                        .font_size(12.0)
+                        .foreground(palette.muted),
+                ),
+                Some(items) => {
+                    let mut sorted: Vec<&TaskTrend> = items.iter().collect();
+                    sorted.sort_by(|a, b| b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id)));
+                    let rows: Vec<KeyedView> = sorted
+                        .iter()
+                        .take(8)
+                        .filter(|trend| trend.failed > 0)
+                        .enumerate()
+                        .map(|(index, trend)| {
+                            KeyedView::new(
+                                index,
+                                Grid::new()
+                                    .columns([GridLength::Star(1.0), GridLength::Pixel(120.0)])
+                                    .children((
+                                        TextBlock::new()
+                                            .text(trend.task_id.clone())
+                                            .font_size(11.5)
+                                            .text_trimming(TextTrimming::CharacterEllipsis),
+                                        TextBlock::new()
+                                            .text(format!(
+                                                "{} failed / {} scans",
+                                                trend.failed, trend.scans_considered
+                                            ))
+                                            .grid_column(1)
+                                            .font_size(11.5)
+                                            .foreground(palette.err),
+                                    )),
+                            )
+                        })
+                        .collect();
+                    if rows.is_empty() {
+                        View::from(
+                            TextBlock::new()
+                                .text("No recurring failures in recent scans.")
+                                .font_size(12.0)
+                                .foreground(palette.muted),
+                        )
+                    } else {
+                        StackPanel::new().spacing(3.0).keyed_children(rows).into()
                     }
                 }
-            };
+            }
+        };
+        StackPanel::new()
+            .spacing(6.0)
+            .children((load_trends_button, trends_panel))
+            .into()
+    });
+    if selected_id
+        .and_then(|id| summaries.iter().find(|scan| scan.id == id))
+        .is_some()
+    {
+        page_children.push(
             StackPanel::new()
-                .spacing(6.0)
-                .children((load_trends_button, trends_panel))
-        },
-        {
-            let tags_editor: View = selected_id
-                .and_then(|id| summaries.iter().find(|scan| scan.id == id))
-                .map(|_| {
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .children((
-                            TextBlock::new()
-                                .text("Tags")
-                                .font_size(12.0)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBox::new()
-                                .width(320.0)
-                                .height(32.0)
-                                .text(selected_tags)
-                                .placeholder_text("comma-separated tags")
-                                .is_enabled(!ack_busy)
-                                .on_text_changed(move |value: std::rc::Rc<str>| {
-                                    tag_changed.call(value.to_string());
-                                })
-                                .automation_name("Scan tags"),
-                            Button::new()
-                                .height(32.0)
-                                .is_enabled(!ack_busy)
-                                .on_click(save_tags)
-                                .content("Save tags"),
-                        ))
-                        .into()
-                })
-                .unwrap_or_else(crate::widgets::chrome::empty_view);
-            tags_editor
-        },
-    ));
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .text("Tags")
+                        .font_size(12.0)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    TextBox::new()
+                        .width(320.0)
+                        .height(32.0)
+                        .text(selected_tags)
+                        .placeholder_text("comma-separated tags")
+                        .is_enabled(!ack_busy)
+                        .on_text_changed(move |value: std::rc::Rc<str>| {
+                            tag_changed.call(value.to_string());
+                        })
+                        .automation_name("Scan tags"),
+                    Button::new()
+                        .height(32.0)
+                        .is_enabled(!ack_busy)
+                        .on_click(save_tags)
+                        .content("Save tags"),
+                ))
+                .into(),
+        );
+    }
+
+    let page = StackPanel::new().spacing(16.0).children(page_children);
     if clear_confirm_open {
         let confirm = clear_confirmed.clone();
         let cancel = clear_cancelled.clone();

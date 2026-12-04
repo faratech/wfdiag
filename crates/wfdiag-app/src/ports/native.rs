@@ -161,31 +161,40 @@ impl MonitorHandle for WindowsMonitorHandle {
 
     fn request_network_connections(&self) -> Result<NetworkConnectionsReply, String> {
         let (sender, receiver) = oneshot::channel();
-        std::thread::Builder::new()
-            .name("wfdiag-app-connections".to_string())
-            .spawn(move || {
-                let connections = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_or_default(|runtime| {
-                        runtime.block_on(wfdiag_native_monitor::get_network_connections())
-                    });
-                let _ = sender.send(connections.iter().map(NetworkConnection::from).collect());
-            })
-            .map_err(|error| error.to_string())?;
+        let runtime = monitor_io_runtime()?;
+        runtime.spawn(async move {
+            let connections = wfdiag_native_monitor::get_network_connections().await;
+            let _ = sender.send(connections.iter().map(NetworkConnection::from).collect());
+        });
         Ok(receiver)
     }
 
     fn request_process_detail(&self, pid: u32) -> Result<ProcessDetailReply, String> {
         let (sender, receiver) = oneshot::channel();
-        std::thread::Builder::new()
-            .name("wfdiag-app-process-detail".to_string())
-            .spawn(move || {
-                let _ = sender.send(wfdiag_native_monitor::query_process_detail(pid).into());
-            })
-            .map_err(|error| error.to_string())?;
+        let runtime = monitor_io_runtime()?;
+        runtime.spawn_blocking(move || {
+            let _ = sender.send(wfdiag_native_monitor::query_process_detail(pid).into());
+        });
         Ok(receiver)
     }
+}
+
+#[cfg(windows)]
+fn monitor_io_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .max_blocking_threads(4)
+                .thread_name("wfdiag-app-monitor-io")
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 impl From<wfdiag_native_monitor::ProcessDetail> for ProcessDetail {

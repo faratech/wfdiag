@@ -1027,9 +1027,7 @@ pub(crate) fn diagnostics_live_results_page(
             .text_wrapping(TextWrapping::Wrap)
             .into()
     };
-    let failure_callout: View = if selected.success {
-        crate::widgets::chrome::empty_view()
-    } else {
+    let failure_callout: Option<View> = (!selected.success).then(|| {
         Border::new()
             .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
             .background(palette.err_bg)
@@ -1070,8 +1068,9 @@ pub(crate) fn diagnostics_live_results_page(
                                     .text_wrapping(TextWrapping::Wrap),
                             )),
                     )),
-            ).into()
-    };
+            )
+            .into()
+    });
     let analysis_view = diagnostic_analysis_panel(
         palette,
         analysis,
@@ -1094,47 +1093,48 @@ pub(crate) fn diagnostics_live_results_page(
                     diagnostic_output_mode_button(palette, "Raw", raw_output, show_raw),
                 )),
         );
-    let admin_badge: View = if selected_admin_required {
+    let mut status_badge_items: Vec<View> = vec![
         Border::new()
+            .min_width(if selected.success { 100.0 } else { 132.0 })
             .height(28.0)
-            .padding(Thickness::xy(11.0, 0.0))
-            .background(palette.warn_bg)
+            .padding(Thickness::xy(12.0, 0.0))
+            .background(selected_status_bg)
             .corner_radius(999.0)
+            .vertical_alignment(VerticalAlignment::Center)
             .content(
                 TextBlock::new()
-                    .text("◆ Admin")
+                    .text(selected_status)
                     .font_size(11.5)
                     .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(palette.warn)
+                    .foreground(selected_status_color)
                     .vertical_alignment(VerticalAlignment::Center),
             )
-            .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
+            .into(),
+    ];
+    if selected_admin_required {
+        status_badge_items.push(
+            Border::new()
+                .height(28.0)
+                .padding(Thickness::xy(11.0, 0.0))
+                .background(palette.warn_bg)
+                .corner_radius(999.0)
+                .content(
+                    TextBlock::new()
+                        .text("◆ Admin")
+                        .font_size(11.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .foreground(palette.warn)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )
+                .into(),
+        );
+    }
     let status_badges = StackPanel::new()
         .grid_column(2)
         .orientation(Orientation::Horizontal)
         .spacing(7.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .children((
-            Border::new()
-                .min_width(if selected.success { 100.0 } else { 132.0 })
-                .height(28.0)
-                .padding(Thickness::xy(12.0, 0.0))
-                .background(selected_status_bg)
-                .corner_radius(999.0)
-                .vertical_alignment(VerticalAlignment::Center)
-                .content(
-                    TextBlock::new()
-                        .text(selected_status)
-                        .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(selected_status_color)
-                        .vertical_alignment(VerticalAlignment::Center),
-                ),
-            admin_badge,
-        ));
+        .children(status_badge_items);
 
     let detail_card = Border::new()
         .background(palette.card)
@@ -1197,14 +1197,16 @@ pub(crate) fn diagnostics_live_results_page(
                             Border::new()
                                 .padding(Thickness::uniform(16.0))
                                 .content(
-                                    StackPanel::new()
-                                        .spacing(12.0)
-                                        .children((
-                                            failure_callout,
-                                            output_tabs,
-                                            selected_output_view,
-                                            analysis_view,
-                                        )),
+                                    StackPanel::new().spacing(12.0).children({
+                                        let mut detail_items: Vec<View> = Vec::with_capacity(4);
+                                        if let Some(callout) = failure_callout {
+                                            detail_items.push(callout);
+                                        }
+                                        detail_items.push(output_tabs.into());
+                                        detail_items.push(selected_output_view);
+                                        detail_items.push(analysis_view);
+                                        detail_items
+                                    }),
                                 ),
                         ),
                 )),

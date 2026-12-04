@@ -262,8 +262,8 @@ impl BoundedToolBackend for AppChatToolBackend {
                     .map_or_else(
                         || "Monitoring is not running — live values unavailable. Suggest the user open the Monitor tab to start it.".to_string(),
                         |stats| {
-                            bounded_readable_text(
-                                &serde_json::to_string(stats).unwrap_or_default(),
+                            truncate_output(
+                                &serde_json::to_string_pretty(stats).unwrap_or_default(),
                                 self.max_result_chars,
                             )
                         },

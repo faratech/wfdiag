@@ -263,10 +263,19 @@ fn turn_from_content(
     blocks: Vec<Value>,
     stop_reason: Option<&str>,
 ) -> Result<ChatTurn, String> {
-    // Refusals are checked before content: the content array may be empty.
+    // Collect any refusal explanation text blocks while ignoring tool_use blocks
+    // and allowing empty content when `stop_reason == Some("refusal")`.
     if stop_reason == Some("refusal") {
+        let mut text = String::new();
+        for block in &blocks {
+            if block.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(t) = block.get("text").and_then(Value::as_str)
+            {
+                text.push_str(t);
+            }
+        }
         return Ok(ChatTurn {
-            text: String::new(),
+            text,
             tool_calls: Vec::new(),
             finished: FinishReason::Refusal,
             actual_models: Vec::new(),
@@ -750,11 +759,7 @@ pub async fn chat_stream(
         Ok(!action.stop)
     })
     .await?;
-    let turn = assembler.finish(model)?;
-    if turn.finished == FinishReason::Refusal {
-        return Err("Anthropic declined to answer this request".to_string());
-    }
-    Ok(turn)
+    assembler.finish(model)
 }
 
 #[cfg(test)]

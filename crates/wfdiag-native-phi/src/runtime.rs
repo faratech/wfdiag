@@ -478,6 +478,11 @@ windows_link::link!("kernel32.dll" "system" fn LoadLibraryW(
 ) -> *mut std::ffi::c_void);
 
 #[cfg(windows)]
+windows_link::link!("kernel32.dll" "system" fn FreeLibrary(
+    module: *mut std::ffi::c_void,
+) -> i32);
+
+#[cfg(windows)]
 windows_link::link!("kernel32.dll" "system" fn LoadLibraryExW(
     filename: *const u16,
     file: *mut std::ffi::c_void,
@@ -566,6 +571,7 @@ fn init_windows_app_sdk() -> Result<(), String> {
             windows_core::s!("MddBootstrapInitialize2").as_ptr().cast(),
         );
         if init_fn.is_null() {
+            let _ = FreeLibrary(module_ptr);
             return Ok(()); // Function not found, skip
         }
 
@@ -588,11 +594,16 @@ fn init_windows_app_sdk() -> Result<(), String> {
             // 0x80040154 = CLASS_E_CLASSNOTREGISTERED
             let code = hr.0.cast_unsigned();
             if code == 0x8007_0032 {
-                // Packaged app - bootstrapper not supported but not needed
+                // Packaged app - bootstrapper not supported and not needed;
+                // mark initialized and release our LoadLibraryW reference so
+                // subsequent probes do not leak DLL refcounts.
+                BOOTSTRAPPER_INITIALIZED.store(true, Ordering::SeqCst);
+                let _ = FreeLibrary(module_ptr);
                 return Ok(());
             }
             // Try next version
         }
+        let _ = FreeLibrary(module_ptr);
     }
 
     Ok(())
@@ -929,7 +940,16 @@ fn ensure_ready_async_retail() -> windows_core::Result<
         let vtable = statics.as_raw()
             as *const *const crate::windows_ai_bindings::ILanguageModelStatics_Vtbl;
         let hr = ((**vtable).EnsureReadyAsync)(statics.as_raw(), &raw mut result);
-        hr.map(|| windows_future::IAsyncOperationWithProgress::from_raw(result))
+        hr.ok()?;
+        if result.is_null() {
+            return Err(windows_core::Error::new(
+                windows_core::HRESULT(0x8000_4003_u32.cast_signed()),
+                "LanguageModel.EnsureReadyAsync returned a null operation",
+            ));
+        }
+        Ok(windows_future::IAsyncOperationWithProgress::from_raw(
+            result,
+        ))
     }
 }
 
@@ -2199,7 +2219,13 @@ fn generate_with_model(
     let response = wait_for_async_with_progress_blocking(operation, &|| {
         is_cancelled() || emitted.lock().map_or(true, |state| state.failed())
     })
-    .map_err(GenerationFailure::runtime)?;
+    .map_err(|error| {
+        if is_cancelled() {
+            GenerationFailure::request(error)
+        } else {
+            GenerationFailure::runtime(error)
+        }
+    })?;
     let text = complete_generation_response(&response)?;
 
     if let Some(tx) = tx {

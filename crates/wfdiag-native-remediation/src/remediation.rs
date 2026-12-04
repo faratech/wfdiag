@@ -220,6 +220,9 @@ impl CommandRunner for RealRunner {
         Box::pin(async move {
             let mut cmd = tokio::process::Command::new(trusted_system_program(program)?);
             cmd.args(args);
+            cmd.stdin(std::process::Stdio::null());
+            cmd.stdout(std::process::Stdio::piped());
+            cmd.stderr(std::process::Stdio::piped());
             #[cfg(windows)]
             {
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

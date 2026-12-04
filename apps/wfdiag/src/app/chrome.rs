@@ -36,12 +36,7 @@ impl WfdiagShell {
             } else {
                 STATUS_INFO_DARK
             }
-        } else if self
-            .diagnostics
-            .results
-            .iter()
-            .any(|result| !result.success)
-        {
+        } else if self.diagnostics.errors > 0 {
             if env.theme == WindowTheme::Light {
                 STATUS_WARN_LIGHT
             } else {

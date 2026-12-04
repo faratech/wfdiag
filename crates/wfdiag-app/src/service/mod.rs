@@ -2070,7 +2070,12 @@ impl AppService {
                     total,
                 }));
                 if self.scan.cancel_requested() {
+                    // The user cancelled while `start_session` was still in
+                    // flight. Cancel the newly created session on the runtime
+                    // and finalize locally — `launch_scan_run` was never
+                    // spawned, so no runner will emit `Internal::ScanFinished`.
                     let _ = self.cancel_scan();
+                    self.apply_scan_finished(&session_id, true, Ok(Arc::new(HashMap::new())));
                 } else {
                     self.launch_scan_run(session_id);
                 }
@@ -2523,11 +2528,10 @@ impl AppService {
         if events.is_empty() && !terminated {
             return;
         }
-        let catalog = self.snapshot.catalog.clone();
         for event in events {
             match event {
                 UiEvent::TaskProgress(progress) => {
-                    if self.scan.apply_progress(&progress, &catalog) {
+                    if self.scan.apply_progress(&progress, &self.snapshot.catalog) {
                         let snapshot = self.scan.snapshot();
                         self.queue.push(AppEvent::Scan(ScanEvent::Progress {
                             task_id: progress.task_id,
@@ -2541,7 +2545,7 @@ impl AppService {
                 UiEvent::DiagnosticResult(result) => {
                     let task_id = result.task_id.clone();
                     let success = result.success;
-                    if self.scan.apply_result(result, &catalog) {
+                    if self.scan.apply_result(result, &self.snapshot.catalog) {
                         let snapshot = self.scan.snapshot();
                         self.queue.push(AppEvent::Scan(ScanEvent::TaskResult {
                             task_id,
@@ -2611,6 +2615,7 @@ impl AppService {
             self.queue.wake();
         }
         if stopped && !self.terminating {
+            let clean_stop = self.workers.settings_events.is_none();
             self.workers.settings_events = None;
             self.workers.settings = None;
             // Outstanding settings requests can never be answered now:
@@ -2648,10 +2653,12 @@ impl AppService {
                         .to_string(),
                 );
             }
-            self.queue.push(AppEvent::WorkerStopped {
-                worker: WorkerKind::Settings,
-                unexpected: true,
-            });
+            if !clean_stop {
+                self.queue.push(AppEvent::WorkerStopped {
+                    worker: WorkerKind::Settings,
+                    unexpected: true,
+                });
+            }
         }
     }
 
@@ -2681,6 +2688,8 @@ impl AppService {
                     }),
             ),
             SettingsEvent::Stopped => {
+                self.workers.settings_events = None;
+                self.workers.settings = None;
                 if !self.terminating {
                     self.queue.push(AppEvent::WorkerStopped {
                         worker: WorkerKind::Settings,
@@ -2696,7 +2705,10 @@ impl AppService {
             return;
         };
         if matches!(kind, SettingsRequestKind::Load) {
-            self.snapshot.settings_loading = false;
+            self.snapshot.settings_loading = self
+                .settings_requests
+                .values()
+                .any(|pending| matches!(pending, SettingsRequestKind::Load));
         }
         match fact {
             Ok(SettingsOutcome::Loaded(settings)) => {

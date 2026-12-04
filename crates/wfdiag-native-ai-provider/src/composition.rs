@@ -348,16 +348,18 @@ impl ProviderManagementBackend for ProviderManagementService {
                 tokio::task::spawn_blocking(move || configuration_source.snapshot())
                     .await
                     .unwrap_or_default();
-            let chatgpt = if let Some(service) = &self.chatgpt {
-                let _ = service
-                    .execute(
-                        wfdiag_native_chatgpt::AccountCommand::Refresh,
-                        tokio_util::sync::CancellationToken::new(),
-                    )
-                    .await;
-                service.snapshot()
-            } else {
-                wfdiag_native_chatgpt::AccountSnapshot::default()
+            let chatgpt_probe = async {
+                if let Some(service) = &self.chatgpt {
+                    let _ = service
+                        .execute(
+                            wfdiag_native_chatgpt::AccountCommand::Refresh,
+                            tokio_util::sync::CancellationToken::new(),
+                        )
+                        .await;
+                    service.snapshot()
+                } else {
+                    wfdiag_native_chatgpt::AccountSnapshot::default()
+                }
             };
             let phi_probe = self.probes.phi.probe();
             let aion_probe = self.probes.phi.probe_aion();
@@ -382,9 +384,19 @@ impl ProviderManagementBackend for ProviderManagementService {
                 .cli
                 .probe(SubscriptionCli::ClaudeCode, configuration.claude_cli_path);
             // Every source owns its shipping timeout. Poll them concurrently
-            // so an unavailable CLI or local server cannot serialize all
-            // provider discovery behind its individual deadline.
-            let (phi, aion, foundry_endpoint, ollama_endpoint, custom_endpoint, codex, claude) = tokio::join!(
+            // so an unavailable CLI, storage lock, or local server cannot
+            // serialize all provider discovery behind its individual deadline.
+            let (
+                chatgpt,
+                phi,
+                aion,
+                foundry_endpoint,
+                ollama_endpoint,
+                custom_endpoint,
+                codex,
+                claude,
+            ) = tokio::join!(
+                chatgpt_probe,
                 phi_probe,
                 aion_probe,
                 foundry_probe,

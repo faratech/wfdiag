@@ -65,16 +65,25 @@ impl Default for MarkdownStyle {
 /// URLs are emitted as native hyperlinks.
 #[must_use]
 pub fn render_markdown_lite(text: &str, style: MarkdownStyle) -> View {
-    View::component::<MarkdownComponent>(MarkdownInput {
-        text: text.to_owned(),
-        style,
-    })
+    render_markdown_lite_arc(std::sync::Arc::from(text), style)
 }
 
-#[derive(Clone, PartialEq)]
+#[must_use]
+pub fn render_markdown_lite_arc(text: std::sync::Arc<str>, style: MarkdownStyle) -> View {
+    View::component::<MarkdownComponent>(MarkdownInput { text, style })
+}
+
+#[derive(Clone)]
 struct MarkdownInput {
-    text: String,
+    text: std::sync::Arc<str>,
     style: MarkdownStyle,
+}
+
+impl PartialEq for MarkdownInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.style == other.style
+            && (std::sync::Arc::ptr_eq(&self.text, &other.text) || self.text == other.text)
+    }
 }
 
 struct MarkdownComponent;

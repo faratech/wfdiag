@@ -372,6 +372,7 @@ async fn stream_one_turn(
     message_id: &str,
     emitter: &dyn ChatEmitter,
     cancel: &CancellationToken,
+    emitted_any: &std::sync::atomic::AtomicBool,
 ) -> StreamOutcome {
     let (tx, mut rx) = mpsc::channel::<String>(256);
     let future = chat.stream(request, tx);
@@ -387,6 +388,7 @@ async fn stream_one_turn(
     macro_rules! flush {
         () => {
             if !pending.is_empty() {
+                emitted_any.store(true, std::sync::atomic::Ordering::Release);
                 emitter.delta(&crate::DeltaPayload {
                     session_id: session_id.to_string(),
                     message_id: message_id.to_string(),
@@ -787,9 +789,18 @@ pub async fn run_chat_turn(
             }
         };
 
+        let emitted_any = std::sync::atomic::AtomicBool::new(false);
         let stream = tokio::time::timeout_at(
             deadline,
-            stream_one_turn(chat, &request, session_id, message_id, emitter, &cancel),
+            stream_one_turn(
+                chat,
+                &request,
+                session_id,
+                message_id,
+                emitter,
+                &cancel,
+                &emitted_any,
+            ),
         )
         .await;
         let turn = match stream {
@@ -802,7 +813,11 @@ pub async fn run_chat_turn(
                 cancel.cancel();
                 let message =
                     format!("The AI request did not finish within {TURN_TIMEOUT_SECS} seconds");
-                if allow_fallback && round == 0 && tool_call_count == 0 {
+                if allow_fallback
+                    && round == 0
+                    && tool_call_count == 0
+                    && !emitted_any.load(std::sync::atomic::Ordering::Acquire)
+                {
                     return Err(message);
                 }
                 emitter.error(&ErrorPayload {

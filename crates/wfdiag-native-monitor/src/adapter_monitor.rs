@@ -478,7 +478,13 @@ pub fn refresh() -> AdapterSnapshot {
                         .clone_from(&old_adapter.prev_node_running);
                 }
                 _ => {
-                    let _ = query_adapter_metrics(adapter, None);
+                    // Only prime baseline running times when a previous sample
+                    // exists (hot-plug / topology change); on initial startup
+                    // `state.last_sample` is `None`, so the loop below already
+                    // runs the baseline `query_adapter_metrics(adapter, None)`.
+                    if state.last_sample.is_some() {
+                        let _ = query_adapter_metrics(adapter, None);
+                    }
                 }
             }
         }

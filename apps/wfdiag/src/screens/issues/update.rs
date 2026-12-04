@@ -411,11 +411,13 @@ impl IssuesScreen {
                 if let Some((kind, title)) = outcome {
                     cx.notice(kind, title, action_run_status_text(summary));
                 }
-                if succeeded && !cx.shell.deterministic_visual {
+                if succeeded
+                    && !cx.shell.deterministic_visual
+                    && cx.dispatch(AppCommand::RefreshIssues).is_accepted()
+                {
                     // The fix may have changed what detection sees. Refresh
                     // the authoritative projection even when the user left the
                     // Issues page while a long repair ran.
-                    cx.dispatch(AppCommand::RefreshIssues);
                     self.refreshing = true;
                 }
             }

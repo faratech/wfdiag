@@ -731,12 +731,21 @@ fn compact_diagnostic_output(
 
     let total = decorated.len();
     let mut included: Vec<String> = Vec::new();
+    let mut included_chars = 0_usize;
     for (_, fragment) in &decorated {
-        included.push(fragment.clone());
-        let omitted = total.saturating_sub(included.len());
-        let rendered = render_field_fragments(&included, omitted);
-        if char_count(&rendered) > max_chars {
-            included.pop();
+        let frag_chars = char_count(fragment);
+        let sep_chars = if included.is_empty() { 0 } else { 2 }; // "; "
+        let next_len = included.len() + 1;
+        let omitted = total.saturating_sub(next_len);
+        // Matches `render_field_fragments`: "; ... (+{omitted} more fields)"
+        let omitted_chars = if omitted == 0 {
+            0
+        } else {
+            "; ... (+ more fields)".len() + omitted.checked_ilog10().unwrap_or(0) as usize + 1
+        };
+        if included_chars + sep_chars + frag_chars + omitted_chars <= max_chars {
+            included.push(fragment.clone());
+            included_chars += sep_chars + frag_chars;
         }
     }
     if included.is_empty() {

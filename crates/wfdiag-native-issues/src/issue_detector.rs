@@ -492,23 +492,23 @@ pub fn detect_smart_failure_predicted(ctx: &DetectCtx) -> Option<Detection> {
 
 pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
     let health = task_object(ctx, "chkdsk")?;
+    let mut warning: Option<Detection> = None;
     for disk in health["disks"].as_array()? {
+        let model = disk["Model"].as_str().unwrap_or("Unknown");
         // MSFT_PhysicalDisk HealthStatus: 0 Healthy, 1 Warning, 2 Unhealthy
         match json_u64(&disk["HealthStatus"]) {
-            Some(1) => {
-                return Some(Detection::new(format!(
-                    "Disk '{}' reports degraded health.",
-                    disk["Model"].as_str().unwrap_or("Unknown")
-                )));
-            }
             Some(2) => {
                 return Some(Detection::with_severity(
                     format!(
-                        "Disk '{}' reports UNHEALTHY status. Back up your data immediately.",
-                        disk["Model"].as_str().unwrap_or("Unknown")
+                        "Disk '{model}' reports UNHEALTHY status. Back up your data immediately."
                     ),
                     IssueSeverity::Critical,
                 ));
+            }
+            Some(1) => {
+                warning.get_or_insert_with(|| {
+                    Detection::new(format!("Disk '{model}' reports degraded health."))
+                });
             }
             _ => {}
         }
@@ -518,20 +518,16 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if health_text == "warning" {
-            return Some(Detection::new(format!(
-                "Disk '{}' reports degraded health.",
-                disk["Model"].as_str().unwrap_or("Unknown")
-            )));
-        }
         if health_text == "unhealthy" {
             return Some(Detection::with_severity(
-                format!(
-                    "Disk '{}' reports UNHEALTHY status. Back up your data immediately.",
-                    disk["Model"].as_str().unwrap_or("Unknown")
-                ),
+                format!("Disk '{model}' reports UNHEALTHY status. Back up your data immediately."),
                 IssueSeverity::Critical,
             ));
+        }
+        if health_text == "warning" {
+            warning.get_or_insert_with(|| {
+                Detection::new(format!("Disk '{model}' reports degraded health."))
+            });
         }
 
         let operational_codes: Vec<u64> = match &disk["OperationalStatus"] {
@@ -541,17 +537,17 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
         if operational_codes.contains(&6) {
             return Some(Detection::with_severity(
                 format!(
-                    "Disk '{}' reports an operational error. Back up your data immediately.",
-                    disk["Model"].as_str().unwrap_or("Unknown")
+                    "Disk '{model}' reports an operational error. Back up your data immediately."
                 ),
                 IssueSeverity::Critical,
             ));
         }
         if operational_codes.iter().any(|code| matches!(*code, 3 | 4)) {
-            return Some(Detection::new(format!(
-                "Disk '{}' reports degraded operational status.",
-                disk["Model"].as_str().unwrap_or("Unknown")
-            )));
+            warning.get_or_insert_with(|| {
+                Detection::new(format!(
+                    "Disk '{model}' reports degraded operational status."
+                ))
+            });
         }
 
         let operational_text = disk["OperationalStatusText"]
@@ -562,18 +558,21 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
         if operational_text == "error" {
             return Some(Detection::with_severity(
                 format!(
-                    "Disk '{}' reports an operational error. Back up your data immediately.",
-                    disk["Model"].as_str().unwrap_or("Unknown")
+                    "Disk '{model}' reports an operational error. Back up your data immediately."
                 ),
                 IssueSeverity::Critical,
             ));
         }
         if matches!(operational_text.as_str(), "degraded" | "stressed") {
-            return Some(Detection::new(format!(
-                "Disk '{}' reports degraded operational status.",
-                disk["Model"].as_str().unwrap_or("Unknown")
-            )));
+            warning.get_or_insert_with(|| {
+                Detection::new(format!(
+                    "Disk '{model}' reports degraded operational status."
+                ))
+            });
         }
+    }
+    if let Some(warning) = warning {
+        return Some(warning);
     }
     if health["errors_found"].as_bool() == Some(true) {
         return Some(Detection::new(
@@ -1015,6 +1014,7 @@ const HIJACK_WATCHED_DOMAINS: &[&str] = &[
 
 pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
     let hosts = task_object(ctx, "hosts_file")?;
+    let mut loopback_warning: Option<Detection> = None;
     for entry in hosts["entries"].as_array()? {
         let (Some(ip), Some(hostname)) = (entry["ip"].as_str(), entry["hostname"].as_str()) else {
             continue;
@@ -1027,30 +1027,34 @@ pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
             // Classify by target: loopback entries block a domain (the most
             // common ad/telemetry tweak, and not itself a hijack); an
             // entry pointing at a real remote address is the redirect
-            // signature worth a Critical (2026-09-03 audit).
+            // signature worth a Critical (2026-09-03 audit). Keep scanning so
+            // a Critical redirect is never masked by an earlier loopback entry.
             let loopback = ip == "0.0.0.0"
                 || ip == "::"
+                || ip == "::1"
                 || ip == "127.0.0.1"
                 || ip.starts_with("127.")
                 || ip == "[::1]";
-            return if loopback {
-                Some(Detection::with_severity(
-                    format!(
-                        "hosts file blocks '{hostname}' (points to {ip}). Blocking entries are common for ads and telemetry; remove the line if this domain should resolve normally."
-                    ),
-                    IssueSeverity::Warning,
-                ))
+            if loopback {
+                loopback_warning.get_or_insert_with(|| {
+                    Detection::with_severity(
+                        format!(
+                            "hosts file blocks '{hostname}' (points to {ip}). Blocking entries are common for ads and telemetry; remove the line if this domain should resolve normally."
+                        ),
+                        IssueSeverity::Warning,
+                    )
+                });
             } else {
-                Some(Detection::with_severity(
+                return Some(Detection::with_severity(
                     format!(
                         "hosts file redirects '{hostname}' to {ip}. Security-sensitive domains should normally resolve through DNS; review this entry before trusting any login page."
                     ),
                     IssueSeverity::Critical,
-                ))
-            };
+                ));
+            }
         }
     }
-    None
+    loopback_warning
 }
 
 #[cfg(test)]

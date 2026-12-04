@@ -1083,21 +1083,16 @@ impl EventQueue {
         };
         if state.queue.len() >= self.capacity {
             let incoming_control_plane = Self::is_control_plane(&event);
+            // Always prefer evicting the oldest droppable event first so a
+            // control-plane arrival in a mixed queue never evicts an earlier
+            // control-plane event while droppable events are present.
             let evict = state
                 .queue
                 .iter()
-                .position(|queued| Self::is_control_plane(queued) == incoming_control_plane)
+                .position(|queued| !Self::is_control_plane(queued))
                 .or_else(|| {
-                    // A control-plane arrival into an all-droppable queue
-                    // evicts the oldest droppable event; it must never push
-                    // the queue past capacity.
                     incoming_control_plane
-                        .then(|| {
-                            state
-                                .queue
-                                .iter()
-                                .position(|queued| !Self::is_control_plane(queued))
-                        })
+                        .then(|| state.queue.iter().position(Self::is_control_plane))
                         .flatten()
                 });
             if let Some(index) = evict {
@@ -1320,6 +1315,35 @@ mod tests {
                 AppEvent::Monitor(MonitorEvent::PausedChanged { .. })
             )),
             "the oldest droppable event was evicted"
+        );
+    }
+
+    #[test]
+    fn mixed_full_queue_evicts_droppable_before_older_control_plane() {
+        use crate::{MonitorEvent, ReportEvent};
+        let queue = EventQueue::new(2);
+        let receiver = AppEventReceiver::new(Arc::clone(&queue));
+        queue.push(AppEvent::Report(ReportEvent::Cancelled));
+        queue.push(AppEvent::Monitor(MonitorEvent::PausedChanged {
+            paused: true,
+        }));
+        queue.push(AppEvent::Report(ReportEvent::Failed {
+            message: "second".to_string(),
+        }));
+        assert_eq!(receiver.pending_len(), 2);
+        assert_eq!(receiver.dropped(), 1);
+        let events = receiver.drain();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AppEvent::Report(ReportEvent::Cancelled))),
+            "first control-plane event must survive when a droppable event can be evicted"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AppEvent::Report(ReportEvent::Failed { .. }))),
+            "incoming control-plane event must be enqueued"
         );
     }
 

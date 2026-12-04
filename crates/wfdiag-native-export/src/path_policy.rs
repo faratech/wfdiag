@@ -640,31 +640,39 @@ pub fn validate_report_path_with_policy(
     rule: ExportExtensionRule,
     policy: &ExportPathPolicy,
 ) -> Result<PathBuf, ExportPathError> {
-    match rule {
+    let check_extension = |target: &Path| match rule {
         ExportExtensionRule::Format(format) => {
             let expected = export_filter_spec(format).extension;
-            let matches = path
+            let matches = target
                 .extension()
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| extension.eq_ignore_ascii_case(expected));
             if !matches {
                 return Err(ExportPathError::new(
-                    path,
+                    target,
                     ExportPathErrorKind::ExtensionMismatch { expected },
                 ));
             }
+            Ok(())
         }
         ExportExtensionRule::AnyReport => {
-            if !has_report_extension(path) {
+            if !has_report_extension(target) {
                 return Err(ExportPathError::new(
-                    path,
+                    target,
                     ExportPathErrorKind::NotAReportExtension,
                 ));
             }
+            Ok(())
         }
-    }
+    };
+
+    check_extension(path)?;
 
     let candidate = canonical_candidate(path)?;
+    // Re-validate the extension on the canonicalized path so a symlink inside
+    // an allowed root cannot redirect `report.txt` to a non-report extension.
+    check_extension(&candidate)?;
+
     let allowed_roots = canonical_existing_roots(policy.allowed_roots());
     if !allowed_roots.iter().any(|root| candidate.starts_with(root)) {
         return Err(ExportPathError::new(

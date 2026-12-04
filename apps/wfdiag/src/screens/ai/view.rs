@@ -518,26 +518,24 @@ pub(crate) fn ai_page(
         )
     };
 
-    // The sign-in banner: the one thing between the user and a working
-    // assistant, with its one action, above the mode bar in both modes.
-    let banner: View = match sign_in_banner {
-        Some(banner) if ai_enabled && !deterministic_visual => sign_in_banner_card(
+    let mut page_children: Vec<View> = vec![page_header(palette, Page::Ai, chatgpt_controls)];
+    if let Some(banner) = sign_in_banner
+        && ai_enabled
+        && !deterministic_visual
+    {
+        page_children.push(sign_in_banner_card(
             palette,
             &banner,
             sign_in_banner_action,
             dismiss_sign_in_banner,
-        ),
-        _ => crate::widgets::chrome::empty_view(),
-    };
+        ));
+    }
+    page_children.push(mode_bar.into());
+    page_children.push(workspace);
 
     StackPanel::new()
         .spacing(16.0)
-        .children((
-            page_header(palette, Page::Ai, chatgpt_controls),
-            banner,
-            mode_bar,
-            workspace,
-        ))
+        .children(page_children)
         .into()
 }
 
@@ -801,17 +799,26 @@ pub(crate) fn ai_preparation_panel(
         } else {
             "Waiting to start the prerequisite scan…".to_string()
         };
-        let retry_action: View = if preparation.scan_busy {
-            crate::widgets::chrome::empty_view()
-        } else {
+        let mut action_buttons: Vec<View> = Vec::with_capacity(2);
+        if !preparation.scan_busy {
+            action_buttons.push(
+                Button::new()
+                    .height(32.0)
+                    .resource_overrides(primary_button_resources())
+                    .on_click(retry)
+                    .automation_name("Start prerequisite scan")
+                    .content("Start scan")
+                    .into(),
+            );
+        }
+        action_buttons.push(
             Button::new()
                 .height(32.0)
-                .resource_overrides(primary_button_resources())
-                .on_click(retry)
-                .automation_name("Start prerequisite scan")
-                .content("Start scan")
-                .into()
-        };
+                .on_click(cancel)
+                .automation_name("Cancel pending AI request")
+                .content("Cancel AI request")
+                .into(),
+        );
         StackPanel::new()
             .spacing(10.0)
             .children((
@@ -843,14 +850,7 @@ pub(crate) fn ai_preparation_panel(
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .horizontal_alignment(HorizontalAlignment::Center)
-                    .children((
-                        retry_action,
-                        Button::new()
-                            .height(32.0)
-                            .on_click(cancel)
-                            .automation_name("Cancel pending AI request")
-                            .content("Cancel AI request"),
-                    )),
+                    .children(action_buttons),
             ))
             .into()
     };
@@ -1169,30 +1169,49 @@ pub(crate) fn ai_assistant_workspace(
                         ),
                     )
                 };
-                let tools = chat_tool_history_view(palette, &message.tools);
-                let proposals: View = if message.proposals.is_empty() {
-                    crate::widgets::chrome::empty_view()
-                } else {
+                let mut bubble_children: Vec<View> = vec![
                     TextBlock::new()
-                        .text(format!(
-                            "Review requested: {}",
-                            message.proposals.join(", ")
-                        ))
+                        .text(speaker)
                         .font_size(10.5)
-                        .foreground(palette.warn)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                };
-                let terminal: View = message.terminal_message.as_ref().map_or_else(
-                    crate::widgets::chrome::empty_view,
-                    |terminal| {
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .foreground(palette.muted)
+                        .into(),
+                    Border::new()
+                        .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
+                        .background(if is_user {
+                            palette.card_strong
+                        } else {
+                            palette.active
+                        })
+                        .corner_radius(10.0)
+                        .content(message_content)
+                        .into(),
+                ];
+                if !message.tools.activities().is_empty() {
+                    bubble_children.push(chat_tool_history_view(palette, &message.tools));
+                }
+                if !message.proposals.is_empty() {
+                    bubble_children.push(
+                        TextBlock::new()
+                            .text(format!(
+                                "Review requested: {}",
+                                message.proposals.join(", ")
+                            ))
+                            .font_size(10.5)
+                            .foreground(palette.warn)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                }
+                if let Some(terminal) = message.terminal_message.as_ref() {
+                    bubble_children.push(
                         TextBlock::new()
                             .text(terminal.clone())
                             .font_size(10.5)
                             .foreground(palette.muted)
-                            .into()
-                    },
-                );
+                            .into(),
+                    );
+                }
                 KeyedView::new(
                     format!("{}-{:?}", message.turn, message.role),
                     StackPanel::new()
@@ -1203,25 +1222,7 @@ pub(crate) fn ai_assistant_workspace(
                             HorizontalAlignment::Left
                         })
                         .spacing(4.0)
-                        .children((
-                            TextBlock::new()
-                                .text(speaker)
-                                .font_size(10.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .foreground(palette.muted),
-                            Border::new()
-                                .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
-                                .background(if is_user {
-                                    palette.card_strong
-                                } else {
-                                    palette.active
-                                })
-                                .corner_radius(10.0)
-                                .content(message_content),
-                            tools,
-                            proposals,
-                            terminal,
-                        )),
+                        .children(bubble_children),
                 )
             })
             .collect::<Vec<_>>();

@@ -197,7 +197,20 @@ fn openai_config(provider: AIProvider, cfg: &ResolvedProviderConfig) -> OpenAICo
 }
 
 fn client_for(provider: AIProvider, cfg: &ResolvedProviderConfig) -> Client<OpenAIConfig> {
-    Client::with_config(openai_config(provider, cfg))
+    Client::build(
+        wfdiag_native_ai_provider::shared_http_client().clone(),
+        openai_config(provider, cfg),
+    )
+}
+
+fn shared_one_shot_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .expect("static reqwest client configuration")
+    })
 }
 
 /// One-shots have no outer turn deadline to bound them (unlike `chat_stream`,
@@ -206,11 +219,10 @@ fn client_for(provider: AIProvider, cfg: &ResolvedProviderConfig) -> Client<Open
 /// Without it, a server that accepts the connection and never responds hangs
 /// the analysis/fix-plan worker until the user cancels.
 fn one_shot_client(provider: AIProvider, cfg: &ResolvedProviderConfig) -> Client<OpenAIConfig> {
-    let http_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .expect("static reqwest client configuration");
-    Client::build(http_client, openai_config(provider, cfg))
+    Client::build(
+        shared_one_shot_http_client().clone(),
+        openai_config(provider, cfg),
+    )
 }
 
 fn map_finish(reason: OpenAIFinishReason, has_tool_calls: bool) -> FinishReason {

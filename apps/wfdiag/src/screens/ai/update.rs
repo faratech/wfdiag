@@ -413,20 +413,22 @@ impl AiScreen {
                 ));
             }
             ChatEvent::Failed { message } => {
-                self.turn_open = false;
-                let turn = self.turn;
-                if let Some(display) = self.assistant_message_mut(turn) {
-                    display.finish_reason = Some("error".to_string());
-                    display.terminal_message = Some(message.clone());
+                if std::mem::take(&mut self.turn_open) {
+                    let turn = self.turn;
+                    if let Some(display) = self.assistant_message_mut(turn) {
+                        display.finish_reason = Some("error".to_string());
+                        display.terminal_message = Some(message.clone());
+                    }
                 }
                 cx.status(message);
             }
             ChatEvent::Cancelled => {
-                self.turn_open = false;
-                let turn = self.turn;
-                if let Some(display) = self.assistant_message_mut(turn) {
-                    display.finish_reason = Some("cancelled".to_string());
-                    display.terminal_message = Some("Response cancelled".to_string());
+                if std::mem::take(&mut self.turn_open) {
+                    let turn = self.turn;
+                    if let Some(display) = self.assistant_message_mut(turn) {
+                        display.finish_reason = Some("cancelled".to_string());
+                        display.terminal_message = Some("Response cancelled".to_string());
+                    }
                 }
                 cx.status("AI response cancelled".to_string());
             }

@@ -231,6 +231,9 @@ fn collect_parts(
 ) -> Result<Vec<String>, String> {
     let mut deltas = Vec::new();
     for part in parts {
+        if part.get("thought").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         if let Some(delta) = part.get("text").and_then(Value::as_str)
             && !delta.is_empty()
         {
@@ -444,9 +447,6 @@ pub async fn chat_stream(
     .await?;
 
     let finished = map_finish_reason(finish.as_deref(), !tool_calls.is_empty())?;
-    if finished == FinishReason::Refusal {
-        return Err("Gemini blocked or could not complete this response".to_string());
-    }
     if text.trim().is_empty() && tool_calls.is_empty() && finished != FinishReason::Refusal {
         return Err("Gemini completed without text or tool calls".to_string());
     }

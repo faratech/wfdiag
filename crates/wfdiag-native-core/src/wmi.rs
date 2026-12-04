@@ -16,7 +16,7 @@ use windows::Win32::System::Variant::{
 };
 use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
+    WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
 };
 use windows::core::{BSTR, PCWSTR};
 
@@ -307,7 +307,7 @@ impl WmiConnection {
         let mut props = HashMap::new();
 
         unsafe {
-            obj.BeginEnumeration(0).ok();
+            obj.BeginEnumeration(WBEM_FLAG_NONSYSTEM_ONLY.0).ok();
 
             loop {
                 let mut name = BSTR::new();

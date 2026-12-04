@@ -790,7 +790,7 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .ok_or_else(|| "the temporary-file count was unavailable".to_string());
     }
 
-    let mut parsed = HashMap::new();
+    let mut parsed: HashMap<&str, std::sync::Arc<serde_json::Value>> = HashMap::new();
     for task_id in spec.source_tasks {
         let result = ctx
             .results
@@ -814,8 +814,9 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
         if result.output.trim().is_empty() {
             return Err(format!("diagnostic '{}' returned no data", task_id));
         }
-        let value: serde_json::Value = serde_json::from_str(&result.output)
-            .map_err(|_| format!("diagnostic '{}' returned malformed data", task_id))?;
+        let value = ctx
+            .cached_task_json(task_id)
+            .ok_or_else(|| format!("diagnostic '{}' returned malformed data", task_id))?;
         if let Some(error) = value
             .as_object()
             .and_then(|object| object.get("error"))
@@ -830,6 +831,7 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
     let source = |task_id: &str| {
         parsed
             .get(task_id)
+            .map(std::sync::Arc::as_ref)
             .ok_or_else(|| format!("diagnostic '{}' returned no usable data", task_id))
     };
     let array = |task_id: &str| {
@@ -1000,14 +1002,29 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .all(serde_json::Value::is_object),
         "smart_failure_predicted" => nonempty_array_from_object(object("chkdsk")?, "disks")?
             .iter()
-            .all(|disk| disk.get("OperationalStatus").is_some()),
-        "disk_unhealthy" => nonempty_array_from_object(object("chkdsk")?, "disks")?
-            .iter()
             .all(|disk| {
-                disk.get("HealthStatus").is_some()
-                    || disk.get("HealthStatusText").is_some()
-                    || disk.get("OperationalStatus").is_some()
+                disk.get("OperationalStatus").is_some()
+                    || disk.get("OperationalStatusText").is_some()
             }),
+        "disk_unhealthy" => {
+            let chkdsk = object("chkdsk")?;
+            if chkdsk
+                .get("errors_found")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                true
+            } else {
+                nonempty_array_from_object(chkdsk, "disks")?
+                    .iter()
+                    .all(|disk| {
+                        disk.get("HealthStatus").is_some()
+                            || disk.get("HealthStatusText").is_some()
+                            || disk.get("OperationalStatus").is_some()
+                            || disk.get("OperationalStatusText").is_some()
+                    })
+            }
+        }
         "dism_corruption" => object("dism_health")?
             .get("status")
             .and_then(serde_json::Value::as_str)

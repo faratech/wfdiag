@@ -128,8 +128,9 @@ pub(crate) fn generate(
         .ok_or("Aion needs preparation before inference")?;
     let result = generate_with_model(model, prompt, cancel, tx);
     // Keep request failures (including context overflow) isolated from future
-    // requests: prompt-only generation never retains native conversation state.
+    // requests, while preserving the loaded model across normal user cancels.
     if result.is_err()
+        && !cancel()
         && let Some(model) = cached.take()
     {
         let _ = model.Close();

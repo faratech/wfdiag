@@ -462,6 +462,7 @@ impl ModelCatalogService {
 pub fn parse_model_catalog_provider(provider: &str) -> Result<AIProvider, String> {
     match provider.trim().to_ascii_lowercase().as_str() {
         "openai" => Ok(AIProvider::OpenAI),
+        "chatgpt" => Ok(AIProvider::ChatGPT),
         "anthropic" => Ok(AIProvider::Anthropic),
         "gemini" => Ok(AIProvider::Gemini),
         "deepseek" => Ok(AIProvider::DeepSeek),

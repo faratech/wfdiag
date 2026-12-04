@@ -16,7 +16,10 @@ fn format_windows_version(
     edition_id: Option<&str>,
     current_build: Option<&str>,
 ) -> String {
-    let is_windows_11 = if let Some(build) = current_build {
+    let is_server = product_name.contains("Server");
+    let is_windows_11 = if is_server {
+        false
+    } else if let Some(build) = current_build {
         match build.parse::<u32>() {
             Ok(number) => number >= 22_000,
             Err(error) => {

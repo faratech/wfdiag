@@ -658,13 +658,15 @@ impl NativeDiagnostics {
                     "ProductName",
                     "DisplayVersion",
                     "CurrentBuild",
-                    "UBR",
                     "EditionID",
                     "CompositionEditionID",
                 ] {
                     if let Ok(value) = cv_key.get_value::<String, _>(field) {
                         version_info[field] = json!(value);
                     }
+                }
+                if let Ok(ubr) = cv_key.get_value::<u32, _>("UBR") {
+                    version_info["UBR"] = json!(ubr.to_string());
                 }
 
                 info["windows_version_details"] = version_info;
@@ -1279,19 +1281,24 @@ impl NativeDiagnostics {
     }
 
     pub fn get_battery_report(&self) -> Result<Value> {
+        struct TempFileCleanup(PathBuf);
+        impl Drop for TempFileCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+
         let temp_file = std::env::temp_dir().join(format!(
             "wfdiag_battery_{}.html",
             uuid::Uuid::new_v4().simple()
         ));
         let temp_path = temp_file.to_string_lossy();
+        let _cleanup = TempFileCleanup(temp_file.clone());
 
         let output =
             Self::execute_secure_command("powercfg", &["/batteryreport", "/output", &temp_path])?;
 
-        // Read/parse failures propagate AFTER the cleanup below so the
-        // report file never leaks in %TEMP% on repeated failing scans.
-        let result = if output.status.success() && temp_file.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+        if output.status.success() && temp_file.exists() {
             let html_content = fs::read_to_string(&temp_file)?;
 
             // Parse the HTML to extract battery information safely
@@ -1304,10 +1311,7 @@ impl NativeDiagnostics {
             }))
         } else {
             Err(anyhow::anyhow!("Failed to generate battery report"))
-        };
-
-        let _ = fs::remove_file(&temp_file);
-        result
+        }
     }
 
     /// Parse battery report HTML and extract key information using simple string parsing
@@ -2572,34 +2576,53 @@ impl NativeDiagnostics {
             let mut verified_drivers = Vec::new();
             let mut boot_mode = String::new();
 
+            let mut in_verified_drivers = false;
             for line in output_str.lines() {
                 let line = line.trim();
 
-                // Parse "Verifier Flags: 0x00000000"
-                if line.starts_with("Verifier Flags:")
-                    && let Some(hex) = line.split("0x").nth(1)
-                    && let Ok(val) = u32::from_str_radix(hex.trim(), 16)
-                {
-                    verifier_flags = val;
+                // Parse flags (e.g., "Verifier Flags: 0x00000001")
+                if line.starts_with("Verifier Flags:") {
+                    in_verified_drivers = false;
+                    if let Some(hex) = line.split("0x").nth(1)
+                        && let Ok(val) = u32::from_str_radix(hex.trim(), 16)
+                    {
+                        verifier_flags = val;
+                    }
+                    continue;
                 }
 
                 // Parse enabled flags marked with [X]
-                if line.starts_with("[X]")
-                    && let Some(flag_desc) = line.strip_prefix("[X]").map(str::trim)
-                {
-                    enabled_flags.push(flag_desc.to_string());
+                if line.starts_with("[X]") {
+                    in_verified_drivers = false;
+                    if let Some(flag_desc) = line.strip_prefix("[X]").map(str::trim) {
+                        enabled_flags.push(flag_desc.to_string());
+                    }
+                    continue;
                 }
 
                 // Parse boot mode
                 if line.starts_with("Boot Mode:") {
+                    in_verified_drivers = false;
                     boot_mode = line.replace("Boot Mode:", "").trim().to_string();
+                    continue;
                 }
 
-                // Parse verified drivers section
+                // Parse verified drivers section (may list drivers inline or
+                // on subsequent lines following the `Verified Drivers:` header).
                 if line.starts_with("Verified Drivers:") {
+                    in_verified_drivers = true;
                     let drivers_part = line.replace("Verified Drivers:", "").trim().to_string();
                     if drivers_part != "None" && !drivers_part.is_empty() {
                         verified_drivers.push(drivers_part);
+                    }
+                    continue;
+                }
+
+                if in_verified_drivers {
+                    if line.is_empty() || line.ends_with(':') {
+                        in_verified_drivers = false;
+                    } else if !line.eq_ignore_ascii_case("None") {
+                        verified_drivers.push(line.to_string());
                     }
                 }
             }

@@ -337,9 +337,6 @@ fn finish_stream(
         });
     }
     let finished = finish_reason(finish, !calls.is_empty())?;
-    if finished == FinishReason::Refusal {
-        return Err("DeepSeek blocked this response with content filtering".into());
-    }
     if text.trim().is_empty() && calls.is_empty() && finished != FinishReason::Refusal {
         return Err("DeepSeek completed without text or tool calls".into());
     }

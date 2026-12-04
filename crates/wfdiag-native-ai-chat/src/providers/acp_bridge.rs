@@ -102,13 +102,24 @@ fn adapter_command(npx: &Path, workdir: &Path, claude_path: &Path) -> tokio::pro
 fn spawn_stderr_reader(
     stderr: Option<tokio::process::ChildStderr>,
 ) -> Option<tokio::task::JoinHandle<String>> {
-    stderr.map(|stderr| {
+    stderr.map(|mut stderr| {
         tokio::spawn(async move {
+            let limit = usize::try_from(MODEL_LIST_STDERR_LIMIT).unwrap_or(32 * 1024);
             let mut bytes = Vec::new();
-            let _ = stderr
-                .take(MODEL_LIST_STDERR_LIMIT)
-                .read_to_end(&mut bytes)
-                .await;
+            let mut chunk = [0_u8; 4096];
+            // Drain to EOF so the child never hits EPIPE/ERROR_BROKEN_PIPE on
+            // noisy stderr, while capping retained bytes at `limit`.
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if bytes.len() < limit {
+                            let take = n.min(limit - bytes.len());
+                            bytes.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
             String::from_utf8_lossy(&bytes).into_owned()
         })
     })
