@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import sys
@@ -14,6 +15,15 @@ assert SPEC is not None and SPEC.loader is not None
 probe = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = probe
 SPEC.loader.exec_module(probe)
+
+
+# The Windows App Runtime floor is single-sourced in the baseline manifest
+# (reactor_pin); the packaged manifest must follow it, not a copy of it here.
+REACTOR_PIN = json.loads(
+    (Path(__file__).resolve().parent.parent / "reactor-baselines" / "manifest.json").read_text(
+        encoding="utf-8"
+    )
+)["reactor_pin"]
 
 
 def pe_image(machine: int) -> bytes:
@@ -86,8 +96,12 @@ class ReactorMsixProbeTests(unittest.TestCase):
             and child.attrib.get("Name", "").startswith("Microsoft.WindowsAppRuntime.")
         ]
         self.assertEqual(len(runtimes), 1)
-        self.assertEqual(runtimes[0].attrib["Name"], "Microsoft.WindowsAppRuntime.2")
-        self.assertEqual(runtimes[0].attrib["MinVersion"], "2.4.0.0")
+        self.assertEqual(
+            runtimes[0].attrib["Name"], REACTOR_PIN["windows_app_runtime_framework"]
+        )
+        self.assertEqual(
+            runtimes[0].attrib["MinVersion"], REACTOR_PIN["windows_app_runtime_min_version"]
+        )
 
     def test_layout_contains_only_reactor_exe_manifest_and_assets(self):
         executable = self._payload_files()
