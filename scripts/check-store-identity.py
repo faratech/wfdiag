@@ -30,7 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-EXPECTED_PUBLISHER_DISPLAY_NAME = "WindowsForum.com"
+EXPECTED_PUBLISHER_DISPLAY_NAME = "Fara Technologies LLC"
 EXPECTED_IDENTITY_NAME = "32827MikeFara.WindowsForumDiagnostics"
 EXPECTED_PUBLISHER_CN = "CN=ABDB6B3F-DF9E-447D-BC0E-4DA7BAFD14C4"
 

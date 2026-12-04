@@ -28,7 +28,7 @@
   "store_identity": {
     "name": "32827MikeFara.WindowsForumDiagnostics",
     "publisher": "CN=ABDB6B3F-DF9E-447D-BC0E-4DA7BAFD14C4",
-    "publisher_display_name": "WindowsForum.com",
+    "publisher_display_name": "Fara Technologies LLC",
     "capabilities": [
       "internetClient",
       "internetClientServer",
