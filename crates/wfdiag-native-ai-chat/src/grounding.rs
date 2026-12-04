@@ -528,17 +528,26 @@ async fn search_sources(
         );
         let kb = call_tool(endpoint, "search_kb", json!({ "query": query, "limit": 8 }));
         let (forum, kb) = tokio::join!(forum, kb);
-        if let Ok(result) = forum {
-            sources.extend(extract_sources(
-                "WindowsForum MCP search",
-                &result,
-                &["url", "contentUrl", "link"],
-                &["text", "content", "excerpt", "message", "description"],
-                4,
-            ));
-        }
-        if let Ok(result) = kb {
-            sources.extend(kb_proxy_sources(&result));
+        match (forum, kb) {
+            (Err(forum_err), Err(kb_err)) => {
+                return Err(format!(
+                    "WindowsForum MCP grounding failed (search: {forum_err}; kb: {kb_err})"
+                ));
+            }
+            (forum, kb) => {
+                if let Ok(result) = forum {
+                    sources.extend(extract_sources(
+                        "WindowsForum MCP search",
+                        &result,
+                        &["url", "contentUrl", "link"],
+                        &["text", "content", "excerpt", "message", "description"],
+                        4,
+                    ));
+                }
+                if let Ok(result) = kb {
+                    sources.extend(kb_proxy_sources(&result));
+                }
+            }
         }
     } else {
         // Release-channel and update-status claims must be grounded in current
@@ -559,16 +568,22 @@ async fn search_sources(
     } else {
         2
     };
-    for kb_id in kb_ids(query, kb_article_limit) {
-        if let Ok(result) = call_tool(endpoint, "get_kb_article", json!({ "kb_id": kb_id })).await {
-            sources.extend(extract_sources(
-                "WindowsForum MCP KB article",
-                &result,
-                &["url", "contentUrl", "link"],
-                &["content", "text", "excerpt", "description"],
-                1,
-            ));
-        }
+    let kb_futures: Vec<_> = kb_ids(query, kb_article_limit)
+        .into_iter()
+        .map(|kb_id| call_tool(endpoint, "get_kb_article", json!({ "kb_id": kb_id })))
+        .collect();
+    for result in futures::future::join_all(kb_futures)
+        .await
+        .into_iter()
+        .flatten()
+    {
+        sources.extend(extract_sources(
+            "WindowsForum MCP KB article",
+            &result,
+            &["url", "contentUrl", "link"],
+            &["content", "text", "excerpt", "description"],
+            1,
+        ));
     }
     Ok(dedupe_sources(sources))
 }
@@ -908,18 +923,23 @@ struct McpHttpClient {
 }
 
 impl McpHttpClient {
-    fn new(endpoint: &str) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .user_agent(format!("{CLIENT_NAME}/{CLIENT_VERSION}"))
-            .build()
-            .map_err(|error| format!("MCP client init failed: {error}"))?;
-        Ok(Self {
+    fn new(endpoint: &str) -> Self {
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(10))
+                    .user_agent(format!("{CLIENT_NAME}/{CLIENT_VERSION}"))
+                    .build()
+                    .expect("static MCP HTTP client configuration is valid")
+            })
+            .clone();
+        Self {
             endpoint: endpoint.to_string(),
             client,
             session_id: None,
             request_id: 1,
-        })
+        }
     }
 
     async fn initialize(&mut self) -> Result<(), String> {
@@ -990,7 +1010,7 @@ impl McpHttpClient {
 }
 
 async fn call_tool(endpoint: &str, name: &str, arguments: Value) -> Result<Value, String> {
-    let mut client = McpHttpClient::new(endpoint)?;
+    let mut client = McpHttpClient::new(endpoint);
     client.initialize().await?;
     client.call_tool(name, arguments).await
 }
@@ -1007,35 +1027,42 @@ async fn parse_response(response: reqwest::Response) -> Result<Value, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let mut stream = response.bytes_stream();
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            if let Ok(chunk) = chunk {
+                let remaining = MAX_MCP_RESPONSE_BYTES.saturating_sub(body.len());
+                if remaining == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            } else {
+                break;
+            }
+        }
+        let body = String::from_utf8_lossy(&body);
         return Err(format!(
             "MCP HTTP {status}: {}",
             body.chars().take(500).collect::<String>()
         ));
     }
-    if content_type.contains("text/event-stream") {
-        // Accumulate raw bytes and decode once: converting each network chunk
-        // separately corrupts a multi-byte character that straddles a chunk
-        // boundary into U+FFFD and breaks the JSON frame it sits in. The cap
-        // bounds what a hostile or broken endpoint can grow in memory.
-        let mut stream = response.bytes_stream();
-        let mut body = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| format!("MCP SSE read failed: {error}"))?;
-            if body.len() + chunk.len() > MAX_MCP_RESPONSE_BYTES {
-                return Err(format!(
-                    "MCP SSE response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
-                ));
-            }
-            body.extend_from_slice(&chunk);
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| format!("MCP response read failed: {error}"))?;
+        if body.len() + chunk.len() > MAX_MCP_RESPONSE_BYTES {
+            return Err(format!(
+                "MCP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+            ));
         }
+        body.extend_from_slice(&chunk);
+    }
+    if content_type.contains("text/event-stream") {
         let body = String::from_utf8(body)
             .map_err(|_| "MCP SSE response is not valid UTF-8".to_string())?;
         parse_sse_response(&body)
     } else {
-        let value = response
-            .json::<Value>()
-            .await
+        let value = serde_json::from_slice::<Value>(&body)
             .map_err(|error| format!("MCP JSON parse failed: {error}"))?;
         json_rpc_result(value)
     }

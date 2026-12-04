@@ -29,6 +29,8 @@ use wfdiag_ui_core::SystemStats;
 pub struct SnapshotChanges(pub(crate) u16);
 
 impl SnapshotChanges {
+    /// No domain changed.
+    pub const NONE: Self = Self(0);
     /// The settings read model changed.
     pub const SETTINGS: Self = Self(1 << 0);
     /// The host read model changed.
@@ -43,14 +45,20 @@ impl SnapshotChanges {
     pub const MONITOR: Self = Self(1 << 5);
     /// The providers read model changed.
     pub const PROVIDERS: Self = Self(1 << 6);
-    /// The ai read model changed.
-    pub const AI: Self = Self(1 << 7);
+    /// The AI chat read model changed (streaming tokens, consent, preparation).
+    pub const AI_CHAT: Self = Self(1 << 7);
+    /// The AI report read model changed.
+    pub const AI_REPORT: Self = Self(1 << 10);
+    /// The AI analysis / prioritization / fix-plan read model changed.
+    pub const AI_ANALYSIS: Self = Self(1 << 11);
+    /// Any AI read model changed (union of chat, report, and analysis).
+    pub const AI: Self = Self(Self::AI_CHAT.0 | Self::AI_REPORT.0 | Self::AI_ANALYSIS.0);
     /// The actions read model changed.
     pub const ACTIONS: Self = Self(1 << 8);
     /// The updates read model changed.
     pub const UPDATES: Self = Self(1 << 9);
     /// Every domain needs synchronization, including the initial frame.
-    pub const ALL: Self = Self((1 << 10) - 1);
+    pub const ALL: Self = Self((1 << 12) - 1);
     /// Whether the supplied domain needs synchronization.
     #[must_use]
     pub const fn contains(self, domain: Self) -> bool {

@@ -82,9 +82,15 @@ impl EncryptedStorage {
         .map_err(|_| anyhow!("DPAPI encryption failed"))?;
 
         let encrypted = unsafe {
-            let slice = std::slice::from_raw_parts(output_blob.pbData, output_blob.cbData as usize);
-            let result = slice.to_vec();
-            let _ = LocalFree(Some(HLOCAL(output_blob.pbData.cast())));
+            let length = output_blob.cbData as usize;
+            let result = if length == 0 || output_blob.pbData.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(output_blob.pbData, length).to_vec()
+            };
+            if !output_blob.pbData.is_null() {
+                let _ = LocalFree(Some(HLOCAL(output_blob.pbData.cast())));
+            }
             result
         };
         Ok(encrypted)
@@ -119,9 +125,15 @@ impl EncryptedStorage {
         .map_err(|_| anyhow!("DPAPI decryption failed"))?;
 
         let decrypted = unsafe {
-            let slice = std::slice::from_raw_parts(output_blob.pbData, output_blob.cbData as usize);
-            let result = slice.to_vec();
-            let _ = LocalFree(Some(HLOCAL(output_blob.pbData.cast())));
+            let length = output_blob.cbData as usize;
+            let result = if length == 0 || output_blob.pbData.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(output_blob.pbData, length).to_vec()
+            };
+            if !output_blob.pbData.is_null() {
+                let _ = LocalFree(Some(HLOCAL(output_blob.pbData.cast())));
+            }
             result
         };
         Ok(decrypted)

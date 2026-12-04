@@ -321,8 +321,14 @@ impl SecretProtector for DpapiProtector {
         let protected = unsafe {
             let length = usize::try_from(output.cbData)
                 .map_err(|_| SettingsError::Credential("DPAPI output is too large".to_string()))?;
-            let bytes = std::slice::from_raw_parts(output.pbData, length).to_vec();
-            let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+            let bytes = if length == 0 || output.pbData.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(output.pbData, length).to_vec()
+            };
+            if !output.pbData.is_null() {
+                let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+            }
             bytes
         };
         Ok(protected)
@@ -362,11 +368,21 @@ impl SecretProtector for DpapiProtector {
         // does not clear, so copy it into a zeroizing buffer and wipe the OS
         // buffer before releasing it (#218).
         let plaintext = unsafe {
+            use zeroize::Zeroize;
+
             let length = usize::try_from(output.cbData)
                 .map_err(|_| SettingsError::Credential("DPAPI output is too large".to_string()))?;
-            let bytes = Zeroizing::new(std::slice::from_raw_parts(output.pbData, length).to_vec());
-            std::ptr::write_bytes(output.pbData, 0, length);
-            let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+            let bytes = if length == 0 || output.pbData.is_null() {
+                Zeroizing::new(Vec::new())
+            } else {
+                let slice = std::slice::from_raw_parts_mut(output.pbData, length);
+                let copied = Zeroizing::new(slice.to_vec());
+                slice.zeroize();
+                copied
+            };
+            if !output.pbData.is_null() {
+                let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+            }
             bytes
         };
         // A decrypted secret that is not valid UTF-8 means the file is corrupt

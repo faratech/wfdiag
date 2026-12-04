@@ -21,9 +21,7 @@ use windows::Wdk::Graphics::Direct3D::{
     KMTQAITYPE_ADAPTERTYPE,
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
-use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 #[derive(Clone, Default)]
 pub struct AdapterMetrics {
@@ -149,13 +147,10 @@ fn query_statistics(query: &mut D3DKMT_QUERYSTATISTICS) -> bool {
 
 fn open_process_query(pid: u32) -> Option<HANDLE> {
     unsafe {
-        // LIMITED first: D3DKMT statistics only need query-limited access,
-        // and trying full access first burns one guaranteed-failed kernel
-        // call on every protected/elevated process per sample
-        // (2026-09-03 audit).
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-            .or_else(|_| OpenProcess(PROCESS_QUERY_INFORMATION, false, pid))
-            .ok()
+        // D3DKMT statistics only need query-limited access; if LIMITED fails
+        // with ACCESS_DENIED on protected/elevated processes, the superset
+        // PROCESS_QUERY_INFORMATION would also fail.
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()
     }
 }
 
@@ -440,7 +435,9 @@ fn aggregate_npus(per_adapter: &[(AdapterClass, AdapterMetrics)]) -> Option<Adap
 /// release profile) a poisoning panic ends the process before this can be
 /// observed.
 pub fn refresh() -> AdapterSnapshot {
-    let mut guard = ADAPTER_STATE.lock().unwrap();
+    let mut guard = ADAPTER_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let state = guard.get_or_insert_with(AdapterState::default);
     let now = Instant::now();
 
@@ -605,7 +602,9 @@ fn sample_process_segments(adapter: &TrackedAdapter, handle: HANDLE, entry: &mut
 /// release profile) a poisoning panic ends the process before this can be
 /// observed.
 pub fn process_stats(processes: &[(u32, u64)], enabled: bool) -> HashMap<u32, ProcAdapterStats> {
-    let mut guard = ADAPTER_STATE.lock().unwrap();
+    let mut guard = ADAPTER_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(state) = guard.as_mut() else {
         return HashMap::new();
     };

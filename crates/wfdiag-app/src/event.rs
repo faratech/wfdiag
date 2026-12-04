@@ -1074,7 +1074,11 @@ impl EventQueue {
         // token events are isolated so they never clone scan/history data.
         state.changes.0 |= match &event {
             AppEvent::Monitor(_) => SnapshotChanges::MONITOR.0,
-            AppEvent::Chat(_) | AppEvent::Report(_) => SnapshotChanges::AI.0,
+            AppEvent::Chat(_) => SnapshotChanges::AI_CHAT.0,
+            AppEvent::Report(_) => SnapshotChanges::AI_REPORT.0,
+            AppEvent::Analysis(_) | AppEvent::Prioritization(_) | AppEvent::FixPlan(_) => {
+                SnapshotChanges::AI_ANALYSIS.0
+            }
             _ => SnapshotChanges::ALL.0,
         };
         if state.queue.len() >= self.capacity {
@@ -1238,7 +1242,7 @@ mod tests {
 
     #[test]
     fn hot_events_invalidate_only_their_domains_and_acknowledge_once() {
-        use crate::{MonitorEvent, SnapshotChanges};
+        use crate::{AnalysisEvent, MonitorEvent, ReportEvent, SnapshotChanges};
         let queue = EventQueue::new(8);
         assert_eq!(queue.take_changes(), SnapshotChanges::ALL);
         queue.push(AppEvent::Monitor(MonitorEvent::PausedChanged {
@@ -1248,7 +1252,16 @@ mod tests {
         assert_eq!(queue.take_changes(), SnapshotChanges::default());
         queue.push(AppEvent::Chat(ChatEvent::Cancelled));
         queue.take(); // Draining events must not swallow snapshot invalidation.
-        assert_eq!(queue.take_changes(), SnapshotChanges::AI);
+        assert_eq!(queue.take_changes(), SnapshotChanges::AI_CHAT);
+        queue.push(AppEvent::Report(ReportEvent::Cancelled));
+        assert_eq!(queue.take_changes(), SnapshotChanges::AI_REPORT);
+        queue.push(AppEvent::Analysis(AnalysisEvent::Cancelled {
+            task_id: "sys".to_string(),
+        }));
+        assert_eq!(queue.take_changes(), SnapshotChanges::AI_ANALYSIS);
+        assert!(SnapshotChanges::AI.contains(SnapshotChanges::AI_CHAT));
+        assert!(SnapshotChanges::AI.contains(SnapshotChanges::AI_REPORT));
+        assert!(SnapshotChanges::AI.contains(SnapshotChanges::AI_ANALYSIS));
     }
 
     #[test]

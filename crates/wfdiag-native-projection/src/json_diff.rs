@@ -136,7 +136,10 @@ fn compare_values(
     // both `serde_json` map implementations), so this skip never hides a
     // change the walk would report. Numbers that are only f64-equal
     // (`1` vs `1.0`) fall through to the strict check below.
-    if previous == current {
+    // Fast-path top-level equality only; running `previous == current` at every
+    // recursion level would re-scan unchanged siblings O(depth) times along any
+    // differing branch.
+    if path.is_empty() && previous == current {
         return;
     }
 

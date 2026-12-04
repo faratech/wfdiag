@@ -13,6 +13,10 @@ use wfdiag_native_remediation::runtime::ActionRunSummary;
 #[derive(Default)]
 pub(crate) struct IssuesScreen {
     pub(crate) issues: Vec<Issue>,
+    /// Cached `project_issues(&issues).counts.nav_badge_count()`, refreshed on
+    /// `SnapshotChanges::ISSUES` so `navigation_rail()` never re-projects on
+    /// every frame.
+    pub(crate) cached_nav_badge_count: Option<usize>,
     pub(crate) maintenance: Vec<RemediationSummary>,
     pub(crate) error: Option<String>,
     pub(crate) refreshing: bool,

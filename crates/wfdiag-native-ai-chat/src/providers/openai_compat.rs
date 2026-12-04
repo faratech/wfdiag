@@ -480,6 +480,9 @@ pub async fn chat_stream(
             // transports: a blocking send would park this future forever if
             // the engine ever stops draining mid-turn (see sse.rs).
             let _ = tx.try_send(content);
+            // Yield so the engine's `biased` `select!` drains the 256-slot
+            // delta channel instead of dropping chunks during fast local bursts.
+            tokio::task::yield_now().await;
         }
         if let Some(delta) = choice.delta.refusal
             && !delta.is_empty()

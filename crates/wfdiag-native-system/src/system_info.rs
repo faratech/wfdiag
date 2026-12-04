@@ -114,14 +114,20 @@ fn is_process_elevated() -> bool {
 #[cfg(windows)]
 #[allow(unsafe_code)] // narrow FFI exception: two straight-line Win32 calls, no pointers retained
 fn dns_computer_name() -> Option<String> {
+    use windows::Win32::Foundation::ERROR_MORE_DATA;
     use windows::Win32::System::SystemInformation::{
         ComputerNamePhysicalDnsHostname, GetComputerNameExW,
     };
 
     let mut size = 0_u32;
     unsafe {
-        // First call reports the required character count (including the NUL).
-        GetComputerNameExW(ComputerNamePhysicalDnsHostname, None, &raw mut size).ok()?;
+        // First call reports the required character count (including the NUL)
+        // and returns ERROR_MORE_DATA when called with a null buffer.
+        match GetComputerNameExW(ComputerNamePhysicalDnsHostname, None, &raw mut size) {
+            Ok(()) => {}
+            Err(error) if error.code() == ERROR_MORE_DATA.to_hresult() => {}
+            Err(_) => return None,
+        }
         if size == 0 {
             return None;
         }

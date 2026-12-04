@@ -6,7 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -169,7 +169,7 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct ChatGptService {
     ports: ChatGptPorts,
     serial: tokio::sync::Mutex<()>,
-    busy: AtomicBool,
+    busy_count: std::sync::atomic::AtomicUsize,
     renewal_blocked: Mutex<Vec<AccountId>>,
     snapshot: Mutex<AccountSnapshot>,
     events: Mutex<VecDeque<AccountEvent>>,
@@ -187,7 +187,7 @@ impl ChatGptService {
         Self {
             ports,
             serial: tokio::sync::Mutex::new(()),
-            busy: AtomicBool::new(false),
+            busy_count: std::sync::atomic::AtomicUsize::new(0),
             renewal_blocked: Mutex::new(Vec::new()),
             snapshot: Mutex::new(AccountSnapshot::default()),
             events: Mutex::new(VecDeque::new()),
@@ -247,7 +247,7 @@ impl ChatGptService {
         let mut snapshot = AccountSnapshot {
             accounts: document.accounts.iter().map(Account::view).collect(),
             active: document.active.clone(),
-            busy: self.busy.load(Ordering::Acquire),
+            busy: self.busy_count.load(Ordering::Acquire) > 0,
             ..AccountSnapshot::default()
         };
         snapshot.welcome = document.accounts.iter().any(|a| {
@@ -300,7 +300,7 @@ impl ChatGptService {
         };
         let interactive = !storage_probe;
         if interactive {
-            self.busy.store(true, Ordering::Release);
+            self.busy_count.fetch_add(1, Ordering::AcqRel);
             let mut snapshot = self.snapshot();
             snapshot.busy = true;
             snapshot.error = None;
@@ -311,7 +311,7 @@ impl ChatGptService {
             result = self.execute_inner(command, &cancel) => result,
         };
         if interactive {
-            self.busy.store(false, Ordering::Release);
+            self.busy_count.fetch_sub(1, Ordering::AcqRel);
         }
         if result.is_err()
             && cancel.is_cancelled()
@@ -326,7 +326,7 @@ impl ChatGptService {
         }
         if interactive || result.is_err() {
             let mut snapshot = self.snapshot();
-            snapshot.busy = self.busy.load(Ordering::Acquire);
+            snapshot.busy = self.busy_count.load(Ordering::Acquire) > 0;
             snapshot.error = result.as_ref().err().cloned();
             if storage_probe {
                 snapshot.storage_unavailable = result.is_err();

@@ -353,7 +353,7 @@ pub(crate) fn history_live_page(
         crate::widgets::chrome::empty_view()
     };
 
-    StackPanel::new().spacing(16.0).children((
+    let page = StackPanel::new().spacing(16.0).children((
         page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
         {
             let actions = StackPanel::new()
@@ -394,7 +394,8 @@ pub(crate) fn history_live_page(
                         Grid::new()
                             .columns([GridLength::Star(1.0), GridLength::Auto])
                             .children((count, Border::new().grid_column(1).content(actions))),
-                    )).into()
+                    ))
+                    .into()
             } else {
                 Grid::new()
                     .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
@@ -411,11 +412,12 @@ pub(crate) fn history_live_page(
                                     .text(filter)
                                     .placeholder_text("Filter by label, date, machine…")
                                     .on_text_changed(move |value: std::rc::Rc<str>| {
-                                filter_changed.call(value.to_string());
-                            }),
+                                        filter_changed.call(value.to_string());
+                                    }),
                             )),
                         Border::new().grid_column(1).content(actions),
-                    )).into()
+                    ))
+                    .into()
             };
             toolbar
         },
@@ -441,19 +443,20 @@ pub(crate) fn history_live_page(
             } else {
                 match trends {
                     None => View::from(
-                    TextBlock::new()
-                        .text(if trends_loading {
-                            "Loading failure trends across recent scans…"
-                        } else {
-                            "Load failure trends across recent scans."
-                        })
-                        .font_size(12.0)
-                        .foreground(palette.muted),
+                        TextBlock::new()
+                            .text(if trends_loading {
+                                "Loading failure trends across recent scans…"
+                            } else {
+                                "Load failure trends across recent scans."
+                            })
+                            .font_size(12.0)
+                            .foreground(palette.muted),
                     ),
                     Some(items) => {
                         let mut sorted: Vec<&TaskTrend> = items.iter().collect();
-                        sorted
-                            .sort_by(|a, b| b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id)));
+                        sorted.sort_by(|a, b| {
+                            b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id))
+                        });
                         let rows: Vec<KeyedView> = sorted
                             .iter()
                             .take(8)
@@ -463,10 +466,7 @@ pub(crate) fn history_live_page(
                                 KeyedView::new(
                                     index,
                                     Grid::new()
-                                        .columns([
-                                            GridLength::Star(1.0),
-                                            GridLength::Pixel(120.0),
-                                        ])
+                                        .columns([GridLength::Star(1.0), GridLength::Pixel(120.0)])
                                         .children((
                                             TextBlock::new()
                                                 .text(trend.task_id.clone())
@@ -534,39 +534,39 @@ pub(crate) fn history_live_page(
                 .unwrap_or_else(crate::widgets::chrome::empty_view);
             tags_editor
         },
-        if clear_confirm_open {
-            let confirm = clear_confirmed.clone();
-            let cancel = clear_cancelled.clone();
-            crate::widgets::chrome::dialog_host(
-                ContentDialog::new()
-                    .title("Clear scan history?")
-                    .is_open(true)
-                    .primary_button_text("Clear everything")
-                    .secondary_button_text("Cancel")
-                    .on_closed(move |result| {
-                        if result == ContentDialogResult::Primary {
-                            confirm.call(());
-                        } else {
-                            cancel.call(());
-                        }
-                    })
-                    .content(
-                        Border::new()
-                            .width(412.0)
-                            .background(palette.card_strong)
-                            .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                            .content(
-                                TextBlock::new()
-                                    .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
-                                    .font_size(12.5)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ),
-                    ),
-            )
-        } else {
-            crate::widgets::chrome::empty_view()
-        },
-    )).into()
+    ));
+    if clear_confirm_open {
+        let confirm = clear_confirmed.clone();
+        let cancel = clear_cancelled.clone();
+        page.content_dialog(
+            ContentDialog::new()
+                .title("Clear scan history?")
+                .is_open(true)
+                .primary_button_text("Clear everything")
+                .secondary_button_text("Cancel")
+                .on_closed(move |result| {
+                    if result == ContentDialogResult::Primary {
+                        confirm.call(());
+                    } else {
+                        cancel.call(());
+                    }
+                })
+                .content(
+                    Border::new()
+                        .width(412.0)
+                        .background(palette.card_strong)
+                        .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
+                        .content(
+                            TextBlock::new()
+                                .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
+                                .font_size(12.5)
+                                .text_wrapping(TextWrapping::Wrap),
+                        ),
+                ),
+        )
+    } else {
+        page.into()
+    }
 }
 
 pub(crate) fn history_timestamp(scan: &ScanSummary) -> String {

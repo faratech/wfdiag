@@ -361,33 +361,10 @@ pub(crate) fn ai_page(
             provider_loading,
             provider_error,
         );
-    let model_view: View = model_label.map_or_else(crate::widgets::chrome::empty_view, |model| {
-        TextBlock::new()
-            .text(format!("·  {model}"))
-            .max_width(190.0)
-            .font_size(12.0)
-            .foreground(palette.muted)
-            .text_trimming(TextTrimming::CharacterEllipsis)
-            .into()
-    });
     let configure_ai = open_settings.clone();
     // Compact: only the status dot, the provider name and the gear remain,
     // as the Store shell hides `.ai-runtime-class` / `.ai-runtime-model`
     // below 680 px of content width.
-    let execution_view: View = if pill_compact {
-        crate::widgets::chrome::empty_view()
-    } else {
-        TextBlock::new()
-            .text(execution_label)
-            .font_size(12.0)
-            .foreground(palette.muted)
-            .into()
-    };
-    let model_view: View = if pill_compact {
-        crate::widgets::chrome::empty_view()
-    } else {
-        model_view
-    };
     let provider_view = TextBlock::new()
         .text(provider_label)
         .font_size(12.0)
@@ -398,6 +375,58 @@ pub(crate) fn ai_page(
     } else {
         provider_view
     };
+    let mut pill_children: Vec<View> = vec![
+        TextBlock::new()
+            .text("●")
+            .font_size(13.0)
+            .foreground(if cloud_execution {
+                palette.warn
+            } else if provider_ready {
+                palette.ok
+            } else {
+                palette.muted
+            })
+            .into(),
+        provider_view.into(),
+    ];
+    if !pill_compact {
+        pill_children.push(
+            TextBlock::new()
+                .text(execution_label)
+                .font_size(12.0)
+                .foreground(palette.muted)
+                .into(),
+        );
+        if let Some(model) = model_label {
+            pill_children.push(
+                TextBlock::new()
+                    .text(format!("·  {model}"))
+                    .max_width(190.0)
+                    .font_size(12.0)
+                    .foreground(palette.muted)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .into(),
+            );
+        }
+    }
+    pill_children.push(
+        Button::new()
+            .width(27.0)
+            .height(27.0)
+            .resource_overrides(
+                ResourceOverrides::new()
+                    .set("ButtonBackground", Color::transparent())
+                    .set("ButtonBackgroundPointerOver", palette.active)
+                    .set("ButtonBackgroundPressed", palette.active)
+                    .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
+                    .set("ButtonPadding", Thickness::uniform(6.0))
+                    .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
+            )
+            .automation_name("Open AI settings")
+            .on_click(open_settings.clone())
+            .content(icons::path(FaIcon::Settings))
+            .into(),
+    );
     let runtime_pill = Border::new()
         .min_width(if pill_compact { 0.0 } else { 179.0 })
         .height(38.0)
@@ -411,36 +440,7 @@ pub(crate) fn ai_page(
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .vertical_alignment(VerticalAlignment::Center)
-                .children((
-                    TextBlock::new()
-                        .text("●")
-                        .font_size(13.0)
-                        .foreground(if cloud_execution {
-                            palette.warn
-                        } else if provider_ready {
-                            palette.ok
-                        } else {
-                            palette.muted
-                        }),
-                    provider_view,
-                    execution_view,
-                    model_view,
-                    Button::new()
-                        .width(27.0)
-                        .height(27.0)
-                        .resource_overrides(
-                            ResourceOverrides::new()
-                                .set("ButtonBackground", Color::transparent())
-                                .set("ButtonBackgroundPointerOver", palette.active)
-                                .set("ButtonBackgroundPressed", palette.active)
-                                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                                .set("ButtonPadding", Thickness::uniform(6.0))
-                                .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
-                        )
-                        .automation_name("Open AI settings")
-                        .on_click(open_settings.clone())
-                        .content(icons::path(FaIcon::Settings)),
-                )),
+                .children(pill_children),
         );
 
     // The Store UI keeps the mode tabs and provider status on one row even

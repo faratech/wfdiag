@@ -212,6 +212,29 @@ impl DiagnosticRuntime {
         session_id: String,
         max_concurrent: usize,
     ) -> Result<DiagnosticRunResult, DiagnosticRuntimeError> {
+        struct ActiveRunnerGuard {
+            state: Arc<Mutex<CoordinatorState>>,
+            session_id: String,
+            armed: bool,
+        }
+
+        impl Drop for ActiveRunnerGuard {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let state = Arc::clone(&self.state);
+                let session_id = std::mem::take(&mut self.session_id);
+                if let Ok(mut guard) = state.try_lock() {
+                    guard.active_runners.remove(&session_id);
+                } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        state.lock().await.active_runners.remove(&session_id);
+                    });
+                }
+            }
+        }
+
         let selected_tasks = {
             let mut state = self.state.lock().await;
             let session = state
@@ -229,6 +252,11 @@ impl DiagnosticRuntime {
                 return Err(DiagnosticRuntimeError::AlreadyRunning { session_id });
             }
             selected
+        };
+        let mut active_guard = ActiveRunnerGuard {
+            state: Arc::clone(&self.state),
+            session_id: session_id.clone(),
+            armed: true,
         };
 
         let max_concurrent = max_concurrent.clamp(1, 16);
@@ -319,6 +347,7 @@ impl DiagnosticRuntime {
             let mut state = self.state.lock().await;
             let cancelled = state.cancelled.remove(&session_id);
             state.active_runners.remove(&session_id);
+            active_guard.armed = false;
             if state
                 .current
                 .as_ref()

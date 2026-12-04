@@ -102,7 +102,9 @@ impl WfdiagShell {
 
             // ---- scan --------------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::SCAN) {
-                self.diagnostics.catalog.clone_from(&snapshot.catalog);
+                if self.diagnostics.catalog.is_empty() && !snapshot.catalog.is_empty() {
+                    self.diagnostics.catalog.clone_from(&snapshot.catalog);
+                }
                 self.diagnostics.results.clone_from(&snapshot.scan.results);
                 self.diagnostics
                     .expected_task_ids
@@ -126,8 +128,14 @@ impl WfdiagShell {
             // ---- issues -------------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::ISSUES) {
                 self.issues.issues.clone_from(&snapshot.issues);
+                self.issues.cached_nav_badge_count =
+                    wfdiag_native_issues::projection::project_issues(&self.issues.issues)
+                        .counts
+                        .nav_badge_count();
                 self.issues.error = snapshot.issue_error.clone();
-                self.issues.maintenance = snapshot.maintenance_remediations();
+                if self.issues.maintenance.is_empty() {
+                    self.issues.maintenance = snapshot.maintenance_remediations();
+                }
             }
 
             // ---- history ------------------------------------------------
@@ -190,7 +198,7 @@ impl WfdiagShell {
             }
 
             // ---- AI -------------------------------------------------------
-            if changes.contains(wfdiag_app::SnapshotChanges::AI) {
+            if changes.contains(wfdiag_app::SnapshotChanges::AI_CHAT) {
                 self.ai.streaming = snapshot.ai.chat.streaming;
                 self.ai.cloud_fallback_consent =
                     snapshot
@@ -209,11 +217,18 @@ impl WfdiagShell {
                             reason: prompt.reason.clone(),
                             saving: prompt.saving,
                         });
+                self.ai.pending_intent = snapshot.ai.pending_intent.clone();
+                self.ai.preparation_error = snapshot.ai.preparation_error.clone();
+            }
+            if changes.contains(wfdiag_app::SnapshotChanges::AI_REPORT) {
                 self.ai.report_text = snapshot.ai.report.text.clone();
                 self.ai.report_provider = snapshot.ai.report.provider.clone();
                 self.ai.report_provider_use = snapshot.ai.report.provider_use.clone();
                 self.ai.report_generating = snapshot.ai.report.generating;
                 self.ai.report_error = snapshot.ai.report.error.clone();
+                self.ai.preparation_error = snapshot.ai.preparation_error.clone();
+            }
+            if changes.contains(wfdiag_app::SnapshotChanges::AI_ANALYSIS) {
                 self.diagnostics.analyses = snapshot
                     .ai
                     .analyses
@@ -242,8 +257,6 @@ impl WfdiagShell {
                 self.issues.fix_plan = snapshot.ai.fix_plan.plan.clone();
                 self.issues.fix_plan_busy = snapshot.ai.fix_plan.busy;
                 self.issues.fix_plan_error = snapshot.ai.fix_plan.error.clone();
-                self.ai.pending_intent = snapshot.ai.pending_intent.clone();
-                self.ai.preparation_error = snapshot.ai.preparation_error.clone();
             }
 
             // ---- remediation ----------------------------------------------

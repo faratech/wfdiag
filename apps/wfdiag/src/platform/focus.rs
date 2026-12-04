@@ -61,6 +61,13 @@ pub fn restore_pre_palette_focus() -> bool {
     })
 }
 
+/// Release any captured XAML focus reference before window/WinRT teardown.
+pub fn clear_pre_palette_focus() {
+    PRE_PALETTE_FOCUS.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
 fn focused_element() -> Option<IInspectable> {
     FocusManager::GetFocusedElement().ok()
 }

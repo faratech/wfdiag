@@ -78,7 +78,7 @@ pub fn parse_ollama_capabilities(body: &Value) -> Result<Vec<String>, String> {
 }
 
 pub async fn list_ollama_models(base: &str) -> Result<Vec<String>, String> {
-    let response = reqwest::Client::new()
+    let response = crate::shared_http_client()
         .get(format!("{base}/api/tags"))
         .timeout(Duration::from_secs(5))
         .send()
@@ -152,7 +152,7 @@ pub async fn ollama_model_supports_tools(base: &str, model: &str) -> Result<bool
 }
 
 async fn fetch_ollama_model_supports_tools(base: &str, model: &str) -> Result<bool, String> {
-    let response = reqwest::Client::new()
+    let response = crate::shared_http_client()
         .post(format!("{base}/api/show"))
         .timeout(Duration::from_secs(5))
         .json(&serde_json::json!({"model": model}))

@@ -386,7 +386,7 @@ impl ScanStorage {
 
         let tasks = (self.task_catalog_provider)();
         Ok(Self::compute_comparison_with_catalog(
-            current, previous, &tasks,
+            &current, &previous, &tasks,
         ))
     }
 
@@ -395,27 +395,19 @@ impl ScanStorage {
         current_id: &str,
         previous_id: &str,
     ) -> Result<ComparisonSummary, String> {
-        let comparison = self.compare_scans(current_id, previous_id)?;
-        Ok(ComparisonSummary {
-            current_scan: comparison.current_scan,
-            previous_scan: comparison.previous_scan,
-            total_changes: comparison.total_changes,
-            new_failures: comparison
-                .new_failures
-                .into_iter()
-                .map(TaskChangeSummary::from)
-                .collect(),
-            new_successes: comparison
-                .new_successes
-                .into_iter()
-                .map(TaskChangeSummary::from)
-                .collect(),
-            status_unchanged: comparison
-                .status_unchanged
-                .into_iter()
-                .map(TaskChangeSummary::from)
-                .collect(),
-        })
+        if current_id == previous_id {
+            return Err(DiagError::storage(
+                "compare_scans_summary",
+                "Cannot compare scan with itself",
+            )
+            .into());
+        }
+        let current = self.load_scan(current_id)?;
+        let previous = self.load_scan(previous_id)?;
+        let tasks = (self.task_catalog_provider)();
+        Ok(Self::compute_comparison_summary_with_catalog(
+            &current, &previous, &tasks,
+        ))
     }
 
     /// Compare a live current scan with the newest stored scan other than the
@@ -451,9 +443,7 @@ impl ScanStorage {
         };
         let tasks = (self.task_catalog_provider)();
         Ok(Some(Self::compute_comparison_with_catalog(
-            (*current).clone(),
-            previous,
-            &tasks,
+            &current, &previous, &tasks,
         )))
     }
 
@@ -493,9 +483,10 @@ impl ScanStorage {
 
     /// Pure diff of two loaded scans (storage-free, so it is unit-testable).
     #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
     pub fn compute_comparison(current: ScanRecord, previous: ScanRecord) -> ComparisonResult {
         let all_tasks = crate::diagnostics::get_all_tasks();
-        Self::compute_comparison_with_catalog(current, previous, &all_tasks)
+        Self::compute_comparison_with_catalog(&current, &previous, &all_tasks)
     }
 
     /// Pure diff with injected diagnostic metadata. Native UI shells use this
@@ -503,76 +494,54 @@ impl ScanStorage {
     /// executor driving their scans.
     #[must_use]
     pub fn compute_comparison_with_catalog(
-        current: ScanRecord,
-        previous: ScanRecord,
+        current: &ScanRecord,
+        previous: &ScanRecord,
         all_tasks: &[crate::diagnostics::DiagnosticTask],
     ) -> ComparisonResult {
         // Get task metadata for proper names and categories
-        let task_map: HashMap<String, &crate::diagnostics::DiagnosticTask> =
-            all_tasks.iter().map(|t| (t.id.clone(), t)).collect();
+        let task_map: HashMap<&str, &crate::diagnostics::DiagnosticTask> =
+            all_tasks.iter().map(|t| (t.id.as_str(), t)).collect();
 
         let mut new_failures = Vec::new();
         let mut new_successes = Vec::new();
         let mut status_unchanged = Vec::new();
 
-        // Find all tasks that exist in either scan
-        let mut all_task_ids: std::collections::HashSet<String> =
-            current.results.keys().cloned().collect();
-        all_task_ids.extend(previous.results.keys().cloned());
+        for (task_id, current_result) in &current.results {
+            let Some(previous_result) = previous.results.get(task_id) else {
+                continue;
+            };
 
-        for task_id in all_task_ids {
-            let current_result = current.results.get(&task_id);
-            let previous_result = previous.results.get(&task_id);
-
-            let task_info = task_map.get(&task_id);
+            let task_info = task_map.get(task_id.as_str());
             let task_name = task_info.map_or_else(|| task_id.clone(), |t| t.name.clone());
             let category = task_info.map_or_else(|| "Unknown".to_string(), |t| t.category.clone());
 
-            match (current_result, previous_result) {
-                (Some(current), Some(previous)) => {
-                    // Task exists in both scans
-                    // For JSON outputs, compare parsed data instead of raw strings
-                    let output_changed = if current.success && previous.success {
-                        !Self::outputs_are_equivalent_for_task(
-                            &task_id,
-                            &current.output,
-                            &previous.output,
-                        )
-                    } else {
-                        current.output != previous.output
-                    };
+            let output_changed = if current_result.success && previous_result.success {
+                !Self::outputs_are_equivalent_for_task(
+                    task_id,
+                    &current_result.output,
+                    &previous_result.output,
+                )
+            } else {
+                current_result.output != previous_result.output
+            };
 
-                    let change = TaskChange {
-                        task_id: task_id.clone(),
-                        task_name,
-                        category,
-                        current_success: current.success,
-                        previous_success: previous.success,
-                        current_output: current.output.clone(),
-                        previous_output: previous.output.clone(),
-                        output_changed,
-                    };
+            let change = TaskChange {
+                task_id: task_id.clone(),
+                task_name,
+                category,
+                current_success: current_result.success,
+                previous_success: previous_result.success,
+                current_output: current_result.output.clone(),
+                previous_output: previous_result.output.clone(),
+                output_changed,
+            };
 
-                    if current.success == previous.success {
-                        status_unchanged.push(change);
-                    } else if current.success && !previous.success {
-                        new_successes.push(change);
-                    } else {
-                        new_failures.push(change);
-                    }
-                }
-                (Some(_), None) | (None, Some(_)) => {
-                    // Task present in only ONE scan (different task selections between
-                    // runs — e.g. a full scan vs a partial scan). There is no before/after
-                    // to compare, so this is not a status transition. Previously the
-                    // (None, Some) case pushed EVERY not-re-run task into `new_failures`
-                    // with current_success=false, raising a false "these just broke" alarm
-                    // and inflating total_changes. Skip non-intersection tasks entirely.
-                    let _ = (task_name, category);
-                }
-                (None, None) => {
-                    // This shouldn't happen due to how we build the set
-                }
+            if current_result.success == previous_result.success {
+                status_unchanged.push(change);
+            } else if current_result.success && !previous_result.success {
+                new_successes.push(change);
+            } else {
+                new_failures.push(change);
             }
         }
 
@@ -580,40 +549,91 @@ impl ScanStorage {
             + new_successes.len()
             + status_unchanged.iter().filter(|c| c.output_changed).count();
 
-        println!(
-            "Comparison complete: {} total changes, {} new failures, {} new successes",
-            total_changes,
-            new_failures.len(),
-            new_successes.len()
-        );
-
         ComparisonResult {
-            current_scan: ScanSummary {
-                id: current.id,
-                timestamp: current.timestamp,
-                computer_name: current.computer_name,
-                task_count: current.task_count,
-                success_count: current.success_count,
-                failure_count: current.failure_count,
-                duration_ms: current.duration_ms,
-                label: current.label,
-                tags: current.tags,
-            },
-            previous_scan: ScanSummary {
-                id: previous.id,
-                timestamp: previous.timestamp,
-                computer_name: previous.computer_name,
-                task_count: previous.task_count,
-                success_count: previous.success_count,
-                failure_count: previous.failure_count,
-                duration_ms: previous.duration_ms,
-                label: previous.label,
-                tags: previous.tags,
-            },
+            current_scan: Self::record_summary(current),
+            previous_scan: Self::record_summary(previous),
             total_changes,
             new_failures,
             new_successes,
             status_unchanged,
+        }
+    }
+
+    #[must_use]
+    pub fn compute_comparison_summary_with_catalog(
+        current: &ScanRecord,
+        previous: &ScanRecord,
+        all_tasks: &[crate::diagnostics::DiagnosticTask],
+    ) -> ComparisonSummary {
+        let task_map: HashMap<&str, &crate::diagnostics::DiagnosticTask> =
+            all_tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+
+        let mut new_failures = Vec::new();
+        let mut new_successes = Vec::new();
+        let mut status_unchanged = Vec::new();
+
+        for (task_id, current_result) in &current.results {
+            let Some(previous_result) = previous.results.get(task_id) else {
+                continue;
+            };
+
+            let task_info = task_map.get(task_id.as_str());
+            let task_name = task_info.map_or_else(|| task_id.clone(), |t| t.name.clone());
+            let category = task_info.map_or_else(|| "Unknown".to_string(), |t| t.category.clone());
+
+            let output_changed = if current_result.success && previous_result.success {
+                !Self::outputs_are_equivalent_for_task(
+                    task_id,
+                    &current_result.output,
+                    &previous_result.output,
+                )
+            } else {
+                current_result.output != previous_result.output
+            };
+
+            let summary = TaskChangeSummary {
+                task_id: task_id.clone(),
+                task_name,
+                category,
+                current_success: current_result.success,
+                previous_success: previous_result.success,
+                output_changed,
+            };
+
+            if current_result.success == previous_result.success {
+                status_unchanged.push(summary);
+            } else if current_result.success && !previous_result.success {
+                new_successes.push(summary);
+            } else {
+                new_failures.push(summary);
+            }
+        }
+
+        let total_changes = new_failures.len()
+            + new_successes.len()
+            + status_unchanged.iter().filter(|c| c.output_changed).count();
+
+        ComparisonSummary {
+            current_scan: Self::record_summary(current),
+            previous_scan: Self::record_summary(previous),
+            total_changes,
+            new_failures,
+            new_successes,
+            status_unchanged,
+        }
+    }
+
+    fn record_summary(record: &ScanRecord) -> ScanSummary {
+        ScanSummary {
+            id: record.id.clone(),
+            timestamp: record.timestamp,
+            computer_name: record.computer_name.clone(),
+            task_count: record.task_count,
+            success_count: record.success_count,
+            failure_count: record.failure_count,
+            duration_ms: record.duration_ms,
+            label: record.label.clone(),
+            tags: record.tags.clone(),
         }
     }
 
@@ -705,22 +725,23 @@ impl ScanStorage {
             (Value::Number(a), Value::Number(b)) => Self::json_numbers_equal(a, b),
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => {
+                fn keyed(items: &[Value]) -> Option<std::collections::BTreeMap<String, &Value>> {
+                    let mut map = std::collections::BTreeMap::new();
+                    for item in items {
+                        let identity = ScanStorage::json_identity(item)?;
+                        if map.insert(identity, item).is_some() {
+                            return None;
+                        }
+                    }
+                    Some(map)
+                }
+
                 if a.len() != b.len() {
                     return false;
                 }
 
                 // WMI does not guarantee row order. When rows expose a stable
                 // identity, compare them as a keyed set instead of positionally.
-                let keyed = |items: &[Value]| {
-                    let mut map = std::collections::BTreeMap::new();
-                    for item in items {
-                        let identity = Self::json_identity(item)?;
-                        if map.insert(identity, item.clone()).is_some() {
-                            return None;
-                        }
-                    }
-                    Some(map)
-                };
                 if let (Some(left), Some(right)) = (keyed(a), keyed(b)) {
                     if left.keys().ne(right.keys()) {
                         return false;

@@ -254,7 +254,10 @@ impl WmiConnection {
             let mut results = Vec::new();
 
             loop {
-                let mut objects: [Option<IWbemClassObject>; 1] = [None];
+                // Batch up to 32 WMI objects per COM/RPC roundtrip instead of
+                // 1 at a time to cut cross-process WmiPrvSE overhead on large
+                // classes (services, drivers, PnP devices).
+                let mut objects: [Option<IWbemClassObject>; 32] = [const { None }; 32];
                 let mut returned: u32 = 0;
 
                 let hr = enumerator.Next(WMI_NEXT_TIMEOUT_MS, &mut objects, &raw mut returned);
@@ -269,17 +272,19 @@ impl WmiConnection {
                     break;
                 }
 
-                if let Some(obj) = objects[0].take() {
-                    // Unwind builds (dev/test): skip an object whose extraction
-                    // panics instead of failing the whole query. Release builds
-                    // use `panic = "abort"`, where the panic ends the process
-                    // before this guard could run.
-                    if let Ok(props) =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            self.extract_properties(&obj)
-                        }))
-                    {
-                        results.push(props);
+                for slot in objects.iter_mut().take(returned as usize) {
+                    if let Some(obj) = slot.take() {
+                        // Unwind builds (dev/test): skip an object whose extraction
+                        // panics instead of failing the whole query. Release builds
+                        // use `panic = "abort"`, where the panic ends the process
+                        // before this guard could run.
+                        if let Ok(props) =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                self.extract_properties(&obj)
+                            }))
+                        {
+                            results.push(props);
+                        }
                     }
                 }
             }

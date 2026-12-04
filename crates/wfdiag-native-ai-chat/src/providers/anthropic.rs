@@ -82,7 +82,7 @@ async fn fetch_model_runtime_caps(
 ) -> Option<ModelRuntimeCaps> {
     let mut url = reqwest::Url::parse(ANTHROPIC_MODELS_URL).ok()?;
     url.path_segments_mut().ok()?.push(model);
-    let mut response = reqwest::Client::new()
+    let mut response = wfdiag_native_ai_provider::shared_http_client()
         .get(url)
         .header("x-api-key", cfg.key())
         .header("anthropic-version", ANTHROPIC_VERSION)
@@ -371,7 +371,7 @@ pub(crate) fn parse_message_response(v: &Value) -> Result<ChatTurn, String> {
 }
 
 fn request_builder(cfg: &ResolvedProviderConfig) -> reqwest::RequestBuilder {
-    reqwest::Client::new()
+    wfdiag_native_ai_provider::shared_http_client()
         .post(ANTHROPIC_API_URL)
         .header("x-api-key", cfg.key())
         .header("anthropic-version", ANTHROPIC_VERSION)
@@ -489,10 +489,12 @@ fn append_string_field(block: &mut Value, field: &str, fragment: &str) -> Result
     let value = object
         .entry(field.to_string())
         .or_insert_with(|| Value::String(String::new()));
-    let current = value
-        .as_str()
-        .ok_or_else(|| format!("Anthropic content block field '{field}' was not text"))?;
-    *value = Value::String(format!("{current}{fragment}"));
+    let Value::String(current) = value else {
+        return Err(format!(
+            "Anthropic content block field '{field}' was not text"
+        ));
+    };
+    current.push_str(fragment);
     Ok(())
 }
 

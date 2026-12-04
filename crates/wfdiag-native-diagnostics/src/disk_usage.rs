@@ -172,8 +172,13 @@ impl Budget<'_> {
             return false;
         }
         self.entries += 1;
+        // Throttle clock syscalls to every 256 entries once past the first few
+        // entries, keeping large walks fast while still catching short/small
+        // time budgets immediately.
+        let check_clock = self.entries <= 4 || self.entries.is_multiple_of(256);
         if self.entries > self.limits.max_entries
-            || (self.now)().saturating_duration_since(self.started) > self.limits.max_duration
+            || (check_clock
+                && (self.now)().saturating_duration_since(self.started) > self.limits.max_duration)
         {
             self.exhausted = true;
             return false;

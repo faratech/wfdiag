@@ -67,3 +67,7 @@ windows-reactor = "0.101.0"
 embed-resource.workspace = true
 serde_json = { workspace = true }
 windows-reactor-setup = "0.101.0"
+
+# Shell modules opt into `#![deny(unsafe_code)]` per-module instead of inheriting
+# workspace-wide lints so `platform/` FFI stays cleanly scoped (see CLAUDE.md).
+[lints]

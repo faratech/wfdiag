@@ -989,6 +989,7 @@ fn clear_icon_cache(cancel: &CancellationToken) -> anyhow::Result<FixResult> {
 #[allow(unsafe_code)]
 #[cfg(windows)]
 fn empty_recycle_bin(_cancel: &CancellationToken) -> anyhow::Result<FixResult> {
+    use windows::Win32::Foundation::E_UNEXPECTED;
     use windows::Win32::UI::Shell::{
         SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
     };
@@ -996,12 +997,32 @@ fn empty_recycle_bin(_cancel: &CancellationToken) -> anyhow::Result<FixResult> {
 
     // SAFETY: null hwnd/root path are documented as "all drives, no owner
     // window"; the flag bits are catalog constants.
-    unsafe {
+    let already_empty = match unsafe {
         SHEmptyRecycleBinW(
             None,
             PCWSTR(std::ptr::null()),
             SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
-        )?;
+        )
+    } {
+        Ok(()) => false,
+        // Windows returns E_UNEXPECTED when the Recycle Bin is already empty.
+        Err(error) if error.code() == E_UNEXPECTED => true,
+        Err(error) => return Err(error.into()),
+    };
+
+    if already_empty {
+        return Ok(FixResult {
+            success: true,
+            message: "Recycle Bin is already empty.".to_string(),
+            actions_taken: vec!["Recycle Bin was already empty".to_string()],
+            requires_restart: false,
+            completion_status: FixCompletionStatus::Succeeded,
+            steps: vec![RemediationStepResult {
+                action: "Empty the Recycle Bin".to_string(),
+                status: RemediationStepStatus::AlreadySatisfied,
+                detail: Some("Recycle Bin was already empty".to_string()),
+            }],
+        });
     }
 
     Ok(FixResult {

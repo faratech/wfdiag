@@ -874,6 +874,7 @@ impl AppService {
         self.chat_attempt = None;
         self.chat_consent = None;
         self.snapshot.ai.chat.streaming = false;
+        self.snapshot.ai.chat.cloud_fallback = None;
         self.snapshot.ai.chat.error = Some(message.clone());
         self.snapshot.ai.chat.finish_reason = Some("error".to_string());
         self.queue
@@ -1464,6 +1465,8 @@ impl AppService {
         let key = (
             self.issues.committed_session_id().map(str::to_string),
             self.evidence_generation.get(),
+            self.snapshot.is_admin(),
+            self.scan.snapshot().results.len(),
         );
         if self
             .action_snapshot_cache
@@ -2221,7 +2224,11 @@ impl AppService {
         if cancelled {
             DispatchOutcome::accepted()
         } else {
-            self.catalog_pending = None;
+            if let Some((_, provider)) = self.catalog_pending.take()
+                && let Some(state) = self.snapshot.provider_setup.catalogs.get_mut(&provider)
+            {
+                state.loading = false;
+            }
             let _ = self.catalog_throttle.finished();
             DispatchOutcome::accepted()
         }
@@ -2318,6 +2325,14 @@ impl AppService {
             .is_some_and(|runtime| runtime.cancel(pending.request.get()));
         if !cancelled {
             self.subscription_auth_pending = None;
+            if let Some(account) = self
+                .snapshot
+                .provider_setup
+                .accounts
+                .get_mut(&subscription_key(pending.provider))
+            {
+                account.operation = None;
+            }
         }
         DispatchOutcome::accepted()
     }
@@ -2415,6 +2430,7 @@ impl AppService {
             .is_some_and(|runtime| runtime.cancel(pending.request.get()));
         if !cancelled {
             self.subscription_install_pending = None;
+            self.snapshot.provider_setup.install_progress = None;
         }
         DispatchOutcome::accepted()
     }

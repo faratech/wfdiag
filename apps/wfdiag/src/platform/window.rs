@@ -39,8 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SW_HIDE,
     SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, UnhookWindowsHookEx, WA_INACTIVE, WH_KEYBOARD,
-    WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE,
-    WM_WINDOWPOSCHANGED,
+    WM_ACTIVATE, WM_CLOSE, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -958,19 +957,12 @@ unsafe extern "system" fn tray_subclass_proc(
             dispatch_ui_wake();
             return LRESULT(0);
         }
-        WM_COMMAND => {
-            let menu_id = (wparam.0 & 0xFFFF) as u32;
-            if let Some(command) = tray_command_for_menu_id(menu_id) {
-                TRAY_COMMAND.store(command, Ordering::SeqCst);
-                let _ = post_ui_wake();
-                return LRESULT(0);
-            }
-        }
         WM_NCDESTROY => {
             // A replaced top-level HWND can finish destroying after its
             // successor is registered. Only the current generation owns the
             // shared hook, tray, wake handler, shortcut queue, and lifecycle.
             remove_tray_icon_owned_by(window);
+            super::focus::clear_pre_palette_focus();
             if instance::is_registered_main_window(window) {
                 remove_keyboard_hook(window);
                 instance::unregister_main_window(window);

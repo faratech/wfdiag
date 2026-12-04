@@ -209,6 +209,16 @@ async fn consume(
         .ok_or_else(|| Failure::local("ChatGPT stream ended without completed inference"))?
         .map_err(|e| Failure::local(&e))
 }
+fn shared_chatgpt_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("static ChatGPT HTTP client configuration is valid")
+    })
+}
+
 async fn call(
     session: &SessionBinding,
     request: &ChatRequest,
@@ -237,10 +247,7 @@ async fn call(
             "ChatGPT account changed; start a new request",
         ));
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| Failure::network())?;
+    let client = shared_chatgpt_http_client();
     let mut response = client
         .post("https://api.openai.com/v1/responses")
         .bearer_auth(token.expose())

@@ -460,7 +460,7 @@ impl GeminiModelResolver {
         api_key: &str,
         query: &[(&str, String)],
     ) -> Result<serde_json::Value, String> {
-        let response = reqwest::Client::new()
+        let response = crate::shared_http_client()
             .get(url)
             .query(query)
             // Authentication stays in a header so secrets never enter URLs,

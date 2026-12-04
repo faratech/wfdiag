@@ -307,7 +307,8 @@ pub struct AppService {
     verification: Option<PendingVerification>,
     /// Memoized `action_snapshot` keyed by (committed session, evidence
     /// generation); fingerprinting every task output is not free.
-    action_snapshot_cache: Option<((Option<String>, u64), ActionSnapshot)>,
+    #[allow(clippy::type_complexity)]
+    action_snapshot_cache: Option<((Option<String>, u64, bool, usize), ActionSnapshot)>,
     catalog_pending: Option<(RequestId, String)>,
     catalog_throttle: RefreshThrottle,
     catalog_retry: Option<(String, CatalogDraft)>,
@@ -473,6 +474,49 @@ impl AppService {
             | AppCommand::RequestProcessPage(_)
             | AppCommand::RequestNetworkConnections
             | AppCommand::RequestProcessDetail { .. } => crate::SnapshotChanges::MONITOR,
+            AppCommand::ChatSend { .. }
+            | AppCommand::ChatCancel
+            | AppCommand::ChatReset
+            | AppCommand::CloudFallbackDecision { .. } => crate::SnapshotChanges::AI_CHAT,
+            AppCommand::GenerateReport { .. } | AppCommand::CancelReport => {
+                crate::SnapshotChanges::AI_REPORT
+            }
+            AppCommand::AnalyzeDiagnostic { .. }
+            | AppCommand::CancelAnalysis
+            | AppCommand::PrioritizeIssues { .. }
+            | AppCommand::GenerateFixPlan
+            | AppCommand::CancelFixPlan => crate::SnapshotChanges::AI_ANALYSIS,
+            AppCommand::ListHistory
+            | AppCommand::LoadHistoryScan { .. }
+            | AppCommand::CompareHistory { .. }
+            | AppCommand::CompareCurrentToLatest
+            | AppCommand::HistoryTaskDiff { .. }
+            | AppCommand::SaveHistoryLabel { .. }
+            | AppCommand::SaveHistoryTags { .. }
+            | AppCommand::HistoryTrends { .. }
+            | AppCommand::ClearHistory => crate::SnapshotChanges::HISTORY,
+            AppCommand::LoadSettings
+            | AppCommand::SaveSettings { .. }
+            | AppCommand::UpdateSetting { .. }
+            | AppCommand::ProviderCredential { .. } => crate::SnapshotChanges::SETTINGS,
+            AppCommand::RequestProviderStatus
+            | AppCommand::SetProviderPreference { .. }
+            | AppCommand::ClearAiCache { .. }
+            | AppCommand::ListOllamaModels
+            | AppCommand::RefreshModelCatalog { .. }
+            | AppCommand::CancelModelCatalog
+            | AppCommand::SubscriptionAuth { .. }
+            | AppCommand::CancelSubscriptionAuth
+            | AppCommand::InstallSubscriptionCli { .. }
+            | AppCommand::ConfirmSubscriptionInstall { .. }
+            | AppCommand::CancelSubscriptionInstall => crate::SnapshotChanges::PROVIDERS,
+            AppCommand::CheckForUpdates { .. } => crate::SnapshotChanges::UPDATES,
+            AppCommand::RequestSystemInfo | AppCommand::RequestArchitecture => {
+                crate::SnapshotChanges::HOST
+            }
+            AppCommand::ExportResults { .. } | AppCommand::RestartAsAdmin => {
+                crate::SnapshotChanges::NONE
+            }
             _ => crate::SnapshotChanges::ALL,
         });
         let outcome = match command {
@@ -1078,10 +1122,14 @@ impl AppService {
             })
     }
 
-    fn next_history_request(&mut self, kind: HistoryRequest) -> Option<RequestId> {
-        let request = self.requests.issue()?;
+    fn record_history_request(&mut self, kind: HistoryRequest, request: RequestId) {
         self.history_latest.insert(kind, request);
-        Some(request)
+        self.sync_history_loading();
+    }
+
+    fn sync_history_loading(&mut self) {
+        self.snapshot.history.loading = self.history_latest.contains_key(&HistoryRequest::List)
+            || self.history_latest.contains_key(&HistoryRequest::Compare);
     }
 
     fn history_request(&mut self, kind: HistoryRequest) -> DispatchOutcome {
@@ -1089,7 +1137,7 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(kind) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let reply = match kind {
@@ -1102,7 +1150,7 @@ impl AppService {
         };
         match reply {
             Ok(reply) => {
-                self.snapshot.history.loading = true;
+                self.record_history_request(kind, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1126,11 +1174,12 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::Load) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         match history.request_load(scan_id) {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::Load, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1159,10 +1208,9 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::Compare) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
-        self.snapshot.history.loading = true;
         let queued = if summary_only {
             history
                 .request_compare_summary(current_id, previous_id)
@@ -1195,14 +1243,14 @@ impl AppService {
                 })
         };
         match queued {
-            Ok(()) => DispatchOutcome::accepted_request(request),
-            Err(error) => {
-                self.snapshot.history.loading = false;
-                DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
-                    worker: WorkerKind::History,
-                    detail: error.to_string(),
-                })
+            Ok(()) => {
+                self.record_history_request(HistoryRequest::Compare, request);
+                DispatchOutcome::accepted_request(request)
             }
+            Err(error) => DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
+                worker: WorkerKind::History,
+                detail: error.to_string(),
+            }),
         }
     }
 
@@ -1236,11 +1284,12 @@ impl AppService {
             ),
             self.ports.environment.now(),
         );
-        let Some(request) = self.next_history_request(HistoryRequest::CompareToLatest) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         match history.request_compare_current_to_latest(Arc::new(record)) {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::CompareToLatest, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1271,11 +1320,12 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::TaskDiff) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         match history.request_task_diff(current_id, previous_id, task_id) {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::TaskDiff, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1299,12 +1349,13 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::Label) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let saved_id = scan_id.clone();
         match history.request_update_label(scan_id, label) {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::Label, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1329,12 +1380,13 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::Tags) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let saved_id = scan_id.clone();
         match history.request_update_tags(scan_id, tags) {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::Tags, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1358,11 +1410,12 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::Trends) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         match history.request_trends(limit) {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::Trends, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -1386,11 +1439,12 @@ impl AppService {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let Some(request) = self.next_history_request(HistoryRequest::Clear) else {
+        let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         match history.request_clear() {
             Ok(reply) => {
+                self.record_history_request(HistoryRequest::Clear, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
                         Internal::History {
@@ -2301,10 +2355,9 @@ impl AppService {
         // Every event was accepted before `run_session` returned; take them
         // here too so the final counters never depend on thread ordering.
         self.drain_diagnostic_events();
-        let catalog = self.snapshot.catalog.clone();
         let outcome = self
             .scan
-            .finish_run(session_id, cancelled, evidence, &catalog);
+            .finish_run(session_id, cancelled, evidence, &self.snapshot.catalog);
         match outcome {
             RunOutcome::Stale => {}
             RunOutcome::Cancelled => {
@@ -2403,9 +2456,7 @@ impl AppService {
             return;
         }
         self.history_latest.remove(&kind);
-        if matches!(kind, HistoryRequest::List | HistoryRequest::Compare) {
-            self.snapshot.history.loading = false;
-        }
+        self.sync_history_loading();
         let event = match payload {
             HistoryPayload::Summaries(Ok(scans)) => {
                 self.snapshot.history.summaries.clone_from(&scans);
@@ -2552,8 +2603,12 @@ impl AppService {
                 }
             }
         }
+        let hit_limit = events.len() == CHANNEL_DRAIN_LIMIT;
         for event in events {
             self.apply_settings_event(event);
+        }
+        if hit_limit && !stopped {
+            self.queue.wake();
         }
         if stopped && !self.terminating {
             self.workers.settings_events = None;
@@ -2702,6 +2757,7 @@ impl AppService {
                 }
             }
         }
+        let hit_limit = completions.len() == CHANNEL_DRAIN_LIMIT;
         for completion in completions {
             let Some(pending) = self.issues.accept(&completion) else {
                 // The evidence this reply was computed from is no longer
@@ -2784,10 +2840,15 @@ impl AppService {
                 let _ = self.run_safe_fixes(SafeFixOrigin::AfterScan);
             }
         }
+        if hit_limit && !stopped {
+            self.queue.wake();
+        }
         if stopped && !self.terminating {
             self.workers.issue_replies = None;
             self.workers.issues = None;
             self.issue_outstanding = false;
+            self.issues.abandon();
+            self.abandon_verification_scan();
             self.queue.push(AppEvent::WorkerStopped {
                 worker: WorkerKind::Issues,
                 unexpected: true,
@@ -2810,6 +2871,7 @@ impl AppService {
                 }
             }
         }
+        let hit_limit = completions.len() == CHANNEL_DRAIN_LIMIT;
         for completion in completions {
             let Some(index) = self
                 .export_requests
@@ -2828,6 +2890,9 @@ impl AppService {
                 },
             };
             self.queue.push(AppEvent::Export(event));
+        }
+        if hit_limit && !stopped {
+            self.queue.wake();
         }
         if stopped && !self.terminating {
             self.workers.export_replies = None;
@@ -2864,6 +2929,7 @@ impl AppService {
                 }
             }
         }
+        let hit_limit = completions.len() == CHANNEL_DRAIN_LIMIT;
         for completion in completions {
             let request = RequestId::from_raw(completion.request_id);
             let is_info = self.system_info_request == Some(request);
@@ -2899,6 +2965,9 @@ impl AppService {
                         .push(AppEvent::System(SystemEvent::Failed { error }));
                 }
             }
+        }
+        if hit_limit && !stopped {
+            self.queue.wake();
         }
         if stopped && !self.terminating {
             self.workers.system_replies = None;

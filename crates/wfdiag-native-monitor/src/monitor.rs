@@ -1023,6 +1023,10 @@ async fn presample_pdh(pdh_state: &Arc<std::sync::Mutex<PdhState>>) {
                             ) == 0
                             {
                                 state.counters.push(SendPtr(counter_handle.0));
+                            } else {
+                                // Keep CPU counter indices aligned with 0..cpu_count so
+                                // subsequent counters never shift into a CPU slot.
+                                state.counters.push(SendPtr(std::ptr::null_mut()));
                             }
                         }
                         // The paging-file counter belongs to the same query;
@@ -1910,15 +1914,11 @@ fn query_all_processes_optimized() -> Vec<NativeProcessInfo> {
     PROCESS_BUFFER.with(|buf| {
         let mut buffer = buf.borrow_mut();
 
-        // Ensure minimum capacity
-        let current_cap = buffer.capacity();
-        if current_cap < 2 * 1024 * 1024 {
-            buffer.reserve(2 * 1024 * 1024 - current_cap);
+        // Ensure minimum length without re-zeroing the 2 MiB buffer every tick;
+        // NtQuerySystemInformation overwrites the returned region.
+        if buffer.len() < 2 * 1024 * 1024 {
+            buffer.resize(2 * 1024 * 1024, 0);
         }
-
-        let cap = buffer.capacity();
-        buffer.clear();
-        buffer.resize(cap, 0);
 
         let mut return_length: u32 = 0;
 
@@ -2057,7 +2057,9 @@ async fn get_top_processes_optimized(
     // This prevents two captures from observing the same old baseline and then
     // writing near-simultaneous timestamps that make the next delta jitter.
     let mut prev = previous_processes.lock().await;
-    let native_procs = query_all_processes_optimized();
+    let native_procs = tokio::task::spawn_blocking(query_all_processes_optimized)
+        .await
+        .unwrap_or_default();
     let current_pids: HashSet<u32> = native_procs.iter().map(|process| process.pid).collect();
     let now = Instant::now();
     let adapter_processes: Vec<(u32, u64)> = if include_process_adapter_stats {
@@ -2620,8 +2622,10 @@ pub fn get_npu_utilization() -> Option<f32> {
     }
     let wmi_con = WmiConnection::new().ok()?;
 
+    // GPU Engine counter names include `_phys_<P>_eng_<E>` between the LUID and
+    // `_engtype_<Type>`, and NPU adapters expose Compute or NPU engines.
     let query = format!(
-        "SELECT UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine WHERE Name LIKE '%{npu_luid}[_]engtype[_]NPU'"
+        "SELECT UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine WHERE Name LIKE '%{npu_luid}%[_]engtype[_]Compute' OR Name LIKE '%{npu_luid}%[_]engtype[_]NPU'"
     );
 
     if let Ok(results) = wmi_con.query(&query) {

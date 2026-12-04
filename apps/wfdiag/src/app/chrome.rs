@@ -25,7 +25,6 @@ use crate::screens::diagnostics::view::format_diagnostic_duration;
 use crate::widgets::chrome::{fa_icon_label, machine_card, nav_brand, nav_button, nav_section};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
-use wfdiag_native_issues::projection::project_issues;
 use windows_reactor::*;
 
 impl WfdiagShell {
@@ -130,7 +129,7 @@ impl WfdiagShell {
         vc: &mut ViewContext<Self>,
     ) -> View {
         let issue_badge = issue_projection_current
-            .then(|| project_issues(&self.issues.issues).counts.nav_badge_count())
+            .then_some(self.issues.cached_nav_badge_count)
             .flatten()
             .map(|count| count.to_string());
         let primary_nav = Page::ALL
@@ -184,31 +183,7 @@ impl WfdiagShell {
         })
         .collect::<Vec<_>>();
 
-        let pane_toggle: View = if rail_forced_collapsed {
-            crate::widgets::chrome::empty_view()
-        } else {
-            nav_button(
-                env.palette,
-                if env.pane_expanded {
-                    FaIcon::AnglesLeft
-                } else {
-                    FaIcon::AnglesRight
-                },
-                if env.pane_expanded {
-                    "Collapse"
-                } else {
-                    "Expand"
-                },
-                false,
-                env.pane_expanded,
-                None,
-                None,
-                vc.message(Message::Shell(ShellMsg::TogglePane)),
-                true,
-            )
-        };
-
-        let pane_footer = StackPanel::new().spacing(2.0).children((
+        let mut footer_children: Vec<View> = vec![
             nav_button(
                 env.palette,
                 FaIcon::Settings,
@@ -231,15 +206,38 @@ impl WfdiagShell {
                 vc.message(Message::About(AboutMsg::Open)),
                 true,
             ),
-            pane_toggle,
-            machine_card(
+        ];
+        if !rail_forced_collapsed {
+            footer_children.push(nav_button(
+                env.palette,
+                if env.pane_expanded {
+                    FaIcon::AnglesLeft
+                } else {
+                    FaIcon::AnglesRight
+                },
+                if env.pane_expanded {
+                    "Collapse"
+                } else {
+                    "Expand"
+                },
+                false,
+                env.pane_expanded,
+                None,
+                None,
+                vc.message(Message::Shell(ShellMsg::TogglePane)),
+                true,
+            ));
+        }
+        if env.pane_expanded {
+            footer_children.push(machine_card(
                 env.palette,
                 env.pane_expanded,
                 &self.shell.system_info,
                 self.shell.architecture.as_ref(),
                 self.shell.system_error.as_deref(),
-            ),
-        ));
+            ));
+        }
+        let pane_footer = StackPanel::new().spacing(2.0).children(footer_children);
 
         Border::new()
             .grid_column(0)

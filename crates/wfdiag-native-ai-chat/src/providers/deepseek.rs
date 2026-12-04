@@ -114,7 +114,7 @@ pub(crate) fn build_chat_body(
 }
 
 async fn send(cfg: &ResolvedProviderConfig, body: &Value) -> Result<reqwest::Response, String> {
-    let mut response = reqwest::Client::new()
+    let mut response = wfdiag_native_ai_provider::shared_http_client()
         .post(DEEPSEEK_CHAT_URL)
         .bearer_auth(cfg.key())
         .header("content-type", "application/json")

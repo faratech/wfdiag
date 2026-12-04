@@ -198,6 +198,7 @@ pub async fn list_claude_models(
         })?
 }
 
+#[allow(clippy::too_many_lines)]
 async fn list_claude_models_inner(
     claude_path: &Path,
 ) -> Result<cli_bridge::BridgeModelCatalog, String> {
@@ -208,22 +209,34 @@ async fn list_claude_models_inner(
 
     // The path override makes an unsaved Settings draft effective for
     // discovery too (see `adapter_command`).
-    let mut cmd = adapter_command(&npx, &workdir, claude_path);
-    let mut child = cmd
+    // Wrap in a JobObject (Windows) / ProcessSession (Unix) so cancelling or
+    // timing out model discovery kills the `claude` grandchild too.
+    let mut wrapped = CommandWrap::from(adapter_command(&npx, &workdir, claude_path));
+    #[cfg(windows)]
+    {
+        wrapped.wrap(CreationFlags(CREATE_NO_WINDOW.0));
+        wrapped.wrap(JobObject);
+    }
+    #[cfg(unix)]
+    {
+        wrapped.wrap(ProcessSession);
+    }
+    wrapped.wrap(KillOnDrop);
+    let mut child: Box<dyn ChildWrapper> = wrapped
         .spawn()
         .map_err(|error| format!("Could not start the Claude ACP adapter: {error}"))?;
     let outgoing = child
-        .stdin
+        .stdin()
         .take()
         .ok_or_else(|| "Could not open the Claude ACP adapter stdin".to_string())?
         .compat_write();
     let incoming = child
-        .stdout
+        .stdout()
         .take()
         .ok_or_else(|| "Could not open the Claude ACP adapter stdout".to_string())?
         .take(MODEL_LIST_STDOUT_LIMIT)
         .compat();
-    let stderr_task = spawn_stderr_reader(child.stderr.take());
+    let stderr_task = spawn_stderr_reader(child.stderr().take());
 
     let builder =
         acp::Client

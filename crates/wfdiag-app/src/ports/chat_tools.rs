@@ -483,6 +483,10 @@ fn stageable_detected_issues(issues: &[Issue]) -> Vec<StageableIssue<'_>> {
 }
 
 fn bounded_readable_text(value: &str, max_chars: usize) -> String {
+    const MAX_PRETTY_JSON_BYTES: usize = 32 * 1024;
+    if value.len() > MAX_PRETTY_JSON_BYTES {
+        return truncate_output(value, max_chars);
+    }
     let rendered = serde_json::from_str::<serde_json::Value>(value).map_or_else(
         |_| value.to_string(),
         |parsed| serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| value.to_string()),

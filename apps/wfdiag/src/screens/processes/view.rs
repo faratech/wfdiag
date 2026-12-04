@@ -446,8 +446,8 @@ pub(crate) fn processes_page(
             .children((table, placed(detail, 1, 0)))
             .into()
     };
-    let stale_error: View = if visible > 0 {
-        error.map_or_else(crate::widgets::chrome::empty_view, |error| {
+    let stale_error: Option<View> = if visible > 0 {
+        error.map(|error| {
             Border::new()
                 .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
                 .background(palette.err_bg)
@@ -478,25 +478,33 @@ pub(crate) fn processes_page(
                 .into()
         })
     } else {
-        crate::widgets::chrome::empty_view()
+        None
     };
+
+    let mut page_children: Vec<View> = vec![
+        page_header(
+            palette,
+            Page::Processes,
+            crate::widgets::chrome::empty_view(),
+        ),
+        Border::new()
+            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+            .content(toolbar)
+            .into(),
+    ];
+    if let Some(error_banner) = stale_error {
+        page_children.push(error_banner);
+    }
+    page_children.push(
+        Border::new()
+            .margin(Thickness::new(0.0, -4.0, 0.0, 0.0))
+            .content(layout)
+            .into(),
+    );
 
     StackPanel::new()
         .spacing(16.0)
-        .children((
-            page_header(
-                palette,
-                Page::Processes,
-                crate::widgets::chrome::empty_view(),
-            ),
-            Border::new()
-                .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                .content(toolbar),
-            stale_error,
-            Border::new()
-                .margin(Thickness::new(0.0, -4.0, 0.0, 0.0))
-                .content(layout),
-        ))
+        .children(page_children)
         .into()
 }
 

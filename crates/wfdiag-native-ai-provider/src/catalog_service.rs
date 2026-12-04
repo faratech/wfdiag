@@ -135,7 +135,7 @@ impl ModelCatalogHttpSource for ReqwestModelCatalogHttpSource {
         query: Vec<(&'static str, String)>,
     ) -> BackendFuture<'_, Result<Value, String>> {
         Box::pin(async move {
-            let mut request = reqwest::Client::new()
+            let mut request = crate::shared_http_client()
                 .get(&url)
                 .query(&query)
                 .timeout(REQUEST_TIMEOUT);

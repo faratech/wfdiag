@@ -336,7 +336,7 @@ impl FoundryHealthProbe for ReqwestFoundryHealthProbe {
 /// Probe the current route first, then retain the pre-0.10 route as a
 /// compatibility fallback. Both responses use the same `endpoints` schema.
 pub async fn foundry_service_is_healthy(base: &str) -> bool {
-    let client = reqwest::Client::new();
+    let client = crate::shared_http_client();
     let deadline = Instant::now() + FOUNDRY_HEALTH_TIMEOUT;
     for path in ["/status", "/openai/status"] {
         let timeout = deadline.saturating_duration_since(Instant::now());

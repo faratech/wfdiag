@@ -221,6 +221,7 @@ pub fn verification_result(
     let mut not_rechecked = Vec::new();
     for (issue_id, source_tasks) in &pending.issue_tasks {
         let covered = !pending.rerun_tasks.is_empty()
+            && !source_tasks.is_empty()
             && source_tasks
                 .iter()
                 .all(|task| pending.rerun_tasks.contains(task));
@@ -566,6 +567,40 @@ mod tests {
                 vec!["low_disk_space".to_string()],
                 Vec::<String>::new(),
                 vec!["space_consumers".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn verification_result_does_not_vacuously_resolve_issues_without_source_tasks() {
+        let issues = vec![Issue {
+            id: "low_disk_space".to_string(),
+            category: "Storage".to_string(),
+            severity: wfdiag_native_issues::IssueSeverity::Warning,
+            status: IssueStatus::Detected,
+            title: "low_disk_space".to_string(),
+            description: String::new(),
+            recommendation: String::new(),
+            detected: true,
+            source_tasks: Some(vec!["logical_disk".to_string()]),
+            remediation: None,
+        }];
+        let pending = arm_verification(
+            "run-2".to_string(),
+            &[
+                "low_disk_space".to_string(),
+                "issue_without_sources".to_string(),
+            ],
+            &issues,
+            vec!["logical_disk".to_string()],
+            true,
+        );
+        assert_eq!(
+            verification_result(&pending, &[]),
+            (
+                vec!["low_disk_space".to_string()],
+                Vec::<String>::new(),
+                vec!["issue_without_sources".to_string()],
             )
         );
     }

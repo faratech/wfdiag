@@ -319,7 +319,7 @@ async fn send_request(
     url: &str,
     body: &Value,
 ) -> Result<reqwest::Response, String> {
-    let mut response = reqwest::Client::new()
+    let mut response = wfdiag_native_ai_provider::shared_http_client()
         .post(url)
         .header("x-goog-api-key", cfg.key())
         .header("content-type", "application/json")

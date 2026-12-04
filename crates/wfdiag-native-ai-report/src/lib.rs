@@ -277,33 +277,6 @@ impl ReportService {
         }
 
         let concrete = resolver.resolve(provider).await?;
-        let caps = capabilities(provider);
-        let compact = caps.context_budget_chars <= 4_000;
-        let data_budget = if compact {
-            800
-        } else {
-            (caps.context_budget_chars / 2).min(20_000)
-        };
-        let detect_ctx = DetectCtx {
-            parsed_cache: std::cell::RefCell::new(HashMap::new()),
-            results: request.scan.results.as_ref(),
-            now: request.detection_now,
-            temp_file_count: None,
-        };
-        let issues = detect_all_with(&detect_ctx, &|_| None);
-        let context = build_report_context(
-            &request.scan.results,
-            &issues,
-            request.comparison.as_ref(),
-            data_budget,
-        )?;
-        let system = if compact {
-            format!("{REPORT_SYSTEM}{REPORT_SYSTEM_COMPACT_SUFFIX}")
-        } else {
-            REPORT_SYSTEM.to_string()
-        };
-        let prompt = format!("Scan data:\n\n{context}");
-
         let previous_scan_id = request
             .comparison
             .as_ref()
@@ -330,6 +303,33 @@ impl ReportService {
                 report: Some(cached),
             }));
         }
+
+        let caps = capabilities(provider);
+        let compact = caps.context_budget_chars <= 4_000;
+        let data_budget = if compact {
+            800
+        } else {
+            (caps.context_budget_chars / 2).min(20_000)
+        };
+        let detect_ctx = DetectCtx {
+            parsed_cache: std::cell::RefCell::new(HashMap::new()),
+            results: request.scan.results.as_ref(),
+            now: request.detection_now,
+            temp_file_count: None,
+        };
+        let issues = detect_all_with(&detect_ctx, &|_| None);
+        let context = build_report_context(
+            &request.scan.results,
+            &issues,
+            request.comparison.as_ref(),
+            data_budget,
+        )?;
+        let system = if compact {
+            format!("{REPORT_SYSTEM}{REPORT_SYSTEM_COMPACT_SUFFIX}")
+        } else {
+            REPORT_SYSTEM.to_string()
+        };
+        let prompt = format!("Scan data:\n\n{context}");
 
         Ok(PreparedReport::Streaming {
             provider,

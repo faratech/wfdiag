@@ -702,51 +702,55 @@ impl Component for WfdiagShell {
             // Keep Reactor's native accelerators for Ctrl+R and the numpad
             // aliases. The isolated window subclass supplies the shipping
             // main-row/K/slash/Shift chords through the component watcher.
+            // Use zero-sized `context.callback(...)` closures so Reactor assigns
+            // a stable `CallbackIdentity` and avoids recreating 7 WinRT
+            // `KeyboardAccelerator` COM objects on every frame.
             .key_accelerators(KeyAccelerators::new([
                 KeyAccelerator::new(
                     AcceleratorKey::R,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Refresh)),
+                    context.callback(|()| Message::Shell(ShellMsg::Refresh)),
                 ),
                 KeyAccelerator::new(
                     AcceleratorKey::NumberPad1,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Navigate(Some(
-                        "diagnostics".to_string(),
-                    )))),
+                    context.callback(|()| {
+                        Message::Shell(ShellMsg::Navigate(Some("diagnostics".to_string())))
+                    }),
                 ),
                 KeyAccelerator::new(
                     AcceleratorKey::NumberPad2,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Navigate(Some(
-                        "monitor".to_string(),
-                    )))),
+                    context.callback(|()| {
+                        Message::Shell(ShellMsg::Navigate(Some("monitor".to_string())))
+                    }),
                 ),
                 KeyAccelerator::new(
                     AcceleratorKey::NumberPad3,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Navigate(Some(
-                        "processes".to_string(),
-                    )))),
+                    context.callback(|()| {
+                        Message::Shell(ShellMsg::Navigate(Some("processes".to_string())))
+                    }),
                 ),
                 KeyAccelerator::new(
                     AcceleratorKey::NumberPad4,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Navigate(Some("ai".to_string())))),
+                    context
+                        .callback(|()| Message::Shell(ShellMsg::Navigate(Some("ai".to_string())))),
                 ),
                 KeyAccelerator::new(
                     AcceleratorKey::NumberPad5,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Navigate(Some(
-                        "issues".to_string(),
-                    )))),
+                    context.callback(|()| {
+                        Message::Shell(ShellMsg::Navigate(Some("issues".to_string())))
+                    }),
                 ),
                 KeyAccelerator::new(
                     AcceleratorKey::NumberPad6,
                     AcceleratorModifiers::Control,
-                    context.message(Message::Shell(ShellMsg::Navigate(Some(
-                        "history".to_string(),
-                    )))),
+                    context.callback(|()| {
+                        Message::Shell(ShellMsg::Navigate(Some("history".to_string())))
+                    }),
                 ),
             ]))
             .children((

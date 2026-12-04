@@ -29,6 +29,15 @@ mod provider_config;
 mod subscription_spec;
 
 pub use cache::{ProviderCacheControl, SharedAiCache};
+/// Shared HTTP client reused across provider probes, model catalogs, and AI
+/// transports so TLS configuration, DNS cache, and connection pools are not
+/// rebuilt on every request.
+#[must_use]
+pub fn shared_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new)
+}
+
 pub use catalog_service::{
     ANTHROPIC_DEFAULT_MODEL, DEEPSEEK_DEFAULT_MODEL, FOUNDRY_DEFAULT_MODEL, ModelCatalog,
     ModelCatalogRequest, ModelCatalogService, OPENAI_DEFAULT_MODEL, SubscriptionModelCatalogSource,

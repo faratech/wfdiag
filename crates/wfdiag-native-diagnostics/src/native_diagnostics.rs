@@ -1841,11 +1841,19 @@ impl NativeDiagnostics {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
-        // Initialize COM and WinRT on this thread (required for Tokio worker threads)
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        // Initialize COM and WinRT once per thread (required for Tokio worker threads)
+        thread_local! {
+            static WINRT_INITIALIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
+        WINRT_INITIALIZED.with(|init| {
+            if !init.get() {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let _ = RoInitialize(RO_INIT_MULTITHREADED);
+                }
+                init.set(true);
+            }
+        });
 
         let mut apps = Vec::new();
 
@@ -2087,10 +2095,19 @@ impl NativeDiagnostics {
         use windows::Win32::System::TaskScheduler::TaskScheduler;
         use windows::Win32::System::Variant::VARIANT;
 
-        unsafe {
-            // Initialize COM
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        thread_local! {
+            static COM_INITIALIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        COM_INITIALIZED.with(|init| {
+            if !init.get() {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                init.set(true);
+            }
+        });
 
+        unsafe {
             // Create TaskScheduler instance
             let task_service: ITaskService =
                 CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)

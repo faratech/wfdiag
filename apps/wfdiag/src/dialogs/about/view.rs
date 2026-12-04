@@ -24,6 +24,14 @@ pub(crate) fn about_dialog(
     on_github: Callback<()>,
     on_close: Callback<()>,
 ) -> View {
+    if !open {
+        return crate::widgets::chrome::dialog_host(
+            ContentDialog::new()
+                .title("About")
+                .is_open(false)
+                .on_closed(on_closed),
+        );
+    }
     let update_status: View = update.map_or_else(crate::widgets::chrome::empty_view, |update| {
         Border::new()
             .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))

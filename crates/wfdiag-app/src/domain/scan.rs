@@ -1158,6 +1158,7 @@ pub fn select_scan_tasks(
     catalog
         .iter()
         .filter(|task| task_allowed_by_privacy(&task.id, network_tests_enabled))
+        .filter(|task| is_admin || !task.admin_required)
         .filter(|task| match scan_kind {
             ScanKind::Quick => custom_quick_tasks.map_or_else(
                 || QUICK_SCAN_TASK_IDS.contains(&task.id.as_str()),
@@ -1166,7 +1167,7 @@ pub fn select_scan_tasks(
                         || QUICK_DETECTION_SOURCE_TASK_IDS.contains(&task.id.as_str())
                 },
             ),
-            ScanKind::Full | ScanKind::Targeted => is_admin || !task.admin_required,
+            ScanKind::Full | ScanKind::Targeted => true,
         })
         .map(|task| task.id.clone())
         .collect()
@@ -1257,5 +1258,19 @@ mod selection_tests {
         assert!(task_allowed_by_privacy("os_info", false));
         assert!(!task_allowed_by_privacy("network_path", false));
         assert!(task_allowed_by_privacy("network_path", true));
+    }
+
+    #[test]
+    fn custom_quick_scan_respects_admin_required_filter() {
+        let catalog = vec![task("os_info", false), task("defender_status", true)];
+        let custom = vec!["os_info".to_string(), "defender_status".to_string()];
+        assert_eq!(
+            select_scan_tasks(&catalog, ScanKind::Quick, false, Some(&custom), false),
+            ["os_info"]
+        );
+        assert_eq!(
+            select_scan_tasks(&catalog, ScanKind::Quick, true, Some(&custom), false),
+            ["os_info", "defender_status"]
+        );
     }
 }

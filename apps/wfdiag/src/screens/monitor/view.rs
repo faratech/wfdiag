@@ -550,36 +550,34 @@ pub(crate) fn monitor_page(
                 StackPanel::new().spacing(2.0).keyed_children(items).into()
             }
         };
-        let column_headers: View = if connections.is_some_and(|list| !list.is_empty()) {
-            Grid::new()
-                .min_height(28.0)
-                .columns(network_connection_columns(narrow))
-                .column_spacing(8.0)
-                .background(palette.card_strong)
-                .children((
-                    network_connection_header("PROTOCOL", 0, palette),
-                    network_connection_header("LOCAL ADDRESS", 1, palette),
-                    network_connection_header("REMOTE ADDRESS", 2, palette),
-                    network_connection_header("STATE", 3, palette),
-                ))
-                .into()
-        } else {
-            crate::widgets::chrome::empty_view()
-        };
+        let mut conn_children: Vec<View> = vec![header.into()];
+        if connections.is_some_and(|list| !list.is_empty()) {
+            conn_children.push(
+                Grid::new()
+                    .min_height(28.0)
+                    .columns(network_connection_columns(narrow))
+                    .column_spacing(8.0)
+                    .background(palette.card_strong)
+                    .children((
+                        network_connection_header("PROTOCOL", 0, palette),
+                        network_connection_header("LOCAL ADDRESS", 1, palette),
+                        network_connection_header("REMOTE ADDRESS", 2, palette),
+                        network_connection_header("STATE", 3, palette),
+                    ))
+                    .into(),
+            );
+        }
+        conn_children.push(rows);
         Border::new()
             .background(palette.card)
             .border_brush(palette.border)
             .border_thickness(1.0)
             .corner_radius(9.0)
             .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
-            .content(
-                StackPanel::new()
-                    .spacing(8.0)
-                    .children((header, column_headers, rows)),
-            )
+            .content(StackPanel::new().spacing(8.0).children(conn_children))
             .into()
     };
-    let error_notice: View = error.map_or_else(crate::widgets::chrome::empty_view, |error| {
+    let error_notice: Option<View> = error.map(|error| {
         Border::new()
             .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
             .background(palette.err_bg)
@@ -613,38 +611,48 @@ pub(crate) fn monitor_page(
             )
             .into()
     });
+    let mut page_children: Vec<View> = vec![
+        page_header(palette, Page::Monitor, crate::widgets::chrome::empty_view()),
+        Border::new()
+            .height(32.0)
+            .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
+            .content(
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(14.0)
+                    .children((
+                        monitor_status_pill(palette, paused),
+                        TextBlock::new()
+                            .text(hardware_summary)
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .font_size(12.0)
+                            .foreground(palette.muted)
+                            .text_wrapping(TextWrapping::NoWrap)
+                            .text_trimming(TextTrimming::CharacterEllipsis),
+                        Border::new().grid_column(2).content(actions),
+                    )),
+            )
+            .into(),
+    ];
+    if let Some(notice) = error_notice {
+        page_children.push(notice);
+    }
+    page_children.push(
+        Border::new()
+            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+            .content(metrics)
+            .into(),
+    );
+    page_children.push(
+        Border::new()
+            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+            .content(connections_card)
+            .into(),
+    );
     StackPanel::new()
         .spacing(16.0)
-        .children((
-            page_header(palette, Page::Monitor, crate::widgets::chrome::empty_view()),
-            Border::new()
-                .height(32.0)
-                .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
-                .content(
-                    Grid::new()
-                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-                        .column_spacing(14.0)
-                        .children((
-                            monitor_status_pill(palette, paused),
-                            TextBlock::new()
-                                .text(hardware_summary)
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .font_size(12.0)
-                                .foreground(palette.muted)
-                                .text_wrapping(TextWrapping::NoWrap)
-                                .text_trimming(TextTrimming::CharacterEllipsis),
-                            Border::new().grid_column(2).content(actions),
-                        )),
-                ),
-            error_notice,
-            Border::new()
-                .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                .content(metrics),
-            Border::new()
-                .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                .content(connections_card),
-        ))
+        .children(page_children)
         .into()
 }
 
