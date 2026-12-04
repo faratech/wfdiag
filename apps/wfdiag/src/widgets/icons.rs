@@ -11,7 +11,7 @@
 //! `F1` preserves SVG's default nonzero fill rule. `PathIcon` then inherits
 //! its foreground from the surrounding WinUI control in either theme.
 
-use windows_reactor::{LayoutControl, PathIcon};
+use windows_reactor::PathIcon;
 
 pub const ICON_SIZE: f64 = 16.0;
 

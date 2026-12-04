@@ -143,13 +143,12 @@ pub(crate) fn strict_strictify(parameters: &Value) -> Value {
     let existing_required: Vec<String> = schema
         .get("required")
         .and_then(Value::as_array)
-        .map(|values| {
+        .map_or_default(|values| {
             values
                 .iter()
                 .filter_map(|value| value.as_str().map(str::to_string))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
         return schema;
     };

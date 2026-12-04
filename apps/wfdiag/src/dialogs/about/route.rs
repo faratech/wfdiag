@@ -21,13 +21,6 @@ impl WfdiagShell {
                     self.about.action_error = result.err();
                 }
             }
-            AboutMsg::ExternalRejected { epoch } => {
-                if self.about_dialog_is_current(epoch) {
-                    self.about.launch_task = None;
-                    self.about.action_error =
-                        Some("The link could not enter the Reactor background queue".to_string());
-                }
-            }
         }
     }
 }

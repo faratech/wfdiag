@@ -21,9 +21,6 @@ pub(crate) enum PaletteMsg {
     FocusCancelled {
         epoch: u64,
     },
-    FocusRejected {
-        epoch: u64,
-    },
     QueryChanged(String),
     ActiveChanged(usize),
     /// Execute one palette entry by its tag.

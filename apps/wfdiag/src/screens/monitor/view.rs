@@ -42,8 +42,7 @@ pub(crate) fn monitor_graph(palette: Palette, series: &[f64], max: f64) -> View 
         .height(100.0)
         .margin(Thickness::new(0.0, 12.0, 0.0, 0.0))
         .stretch(Stretch::Fill)
-        .slot(
-            ViewboxSlot::Child,
+        .content(
             Button::new()
                 .width(MONITOR_GRAPH_WIDTH)
                 .height(MONITOR_GRAPH_HEIGHT)
@@ -65,19 +64,26 @@ pub(crate) fn monitor_graph(palette: Palette, series: &[f64], max: f64) -> View 
                         .width(MONITOR_GRAPH_WIDTH)
                         .height(MONITOR_GRAPH_HEIGHT)
                         .children((
-                            Canvas::new().children([8.0, 38.0, 68.0].map(|y| {
-                                Line::new()
-                                    .x1(0.0)
-                                    .x2(MONITOR_GRAPH_WIDTH)
-                                    .y1(y)
-                                    .y2(y)
-                                    .stroke(palette.border)
-                                    .stroke_thickness(0.6)
-                            })),
-                            Canvas::new().children(graph_paths),
+                            Canvas::new().children(
+                                [8.0, 38.0, 68.0]
+                                    .into_iter()
+                                    .map(|y| {
+                                        Line::new()
+                                            .x1(0.0)
+                                            .x2(MONITOR_GRAPH_WIDTH)
+                                            .y1(y)
+                                            .y2(y)
+                                            .stroke(palette.border)
+                                            .stroke_thickness(0.6)
+                                            .into()
+                                    })
+                                    .collect::<Vec<View>>(),
+                            ),
+                            Canvas::new().children(graph_paths.map(View::from)),
                         )),
                 ),
         )
+        .into()
 }
 
 pub(crate) fn monitor_axis_label(
@@ -117,6 +123,7 @@ pub(crate) fn monitor_axis(palette: Palette, labels: &[String; 5]) -> View {
             monitor_axis_label(palette, &labels[3], 6, HorizontalAlignment::Center),
             monitor_axis_label(palette, &labels[4], 8, HorizontalAlignment::Right),
         ))
+        .into()
 }
 
 pub(crate) fn monitor_action_button(
@@ -131,6 +138,7 @@ pub(crate) fn monitor_action_button(
         .on_click(action)
         .automation_name(label)
         .content(fa_icon_label(icon, label))
+        .into()
 }
 
 pub(crate) fn monitor_status_pill(palette: Palette, paused: bool) -> View {
@@ -164,6 +172,7 @@ pub(crate) fn monitor_status_pill(palette: Palette, paused: bool) -> View {
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
+        .into()
 }
 
 impl MonitorScreen {
@@ -451,6 +460,7 @@ pub(crate) fn monitor_page(
                         .content(card),
                 )
             }))
+            .into()
     };
     let connections_card: View = {
         let header = Grid::new()
@@ -537,7 +547,7 @@ pub(crate) fn monitor_page(
                         )
                     })
                     .collect();
-                StackPanel::new().spacing(2.0).keyed_children(items)
+                StackPanel::new().spacing(2.0).keyed_children(items).into()
             }
         };
         let column_headers: View = if connections.is_some_and(|list| !list.is_empty()) {
@@ -552,8 +562,9 @@ pub(crate) fn monitor_page(
                     network_connection_header("REMOTE ADDRESS", 2, palette),
                     network_connection_header("STATE", 3, palette),
                 ))
+                .into()
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
         Border::new()
             .background(palette.card)
@@ -566,8 +577,9 @@ pub(crate) fn monitor_page(
                     .spacing(8.0)
                     .children((header, column_headers, rows)),
             )
+            .into()
     };
-    let error_notice: View = error.map_or_else(View::empty, |error| {
+    let error_notice: View = error.map_or_else(crate::widgets::chrome::empty_view, |error| {
         Border::new()
             .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
             .background(palette.err_bg)
@@ -599,37 +611,41 @@ pub(crate) fn monitor_page(
                             .content("Retry"),
                     )),
             )
+            .into()
     });
-    StackPanel::new().spacing(16.0).children((
-        page_header(palette, Page::Monitor, View::empty()),
-        Border::new()
-            .height(32.0)
-            .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
-            .content(
-                Grid::new()
-                    .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(14.0)
-                    .children((
-                        monitor_status_pill(palette, paused),
-                        TextBlock::new()
-                            .text(hardware_summary)
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .font_size(12.0)
-                            .foreground(palette.muted)
-                            .text_wrapping(TextWrapping::NoWrap)
-                            .text_trimming(TextTrimming::CharacterEllipsis),
-                        Border::new().grid_column(2).content(actions),
-                    )),
-            ),
-        error_notice,
-        Border::new()
-            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-            .content(metrics),
-        Border::new()
-            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-            .content(connections_card),
-    ))
+    StackPanel::new()
+        .spacing(16.0)
+        .children((
+            page_header(palette, Page::Monitor, crate::widgets::chrome::empty_view()),
+            Border::new()
+                .height(32.0)
+                .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(14.0)
+                        .children((
+                            monitor_status_pill(palette, paused),
+                            TextBlock::new()
+                                .text(hardware_summary)
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .font_size(12.0)
+                                .foreground(palette.muted)
+                                .text_wrapping(TextWrapping::NoWrap)
+                                .text_trimming(TextTrimming::CharacterEllipsis),
+                            Border::new().grid_column(2).content(actions),
+                        )),
+                ),
+            error_notice,
+            Border::new()
+                .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                .content(metrics),
+            Border::new()
+                .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                .content(connections_card),
+        ))
+        .into()
 }
 
 pub(crate) fn network_connection_columns(narrow: bool) -> [GridLength; 4] {

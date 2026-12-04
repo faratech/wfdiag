@@ -79,17 +79,21 @@ pub(crate) fn metric_card(
                 monitor_axis(palette, time_labels),
             )),
         )
+        .into()
 }
 
 pub(crate) fn statistic(label: &str, value: &str, color: Color) -> View {
-    StackPanel::new().spacing(1.0).children((
-        TextBlock::new()
-            .text(label)
-            .font_size(10.0)
-            .font_weight(FontWeight::BOLD),
-        TextBlock::new()
-            .text(value)
-            .font_size(22.0)
-            .foreground(color),
-    ))
+    StackPanel::new()
+        .spacing(1.0)
+        .children((
+            TextBlock::new()
+                .text(label)
+                .font_size(10.0)
+                .font_weight(FontWeight::BOLD),
+            TextBlock::new()
+                .text(value)
+                .font_size(22.0)
+                .foreground(color),
+        ))
+        .into()
 }

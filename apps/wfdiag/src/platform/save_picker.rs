@@ -58,7 +58,7 @@ use windows::Win32::UI::Shell::{
     SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
-use windows::core::{HRESULT, PCWSTR};
+use windows::core::PCWSTR;
 
 /// A user cancellation is intentionally not represented as an error.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -455,7 +455,7 @@ fn show_save_picker(
 
         match dialog.Show(Some(owner)) {
             Ok(()) => {}
-            Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
+            Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => {
                 return Ok(SavePickerOutcome::Cancelled);
             }
             Err(source) => {

@@ -107,6 +107,7 @@ fn render_document(text: &str, style: MarkdownStyle) -> View {
         .orientation(Orientation::Vertical)
         .spacing(style.block_spacing)
         .keyed_children(children)
+        .into()
 }
 
 fn render_block(block: &MarkdownBlock, style: MarkdownStyle) -> View {
@@ -224,6 +225,7 @@ fn render_code_block(code: &str, style: MarkdownStyle) -> View {
                         .text_wrapping(TextWrapping::NoWrap),
                 ),
         )
+        .into()
 }
 
 fn render_table(
@@ -233,7 +235,7 @@ fn render_table(
     style: MarkdownStyle,
 ) -> View {
     if headers.is_empty() {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let mut cells = Vec::new();
     for (row_index, row) in std::iter::once(headers)
@@ -269,4 +271,5 @@ fn render_table(
         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
         .content(grid)
+        .into()
 }

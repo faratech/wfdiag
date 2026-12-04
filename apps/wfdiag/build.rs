@@ -55,7 +55,7 @@ fn main() {
     } else {
         // Default: use the shared Windows App Runtime. Reactor resolves it
         // through OS package-dependency APIs; no bootstrap DLL is staged.
-        // windows-reactor-setup 0.100.0 made framework-dependent the
+        // windows-reactor-setup 0.100.0+ made framework-dependent the
         // implicit default; only the self-contained path needs a call.
         if cfg!(windows) {
             // Keep deployment-mode target directories separate, but also clean

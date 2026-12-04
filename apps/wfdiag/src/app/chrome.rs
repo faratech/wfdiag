@@ -118,7 +118,7 @@ impl WfdiagShell {
                                 .font_size(11.5)
                                 .vertical_alignment(VerticalAlignment::Center),
                         )),
-                )
+                ).into()
     }
 
     /// The navigation rail: pages, tools, the pane toggle, and the host card.
@@ -185,7 +185,7 @@ impl WfdiagShell {
         .collect::<Vec<_>>();
 
         let pane_toggle: View = if rail_forced_collapsed {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         } else {
             nav_button(
                 env.palette,
@@ -261,6 +261,7 @@ impl WfdiagShell {
                         Border::new().grid_row(2).content(pane_footer),
                     )),
             )
+            .into()
     }
 
     /// The custom title bar: the brand, and the four action buttons.
@@ -357,7 +358,7 @@ impl WfdiagShell {
             title_settings,
         ));
 
-        (title_brand, title_bar.into(), title_actions)
+        (title_brand.into(), title_bar.into(), title_actions.into())
     }
 
     /// The two cross-faded wallpapers behind everything else.
@@ -374,7 +375,8 @@ impl WfdiagShell {
                 Image::new()
                     .source_data(EncodedImage::from_static(WALLPAPER_LIGHT))
                     .stretch(Stretch::UniformToFill),
-            );
+            )
+            .into();
         let dark_wallpaper: View = Border::new()
             .grid_row_span(2)
             .opacity(if env.theme == WindowTheme::Light {
@@ -387,7 +389,8 @@ impl WfdiagShell {
                 Image::new()
                     .source_data(EncodedImage::from_static(WALLPAPER_DARK))
                     .stretch(Stretch::UniformToFill),
-            );
+            )
+            .into();
 
         (light_wallpaper, dark_wallpaper)
     }

@@ -395,7 +395,7 @@ def assert_manifest_contract(
         "MinVersion"
     ) != WINDOWS_APP_RUNTIME_MIN_VERSION:
         raise ProbeBuildError(
-            "generated manifest is not aligned to Microsoft.WindowsAppRuntime.2 2.4.0.0"
+            f"generated manifest is not aligned to {WINDOWS_APP_RUNTIME_FRAMEWORK} {WINDOWS_APP_RUNTIME_MIN_VERSION}"
         )
 
     assets = manifest_asset_paths(root)

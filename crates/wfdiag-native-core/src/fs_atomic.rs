@@ -65,8 +65,7 @@ fn temp_sibling(path: &Path) -> PathBuf {
     let attempt = ATTEMPT.fetch_add(1, Ordering::Relaxed);
     let mut name = path
         .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
+        .map_or_default(std::ffi::OsStr::to_os_string);
     name.push(format!(".{}.{attempt}.tmp", std::process::id()));
     path.with_file_name(name)
 }

@@ -214,8 +214,7 @@ async fn run_turn(
     let answer = messages
         .last()
         .filter(|message| message.role == ChatRole::Assistant)
-        .map(|message| message.content.clone())
-        .unwrap_or_default();
+        .map_or_default(|message| message.content.clone());
     TurnOutcome {
         status: outcome.expect("turn must not error against the mock"),
         deltas: emitter.deltas.lock().expect("deltas").clone(),

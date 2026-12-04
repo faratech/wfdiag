@@ -70,5 +70,4 @@ pub(crate) enum NoticeMsg {
     Closed { epoch: u64 },
     Expired { epoch: u64, timer_generation: u64 },
     TimerCancelled { epoch: u64, timer_generation: u64 },
-    TimerRejected { epoch: u64, timer_generation: u64 },
 }

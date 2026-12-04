@@ -43,7 +43,7 @@ impl AboutDialog {
                 .background(Color::argb(52, 0, 0, 0))
                 .into()
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
         let dialog = about_dialog(
             env.palette,

@@ -677,7 +677,7 @@ impl WfdiagShell {
                 // same order a normal shutdown uses.
                 self.begin_engine_shutdown();
                 window::request_forced_close();
-                if !context.window().request_close() {
+                if !context.close_window() {
                     // Reactor declined the close (never seen in practice).
                     // Disarm the forced close so the next ordinary title-bar
                     // close still honours close-to-tray (#197), and drop the

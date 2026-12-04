@@ -91,8 +91,7 @@ impl MemoryAuditSink {
     pub fn entries(&self) -> Vec<AuditEntry> {
         self.entries
             .lock()
-            .map(|entries| entries.clone())
-            .unwrap_or_default()
+            .map_or_default(|entries| entries.clone())
     }
 }
 

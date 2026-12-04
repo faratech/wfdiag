@@ -167,10 +167,9 @@ impl MonitorHandle for WindowsMonitorHandle {
                 let connections = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map(|runtime| {
+                    .map_or_default(|runtime| {
                         runtime.block_on(wfdiag_native_monitor::get_network_connections())
-                    })
-                    .unwrap_or_default();
+                    });
                 let _ = sender.send(connections.iter().map(NetworkConnection::from).collect());
             })
             .map_err(|error| error.to_string())?;

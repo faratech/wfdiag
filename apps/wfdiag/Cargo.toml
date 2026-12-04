@@ -41,7 +41,7 @@ wfdiag-native-settings = { workspace = true }
 wfdiag-native-system = { workspace = true }
 wfdiag-native-update = { workspace = true }
 wfdiag-ui-core = { workspace = true }
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "ApplicationModel_DataTransfer",
     "Data_Xml_Dom",
     "Foundation_Collections",
@@ -60,10 +60,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = "0.100.0"
-windows-reactor = "0.100.0"
+windows-core = { workspace = true }
+windows-reactor = "0.101.0"
 
 [build-dependencies]
 embed-resource.workspace = true
 serde_json = { workspace = true }
-windows-reactor-setup = "0.100.0"
+windows-reactor-setup = "0.101.0"

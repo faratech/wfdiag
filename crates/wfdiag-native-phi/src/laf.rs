@@ -107,7 +107,7 @@ impl LimitedAccessFeatures {
                 core::mem::transmute_copy(attestation),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         })
     }
 

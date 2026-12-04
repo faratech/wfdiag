@@ -39,7 +39,7 @@ impl WfdiagShell {
                     }
                 }
             }
-            PaletteMsg::FocusCancelled { epoch } | PaletteMsg::FocusRejected { epoch } => {
+            PaletteMsg::FocusCancelled { epoch } => {
                 if self.palette.epoch == epoch {
                     self.palette.focus_task = None;
                 }

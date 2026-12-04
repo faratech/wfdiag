@@ -88,7 +88,7 @@ pub(crate) struct ScreenCx<'a> {
     pub(crate) scan: ScanFacts,
     /// The Reactor context, for the one UI-owned debounce that still needs a
     /// background task.
-    pub(crate) context: &'a ComponentContext<WfdiagShell>,
+    pub(crate) context: &'a ComponentContext<'a, WfdiagShell>,
     app: Option<&'a mut AppService>,
     effects: &'a mut Vec<Effect>,
 }

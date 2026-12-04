@@ -1824,18 +1824,15 @@ impl AppService {
     fn finish_action_run(&mut self, execution: ActionExecution, automated: bool) {
         self.action_pending = None;
         // The issues the run's actions were bound to, for verification.
-        let fixed_issue_ids: Vec<String> = self
-            .action_pending_review
-            .take()
-            .map(|review| {
+        let fixed_issue_ids: Vec<String> =
+            self.action_pending_review.take().map_or_default(|review| {
                 review
                     .proposal
                     .actions
                     .iter()
                     .filter_map(|action| action.issue_id.clone())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let succeeded = execution
             .summary
             .actions

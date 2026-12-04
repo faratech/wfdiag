@@ -207,36 +207,34 @@ takes version/publish/release inputs; the packaged product is always the native 
    GitHub Release follow.
 
 `AppxManifest.xml` launches `wfdiag.exe` and depends on `Microsoft.WindowsAppRuntime.2`
-(MinVersion `2.4.0.0`) with `runFullTrust` + `systemAIModels`. That framework name and floor
+(MinVersion `2.6.4.0`) with `runFullTrust` + `systemAIModels`. That framework name and floor
 are **single-sourced** from `reactor-baselines/manifest.json` → `reactor_pin` and read by
 `scripts/bump-version.py`, `check-reactor-readiness.py`, and `check-external-gates.py`.
 
 ### Reactor pin policy
 
-`windows-reactor`, `windows-reactor-setup`, and `windows-core` are consumed from the
-**official crates.io 0.100.0 release** — the same reviewed source the git revision
-`1be5649497b59fe7cc2fb0ae5b0ebd7787327cc8` was pinned to; the revision is retained in
-`reactor-baselines/manifest.json` (`reactor_pin.revision`) as provenance. Adopted
-2026-09-03 when crates.io published the real 0.100.0 (superseding the `0.0.0` placeholder).
+`windows`, `windows-core`, `windows-collections`, `windows-future`, `windows-link`,
+`windows-reactor`, and `windows-reactor-setup` are consumed from the **official crates.io
+0.101.0 release** (provenance commit `ac9f713f12ba61f08ad93636c7b5d602988b8320`, Windows
+App Runtime `2.6.4`, adopted 2026-12-03, superseding the 0.100.0 / 0.62 split).
 A branch, tag, floating git dependency, or any other version is prohibited. Moving the pin
-means updating, in one reviewed change: the three Cargo dependencies and
+means updating, in one reviewed change: the workspace/shell Cargo dependencies,
+`AppxManifest.xml` (if the Windows App Runtime floor moves), and
 `reactor-baselines/manifest.json` (`reactor_pin`) — the single source;
 `scripts/build-reactor-msix-probe.py` and `scripts/check-external-gates.py` read the pin
 from the manifest and need no edit — plus the `EXPECTED_REACTOR_*` constants in
 `scripts/check-reactor-readiness.py`, whose readiness cross-check fails loudly on drift.
 `check-external-gates.py` watches crates.io for anything newer than the adopted release.
 
-**Type-system boundary (#213).** The workspace therefore links two distinct windows-rs type
-systems: crates.io `windows`/`windows-core` 0.62 (engine crates and the shell's Win32 edges)
-and the pinned 0.100.0 revision (`windows-reactor`, its companion crates, and the shell's
-`windows_core`). `check-reactor-readiness.py` allowlists exactly {0.62, 0.100} and fails on
-any other windows-core family in the lock. Their types are disjoint and no typed value may cross between them —
-crossing is raw ABI only (`*mut c_void`, vtable pointers, as in `wfdiag-native-phi`'s deliberate
-`DllGetActivationFactory` bridge); never `?`, never `impl Interface`, never a shared struct. In
-`apps/wfdiag/src`, 0.100 `windows_core` may appear only in `platform/focus.rs` and the generated
-`platform/winui_focus_bindings.rs`, and `windows::Win32` only under `platform/`.
-`check-reactor-readiness.py` (`types.boundary`) enforces both halves and surveys `Cargo.lock`
-so any third windows-core family fails a gate instead of a review.
+**Type-system boundary (#213).** All first-party workspace crates are now consolidated onto
+the single `0.101.0` windows-rs type system (`windows`, `windows-core`, `windows-reactor`,
+and companion crates). `Cargo.lock` still carries `windows-core` 0.62 transitively via
+third-party dependencies (`process-wrap`, `iana-time-zone`), so `check-reactor-readiness.py`
+allowlists `{0.62, 0.101}` and fails on any other `windows-core` family in the lock. To keep
+platform FFI isolated in `apps/wfdiag/src`, `windows_core` may appear only in
+`platform/focus.rs` and the generated `platform/winui_focus_bindings.rs`, and
+`windows::Win32` only under `platform/`. `check-reactor-readiness.py` (`types.boundary`)
+enforces both halves and surveys `Cargo.lock`.
 
 ## Readiness and validation gates
 

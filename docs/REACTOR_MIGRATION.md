@@ -29,7 +29,7 @@ JavaScript, or maintain a web/native UI bridge. That is enforced, not merely int
 - The native shell is decomposed: a thin `main.rs` over `app/`, `screens/`, `dialogs/`,
   `widgets/`, `platform/`, `ai/`, and `fixtures/`.
 - Release plumbing is native-first: `AppxManifest.xml` launches `wfdiag.exe` and depends on
-  `Microsoft.WindowsAppRuntime.2` (MinVersion `2.4.0.0`), single-sourced from
+  `Microsoft.WindowsAppRuntime.2` (MinVersion `2.6.4.0`), single-sourced from
   `reactor-baselines/manifest.json` → `reactor_pin`; the Store workflow builds the native
   shell per architecture and packages it through
   `scripts/build-reactor-msix-probe.py {stage,pack,bundle,validate-msix}`;
@@ -104,6 +104,14 @@ approximating the source depth without a browser renderer.
 > [Cutover decision](#cutover-decision-2026-09-01). Moving the pin still requires updating both
 > Cargo dependencies, `reactor-baselines/manifest.json` (`reactor_pin`), and
 > `scripts/build-reactor-msix-probe.py` in one reviewed change. Historical text follows.
+
+> **2026-12-03 update:** crates.io published the unified `0.101.0` release
+> across `windows`, `windows-core`, `windows-reactor`, `windows-reactor-setup`,
+> and companion crates (Windows App Runtime `2.6.4`, provenance commit
+> `ac9f713f12ba61f08ad93636c7b5d602988b8320`). All first-party workspace crates
+> are now consolidated onto `0.101.0`; `windows-core` `0.62.2` remains in
+> `Cargo.lock` only transitively via third-party crates (`process-wrap`,
+> `iana-time-zone`). Historical notes from the `0.100.0` / `0.62` split follow.
 
 > **2026-09-03 update:** crates.io publishes the real `0.100.0` for
 > `windows-reactor`, `windows-reactor-setup`, and `windows-core`; the

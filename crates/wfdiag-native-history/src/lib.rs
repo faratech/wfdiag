@@ -49,8 +49,7 @@ pub mod diagnostics {
     pub fn get_all_tasks() -> Vec<DiagnosticTask> {
         catalog()
             .read()
-            .map(|tasks| tasks.clone())
-            .unwrap_or_default()
+            .map_or_else(|_| Vec::new(), |tasks| tasks.clone())
     }
 }
 

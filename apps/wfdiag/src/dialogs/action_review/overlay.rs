@@ -68,27 +68,29 @@ impl ActionReviewDialog {
                     result,
                 })
             });
-            ContentDialog::new()
-                .title(presentation.title)
-                .is_open(true)
-                .primary_button_text(presentation.primary_label)
-                .secondary_button_text("Cancel")
-                .on_closed(on_closed)
-                .content(
-                    Border::new()
-                        .width(438.0)
-                        .background(env.palette.card_strong)
-                        .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                        .content(
-                            TextBlock::new()
-                                .text(preview)
-                                .font_size(12.5)
-                                .is_text_selection_enabled(true)
-                                .text_wrapping(TextWrapping::Wrap),
-                        ),
-                )
+            crate::widgets::chrome::dialog_host(
+                ContentDialog::new()
+                    .title(presentation.title)
+                    .is_open(true)
+                    .primary_button_text(presentation.primary_label)
+                    .secondary_button_text("Cancel")
+                    .on_closed(on_closed)
+                    .content(
+                        Border::new()
+                            .width(438.0)
+                            .background(env.palette.card_strong)
+                            .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
+                            .content(
+                                TextBlock::new()
+                                    .text(preview)
+                                    .font_size(12.5)
+                                    .is_text_selection_enabled(true)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                    ),
+            )
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
 
         let repair_dialog = if let Some(proposal) = self.repair_confirm.as_ref() {
@@ -116,31 +118,33 @@ impl ActionReviewDialog {
                     result,
                 })
             });
-            ContentDialog::new()
-                .title(presentation.title)
-                .is_open(true)
-                .primary_button_text(if presentation.schedules_restart {
-                    "Schedule restart"
-                } else {
-                    "Run repair once"
-                })
-                .secondary_button_text("Cancel")
-                .on_closed(on_closed)
-                .content(
-                    Border::new()
-                        .width(412.0)
-                        .background(env.palette.card_strong)
-                        .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                        .content(
-                            TextBlock::new()
-                                .text(preview)
-                                .font_size(12.5)
-                                .is_text_selection_enabled(true)
-                                .text_wrapping(TextWrapping::Wrap),
-                        ),
-                )
+            crate::widgets::chrome::dialog_host(
+                ContentDialog::new()
+                    .title(presentation.title)
+                    .is_open(true)
+                    .primary_button_text(if presentation.schedules_restart {
+                        "Schedule restart"
+                    } else {
+                        "Run repair once"
+                    })
+                    .secondary_button_text("Cancel")
+                    .on_closed(on_closed)
+                    .content(
+                        Border::new()
+                            .width(412.0)
+                            .background(env.palette.card_strong)
+                            .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
+                            .content(
+                                TextBlock::new()
+                                    .text(preview)
+                                    .font_size(12.5)
+                                    .is_text_selection_enabled(true)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                    ),
+            )
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
 
         (action_review_dialog, repair_dialog)

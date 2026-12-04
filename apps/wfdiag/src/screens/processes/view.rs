@@ -318,23 +318,28 @@ pub(crate) fn processes_page(
     }
 
     let toolbar: View = if narrow {
-        StackPanel::new().spacing(8.0).children((
-            TextBox::new()
-                .height(32.0)
-                .text(filter)
-                .placeholder_text("Filter processes…")
-                .on_text_changed(filter_changed),
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .children((
-                    TextBlock::new()
-                        .text(summary)
-                        .font_size(11.5)
-                        .foreground(palette.muted)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    Border::new().grid_column(1).content(actions),
-                )),
-        ))
+        StackPanel::new()
+            .spacing(8.0)
+            .children((
+                TextBox::new()
+                    .height(32.0)
+                    .text(filter)
+                    .placeholder_text("Filter processes…")
+                    .on_text_changed(move |value: std::rc::Rc<str>| {
+                        filter_changed.call(value.to_string());
+                    }),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(summary)
+                            .font_size(11.5)
+                            .foreground(palette.muted)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Border::new().grid_column(1).content(actions),
+                    )),
+            ))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -348,7 +353,9 @@ pub(crate) fn processes_page(
                             .height(32.0)
                             .text(filter)
                             .placeholder_text("Filter processes…")
-                            .on_text_changed(filter_changed),
+                            .on_text_changed(move |value: std::rc::Rc<str>| {
+                                filter_changed.call(value.to_string());
+                            }),
                         TextBlock::new()
                             .text(summary)
                             .font_size(11.5)
@@ -357,6 +364,7 @@ pub(crate) fn processes_page(
                     )),
                 Border::new().grid_column(1).content(actions),
             ))
+            .into()
     };
 
     let empty_message: View = if visible == 0 {
@@ -369,16 +377,19 @@ pub(crate) fn processes_page(
         } else {
             "No running processes were returned.".to_string()
         };
-        Border::new().height(180.0).content(
-            TextBlock::new()
-                .text(message)
-                .font_size(12.0)
-                .foreground(palette.muted)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center),
-        )
+        Border::new()
+            .height(180.0)
+            .content(
+                TextBlock::new()
+                    .text(message)
+                    .font_size(12.0)
+                    .foreground(palette.muted)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Center),
+            )
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let rows_view = Grid::new().children((
         // Pages are bounded to 100 rows. Reactor 0.100 resets an
@@ -422,17 +433,21 @@ pub(crate) fn processes_page(
                 select_process,
             )
         })
-        .unwrap_or_else(View::empty);
+        .unwrap_or_else(crate::widgets::chrome::empty_view);
     let layout: View = if narrow {
-        StackPanel::new().spacing(12.0).children((table, detail))
+        StackPanel::new()
+            .spacing(12.0)
+            .children((table, detail))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Pixel(300.0)])
             .column_spacing(12.0)
             .children((table, placed(detail, 1, 0)))
+            .into()
     };
     let stale_error: View = if visible > 0 {
-        error.map_or_else(View::empty, |error| {
+        error.map_or_else(crate::widgets::chrome::empty_view, |error| {
             Border::new()
                 .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
                 .background(palette.err_bg)
@@ -460,21 +475,29 @@ pub(crate) fn processes_page(
                                 .content("Retry"),
                         )),
                 )
+                .into()
         })
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
-    StackPanel::new().spacing(16.0).children((
-        page_header(palette, Page::Processes, View::empty()),
-        Border::new()
-            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-            .content(toolbar),
-        stale_error,
-        Border::new()
-            .margin(Thickness::new(0.0, -4.0, 0.0, 0.0))
-            .content(layout),
-    ))
+    StackPanel::new()
+        .spacing(16.0)
+        .children((
+            page_header(
+                palette,
+                Page::Processes,
+                crate::widgets::chrome::empty_view(),
+            ),
+            Border::new()
+                .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                .content(toolbar),
+            stale_error,
+            Border::new()
+                .margin(Thickness::new(0.0, -4.0, 0.0, 0.0))
+                .content(layout),
+        ))
+        .into()
 }
 
 pub(crate) fn process_columns_258(narrow: bool) -> [GridLength; 6] {
@@ -592,6 +615,7 @@ pub(crate) fn process_header_258(
                 sort_processes,
             ),
         ))
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -616,7 +640,7 @@ pub(crate) fn process_header_cell_258(
             .foreground(palette.accent)
             .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     Button::new()
         .grid_column(column)
@@ -638,7 +662,7 @@ pub(crate) fn process_header_cell_258(
         )
         .automation_name(format!("Sort processes by {label}"))
         .on_click(move || {
-            let _ = sort_processes.call(column_key);
+            sort_processes.call(column_key);
         })
         .content(
             StackPanel::new()
@@ -654,6 +678,7 @@ pub(crate) fn process_header_cell_258(
                     arrow,
                 )),
         )
+        .into()
 }
 
 pub(crate) fn process_row_258(
@@ -722,16 +747,17 @@ pub(crate) fn process_row_258(
                 )
                 .automation_name(format!("{} PID {}", process.name, process.pid))
                 .on_click(move || {
-                    let _ = select.call(Some(identity));
+                    select.call(Some(identity));
                 })
                 .content(row),
         )
+        .into()
 }
 
 pub(crate) fn process_table_cell_258(
     palette: Palette,
     narrow: bool,
-    text: impl Into<String>,
+    text: impl AsRef<str>,
     column: i32,
 ) -> TextBlock {
     TextBlock::new()
@@ -748,33 +774,36 @@ pub(crate) fn process_table_cell_258(
 
 pub(crate) fn process_percent_stack_258(palette: Palette, narrow: bool, percent: f64) -> View {
     let meter_width = process_meter_width_258(narrow);
-    StackPanel::new().spacing(3.0).children((
-        TextBlock::new()
-            .text(format!("{percent:.1}%"))
-            .font_size(11.5)
-            .foreground(palette.muted)
-            .horizontal_alignment(HorizontalAlignment::Right),
-        Border::new()
-            .width(meter_width)
-            .height(4.0)
-            .background(palette_track())
-            .corner_radius(999.0)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .content(
-                Border::new()
-                    .width((percent.clamp(0.0, 100.0) * meter_width / 100.0).max(1.0))
-                    .height(4.0)
-                    .background(if percent > 80.0 {
-                        palette.err
-                    } else if percent > 50.0 {
-                        palette.warn
-                    } else {
-                        palette.accent
-                    })
-                    .corner_radius(999.0)
-                    .horizontal_alignment(HorizontalAlignment::Left),
-            ),
-    ))
+    StackPanel::new()
+        .spacing(3.0)
+        .children((
+            TextBlock::new()
+                .text(format!("{percent:.1}%"))
+                .font_size(11.5)
+                .foreground(palette.muted)
+                .horizontal_alignment(HorizontalAlignment::Right),
+            Border::new()
+                .width(meter_width)
+                .height(4.0)
+                .background(palette_track())
+                .corner_radius(999.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content(
+                    Border::new()
+                        .width((percent.clamp(0.0, 100.0) * meter_width / 100.0).max(1.0))
+                        .height(4.0)
+                        .background(if percent > 80.0 {
+                            palette.err
+                        } else if percent > 50.0 {
+                            palette.warn
+                        } else {
+                            palette.accent
+                        })
+                        .corner_radius(999.0)
+                        .horizontal_alignment(HorizontalAlignment::Left),
+                ),
+        ))
+        .into()
 }
 
 pub(crate) fn process_cpu_cell_258(
@@ -790,6 +819,7 @@ pub(crate) fn process_cpu_cell_258(
             3.0,
         ))
         .content(process_percent_stack_258(palette, narrow, percent))
+        .into()
 }
 
 pub(crate) fn process_memory_cell_258(
@@ -823,6 +853,7 @@ pub(crate) fn process_memory_cell_258(
                     process.memory_percent,
                 )),
         ))
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -837,40 +868,43 @@ pub(crate) fn process_pagination_258(
     next: Callback<()>,
 ) -> View {
     let range = format!("{start}–{end} of {total}");
-    Border::new().height(45.0).content(
-        Grid::new()
-            .columns([
-                GridLength::Star(1.0),
-                GridLength::Auto,
-                GridLength::Pixel(94.0),
-                GridLength::Auto,
-            ])
-            .column_spacing(9.0)
-            .children((
-                Button::new()
-                    .grid_column(1)
-                    .height(30.0)
-                    .is_enabled(can_previous)
-                    .on_click(previous)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .content("Previous"),
-                TextBlock::new()
-                    .text(range)
-                    .grid_column(2)
-                    .font_size(11.5)
-                    .foreground(palette.muted)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .vertical_alignment(VerticalAlignment::Center),
-                Button::new()
-                    .grid_column(3)
-                    .height(30.0)
-                    .margin(Thickness::new(0.0, 0.0, 12.0, 0.0))
-                    .is_enabled(can_next)
-                    .on_click(next)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .content("Next"),
-            )),
-    )
+    Border::new()
+        .height(45.0)
+        .content(
+            Grid::new()
+                .columns([
+                    GridLength::Star(1.0),
+                    GridLength::Auto,
+                    GridLength::Pixel(94.0),
+                    GridLength::Auto,
+                ])
+                .column_spacing(9.0)
+                .children((
+                    Button::new()
+                        .grid_column(1)
+                        .height(30.0)
+                        .is_enabled(can_previous)
+                        .on_click(previous)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content("Previous"),
+                    TextBlock::new()
+                        .text(range)
+                        .grid_column(2)
+                        .font_size(11.5)
+                        .foreground(palette.muted)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    Button::new()
+                        .grid_column(3)
+                        .height(30.0)
+                        .margin(Thickness::new(0.0, 0.0, 12.0, 0.0))
+                        .is_enabled(can_next)
+                        .on_click(next)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content("Next"),
+                )),
+        )
+        .into()
 }
 
 pub(crate) fn process_details_258(
@@ -886,7 +920,7 @@ pub(crate) fn process_details_258(
         .filter(|path| reveal_target_is_safe(path));
     let path_row: View = detail
         .and_then(|detail| detail.image_path.as_deref())
-        .map_or_else(View::empty, |path| {
+        .map_or_else(crate::widgets::chrome::empty_view, |path| {
             process_detail_row_258(palette, "Path", path.to_string())
         });
     let footnote = match detail {
@@ -898,7 +932,7 @@ pub(crate) fn process_details_258(
         }
         None => "Looking up the program file…",
     };
-    let reveal_button: View = image_path.map_or_else(View::empty, |_| {
+    let reveal_button: View = image_path.map_or_else(crate::widgets::chrome::empty_view, |_| {
         Border::new()
             .padding(Thickness::new(15.0, 4.0, 15.0, 4.0))
             .content(
@@ -906,7 +940,7 @@ pub(crate) fn process_details_258(
                     .height(30.0)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .on_click(move || {
-                        let _ = reveal.call(());
+                        reveal.call(());
                     })
                     .automation_name("Open file location")
                     .content(fa_icon_label(
@@ -914,6 +948,7 @@ pub(crate) fn process_details_258(
                         "Open file location",
                     )),
             )
+            .into()
     });
     Border::new()
         .background(palette.card)
@@ -960,7 +995,7 @@ pub(crate) fn process_details_258(
                                     )
                                     .automation_name("Close process details")
                                     .on_click(move || {
-                                        let _ = close.call(None);
+                                        close.call(None);
                                     })
                                     .content(icons::path(FaIcon::Xmark)),
                             )),
@@ -1002,6 +1037,7 @@ pub(crate) fn process_details_258(
                     ),
             )),
         )
+        .into()
 }
 
 pub(crate) fn process_detail_row_258(
@@ -1019,12 +1055,12 @@ pub(crate) fn process_detail_row_258(
                 .column_spacing(10.0)
                 .children((
                     TextBlock::new()
-                        .text(label)
+                        .text(label.into())
                         .font_size(11.5)
                         .foreground(palette.muted)
                         .vertical_alignment(VerticalAlignment::Center),
                     TextBlock::new()
-                        .text(value)
+                        .text(value.into())
                         .grid_column(1)
                         .font_size(11.5)
                         .horizontal_alignment(HorizontalAlignment::Right)
@@ -1032,4 +1068,5 @@ pub(crate) fn process_detail_row_258(
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
+        .into()
 }

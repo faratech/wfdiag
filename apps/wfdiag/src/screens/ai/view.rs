@@ -120,7 +120,7 @@ impl AiScreen {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
         let chatgpt_controls = if env.deterministic_visual {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         } else {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -139,6 +139,7 @@ impl AiScreen {
                         .on_click(vc.message(Message::Settings(SettingsMsg::ChatGptUsage)))
                         .content("Manage usage"),
                 ))
+                .into()
         };
         ai_page(
             &env.settings.preferred_ai_provider,
@@ -311,7 +312,7 @@ pub(crate) fn ai_page(
                                         .set("ButtonPadding", Thickness::xy(10.0, 0.0)),
                                 )
                                 .on_click(move || {
-                                    let _ = callback.call(prompt.to_string());
+                                    callback.call(prompt.to_string());
                                 })
                                 .content(TextBlock::new().text(prompt).font_size(12.0)),
                         ),
@@ -360,7 +361,7 @@ pub(crate) fn ai_page(
             provider_loading,
             provider_error,
         );
-    let model_view: View = model_label.map_or_else(View::empty, |model| {
+    let model_view: View = model_label.map_or_else(crate::widgets::chrome::empty_view, |model| {
         TextBlock::new()
             .text(format!("·  {model}"))
             .max_width(190.0)
@@ -374,7 +375,7 @@ pub(crate) fn ai_page(
     // as the Store shell hides `.ai-runtime-class` / `.ai-runtime-model`
     // below 680 px of content width.
     let execution_view: View = if pill_compact {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         TextBlock::new()
             .text(execution_label)
@@ -383,7 +384,7 @@ pub(crate) fn ai_page(
             .into()
     };
     let model_view: View = if pill_compact {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         model_view
     };
@@ -526,15 +527,18 @@ pub(crate) fn ai_page(
             sign_in_banner_action,
             dismiss_sign_in_banner,
         ),
-        _ => View::empty(),
+        _ => crate::widgets::chrome::empty_view(),
     };
 
-    StackPanel::new().spacing(16.0).children((
-        page_header(palette, Page::Ai, chatgpt_controls),
-        banner,
-        mode_bar,
-        workspace,
-    ))
+    StackPanel::new()
+        .spacing(16.0)
+        .children((
+            page_header(palette, Page::Ai, chatgpt_controls),
+            banner,
+            mode_bar,
+            workspace,
+        ))
+        .into()
 }
 
 fn sign_in_banner_card(
@@ -547,7 +551,7 @@ fn sign_in_banner_card(
         let action = action.clone();
         let banner_action = banner.action;
         move || {
-            let _ = action.call(banner_action);
+            action.call(banner_action);
         }
     };
     Border::new()
@@ -608,6 +612,7 @@ fn sign_in_banner_card(
                         )),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn ai_mode_button(
@@ -659,6 +664,7 @@ pub(crate) fn ai_mode_button(
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActivity) -> View {
@@ -678,9 +684,9 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
         .or(activity.model_output.as_deref())
         .or(activity.result_preview.as_deref())
         .unwrap_or("No tool output is available yet.");
-    Expander::new().is_expanded(false).slots([
-        SlotView::new(
-            ExpanderSlot::Header,
+    Expander::new()
+        .is_expanded(false)
+        .header(
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
                 .column_spacing(10.0)
@@ -704,9 +710,8 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
                         .foreground(state_color)
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
-        ),
-        SlotView::new(
-            ExpanderSlot::Content,
+        )
+        .content(
             TextBlock::new()
                 .text(details)
                 .font_size(10.5)
@@ -717,13 +722,13 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
                 })
                 .is_text_selection_enabled(true)
                 .text_wrapping(TextWrapping::Wrap),
-        ),
-    ])
+        )
+        .into()
 }
 
 pub(crate) fn chat_tool_history_view(palette: Palette, history: &ChatToolHistory) -> View {
     if history.activities().is_empty() {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let rows = history
         .activities()
@@ -739,6 +744,7 @@ pub(crate) fn chat_tool_history_view(palette: Palette, history: &ChatToolHistory
         .max_width(760.0)
         .spacing(4.0)
         .keyed_children(rows)
+        .into()
 }
 
 pub(crate) fn ai_preparation_panel(
@@ -755,32 +761,35 @@ pub(crate) fn ai_preparation_panel(
         (preparation.completed as f64 / preparation.total as f64 * 100.0).clamp(0.0, 100.0)
     };
     let activity: View = if let Some(error) = preparation.error {
-        StackPanel::new().spacing(10.0).children((
-            TextBlock::new()
-                .text(error.to_string())
-                .font_size(12.0)
-                .foreground(palette.err)
-                .text_wrapping(TextWrapping::Wrap)
-                .max_width(560.0)
-                .horizontal_alignment(HorizontalAlignment::Center),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .children((
-                    Button::new()
-                        .height(32.0)
-                        .resource_overrides(primary_button_resources())
-                        .on_click(retry)
-                        .automation_name("Retry pending AI request")
-                        .content("Retry"),
-                    Button::new()
-                        .height(32.0)
-                        .on_click(cancel)
-                        .automation_name("Cancel pending AI request")
-                        .content("Cancel AI request"),
-                )),
-        ))
+        StackPanel::new()
+            .spacing(10.0)
+            .children((
+                TextBlock::new()
+                    .text(error)
+                    .font_size(12.0)
+                    .foreground(palette.err)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .max_width(560.0)
+                    .horizontal_alignment(HorizontalAlignment::Center),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .children((
+                        Button::new()
+                            .height(32.0)
+                            .resource_overrides(primary_button_resources())
+                            .on_click(retry)
+                            .automation_name("Retry pending AI request")
+                            .content("Retry"),
+                        Button::new()
+                            .height(32.0)
+                            .on_click(cancel)
+                            .automation_name("Cancel pending AI request")
+                            .content("Cancel AI request"),
+                    )),
+            ))
+            .into()
     } else {
         let activity_text = if preparation.scan_cancelling {
             "Stopping the prerequisite scan…".to_string()
@@ -793,7 +802,7 @@ pub(crate) fn ai_preparation_panel(
             "Waiting to start the prerequisite scan…".to_string()
         };
         let retry_action: View = if preparation.scan_busy {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         } else {
             Button::new()
                 .height(32.0)
@@ -801,45 +810,49 @@ pub(crate) fn ai_preparation_panel(
                 .on_click(retry)
                 .automation_name("Start prerequisite scan")
                 .content("Start scan")
+                .into()
         };
-        StackPanel::new().spacing(10.0).children((
-            TextBlock::new()
-                .text(activity_text)
-                .font_size(12.0)
-                .foreground(palette.muted)
-                .horizontal_alignment(HorizontalAlignment::Center),
-            ProgressBar::new()
-                .width(310.0)
-                .height(4.0)
-                .minimum(0.0)
-                .maximum(100.0)
-                .value(progress)
-                .is_indeterminate(preparation.scan_busy && preparation.total == 0),
-            TextBlock::new()
-                .text(if preparation.total == 0 {
-                    "Preparing scan plan".to_string()
-                } else {
-                    format!(
-                        "{} of {} diagnostics collected",
-                        preparation.completed, preparation.total
-                    )
-                })
-                .font_size(10.5)
-                .foreground(palette.muted)
-                .horizontal_alignment(HorizontalAlignment::Center),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .children((
-                    retry_action,
-                    Button::new()
-                        .height(32.0)
-                        .on_click(cancel)
-                        .automation_name("Cancel pending AI request")
-                        .content("Cancel AI request"),
-                )),
-        ))
+        StackPanel::new()
+            .spacing(10.0)
+            .children((
+                TextBlock::new()
+                    .text(activity_text)
+                    .font_size(12.0)
+                    .foreground(palette.muted)
+                    .horizontal_alignment(HorizontalAlignment::Center),
+                ProgressBar::new()
+                    .width(310.0)
+                    .height(4.0)
+                    .minimum(0.0)
+                    .maximum(100.0)
+                    .value(progress)
+                    .is_indeterminate(preparation.scan_busy && preparation.total == 0),
+                TextBlock::new()
+                    .text(if preparation.total == 0 {
+                        "Preparing scan plan".to_string()
+                    } else {
+                        format!(
+                            "{} of {} diagnostics collected",
+                            preparation.completed, preparation.total
+                        )
+                    })
+                    .font_size(10.5)
+                    .foreground(palette.muted)
+                    .horizontal_alignment(HorizontalAlignment::Center),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .children((
+                        retry_action,
+                        Button::new()
+                            .height(32.0)
+                            .on_click(cancel)
+                            .automation_name("Cancel pending AI request")
+                            .content("Cancel AI request"),
+                    )),
+            ))
+            .into()
     };
 
     StackPanel::new()
@@ -870,6 +883,7 @@ pub(crate) fn ai_preparation_panel(
                 .horizontal_alignment(HorizontalAlignment::Center),
             activity,
         ))
+        .into()
 }
 
 /// The one-time connect offer's rows: one proposal per detected provider,
@@ -890,7 +904,8 @@ fn onboarding_rows(
                 .height(32.0)
                 .resource_overrides(primary_button_resources())
                 .on_click(open_settings)
-                .content(configure_label),
+                .content(configure_label)
+                .into(),
         ];
     }
     let mut rows = Vec::new();
@@ -907,7 +922,7 @@ fn onboarding_rows(
                     .height(30.0)
                     .resource_overrides(primary_button_resources())
                     .on_click(move || {
-                        let _ = callback.call(action);
+                        callback.call(action);
                     })
                     .content(candidate.label)
             }
@@ -924,14 +939,16 @@ fn onboarding_rows(
                         .foreground(palette.muted)
                         .vertical_alignment(VerticalAlignment::Center),
                     button,
-                )),
+                ))
+                .into(),
         );
     }
     rows.push(
         Button::new()
             .height(26.0)
             .on_click(dismiss_onboarding)
-            .content("Not now"),
+            .content("Not now")
+            .into(),
     );
     rows
 }
@@ -1021,7 +1038,7 @@ pub(crate) fn ai_assistant_workspace(
                             .automation_name("Never use cloud fallback")
                             .content("Never use cloud"),
                     )),
-            ))
+            )).into()
     } else if let Some(consent) = full_scan_consent {
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
@@ -1062,7 +1079,7 @@ pub(crate) fn ai_assistant_workspace(
                             .automation_name("Dismiss Full Scan request")
                             .content("Not now"),
                     )),
-            ))
+            )).into()
     } else if preparation.is_chat() {
         ai_preparation_panel(
             palette,
@@ -1141,6 +1158,7 @@ pub(crate) fn ai_assistant_workspace(
                                 .foreground(palette.muted)
                                 .vertical_alignment(VerticalAlignment::Center),
                         ))
+                        .into()
                 } else {
                     render_markdown_lite(
                         &text,
@@ -1153,7 +1171,7 @@ pub(crate) fn ai_assistant_workspace(
                 };
                 let tools = chat_tool_history_view(palette, &message.tools);
                 let proposals: View = if message.proposals.is_empty() {
-                    View::empty()
+                    crate::widgets::chrome::empty_view()
                 } else {
                     TextBlock::new()
                         .text(format!(
@@ -1165,17 +1183,16 @@ pub(crate) fn ai_assistant_workspace(
                         .text_wrapping(TextWrapping::Wrap)
                         .into()
                 };
-                let terminal: View =
-                    message
-                        .terminal_message
-                        .as_ref()
-                        .map_or_else(View::empty, |terminal| {
-                            TextBlock::new()
-                                .text(terminal.clone())
-                                .font_size(10.5)
-                                .foreground(palette.muted)
-                                .into()
-                        });
+                let terminal: View = message.terminal_message.as_ref().map_or_else(
+                    crate::widgets::chrome::empty_view,
+                    |terminal| {
+                        TextBlock::new()
+                            .text(terminal.clone())
+                            .font_size(10.5)
+                            .foreground(palette.muted)
+                            .into()
+                    },
+                );
                 KeyedView::new(
                     format!("{}-{:?}", message.turn, message.role),
                     StackPanel::new()
@@ -1215,6 +1232,7 @@ pub(crate) fn ai_assistant_workspace(
                     .padding(Thickness::new(24.0, 18.0, 24.0, 18.0))
                     .content(StackPanel::new().spacing(13.0).keyed_children(rows)),
             )
+            .into()
     } else if let Some(answer) = answer {
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -1251,6 +1269,7 @@ pub(crate) fn ai_assistant_workspace(
                             )),
                     ),
             )
+            .into()
     } else if !deterministic_visual && (provider_loading && !provider_ready) {
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
@@ -1263,6 +1282,7 @@ pub(crate) fn ai_assistant_workspace(
                     .font_size(18.0)
                     .font_weight(FontWeight::BOLD),
             ))
+            .into()
     } else if !deterministic_visual && (!ai_enabled || !provider_ready) {
         let configure_label = if ai_enabled {
             "Configure AI"
@@ -1317,6 +1337,7 @@ pub(crate) fn ai_assistant_workspace(
                     .enumerate()
                     .map(|(index, view)| KeyedView::new(index, view)),
             )
+            .into()
     } else {
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
@@ -1339,6 +1360,7 @@ pub(crate) fn ai_assistant_workspace(
                     .margin(Thickness::new(0.0, 5.0, 0.0, 0.0))
                     .horizontal_alignment(HorizontalAlignment::Center),
             ))
+            .into()
     };
 
     let header_trailing: View = if conversation_active {
@@ -1363,13 +1385,14 @@ pub(crate) fn ai_assistant_workspace(
                             .foreground(palette.muted),
                     )),
             )
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let prompts: View = if conversation_active
         || (!deterministic_visual && (provider_loading || !ai_enabled || !provider_ready))
     {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         VariableSizedWrapGrid::new()
             .grid_row(2)
@@ -1377,6 +1400,7 @@ pub(crate) fn ai_assistant_workspace(
             .orientation(Orientation::Horizontal)
             .item_height(27.0)
             .keyed_children(prompt_buttons)
+            .into()
     };
 
     // A conversation whose provider has since dropped keeps its transcript
@@ -1414,9 +1438,9 @@ pub(crate) fn ai_assistant_workspace(
                             .automation_name("Open Settings")
                             .content("Open Settings"),
                     )),
-            )
+            ).into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     let composer_placeholder = if preparation.intent.is_some() {
@@ -1502,7 +1526,9 @@ pub(crate) fn ai_assistant_workspace(
                                                     && !provider_loading
                                                     && !interaction_blocked),
                                         )
-                                        .on_text_changed(input_changed)
+                                        .on_text_changed(move |value: std::rc::Rc<str>| {
+                                            input_changed.call(value.to_string());
+                                        })
                                         .element_ref(composer_reference)
                                         .automation_name("Chat message"),
                                     if chat_pending {
@@ -1533,6 +1559,7 @@ pub(crate) fn ai_assistant_workspace(
                         ),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn ai_user_message(_palette: Palette, text: &'static str) -> View {
@@ -1582,6 +1609,7 @@ pub(crate) fn ai_user_message(_palette: Palette, text: &'static str) -> View {
                         .vertical_alignment(VerticalAlignment::Center),
                 ),
         ))
+        .into()
 }
 
 pub(crate) fn ai_assistant_message(palette: Palette, content: impl Into<View>) -> View {
@@ -1607,6 +1635,7 @@ pub(crate) fn ai_assistant_message(palette: Palette, content: impl Into<View>) -
                 content.into(),
             )),
         ))
+        .into()
 }
 
 pub(crate) fn ai_error_message(palette: Palette) -> View {
@@ -1675,8 +1704,9 @@ pub(crate) fn ai_response_message(palette: Palette) -> View {
 }
 
 pub(crate) fn ai_conversation_body(palette: Palette, state: VisualState) -> View {
-    let content: View = if state == VisualState::AiConversationBottomCompact {
-        StackPanel::new().spacing(13.0).children((
+    let content: View =
+        if state == VisualState::AiConversationBottomCompact {
+            StackPanel::new().spacing(13.0).children((
             Border::new()
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .margin(Thickness::new(0.0, -17.0, 10.0, 0.0))
@@ -1695,18 +1725,21 @@ pub(crate) fn ai_conversation_body(palette: Palette, state: VisualState) -> View
             ai_error_message(palette),
             ai_user_message(palette, "What does CPU usage mean?"),
             ai_response_message(palette),
-        ))
-    } else {
-        StackPanel::new().spacing(13.0).children((
-            ai_user_message(
-                palette,
-                "Help me understand and fix “Excessive Temporary Files”.",
-            ),
-            ai_error_message(palette),
-            ai_user_message(palette, "What does CPU usage mean?"),
-            ai_response_message(palette),
-        ))
-    };
+        )).into()
+        } else {
+            StackPanel::new()
+                .spacing(13.0)
+                .children((
+                    ai_user_message(
+                        palette,
+                        "Help me understand and fix “Excessive Temporary Files”.",
+                    ),
+                    ai_error_message(palette),
+                    ai_user_message(palette, "What does CPU usage mean?"),
+                    ai_response_message(palette),
+                ))
+                .into()
+        };
 
     ScrollViewer::new()
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Visible)
@@ -1715,6 +1748,7 @@ pub(crate) fn ai_conversation_body(palette: Palette, state: VisualState) -> View
                 .padding(Thickness::new(18.0, 14.0, 12.0, 14.0))
                 .content(content),
         )
+        .into()
 }
 
 pub(crate) fn ai_issue_to_chat_body(palette: Palette) -> View {
@@ -1804,7 +1838,7 @@ pub(crate) fn ai_issue_to_chat_body(palette: Palette) -> View {
                                 )),
                         ))),
                 ))),
-        )
+        ).into()
 }
 
 pub(crate) fn bot_avatar(size: f64) -> View {
@@ -1819,6 +1853,7 @@ pub(crate) fn bot_avatar(size: f64) -> View {
                 .height(size)
                 .stretch(Stretch::UniformToFill),
         )
+        .into()
 }
 
 pub(crate) fn primary_button_resources() -> ResourceOverrides {
@@ -1960,8 +1995,10 @@ pub(crate) fn ai_scan_report_workspace(
                 .resource_overrides(primary_button_resources())
                 .on_click(generate)
                 .automation_name("Run Quick Scan and generate report")
-                .content("Run Quick Scan & Generate"),
+                .content("Run Quick Scan & Generate")
+                .into(),
         )
+        .into()
     } else if !deterministic_visual && !ai_enabled && !has_report {
         empty_state(
             FaIcon::Gear,
@@ -1972,15 +2009,18 @@ pub(crate) fn ai_scan_report_workspace(
                 .resource_overrides(primary_button_resources())
                 .on_click(open_settings)
                 .automation_name("Open Settings")
-                .content("Open Settings"),
+                .content("Open Settings")
+                .into(),
         )
+        .into()
     } else if !deterministic_visual && provider_loading && !provider_ready && !has_report {
         empty_state(
             FaIcon::Refresh,
             "Checking AI provider…",
             "Report actions will be available when the provider check finishes.",
-            View::empty(),
+            crate::widgets::chrome::empty_view(),
         )
+        .into()
     } else if !deterministic_visual && !provider_ready && !has_report {
         empty_state(
             FaIcon::CircleInfo,
@@ -1991,8 +2031,10 @@ pub(crate) fn ai_scan_report_workspace(
                 .resource_overrides(primary_button_resources())
                 .on_click(open_settings)
                 .automation_name("Configure AI")
-                .content("Configure AI"),
+                .content("Configure AI")
+                .into(),
         )
+        .into()
     } else if let Some(error) = report_error {
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
@@ -2008,7 +2050,7 @@ pub(crate) fn ai_scan_report_workspace(
                     .font_weight(FontWeight::BOLD)
                     .horizontal_alignment(HorizontalAlignment::Center),
                 TextBlock::new()
-                    .text(error.to_string())
+                    .text(error)
                     .font_size(12.5)
                     .foreground(palette.err)
                     .text_wrapping(TextWrapping::Wrap)
@@ -2020,6 +2062,7 @@ pub(crate) fn ai_scan_report_workspace(
                     .automation_name("Try again")
                     .content("Try again"),
             ))
+            .into()
     } else if has_report || report_generating {
         let text = report_text.unwrap_or_default();
         let header_actions: View = if report_generating {
@@ -2027,6 +2070,7 @@ pub(crate) fn ai_scan_report_workspace(
                 .on_click(cancel)
                 .automation_name("Stop report generation")
                 .content("Stop")
+                .into()
         } else {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -2042,6 +2086,7 @@ pub(crate) fn ai_scan_report_workspace(
                         .automation_name("Regenerate report")
                         .content("Regenerate"),
                 ))
+                .into()
         };
         let content: View = if text.is_empty() {
             StackPanel::new()
@@ -2054,6 +2099,7 @@ pub(crate) fn ai_scan_report_workspace(
                         .font_size(12.5)
                         .foreground(palette.muted),
                 ))
+                .into()
         } else {
             render_markdown_lite(
                 text,
@@ -2090,6 +2136,7 @@ pub(crate) fn ai_scan_report_workspace(
                         )),
                     ),
             )
+            .into()
     } else {
         empty_state(
             FaIcon::FileExport,
@@ -2100,8 +2147,8 @@ pub(crate) fn ai_scan_report_workspace(
                 .resource_overrides(primary_button_resources())
                 .on_click(generate)
                 .automation_name("Generate report")
-                .content("Generate report"),
-        )
+                .content("Generate report").into(),
+        ).into()
     };
     Border::new()
         .height(workspace_height)
@@ -2110,6 +2157,7 @@ pub(crate) fn ai_scan_report_workspace(
         .border_thickness(1.0)
         .corner_radius(9.0)
         .content(body)
+        .into()
 }
 
 #[cfg(test)]

@@ -32,7 +32,4 @@ pub(crate) enum AboutMsg {
         epoch: u64,
         result: Result<(), String>,
     },
-    ExternalRejected {
-        epoch: u64,
-    },
 }

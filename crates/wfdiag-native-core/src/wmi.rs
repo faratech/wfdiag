@@ -322,7 +322,7 @@ impl WmiConnection {
                     break;
                 }
 
-                let prop_name = name.to_string();
+                let prop_name = name.display().to_string();
                 if prop_name.is_empty() {
                     break;
                 }
@@ -330,8 +330,8 @@ impl WmiConnection {
                 let json_value = self.variant_to_json(&value);
                 props.insert(prop_name, json_value);
 
-                // Free the VARIANT's heap payload (BSTR / SAFEARRAY / COM ref). windows
-                // 0.62's VARIANT has no Drop, so without this every string/array-valued
+                // Free the VARIANT's heap payload (BSTR / SAFEARRAY / COM ref). The Win32
+                // VARIANT has no Drop, so without this every string/array-valued
                 // WMI property leaks for the life of the process. `value` is re-zeroed by
                 // VARIANT::default() at the top of the next iteration.
                 let _ = VariantClear(&raw mut value);
@@ -364,11 +364,11 @@ impl WmiConnection {
                 VT_BSTR => {
                     // Use the windows crate's safe BSTR handling
                     let bstr = &variant.Anonymous.Anonymous.Anonymous.bstrVal;
-                    // BSTR len() returns 0 for null/empty, and to_string() is safe
+                    // BSTR len() returns 0 for null/empty, and display() is safe
                     if bstr.is_empty() {
                         json!("")
                     } else {
-                        json!(bstr.to_string())
+                        json!(bstr.display().to_string())
                     }
                 }
 
@@ -488,8 +488,8 @@ impl WmiConnection {
                     )
                     .is_ok()
                     {
-                        // BSTR::to_string() handles null and empty cases
-                        let s = bstr.to_string();
+                        // BSTR::display() handles null and empty cases
+                        let s = bstr.display().to_string();
                         arr.push(json!(s));
                         // BSTR will be freed when it goes out of scope (Drop impl)
                     }

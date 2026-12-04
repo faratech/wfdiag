@@ -9,19 +9,20 @@
   },
   "reactor_pin": {
     "repository": "https://github.com/microsoft/windows-rs",
-    "revision": "1be5649497b59fe7cc2fb0ae5b0ebd7787327cc8",
-    "expected_crate_version": "0.100.0",
+    "revision": "ac9f713f12ba61f08ad93636c7b5d602988b8320",
+    "expected_crate_version": "0.101.0",
     "prototype_manifest": "apps/wfdiag/Cargo.toml",
-    "windows_app_runtime_release": "2.4.0",
+    "windows_app_runtime_release": "2.6.4",
     "windows_app_runtime_framework": "Microsoft.WindowsAppRuntime.2",
     "crates_io_observation": {
-      "checked_on": "2026-09-03",
-      "windows-reactor": "0.100.0",
-      "windows-reactor-setup": "0.100.0",
-      "windows-core": "0.100.0",
-      "note": "official release adopted as the dependency pin (supersedes the git revision consumption; same reviewed source)"
+      "checked_on": "2026-12-03",
+      "windows": "0.101.0",
+      "windows-reactor": "0.101.0",
+      "windows-reactor-setup": "0.101.0",
+      "windows-core": "0.101.0",
+      "note": "official 0.101.0 release adopted across the entire workspace (consolidating windows, windows-core, windows-reactor, and companion crates onto one 0.101.0 type system)"
     },
-    "windows_app_runtime_min_version": "2.4.0.0",
+    "windows_app_runtime_min_version": "2.6.4.0",
     "decision_record": "docs/REACTOR_MIGRATION.md#cutover-decision-2026-09-01"
   },
   "store_identity": {
@@ -719,7 +720,7 @@
     {
       "id": "official_reactor_release",
       "status": "passed",
-      "summary": "Adopted 2026-09-03: crates.io published the real windows-reactor 0.100.0 and the workspace moved to it, superseding the 2026-09-01 decision to ship on the reviewed revision 1be5649497b59fe7cc2fb0ae5b0ebd7787327cc8 while crates.io still published only the 0.0.0 placeholder. reactor_pin.revision retains the reviewed revision as provenance; the pins are exact (no branch, no floating ref).",
+      "summary": "Adopted 2026-12-03: crates.io published the unified windows/windows-reactor 0.101.0 release (revision ac9f713f12ba61f08ad93636c7b5d602988b8320, Windows App Runtime 2.6.4) and the workspace consolidated onto it, superseding the 2026-09-03 0.100.0 pin. reactor_pin.revision retains the reviewed revision as provenance; the pins are exact (no branch, no floating ref).",
       "evidence": [
         "docs/REACTOR_MIGRATION.md#cutover-decision-2026-09-01",
         "Cargo.lock",

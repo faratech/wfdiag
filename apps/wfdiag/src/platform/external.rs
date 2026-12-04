@@ -117,9 +117,7 @@ fn winrt_datetime_from_unix_duration(
         .and_then(|ticks| i64::try_from(ticks).ok())
         .ok_or(ExportDeliveryError::TimeOutOfRange)?;
 
-    Ok(DateTime {
-        UniversalTime: universal_time,
-    })
+    Ok(DateTime { universal_time })
 }
 
 fn user_formatters() -> Result<(DateTimeFormatter, DateTimeFormatter), ExportDeliveryError> {
@@ -190,10 +188,12 @@ pub fn export_date_strings_at(time: SystemTime) -> Result<ExportDateStrings, Exp
     let generated = date_time_formatter
         .Format(value)
         .map_err(windows_error("formatting the local date and time"))?
+        .display()
         .to_string();
     let local_date = date_formatter
         .Format(value)
         .map_err(windows_error("formatting the local date"))?
+        .display()
         .to_string();
 
     Ok(ExportDateStrings {
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(
             winrt_datetime_from_unix_duration(Duration::ZERO)
                 .unwrap()
-                .UniversalTime,
+                .universal_time,
             116_444_736_000_000_000
         );
     }
@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn conversion_keeps_whole_seconds_and_truncates_sub_tick_precision() {
         let value = winrt_datetime_from_unix_duration(Duration::new(1, 999)).unwrap();
-        assert_eq!(value.UniversalTime, 116_444_736_010_000_009);
+        assert_eq!(value.universal_time, 116_444_736_010_000_009);
     }
 
     #[test]

@@ -152,6 +152,7 @@ pub(crate) fn diagnostic_category_progress_chip(
                 .vertical_alignment(VerticalAlignment::Center)
                 .automation_name(format!("{label}, {state}")),
         )
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -185,7 +186,7 @@ pub(crate) fn diagnostics_scanning_page(
         .into_iter()
         .map(|progress| {
             let key = progress.category.clone();
-            (key, diagnostic_category_progress_chip(palette, &progress))
+            keyed(key, diagnostic_category_progress_chip(palette, &progress))
         })
         .collect::<Vec<_>>();
 
@@ -261,12 +262,17 @@ pub(crate) fn diagnostics_scanning_page(
     Grid::new()
         .rows([GridLength::Auto, GridLength::Star(1.0)])
         .children((
-            page_header(palette, Page::Diagnostics, View::empty()),
+            page_header(
+                palette,
+                Page::Diagnostics,
+                crate::widgets::chrome::empty_view(),
+            ),
             Border::new()
                 .grid_row(1)
                 .padding(Thickness::new(0.0, 0.0, 0.0, 18.0))
                 .content(hero),
         ))
+        .into()
 }
 
 pub(crate) fn live_collected_statistic(
@@ -274,28 +280,31 @@ pub(crate) fn live_collected_statistic(
     collected: usize,
     completed: usize,
 ) -> View {
-    StackPanel::new().spacing(1.0).children((
-        TextBlock::new()
-            .text("COLLECTED")
-            .font_size(10.5)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .foreground(palette.muted),
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(3.0)
-            .children((
-                TextBlock::new()
-                    .text(collected.to_string())
-                    .font_size(21.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(palette.accent),
-                TextBlock::new()
-                    .text(format!("/ {completed}"))
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .margin(Thickness::new(0.0, 7.0, 0.0, 0.0)),
-            )),
-    ))
+    StackPanel::new()
+        .spacing(1.0)
+        .children((
+            TextBlock::new()
+                .text("COLLECTED")
+                .font_size(10.5)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(palette.muted),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(3.0)
+                .children((
+                    TextBlock::new()
+                        .text(collected.to_string())
+                        .font_size(21.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .foreground(palette.accent),
+                    TextBlock::new()
+                        .text(format!("/ {completed}"))
+                        .font_size(12.0)
+                        .foreground(palette.muted)
+                        .margin(Thickness::new(0.0, 7.0, 0.0, 0.0)),
+                )),
+        ))
+        .into()
 }
 
 pub(crate) const MAX_DIAGNOSTIC_PREVIEW_CHARS: usize = 48_000;
@@ -411,17 +420,20 @@ pub(crate) fn diagnostic_grounding_view(palette: Palette, trace: &GroundingTrace
         format!("Live grounding · {} {noun}", trace.source_count)
     };
     let error: View = if trace.source_count > 0 {
-        trace.error.as_deref().map_or_else(View::empty, |error| {
-            TextBlock::new()
-                .text(error)
-                .font_size(10.5)
-                .foreground(palette.err)
-                .is_text_selection_enabled(true)
-                .text_wrapping(TextWrapping::Wrap)
-                .into()
-        })
+        trace
+            .error
+            .as_deref()
+            .map_or_else(crate::widgets::chrome::empty_view, |error| {
+                TextBlock::new()
+                    .text(error)
+                    .font_size(10.5)
+                    .foreground(palette.err)
+                    .is_text_selection_enabled(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            })
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let sources = trace
         .sources
@@ -435,20 +447,26 @@ pub(crate) fn diagnostic_grounding_view(palette: Palette, trace: &GroundingTrace
         })
         .collect::<Vec<_>>();
     let sources: View = if sources.is_empty() {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
-        StackPanel::new().spacing(2.0).keyed_children(sources)
+        StackPanel::new()
+            .spacing(2.0)
+            .keyed_children(sources)
+            .into()
     };
-    StackPanel::new().spacing(3.0).children((
-        TextBlock::new()
-            .text(summary)
-            .font_size(10.5)
-            .foreground(palette.muted)
-            .is_text_selection_enabled(true)
-            .text_wrapping(TextWrapping::Wrap),
-        error,
-        sources,
-    ))
+    StackPanel::new()
+        .spacing(3.0)
+        .children((
+            TextBlock::new()
+                .text(summary)
+                .font_size(10.5)
+                .foreground(palette.muted)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap),
+            error,
+            sources,
+        ))
+        .into()
 }
 
 pub(crate) fn diagnostic_analysis_panel(
@@ -460,7 +478,7 @@ pub(crate) fn diagnostic_analysis_panel(
     cancel: Callback<()>,
 ) -> View {
     if analysis.is_none() && !available {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let analysis = analysis.cloned().unwrap_or_default();
     let provider = analysis.provider_use.as_ref().map_or_else(
@@ -483,7 +501,7 @@ pub(crate) fn diagnostic_analysis_panel(
     let grounding: View = analysis
         .grounding
         .as_ref()
-        .map_or_else(View::empty, |trace| {
+        .map_or_else(crate::widgets::chrome::empty_view, |trace| {
             diagnostic_grounding_view(palette, trace)
         });
     let body: View = if analysis.busy {
@@ -502,36 +520,43 @@ pub(crate) fn diagnostic_analysis_panel(
                     .automation_name("Cancel diagnostic analysis")
                     .content("Cancel"),
             ))
+            .into()
     } else if let Some(error) = analysis.error.as_deref() {
-        StackPanel::new().spacing(8.0).children((
-            TextBlock::new()
-                .text(error)
-                .font_size(12.0)
-                .foreground(palette.err)
-                .text_wrapping(TextWrapping::Wrap),
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(retry)
-                .automation_name("Retry diagnostic analysis")
-                .content("Retry analysis"),
-        ))
+        StackPanel::new()
+            .spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .text(error)
+                    .font_size(12.0)
+                    .foreground(palette.err)
+                    .text_wrapping(TextWrapping::Wrap),
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(retry)
+                    .automation_name("Retry diagnostic analysis")
+                    .content("Retry analysis"),
+            ))
+            .into()
     } else if let Some(interpretation) = analysis.interpretation.as_deref() {
-        StackPanel::new().spacing(8.0).children((
-            grounding,
-            render_markdown_lite(
-                interpretation,
-                MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
-            ),
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(retry)
-                .automation_name("Retry diagnostic analysis")
-                .content(if analysis.cached {
-                    "Refresh cached analysis"
-                } else {
-                    "Retry analysis"
-                }),
-        ))
+        StackPanel::new()
+            .spacing(8.0)
+            .children((
+                grounding,
+                render_markdown_lite(
+                    interpretation,
+                    MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
+                ),
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(retry)
+                    .automation_name("Retry diagnostic analysis")
+                    .content(if analysis.cached {
+                        "Refresh cached analysis"
+                    } else {
+                        "Retry analysis"
+                    }),
+            ))
+            .into()
     } else {
         Button::new()
             .horizontal_alignment(HorizontalAlignment::Left)
@@ -541,6 +566,7 @@ pub(crate) fn diagnostic_analysis_panel(
                 FaIcon::WandMagicSparkles,
                 "Interpret this diagnostic",
             ))
+            .into()
     };
 
     Border::new()
@@ -569,6 +595,7 @@ pub(crate) fn diagnostic_analysis_panel(
                 body,
             )),
         )
+        .into()
 }
 
 pub(crate) fn diagnostic_output_mode_button(
@@ -606,6 +633,7 @@ pub(crate) fn diagnostic_output_mode_button(
                 .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
         )
         .content(label)
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -638,7 +666,11 @@ pub(crate) fn diagnostics_live_results_page(
         return Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .children((
-                page_header(palette, Page::Diagnostics, View::empty()),
+                page_header(
+                    palette,
+                    Page::Diagnostics,
+                    crate::widgets::chrome::empty_view(),
+                ),
                 StackPanel::new()
                     .grid_row(1)
                     .spacing(16.0)
@@ -648,7 +680,9 @@ pub(crate) fn diagnostics_live_results_page(
                             .height(32.0)
                             .text(filter)
                             .placeholder_text("Filter diagnostics…")
-                            .on_text_changed(filter_changed),
+                            .on_text_changed(move |value: std::rc::Rc<str>| {
+                                filter_changed.call(value.to_string());
+                            }),
                         Border::new()
                             .padding(Thickness::uniform(28.0))
                             .background(palette.card)
@@ -662,7 +696,8 @@ pub(crate) fn diagnostics_live_results_page(
                                     .horizontal_alignment(HorizontalAlignment::Center),
                             ),
                     )),
-            ));
+            ))
+            .into();
     }
     let selected_task_id_effective = selected_task_id
         .filter(|id| visible_results.iter().any(|result| result.task_id == *id))
@@ -742,8 +777,9 @@ pub(crate) fn diagnostics_live_results_page(
                                     .foreground(palette.muted),
                             )),
                     )
+                    .into()
             } else {
-                View::empty()
+                crate::widgets::chrome::empty_view()
             };
             let duration = format_diagnostic_duration(duration_ms);
             let is_selected = selected_task_id_effective == task_id;
@@ -767,7 +803,7 @@ pub(crate) fn diagnostics_live_results_page(
                 // pointer press as well so the native row acknowledges the
                 // user's action immediately; Click remains for keyboard use.
                 .on_pointer_pressed(move |_| {
-                    let _ = pointer_select.call(pointer_task_id.clone());
+                    pointer_select.call(pointer_task_id.clone());
                 })
                 .content(
                     Button::new()
@@ -783,7 +819,7 @@ pub(crate) fn diagnostics_live_results_page(
                             let task_id = task_id.clone();
                             let select_result = select_result.clone();
                             move || {
-                                let _ = select_result.call(task_id.clone());
+                                select_result.call(task_id.clone());
                             }
                         })
                         .automation_name(format!("Diagnostic result: {name}"))
@@ -872,7 +908,9 @@ pub(crate) fn diagnostics_live_results_page(
                                 .height(30.0)
                                 .text(filter)
                                 .placeholder_text("Filter diagnostics…")
-                                .on_text_changed(filter_changed),
+                                .on_text_changed(move |value: std::rc::Rc<str>| {
+                                    filter_changed.call(value.to_string());
+                                }),
                         ),
                     ScrollViewer::new()
                         .grid_row(2)
@@ -971,7 +1009,7 @@ pub(crate) fn diagnostics_live_results_page(
                     ),
             ));
         }
-        StackPanel::new().keyed_children(grid_rows)
+        StackPanel::new().keyed_children(grid_rows).into()
     } else {
         let selected_output = if raw_output {
             visible_text_preview(
@@ -990,7 +1028,7 @@ pub(crate) fn diagnostics_live_results_page(
             .into()
     };
     let failure_callout: View = if selected.success {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         Border::new()
             .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
@@ -1032,7 +1070,7 @@ pub(crate) fn diagnostics_live_results_page(
                                     .text_wrapping(TextWrapping::Wrap),
                             )),
                     )),
-            )
+            ).into()
     };
     let analysis_view = diagnostic_analysis_panel(
         palette,
@@ -1070,8 +1108,9 @@ pub(crate) fn diagnostics_live_results_page(
                     .foreground(palette.warn)
                     .vertical_alignment(VerticalAlignment::Center),
             )
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let status_badges = StackPanel::new()
         .grid_column(2)
@@ -1172,15 +1211,19 @@ pub(crate) fn diagnostics_live_results_page(
         );
 
     let body: View = if narrow {
-        StackPanel::new().spacing(14.0).children((
-            Border::new().height(320.0).content(task_card),
-            Border::new().height(520.0).content(detail_card),
-        ))
+        StackPanel::new()
+            .spacing(14.0)
+            .children((
+                Border::new().height(320.0).content(task_card),
+                Border::new().height(520.0).content(detail_card),
+            ))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Pixel(295.0), GridLength::Star(1.0)])
             .column_spacing(14.0)
             .children((task_card, placed(detail_card, 1, 0)))
+            .into()
     };
 
     let stats = StackPanel::new()
@@ -1261,6 +1304,7 @@ pub(crate) fn diagnostics_live_results_page(
                 .margin(Thickness::new(0.0, 16.0, 0.0, 0.0))
                 .content(body),
         ))
+        .into()
 }
 
 impl DiagnosticsScreen {
@@ -1437,7 +1481,7 @@ pub(crate) fn diagnostics_page(
         .enumerate()
         .map(|(index, (group, count, name, time, passed))| {
             let group_header: View = if group.is_empty() {
-                View::empty()
+                crate::widgets::chrome::empty_view()
             } else {
                 Border::new()
                     .padding(Thickness::new(8.0, 11.0, 8.0, 5.0))
@@ -1458,6 +1502,7 @@ pub(crate) fn diagnostics_page(
                                     .foreground(palette.muted),
                             )),
                     )
+                    .into()
             };
 
             let task = Border::new()
@@ -1696,15 +1741,19 @@ pub(crate) fn diagnostics_page(
         );
 
     let body: View = if narrow {
-        StackPanel::new().spacing(14.0).children((
-            Border::new().height(320.0).content(task_card),
-            Border::new().height(520.0).content(detail_card),
-        ))
+        StackPanel::new()
+            .spacing(14.0)
+            .children((
+                Border::new().height(320.0).content(task_card),
+                Border::new().height(520.0).content(detail_card),
+            ))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Pixel(295.0), GridLength::Star(1.0)])
             .column_spacing(14.0)
             .children((task_card, placed(detail_card, 1, 0)))
+            .into()
     };
 
     Grid::new()
@@ -1758,6 +1807,7 @@ pub(crate) fn diagnostics_page(
                 .margin(Thickness::new(0.0, 16.0, 0.0, 0.0))
                 .content(body),
         ))
+        .into()
 }
 
 pub(crate) fn diagnostics_empty_page(
@@ -1846,37 +1896,45 @@ pub(crate) fn diagnostics_empty_page(
     Grid::new()
         .rows([GridLength::Auto, GridLength::Star(1.0)])
         .children((
-            page_header(palette, Page::Diagnostics, View::empty()),
+            page_header(
+                palette,
+                Page::Diagnostics,
+                crate::widgets::chrome::empty_view(),
+            ),
             Border::new()
                 .grid_row(1)
                 .padding(Thickness::new(0.0, 0.0, 0.0, 18.0))
                 .content(hero),
         ))
+        .into()
 }
 
 pub(crate) fn collected_statistic(palette: Palette) -> View {
-    StackPanel::new().spacing(1.0).children((
-        TextBlock::new()
-            .text("COLLECTED")
-            .font_size(10.5)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .foreground(palette.muted),
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(3.0)
-            .children((
-                TextBlock::new()
-                    .text("17")
-                    .font_size(21.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(palette.accent),
-                TextBlock::new()
-                    .text("/ 17")
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .vertical_alignment(VerticalAlignment::Bottom),
-            )),
-    ))
+    StackPanel::new()
+        .spacing(1.0)
+        .children((
+            TextBlock::new()
+                .text("COLLECTED")
+                .font_size(10.5)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(palette.muted),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(3.0)
+                .children((
+                    TextBlock::new()
+                        .text("17")
+                        .font_size(21.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .foreground(palette.accent),
+                    TextBlock::new()
+                        .text("/ 17")
+                        .font_size(12.0)
+                        .foreground(palette.muted)
+                        .vertical_alignment(VerticalAlignment::Bottom),
+                )),
+        ))
+        .into()
 }
 
 pub(crate) fn small_segment_button(
@@ -1913,6 +1971,7 @@ pub(crate) fn small_segment_button(
                 .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
         )
         .content(TextBlock::new().text(label).font_size(11.5))
+        .into()
 }
 
 pub(crate) fn detail_kv_row(
@@ -1944,6 +2003,7 @@ pub(crate) fn detail_kv_row(
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
+        .into()
 }
 
 #[cfg(test)]

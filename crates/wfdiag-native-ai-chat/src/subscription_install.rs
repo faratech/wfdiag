@@ -364,7 +364,7 @@ async fn run_contained_process(
     {
         // JobObject temporarily adds CREATE_SUSPENDED, assigns the child, then
         // resumes it. KillOnDrop enables KILL_ON_JOB_CLOSE for descendants.
-        wrapped.wrap(CreationFlags(CREATE_NO_WINDOW));
+        wrapped.wrap(CreationFlags(CREATE_NO_WINDOW.0));
         wrapped.wrap(JobObject);
     }
     #[cfg(unix)]

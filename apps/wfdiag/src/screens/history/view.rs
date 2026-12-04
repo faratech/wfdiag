@@ -235,7 +235,7 @@ pub(crate) fn history_live_page(
                         scan.timestamp.to_iso_string()
                     ))
                     .on_click(move || {
-                        let _ = select.call(scan_id.clone());
+                        select.call(scan_id.clone());
                     })
                     .content(history_row(
                         palette,
@@ -269,7 +269,7 @@ pub(crate) fn history_live_page(
             &format!("No saved scans match “{}”.", filter.trim()),
         )
     } else {
-        StackPanel::new().keyed_children(session_rows)
+        StackPanel::new().keyed_children(session_rows).into()
     };
 
     let sessions = Border::new()
@@ -308,12 +308,16 @@ pub(crate) fn history_live_page(
         toggle_task_detail,
     );
     let body: View = if narrow {
-        StackPanel::new().spacing(14.0).children((sessions, diff))
+        StackPanel::new()
+            .spacing(14.0)
+            .children((sessions, diff))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Star(1.4), GridLength::Star(1.0)])
             .column_spacing(14.0)
             .children((sessions, placed(diff, 1, 0)))
+            .into()
     };
     let visible_count = filtered.len();
     let count = if needle.is_empty() {
@@ -344,12 +348,13 @@ pub(crate) fn history_live_page(
                     .foreground(palette.err)
                     .text_wrapping(TextWrapping::Wrap),
             )
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     StackPanel::new().spacing(16.0).children((
-        page_header(palette, Page::History, View::empty()),
+        page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
         {
             let actions = StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -383,11 +388,13 @@ pub(crate) fn history_live_page(
                             .height(32.0)
                             .text(filter)
                             .placeholder_text("Filter by label, date, machine…")
-                            .on_text_changed(filter_changed),
+                            .on_text_changed(move |value: std::rc::Rc<str>| {
+                                filter_changed.call(value.to_string());
+                            }),
                         Grid::new()
                             .columns([GridLength::Star(1.0), GridLength::Auto])
                             .children((count, Border::new().grid_column(1).content(actions))),
-                    ))
+                    )).into()
             } else {
                 Grid::new()
                     .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
@@ -403,10 +410,12 @@ pub(crate) fn history_live_page(
                                     .height(32.0)
                                     .text(filter)
                                     .placeholder_text("Filter by label, date, machine…")
-                                    .on_text_changed(filter_changed),
+                                    .on_text_changed(move |value: std::rc::Rc<str>| {
+                                filter_changed.call(value.to_string());
+                            }),
                             )),
                         Border::new().grid_column(1).content(actions),
-                    ))
+                    )).into()
             };
             toolbar
         },
@@ -483,7 +492,7 @@ pub(crate) fn history_live_page(
                                     .foreground(palette.muted),
                             )
                         } else {
-                            StackPanel::new().spacing(3.0).keyed_children(rows)
+                            StackPanel::new().spacing(3.0).keyed_children(rows).into()
                         }
                     }
                 }
@@ -507,10 +516,12 @@ pub(crate) fn history_live_page(
                             TextBox::new()
                                 .width(320.0)
                                 .height(32.0)
-                                .text(selected_tags.to_string())
+                                .text(selected_tags)
                                 .placeholder_text("comma-separated tags")
                                 .is_enabled(!ack_busy)
-                                .on_text_changed(tag_changed)
+                                .on_text_changed(move |value: std::rc::Rc<str>| {
+                                    tag_changed.call(value.to_string());
+                                })
                                 .automation_name("Scan tags"),
                             Button::new()
                                 .height(32.0)
@@ -518,41 +529,44 @@ pub(crate) fn history_live_page(
                                 .on_click(save_tags)
                                 .content("Save tags"),
                         ))
+                        .into()
                 })
-                .unwrap_or_else(View::empty);
+                .unwrap_or_else(crate::widgets::chrome::empty_view);
             tags_editor
         },
         if clear_confirm_open {
             let confirm = clear_confirmed.clone();
             let cancel = clear_cancelled.clone();
-            ContentDialog::new()
-                .title("Clear scan history?")
-                .is_open(true)
-                .primary_button_text("Clear everything")
-                .secondary_button_text("Cancel")
-                .on_closed(move |result| {
-                    if result == ContentDialogResult::Primary {
-                        let _ = confirm.call(());
-                    } else {
-                        let _ = cancel.call(());
-                    }
-                })
-                .content(
-                    Border::new()
-                        .width(412.0)
-                        .background(palette.card_strong)
-                        .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                        .content(
-                            TextBlock::new()
-                                .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
-                                .font_size(12.5)
-                                .text_wrapping(TextWrapping::Wrap),
-                        ),
-                )
+            crate::widgets::chrome::dialog_host(
+                ContentDialog::new()
+                    .title("Clear scan history?")
+                    .is_open(true)
+                    .primary_button_text("Clear everything")
+                    .secondary_button_text("Cancel")
+                    .on_closed(move |result| {
+                        if result == ContentDialogResult::Primary {
+                            confirm.call(());
+                        } else {
+                            cancel.call(());
+                        }
+                    })
+                    .content(
+                        Border::new()
+                            .width(412.0)
+                            .background(palette.card_strong)
+                            .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
+                            .content(
+                                TextBlock::new()
+                                    .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
+                                    .font_size(12.5)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                    ),
+            )
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         },
-    ))
+    )).into()
 }
 
 pub(crate) fn history_timestamp(scan: &ScanSummary) -> String {
@@ -560,21 +574,24 @@ pub(crate) fn history_timestamp(scan: &ScanSummary) -> String {
 }
 
 pub(crate) fn history_list_message(palette: Palette, message: &str) -> View {
-    Border::new().height(246.0).content(
-        TextBlock::new()
-            .text(message)
-            .font_size(12.5)
-            .foreground(palette.muted)
-            .text_wrapping(TextWrapping::Wrap)
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .vertical_alignment(VerticalAlignment::Center),
-    )
+    Border::new()
+        .height(246.0)
+        .content(
+            TextBlock::new()
+                .text(message)
+                .font_size(12.5)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center),
+        )
+        .into()
 }
 
 pub(crate) fn history_section_header(palette: Palette, title: &str, hint: Option<&str>) -> View {
-    let hint: View = hint.map_or_else(View::empty, |hint| {
+    let hint: View = hint.map_or_else(crate::widgets::chrome::empty_view, |hint| {
         TextBlock::new()
-            .text(hint.to_string())
+            .text(hint)
             .grid_column(2)
             .font_size(11.0)
             .foreground(palette.muted)
@@ -602,7 +619,7 @@ pub(crate) fn history_section_header(palette: Palette, title: &str, hint: Option
                         .corner_radius(999.0)
                         .vertical_alignment(VerticalAlignment::Center),
                     TextBlock::new()
-                        .text(title.to_string())
+                        .text(title)
                         .grid_column(1)
                         .font_size(12.0)
                         .font_weight(FontWeight::BOLD)
@@ -610,6 +627,7 @@ pub(crate) fn history_section_header(palette: Palette, title: &str, hint: Option
                     hint,
                 )),
         )
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -715,8 +733,9 @@ pub(crate) fn history_live_comparison(
                         .foreground(palette.ok)
                         .text_wrapping(TextWrapping::Wrap),
                 )
+                .into()
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
         Border::new()
             .padding(Thickness::new(14.0, 13.0, 14.0, 14.0))
@@ -734,6 +753,7 @@ pub(crate) fn history_live_comparison(
                     no_drift,
                 )),
             )
+            .into()
     } else {
         let message =
             history_comparison_placeholder(selected_id, latest_id, comparison_loading, error);
@@ -748,6 +768,7 @@ pub(crate) fn history_live_comparison(
                     .text_wrapping(TextWrapping::Wrap)
                     .vertical_alignment(VerticalAlignment::Center),
             )
+            .into()
     };
 
     Border::new()
@@ -761,6 +782,7 @@ pub(crate) fn history_live_comparison(
             label_editor,
             body,
         )))
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -776,7 +798,7 @@ pub(crate) fn history_label_editor(
     save_label: Callback<()>,
 ) -> View {
     let Some(scan) = selected_scan else {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     };
     let content: View = if editing {
         StackPanel::new()
@@ -794,7 +816,9 @@ pub(crate) fn history_label_editor(
                     .text(label_draft)
                     .is_enabled(!busy)
                     .automation_name("Scan label")
-                    .on_text_changed(label_changed),
+                    .on_text_changed(move |value: std::rc::Rc<str>| {
+                        label_changed.call(value.to_string());
+                    }),
                 Button::new()
                     .height(30.0)
                     .is_enabled(!busy)
@@ -808,6 +832,7 @@ pub(crate) fn history_label_editor(
                     .on_click(cancel_edit)
                     .content("Cancel"),
             ))
+            .into()
     } else {
         StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -831,10 +856,12 @@ pub(crate) fn history_label_editor(
                     .on_click(begin_edit)
                     .content(icons::path(FaIcon::Pen).width(12.0).height(12.0)),
             ))
+            .into()
     };
     Border::new()
         .padding(Thickness::new(14.0, 10.0, 14.0, 0.0))
         .content(content)
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -881,7 +908,7 @@ pub(crate) fn history_change_toggle(
             trend_announcement
         ))
         .on_click(move || {
-            let _ = toggle.call(task_id.clone());
+            toggle.call(task_id.clone());
         })
         .content(history_change(
             palette,
@@ -895,9 +922,9 @@ pub(crate) fn history_change_toggle(
     let detail: View = if expanded {
         history_task_diff_panel(palette, detail, detail_loading, detail_error)
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
-    StackPanel::new().children((button, detail))
+    StackPanel::new().children((button, detail)).into()
 }
 
 pub(crate) fn history_task_diff_panel(
@@ -930,14 +957,18 @@ pub(crate) fn history_task_diff_panel(
                     1,
                     0,
                 ),
-            ));
+            ))
+            .into();
         if let Some((differences, hidden_count)) =
             history_visible_json_differences(projection.differences.as_deref())
         {
-            StackPanel::new().spacing(8.0).children((
-                history_json_difference_rows(palette, differences, hidden_count),
-                raw_outputs,
-            ))
+            StackPanel::new()
+                .spacing(8.0)
+                .children((
+                    history_json_difference_rows(palette, differences, hidden_count),
+                    raw_outputs,
+                ))
+                .into()
         } else {
             raw_outputs
         }
@@ -957,6 +988,7 @@ pub(crate) fn history_task_diff_panel(
         .border_thickness(1.0)
         .corner_radius(6.0)
         .content(body)
+        .into()
 }
 
 pub(crate) fn history_visible_json_differences(
@@ -993,7 +1025,7 @@ pub(crate) fn history_json_difference_rows(
         })
         .collect::<Vec<_>>();
     let overflow: View = if hidden_count == 0 {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         let label = format!("…and {hidden_count} more changes");
         TextBlock::new()
@@ -1006,34 +1038,38 @@ pub(crate) fn history_json_difference_rows(
     StackPanel::new()
         .spacing(2.0)
         .children((StackPanel::new().keyed_children(rows), overflow))
+        .into()
 }
 
 pub(crate) fn history_task_output(palette: Palette, title: &str, output: &str) -> View {
     let output = if output.is_empty() { "(empty)" } else { output };
-    StackPanel::new().spacing(4.0).children((
-        TextBlock::new()
-            .text(title.to_string())
-            .font_size(10.0)
-            .font_weight(FontWeight::BOLD)
-            .foreground(palette.muted),
-        Border::new()
-            .min_height(70.0)
-            .padding(Thickness::new(7.0, 6.0, 7.0, 6.0))
-            .background(palette.card)
-            .corner_radius(4.0)
-            .content(
-                ScrollViewer::new()
-                    .max_height(180.0)
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(
-                        TextBlock::new()
-                            .text(output.to_string())
-                            .font_size(10.5)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ),
-            ),
-    ))
+    StackPanel::new()
+        .spacing(4.0)
+        .children((
+            TextBlock::new()
+                .text(title)
+                .font_size(10.0)
+                .font_weight(FontWeight::BOLD)
+                .foreground(palette.muted),
+            Border::new()
+                .min_height(70.0)
+                .padding(Thickness::new(7.0, 6.0, 7.0, 6.0))
+                .background(palette.card)
+                .corner_radius(4.0)
+                .content(
+                    ScrollViewer::new()
+                        .max_height(180.0)
+                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                        .content(
+                            TextBlock::new()
+                                .text(output)
+                                .font_size(10.5)
+                                .text_wrapping(TextWrapping::Wrap),
+                        ),
+                ),
+        ))
+        .into()
 }
 
 pub(crate) fn history_comparison_placeholder(
@@ -1209,7 +1245,10 @@ pub(crate) fn history_fixture_page(palette: Palette, narrow: bool, empty: bool) 
             )),
         );
     let body: View = if narrow {
-        StackPanel::new().spacing(14.0).children((sessions, diff))
+        StackPanel::new()
+            .spacing(14.0)
+            .children((sessions, diff))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Star(1.4), GridLength::Star(1.0)])
@@ -1221,48 +1260,52 @@ pub(crate) fn history_fixture_page(palette: Palette, narrow: bool, empty: bool) 
                     .vertical_alignment(VerticalAlignment::Top)
                     .content(diff),
             ))
+            .into()
     };
-    StackPanel::new().spacing(16.0).children((
-        page_header(palette, Page::History, View::empty()),
-        Grid::new()
-            .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .children((
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(12.0)
-                    .children((
-                        TextBlock::new()
-                            .text("27 scans")
-                            .font_size(12.0)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        TextBox::new()
-                            .width(260.0)
-                            .height(32.0)
-                            .placeholder_text("Filter by label, date, machine…"),
-                    )),
-                StackPanel::new()
-                    .grid_column(1)
-                    .orientation(Orientation::Horizontal)
-                    .spacing(12.0)
-                    .children((
-                        Button::new()
-                            .width(110.0)
-                            .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
-                        Button::new()
-                            .width(147.0)
-                            .resource_overrides(
-                                ResourceOverrides::new()
-                                    .set("ButtonForeground", palette.err)
-                                    .set("ButtonBackground", palette.card)
-                                    .set("ButtonBackgroundPointerOver", palette.err_bg)
-                                    .set("ButtonBackgroundPressed", palette.err_bg),
-                            )
-                            .content(fa_icon_label(FaIcon::Trash, "Clear history")),
-                    )),
-            )),
-        body,
-    ))
+    StackPanel::new()
+        .spacing(16.0)
+        .children((
+            page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
+            Grid::new()
+                .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .children((
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(12.0)
+                        .children((
+                            TextBlock::new()
+                                .text("27 scans")
+                                .font_size(12.0)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBox::new()
+                                .width(260.0)
+                                .height(32.0)
+                                .placeholder_text("Filter by label, date, machine…"),
+                        )),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(12.0)
+                        .children((
+                            Button::new()
+                                .width(110.0)
+                                .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
+                            Button::new()
+                                .width(147.0)
+                                .resource_overrides(
+                                    ResourceOverrides::new()
+                                        .set("ButtonForeground", palette.err)
+                                        .set("ButtonBackground", palette.card)
+                                        .set("ButtonBackgroundPointerOver", palette.err_bg)
+                                        .set("ButtonBackgroundPressed", palette.err_bg),
+                                )
+                                .content(fa_icon_label(FaIcon::Trash, "Clear history")),
+                        )),
+                )),
+            body,
+        ))
+        .into()
 }
 
 // Fixture-only: the live page renders its own empty state.
@@ -1384,49 +1427,56 @@ pub(crate) fn history_empty_page(palette: Palette, narrow: bool) -> View {
         );
 
     let body: View = if narrow {
-        StackPanel::new().spacing(14.0).children((sessions, diff))
+        StackPanel::new()
+            .spacing(14.0)
+            .children((sessions, diff))
+            .into()
     } else {
         Grid::new()
             .columns([GridLength::Star(1.4), GridLength::Star(1.0)])
             .column_spacing(14.0)
             .children((sessions, placed(diff, 1, 0)))
+            .into()
     };
 
-    StackPanel::new().spacing(16.0).children((
-        page_header(palette, Page::History, View::empty()),
-        Grid::new()
-            .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .children((
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(12.0)
-                    .children((
-                        TextBlock::new()
-                            .text("0 scans")
-                            .font_size(12.0)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        TextBox::new()
-                            .width(260.0)
-                            .height(32.0)
-                            .placeholder_text("Filter by label, date, machine…"),
-                    )),
-                StackPanel::new()
-                    .grid_column(1)
-                    .orientation(Orientation::Horizontal)
-                    .spacing(12.0)
-                    .children((
-                        Button::new()
-                            .width(110.0)
-                            .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
-                        Button::new()
-                            .width(147.0)
-                            .is_enabled(false)
-                            .content(fa_icon_label(FaIcon::Trash, "Clear history")),
-                    )),
-            )),
-        body,
-    ))
+    StackPanel::new()
+        .spacing(16.0)
+        .children((
+            page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
+            Grid::new()
+                .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .children((
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(12.0)
+                        .children((
+                            TextBlock::new()
+                                .text("0 scans")
+                                .font_size(12.0)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBox::new()
+                                .width(260.0)
+                                .height(32.0)
+                                .placeholder_text("Filter by label, date, machine…"),
+                        )),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(12.0)
+                        .children((
+                            Button::new()
+                                .width(110.0)
+                                .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
+                            Button::new()
+                                .width(147.0)
+                                .is_enabled(false)
+                                .content(fa_icon_label(FaIcon::Trash, "Clear history")),
+                        )),
+                )),
+            body,
+        ))
+        .into()
 }
 
 /// Session-table columns: status dot, timestamp, label, collected, errors
@@ -1466,11 +1516,12 @@ pub(crate) fn history_header(palette: Palette, narrow: bool) -> View {
             table_header("COLLECTED", 3),
             table_header("ERRORS", 4),
             if narrow {
-                View::empty()
+                crate::widgets::chrome::empty_view()
             } else {
                 table_header("TIME", 5).into()
             },
         )))
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1510,6 +1561,7 @@ pub(crate) fn history_row(
                             .vertical_alignment(VerticalAlignment::Center),
                     ),
             ))
+            .into()
     } else {
         TextBlock::new()
             .text(label)
@@ -1550,12 +1602,13 @@ pub(crate) fn history_row(
                 table_cell(pass, 3).foreground(palette.accent),
                 table_cell(fail, 4).foreground(palette.err),
                 if narrow {
-                    View::empty()
+                    crate::widgets::chrome::empty_view()
                 } else {
                     table_cell(time, 5).into()
                 },
             )),
         )
+        .into()
 }
 
 pub(crate) fn history_metric(
@@ -1587,6 +1640,7 @@ pub(crate) fn history_metric(
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn history_change(
@@ -1600,7 +1654,7 @@ pub(crate) fn history_change(
 ) -> View {
     let kind = kind.into();
     let label = label.into();
-    let trend_badge = trend_badge.map_or_else(View::empty, |badge| {
+    let trend_badge = trend_badge.map_or_else(crate::widgets::chrome::empty_view, |badge| {
         Border::new()
             .height(21.0)
             .padding(Thickness::xy(7.0, 0.0))
@@ -1659,6 +1713,7 @@ pub(crate) fn history_change(
                 .vertical_alignment(VerticalAlignment::Center),
             placed(trend_badge, 3, 0),
         ))
+        .into()
 }
 
 #[cfg(test)]

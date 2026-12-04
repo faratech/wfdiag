@@ -149,7 +149,7 @@ pub(crate) fn issues_page(
     };
 
     let mut children = vec![
-        KeyedView::new("header", page_header(palette, Page::Issues, View::empty())),
+        KeyedView::new("header", page_header(palette, Page::Issues, crate::widgets::chrome::empty_view())),
         KeyedView::new(
             "summary",
             TextBlock::new()
@@ -283,7 +283,7 @@ pub(crate) fn issues_page(
                 None,
                 None,
                 Some(("Restart as administrator", FaIcon::UserShield, move || {
-                    let _ = restart_admin.call(());
+                    restart_admin.call(());
                 })),
                 None::<(&str, bool, fn())>,
                 112.0,
@@ -306,7 +306,7 @@ pub(crate) fn issues_page(
                         remediation.label.as_str(),
                         remediation_icon(remediation),
                         Box::new(move || {
-                            let _ = run.call(remediation_id.clone());
+                            run.call(remediation_id.clone());
                         }),
                     ))
                 }
@@ -316,7 +316,7 @@ pub(crate) fn issues_page(
                         action.label(),
                         FaIcon::Processes,
                         Box::new(move || {
-                            let _ = show.call(action);
+                            show.call(action);
                         }),
                     ))
                 }
@@ -326,7 +326,7 @@ pub(crate) fn issues_page(
             let ask_ai = ask_ai.clone();
             let issue_id = issue.id.clone();
             move || {
-                let _ = ask_ai.call(issue_id.clone());
+                ask_ai.call(issue_id.clone());
             }
         };
         // A symptom names its likely cause ahead of its own recommendation.
@@ -405,7 +405,10 @@ pub(crate) fn issues_page(
     // only the first three maintenance rows were reachable for a standard
     // user. The host now owns the single, visible viewer; the page returns
     // plain content.
-    StackPanel::new().spacing(12.0).keyed_children(children)
+    StackPanel::new()
+        .spacing(12.0)
+        .keyed_children(children)
+        .into()
 }
 
 pub(crate) const fn action_item_status_label(status: ActionItemStatus) -> &'static str {
@@ -498,7 +501,7 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
         details.push(KeyedView::new(
             "error",
             TextBlock::new()
-                .text(error.to_string())
+                .text(error)
                 .font_size(11.0)
                 .foreground(palette.err)
                 .is_text_selection_enabled(true)
@@ -550,6 +553,7 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
                 StackPanel::new().spacing(6.0).keyed_children(details),
             )),
         )
+        .into()
 }
 
 pub(crate) fn action_run_summary_view(
@@ -582,8 +586,9 @@ pub(crate) fn action_run_summary_view(
             } else {
                 "Cannot cancel"
             })
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let actions = run
         .actions
@@ -599,36 +604,31 @@ pub(crate) fn action_run_summary_view(
     Expander::new()
         .is_expanded(expanded)
         .on_is_expanded_changed(expanded_changed)
-        .slots([
-            SlotView::new(
-                ExpanderSlot::Header,
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(10.0)
-                    .children((
-                        StackPanel::new().spacing(2.0).children((
-                            TextBlock::new()
-                                .text(if live {
-                                    "Active remediation"
-                                } else {
-                                    "Recent remediation"
-                                })
-                                .font_size(12.0)
-                                .font_weight(FontWeight::SEMI_BOLD),
-                            TextBlock::new()
-                                .text(action_run_status_text(run))
-                                .font_size(10.5)
-                                .foreground(palette.muted)
-                                .text_wrapping(TextWrapping::Wrap),
-                        )),
-                        cancel_action,
+        .header(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(10.0)
+                .children((
+                    StackPanel::new().spacing(2.0).children((
+                        TextBlock::new()
+                            .text(if live {
+                                "Active remediation"
+                            } else {
+                                "Recent remediation"
+                            })
+                            .font_size(12.0)
+                            .font_weight(FontWeight::SEMI_BOLD),
+                        TextBlock::new()
+                            .text(action_run_status_text(run))
+                            .font_size(10.5)
+                            .foreground(palette.muted)
+                            .text_wrapping(TextWrapping::Wrap),
                     )),
-            ),
-            SlotView::new(
-                ExpanderSlot::Content,
-                StackPanel::new().spacing(6.0).keyed_children(actions),
-            ),
-        ])
+                    cancel_action,
+                )),
+        )
+        .content(StackPanel::new().spacing(6.0).keyed_children(actions))
+        .into()
 }
 
 pub(crate) fn action_run_panel(
@@ -651,7 +651,7 @@ pub(crate) fn action_run_panel(
                 true,
                 expanded_runs.contains(&active.run_id),
                 Callback::new(move |expanded| {
-                    let _ = forward.call((run_id.clone(), expanded));
+                    forward.call((run_id.clone(), expanded));
                 }),
                 cancel.clone(),
             ),
@@ -672,7 +672,7 @@ pub(crate) fn action_run_panel(
                 false,
                 expanded_runs.contains(&run.run_id),
                 Callback::new(move |expanded| {
-                    let _ = forward.call((run_id.clone(), expanded));
+                    forward.call((run_id.clone(), expanded));
                 }),
                 cancel.clone(),
             ),
@@ -700,6 +700,7 @@ pub(crate) fn action_run_panel(
                 StackPanel::new().spacing(6.0).keyed_children(runs),
             )),
         )
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -739,7 +740,7 @@ pub(crate) fn issues_empty_page(
         )
     };
     let quick_scan_action: View = if has_committed_evidence {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         Button::new()
             .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
@@ -747,6 +748,7 @@ pub(crate) fn issues_empty_page(
             .resource_overrides(issue_primary_button_resources())
             .on_click(quick_scan)
             .content(fa_icon_label(FaIcon::Bolt, "Quick Scan"))
+            .into()
     };
 
     let hero = Border::new().height(359.0).content(
@@ -800,19 +802,23 @@ pub(crate) fn issues_empty_page(
                 cancel_action_run,
                 set_action_run_expanded,
             ))
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     // A clean scan still shows all eight always-available maintenance rows,
     // and the hero plus that catalog is taller than the workspace. #193: the
     // shell's page host scrolls it — pages never nest ScrollViewers.
-    StackPanel::new().spacing(0.0).children((
-        page_header(palette, Page::Issues, View::empty()),
-        hero,
-        action_panel,
-        maintenance_card(palette, maintenance, run_remediation),
-    ))
+    StackPanel::new()
+        .spacing(0.0)
+        .children((
+            page_header(palette, Page::Issues, crate::widgets::chrome::empty_view()),
+            hero,
+            action_panel,
+            maintenance_card(palette, maintenance, run_remediation),
+        ))
+        .into()
 }
 
 pub(crate) const fn issue_ai_action_enabled(ai_enabled: bool, competing_action_busy: bool) -> bool {
@@ -836,6 +842,7 @@ pub(crate) fn issue_ai_assistance(
             .on_click(cancel_prioritization)
             .automation_name("Cancel issue prioritization")
             .content(fa_icon_label(FaIcon::Xmark, "Cancel prioritization"))
+            .into()
     } else {
         Button::new()
             .height(32.0)
@@ -853,6 +860,7 @@ pub(crate) fn issue_ai_assistance(
                     .set("ButtonPadding", Thickness::xy(10.0, 0.0)),
             )
             .content(fa_icon_label(FaIcon::RankingStar, "Prioritize"))
+            .into()
     };
     let plan_action: View = if fix_plan_busy {
         Button::new()
@@ -860,6 +868,7 @@ pub(crate) fn issue_ai_assistance(
             .on_click(cancel_fix_plan)
             .automation_name("Cancel fix plan")
             .content(fa_icon_label(FaIcon::Xmark, "Cancel"))
+            .into()
     } else {
         Button::new()
             .height(32.0)
@@ -877,6 +886,7 @@ pub(crate) fn issue_ai_assistance(
                     .set("ButtonPadding", Thickness::xy(10.0, 0.0)),
             )
             .content(fa_icon_label(FaIcon::ListCheck, "Propose fix plan"))
+            .into()
     };
     Border::new()
         .height(61.0)
@@ -914,6 +924,7 @@ pub(crate) fn issue_ai_assistance(
                         .children((prioritization_action, plan_action)),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn issue_prioritization_panel(
@@ -932,6 +943,7 @@ pub(crate) fn issue_prioritization_panel(
                     .foreground(palette.muted)
                     .vertical_alignment(VerticalAlignment::Center),
             ))
+            .into()
     } else if let Some(error) = prioritization.error.as_deref() {
         TextBlock::new()
             .text(format!("AI triage failed · {error}"))
@@ -945,7 +957,7 @@ pub(crate) fn issue_prioritization_panel(
             MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
         )
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let attribution =
         prioritization
@@ -959,7 +971,7 @@ pub(crate) fn issue_prioritization_panel(
                 text
             });
     let attribution: View = if attribution.is_empty() {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         TextBlock::new()
             .text(attribution)
@@ -975,6 +987,7 @@ pub(crate) fn issue_prioritization_panel(
         .border_thickness(1.0)
         .corner_radius(9.0)
         .content(StackPanel::new().spacing(8.0).children((body, attribution)))
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1007,7 +1020,8 @@ pub(crate) fn fix_plan_panel(
                             .font_size(12.5)
                             .vertical_alignment(VerticalAlignment::Center),
                     )),
-            );
+            )
+            .into();
     }
 
     if let Some(error) = error {
@@ -1015,7 +1029,7 @@ pub(crate) fn fix_plan_panel(
     }
 
     let Some(plan) = plan else {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     };
     let find_remediation = |remediation_id: &str| {
         issues
@@ -1060,15 +1074,16 @@ pub(crate) fn fix_plan_panel(
                 batch_actions.len()
             ))
             .on_click(move || {
-                let _ = review.call(selection.clone());
+                review.call(selection.clone());
             })
             .resource_overrides(issue_primary_button_resources())
             .content(fa_icon_label(
                 FaIcon::ListCheck,
                 format!("Review {} low-impact actions together", batch_actions.len()),
             ))
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     let mut rows = Vec::new();
@@ -1152,7 +1167,7 @@ pub(crate) fn fix_plan_panel(
                                 .is_enabled(!action_busy)
                                 .automation_name(automation_name)
                                 .on_click(move || {
-                                    let _ = review.call(selection.clone());
+                                    review.call(selection.clone());
                                 })
                                 .resource_overrides(issue_primary_button_resources())
                                 .content(fa_icon_label(
@@ -1174,7 +1189,7 @@ pub(crate) fn fix_plan_panel(
             MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
         )
     } else {
-        StackPanel::new().spacing(8.0).keyed_children(rows)
+        StackPanel::new().spacing(8.0).keyed_children(rows).into()
     };
     let notes: View = if !plan.notes.trim().is_empty() && !plan.entries.is_empty() {
         render_markdown_lite(
@@ -1182,7 +1197,7 @@ pub(crate) fn fix_plan_panel(
             MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
         )
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let provider = report_provider_attribution(
         Some(plan.provider_use.provider_id.as_str()),
@@ -1216,6 +1231,7 @@ pub(crate) fn fix_plan_panel(
                 notes,
             )),
         )
+        .into()
 }
 
 pub(crate) fn issue_detection_notice(palette: Palette, text: &str, is_error: bool) -> View {
@@ -1241,6 +1257,7 @@ pub(crate) fn issue_detection_notice(palette: Palette, text: &str, is_error: boo
                 .foreground(if is_error { palette.err } else { palette.muted })
                 .text_wrapping(TextWrapping::Wrap),
         )
+        .into()
 }
 
 pub(crate) fn maintenance_card(
@@ -1256,7 +1273,7 @@ pub(crate) fn maintenance_card(
             KeyedView::new(
                 remediation.id.clone(),
                 maintenance_row(palette, remediation, move || {
-                    let _ = run.call(remediation_id.clone());
+                    run.call(remediation_id.clone());
                 }),
             )
         })
@@ -1296,6 +1313,7 @@ pub(crate) fn maintenance_card(
                 StackPanel::new().keyed_children(rows),
             )),
         )
+        .into()
 }
 
 pub(crate) fn maintenance_row(
@@ -1348,6 +1366,7 @@ pub(crate) fn maintenance_row(
                         .content("Run"),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn issue_primary_button_resources() -> ResourceOverrides {
@@ -1395,8 +1414,9 @@ pub(crate) fn issue_card(
                     .font_weight(FontWeight::SEMI_BOLD)
                     .text_wrapping(TextWrapping::Wrap),
             )
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     let chips: View = if let Some((category, severity)) = chips {
@@ -1413,8 +1433,9 @@ pub(crate) fn issue_card(
                 ),
                 issue_chip(palette, severity, accent, tint, None),
             ))
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     let secondary_action: View = if let Some((label, enabled, on_click)) = secondary_action {
@@ -1427,8 +1448,9 @@ pub(crate) fn issue_card(
                 ResourceOverrides::new().set("ButtonForegroundDisabled", palette.muted),
             )
             .content(fa_icon_label(FaIcon::CommentDots, label))
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     let primary_action: View = if let Some((label, icon, on_click)) = primary_action {
         let automation = format!("Run {label}");
@@ -1439,8 +1461,9 @@ pub(crate) fn issue_card(
             .automation_name(automation)
             .resource_overrides(issue_primary_button_resources())
             .content(fa_icon_label(icon, label))
+            .into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     Border::new()
@@ -1491,6 +1514,7 @@ pub(crate) fn issue_card(
                         .children((primary_action, secondary_action)),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn issue_chip(
@@ -1516,6 +1540,7 @@ pub(crate) fn issue_chip(
                     .font_weight(FontWeight::BOLD)
                     .foreground(foreground),
             ))
+            .into()
     } else {
         TextBlock::new()
             .text(label)
@@ -1533,6 +1558,7 @@ pub(crate) fn issue_chip(
         .border_thickness(1.0)
         .corner_radius(999.0)
         .content(content)
+        .into()
 }
 
 pub(crate) fn issue_check_group(
@@ -1559,7 +1585,8 @@ pub(crate) fn issue_check_group(
                     .on_click(callback)
                     .automation_name("Run the missing checks")
                     .content(fa_icon_label(FaIcon::Refresh, &text)),
-            )),
+            ))
+            .into(),
         None => TextBlock::new()
             .text(label)
             .font_size(12.0)
@@ -1631,16 +1658,13 @@ pub(crate) fn issue_check_group(
         .border_thickness(1.0)
         .corner_radius(8.0)
         .content(
-            Expander::new().is_expanded(false).slots([
-                SlotView::new(ExpanderSlot::Header, header),
-                SlotView::new(
-                    ExpanderSlot::Content,
-                    Border::new()
-                        .padding(Thickness::new(14.0, 0.0, 14.0, 10.0))
-                        .content(StackPanel::new().keyed_children(rows)),
-                ),
-            ]),
+            Expander::new().is_expanded(false).header(header).content(
+                Border::new()
+                    .padding(Thickness::new(14.0, 0.0, 14.0, 10.0))
+                    .content(StackPanel::new().keyed_children(rows)),
+            ),
         )
+        .into()
 }
 
 /// "Do this first": the three most actionable detected issues, each with its
@@ -1658,10 +1682,10 @@ pub(crate) fn next_steps_card(
     run_safe_fixes: Callback<()>,
 ) -> View {
     if steps.is_empty() {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let fix_all: View = if safe_fix_count == 0 {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     } else {
         Button::new()
             .grid_column(1)
@@ -1685,6 +1709,7 @@ pub(crate) fn next_steps_card(
                     if safe_fix_count == 1 { "" } else { "s" }
                 ),
             ))
+            .into()
     };
     let rows: Vec<KeyedView> = steps
         .iter()
@@ -1700,7 +1725,7 @@ pub(crate) fn next_steps_card(
                         .height(30.0)
                         .is_enabled(!blocked_by_admin)
                         .on_click(move || {
-                            let _ = run.call(remediation_id.clone());
+                            run.call(remediation_id.clone());
                         })
                         .automation_name(format!("{} for {}", remediation.label, step.title))
                         .content(fa_icon_label(
@@ -1710,7 +1735,7 @@ pub(crate) fn next_steps_card(
                     if blocked_by_admin {
                         button.tooltip("Restart as administrator to run this fix")
                     } else {
-                        button
+                        button.into()
                     }
                 }
                 (None, Some(in_app)) => {
@@ -1719,12 +1744,13 @@ pub(crate) fn next_steps_card(
                         .grid_column(2)
                         .height(30.0)
                         .on_click(move || {
-                            let _ = show.call(in_app);
+                            show.call(in_app);
                         })
                         .automation_name(format!("{} for {}", in_app.label(), step.title))
                         .content(fa_icon_label(FaIcon::Processes, in_app.label()))
+                        .into()
                 }
-                (None, None) => View::empty(),
+                (None, None) => crate::widgets::chrome::empty_view(),
             };
             KeyedView::new(
                 step.issue_id.clone(),
@@ -1789,6 +1815,7 @@ pub(crate) fn next_steps_card(
                 StackPanel::new().spacing(8.0).keyed_children(rows),
             )),
         )
+        .into()
 }
 
 pub(crate) fn issue_severity_visual(

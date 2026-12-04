@@ -124,8 +124,7 @@ fn temporary_sibling(path: &Path) -> PathBuf {
     let sequence = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
     let mut filename = path
         .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
+        .map_or_default(std::ffi::OsStr::to_os_string);
     filename.push(format!(".{}.{sequence}.tmp", std::process::id()));
     path.with_file_name(filename)
 }
@@ -549,12 +548,10 @@ impl CredentialStorage for WindowsDpapiCredentialStorage {
 fn quarantine_unreadable_credential(path: &Path) -> Result<PathBuf, std::io::Error> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|since_epoch| since_epoch.as_nanos())
-        .unwrap_or_default();
+        .map_or(0, |since_epoch| since_epoch.as_nanos());
     let mut filename = path
         .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
+        .map_or_default(std::ffi::OsStr::to_os_string);
     filename.push(format!(".unreadable-{stamp}"));
     let quarantined = path.with_file_name(filename);
     fs::rename(path, &quarantined)?;

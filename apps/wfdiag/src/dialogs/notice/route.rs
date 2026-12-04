@@ -14,10 +14,6 @@ impl WfdiagShell {
             NoticeMsg::Expired {
                 epoch,
                 timer_generation,
-            }
-            | NoticeMsg::TimerRejected {
-                epoch,
-                timer_generation,
             } => {
                 if update_notice_timer_callback_is_current(
                     self.notice.visible,

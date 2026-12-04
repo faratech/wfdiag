@@ -109,7 +109,8 @@ pub(crate) fn settings_dialog(
                 .resource_overrides(primary_button_resources())
                 .on_click(save)
                 .content(if saving { "Saving…" } else { "Save" }),
-        ));
+        ))
+        .into();
     let footer: View = if let Some((status, is_error)) = operation_status {
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -123,6 +124,7 @@ pub(crate) fn settings_dialog(
                     .vertical_alignment(VerticalAlignment::Center),
                 Border::new().grid_column(1).content(actions),
             ))
+            .into()
     } else {
         actions
     };
@@ -211,10 +213,7 @@ pub(crate) fn settings_dialog(
                                                         .width(12.0)
                                                         .height(12.0)
                                                         .stretch(Stretch::Uniform)
-                                                        .slot(
-                                                            ViewboxSlot::Child,
-                                                            FontIcon::new().glyph("\u{E711}"),
-                                                        ),
+                                                        .content(FontIcon::new().glyph("\u{E711}")),
                                                 ),
                                         )),
                                 ),
@@ -285,6 +284,7 @@ pub(crate) fn settings_dialog(
                         )),
                 ),
         )
+        .into()
 }
 
 /// Quick Scan customization section: pick which catalog tasks a customized
@@ -324,12 +324,12 @@ pub(crate) fn settings_quick_scan_tasks_section(
                 .map(|hint| {
                     View::from(
                         TextBlock::new()
-                            .text(hint.to_string())
+                            .text(hint)
                             .font_size(11.0)
                             .foreground(palette.muted),
                     )
                 })
-                .unwrap_or_else(View::empty);
+                .unwrap_or_else(crate::widgets::chrome::empty_view);
             KeyedView::new(
                 task.id.clone(),
                 Border::new()
@@ -362,7 +362,7 @@ pub(crate) fn settings_quick_scan_tasks_section(
                                                 task.name
                                             ))
                                             .on_is_checked_changed(move |_| {
-                                                let _ = toggle.call(task_id.clone());
+                                                toggle.call(task_id.clone());
                                             }),
                                     ),
                             )),
@@ -396,7 +396,7 @@ pub(crate) fn settings_quick_scan_tasks_section(
                         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                         .content(StackPanel::new().keyed_children(rows)),
                 ),
-        ))
+        )).into()
 }
 
 /// Label and placeholder for each DPAPI-backed key, indexed like
@@ -447,7 +447,7 @@ pub(crate) fn provider_secret_key_row(
     let status_indicator: View = if set && draft.is_empty() {
         status_pill("Configured", palette.ok, palette.card_strong)
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
 
     let actions = StackPanel::new()
@@ -461,8 +461,8 @@ pub(crate) fn provider_secret_key_row(
                 .password(draft.clone())
                 .placeholder_text(placeholder)
                 .is_enabled(editable && !key_busy)
-                .on_password_changed(move |value| {
-                    let _ = draft_changed.call((key_index, value));
+                .on_password_changed(move |value: std::rc::Rc<str>| {
+                    draft_changed.call((key_index, value.to_string()));
                 })
                 .automation_name(format!("{label} API key")),
             Button::new()
@@ -470,7 +470,7 @@ pub(crate) fn provider_secret_key_row(
                 .width(58.0)
                 .is_enabled(editable && !key_busy && !draft.is_empty())
                 .on_click(move || {
-                    let _ = store.call(key_index);
+                    store.call(key_index);
                 })
                 .content("Stage"),
             Button::new()
@@ -478,7 +478,7 @@ pub(crate) fn provider_secret_key_row(
                 .width(68.0)
                 .is_enabled(editable && !key_busy && set)
                 .on_click(move || {
-                    let _ = clear.call(key_index);
+                    clear.call(key_index);
                 })
                 .content("Remove"),
         ));
@@ -508,8 +508,8 @@ pub(crate) fn provider_text_setting_row(
             .placeholder_text(placeholder)
             .is_enabled(editable)
             .automation_name(label)
-            .on_text_changed(move |value| {
-                let _ = changed.call((field, value));
+            .on_text_changed(move |value: std::rc::Rc<str>| {
+                changed.call((field, value.to_string()));
             }),
         92.0,
     )
@@ -530,7 +530,7 @@ pub(crate) fn provider_model_catalog_row(
         provider_setup_provider(setup_index),
         Some(AIProvider::PhiSilica | AIProvider::AionInstruct | AIProvider::ChatGPT)
     ) {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let state = state.cloned().unwrap_or_default();
     let mut items = vec![
@@ -653,7 +653,7 @@ pub(crate) fn subscription_auth_row(
     cancel: Callback<()>,
 ) -> View {
     let Some(provider) = subscription_auth_provider_for_setup(setup_index) else {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     };
     let state = state.cloned().unwrap_or_default();
     let (label, hint) = match provider {
@@ -677,6 +677,7 @@ pub(crate) fn subscription_auth_row(
             .is_enabled(editable)
             .on_click(cancel)
             .content("Cancel")
+            .into()
     } else {
         match state.status.as_ref().map(|status| status.state) {
             Some(SubscriptionAuthState::SignedIn) => Button::new()
@@ -684,7 +685,8 @@ pub(crate) fn subscription_auth_row(
                 .width(82.0)
                 .is_enabled(editable)
                 .on_click(sign_out)
-                .content("Sign out"),
+                .content("Sign out")
+                .into(),
             Some(SubscriptionAuthState::SignedOut | SubscriptionAuthState::Unknown)
                 if subscription_account_offers_sign_in(&state) =>
             {
@@ -695,13 +697,15 @@ pub(crate) fn subscription_auth_row(
                     .resource_overrides(primary_button_resources())
                     .on_click(sign_in)
                     .content("Sign in")
+                    .into()
             }
             _ => Button::new()
                 .height(32.0)
                 .width(82.0)
                 .is_enabled(editable)
                 .on_click(refresh)
-                .content("Check"),
+                .content("Check")
+                .into(),
         }
     };
     settings_wrapped_row(
@@ -741,7 +745,7 @@ pub(crate) fn subscription_install_row(
     cancel: Callback<()>,
 ) -> View {
     let Some(provider) = subscription_auth_provider_for_setup(setup_index) else {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     };
     let status = auth_state.and_then(|state| state.status.as_ref());
     let not_installed =
@@ -751,7 +755,7 @@ pub(crate) fn subscription_install_row(
         status.obstacle == Some(wfdiag_native_ai_chat::CliObstacle::BatchShimOnly)
     });
     if !not_installed && !shim_only && !active && error.is_none() {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let provider_label = match provider {
         SubscriptionAuthProvider::Codex => "Codex CLI",
@@ -784,6 +788,7 @@ pub(crate) fn subscription_install_row(
             .on_click(cancel)
             .automation_name(format!("Cancel {provider_label} installation"))
             .content("Cancel")
+            .into()
     } else {
         Button::new()
             .height(32.0)
@@ -793,6 +798,7 @@ pub(crate) fn subscription_install_row(
             .on_click(install)
             .automation_name(format!("Install {provider_label}"))
             .content("Install")
+            .into()
     };
     settings_wrapped_row(
         palette,
@@ -861,7 +867,7 @@ pub(crate) fn provider_setup_fields(
         )
     };
     match provider_setup_index {
-        10 => View::empty(),
+        10 => crate::widgets::chrome::empty_view(),
         0 => text_row(
             "Phi Silica LAF token",
             "Legacy Phi Silica only. Aion Preview needs no token, but requires the Store version, a Snapdragon ARM64 PC and Microsoft’s preview/QNN packages. First use can take several minutes.",
@@ -887,7 +893,7 @@ pub(crate) fn provider_setup_fields(
                 2,
                 &provider_text_changed,
             ),
-        )),
+        )).into(),
         2 => StackPanel::new().children((
             text_row(
                 "Ollama endpoint",
@@ -905,7 +911,8 @@ pub(crate) fn provider_setup_fields(
                 4,
                 &provider_text_changed,
             ),
-        )),
+        ))
+        .into(),
         3 => {
             let (model_items, model_index) = codex_model_options(settings);
             StackPanel::new().children((
@@ -919,7 +926,9 @@ pub(crate) fn provider_setup_fields(
                         .text(settings.codex_cli_path.clone().unwrap_or_default())
                         .placeholder_text("Auto-detected")
                         .is_enabled(editable)
-                        .on_text_changed(codex_cli_path_changed),
+                        .on_text_changed(move |value: std::rc::Rc<str>| {
+                        codex_cli_path_changed.call(value.to_string());
+                    }),
                     92.0,
                 ),
                 settings_wrapped_row(
@@ -935,7 +944,7 @@ pub(crate) fn provider_setup_fields(
                         .on_selection_changed(codex_model_changed),
                     92.0,
                 ),
-            ))
+            )).into()
         }
         4 => StackPanel::new().children((
             text_row(
@@ -954,7 +963,8 @@ pub(crate) fn provider_setup_fields(
                 6,
                 &provider_text_changed,
             ),
-        )),
+        ))
+        .into(),
         5 => StackPanel::new().children((
             secret_row(0),
             text_row(
@@ -965,7 +975,8 @@ pub(crate) fn provider_setup_fields(
                 7,
                 &provider_text_changed,
             ),
-        )),
+        ))
+        .into(),
         6 => StackPanel::new().children((
             secret_row(1),
             text_row(
@@ -976,7 +987,8 @@ pub(crate) fn provider_setup_fields(
                 8,
                 &provider_text_changed,
             ),
-        )),
+        ))
+        .into(),
         7 => StackPanel::new().children((
             secret_row(2),
             text_row(
@@ -987,7 +999,8 @@ pub(crate) fn provider_setup_fields(
                 9,
                 &provider_text_changed,
             ),
-        )),
+        ))
+        .into(),
         8 => StackPanel::new().children((
             secret_row(3),
             text_row(
@@ -998,7 +1011,8 @@ pub(crate) fn provider_setup_fields(
                 10,
                 &provider_text_changed,
             ),
-        )),
+        ))
+        .into(),
         _ => StackPanel::new().children((
             text_row(
                 "Endpoint URL",
@@ -1017,7 +1031,8 @@ pub(crate) fn provider_setup_fields(
                 &provider_text_changed,
             ),
             secret_row(4),
-        )),
+        ))
+        .into(),
     }
 }
 
@@ -1029,7 +1044,7 @@ pub(crate) fn settings_ondevice_preference_status(
         OnDevicePreferenceGate::Checking => {
             (gate.blocking_reason().unwrap_or_default(), FaIcon::Refresh)
         }
-        OnDevicePreferenceGate::Ready => return View::empty(),
+        OnDevicePreferenceGate::Ready => return crate::widgets::chrome::empty_view(),
         OnDevicePreferenceGate::Blocked(_) => (
             gate.blocking_reason().unwrap_or_default(),
             FaIcon::CircleInfo,
@@ -1053,11 +1068,12 @@ pub(crate) fn settings_ondevice_preference_status(
                         .max_width(545.0),
                 )),
         )
+        .into()
 }
 
 fn settings_provider_selector_caption(palette: Palette, caption: Option<String>) -> View {
     let Some(text) = caption else {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     };
     Border::new()
         .padding(Thickness::new(0.0, 0.0, 0.0, 8.0))
@@ -1069,6 +1085,7 @@ fn settings_provider_selector_caption(palette: Palette, caption: Option<String>)
                 .foreground(palette.muted)
                 .text_wrapping(TextWrapping::Wrap),
         )
+        .into()
 }
 
 /// Horizontal chrome around the scrolling body: the dialog border, the
@@ -1205,7 +1222,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.ai_enabled)
                         .is_enabled(editable)
                         .automation_name("Enable AI insights")
-                        .on_is_checked_changed(ai_enabled_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        ai_enabled_changed.call(v.unwrap_or(false));
+                    }),
                     44.0,
                 ),
                 StackPanel::new().children((
@@ -1252,7 +1271,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.network_grounding_enabled)
                         .is_enabled(editable)
                         .automation_name("Enable web grounding")
-                        .on_is_checked_changed(network_grounding_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        network_grounding_changed.call(v.unwrap_or(false));
+                    }),
                     59.0,
                 ),
                 settings_check_row(
@@ -1263,7 +1284,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.network_tests_enabled)
                         .is_enabled(editable)
                         .automation_name("Enable connectivity tests during scans")
-                        .on_is_checked_changed(network_tests_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        network_tests_changed.call(v.unwrap_or(false));
+                    }),
                     59.0,
                 ),
                 settings_check_row(
@@ -1274,7 +1297,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.assistant_may_run_safe_fixes)
                         .is_enabled(editable)
                         .automation_name("Let the assistant run safe fixes")
-                        .on_is_checked_changed(assistant_fixes_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        assistant_fixes_changed.call(v.unwrap_or(false));
+                    }),
                     59.0,
                 ),
                 settings_section(palette, "PROVIDER SETUP"),
@@ -1393,7 +1418,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.auto_save)
                         .is_enabled(editable)
                         .automation_name("Auto-save scans")
-                        .on_is_checked_changed(auto_save_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        auto_save_changed.call(v.unwrap_or(false));
+                    }),
                     52.0,
                 ),
                     settings_check_row(
@@ -1404,7 +1431,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.show_notifications)
                         .is_enabled(editable)
                         .automation_name("Desktop notifications")
-                        .on_is_checked_changed(notifications_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        notifications_changed.call(v.unwrap_or(false));
+                    }),
                     62.0,
                 ),
                     settings_check_row(
@@ -1415,7 +1444,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.scan_on_startup)
                         .is_enabled(editable)
                         .automation_name("Scan on startup")
-                        .on_is_checked_changed(scan_on_startup_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        scan_on_startup_changed.call(v.unwrap_or(false));
+                    }),
                     52.0,
                 ),
                     settings_check_row(
@@ -1426,7 +1457,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.auto_fix_safe_issues)
                         .is_enabled(editable)
                         .automation_name("Run safe fixes after each scan")
-                        .on_is_checked_changed(auto_fix_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        auto_fix_changed.call(v.unwrap_or(false));
+                    }),
                     59.0,
                 ),
                     settings_check_row(
@@ -1437,7 +1470,9 @@ pub(crate) fn settings_content(
                         .is_checked(settings.close_to_tray)
                         .is_enabled(editable)
                         .automation_name("Close to tray")
-                        .on_is_checked_changed(close_to_tray_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                        close_to_tray_changed.call(v.unwrap_or(false));
+                    }),
                     66.0,
                 ),
                     settings_row(
@@ -1458,7 +1493,7 @@ pub(crate) fn settings_content(
                     ),
                 )),
             )),
-        )
+        ).into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1500,7 +1535,9 @@ pub(crate) fn settings_content_bottom(
                 .text(settings.codex_cli_path.clone().unwrap_or_default())
                 .placeholder_text("Auto-detected")
                 .is_enabled(editable)
-                .on_text_changed(codex_cli_path_changed)
+                .on_text_changed(move |value: std::rc::Rc<str>| {
+                    codex_cli_path_changed.call(value.to_string());
+                })
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .vertical_alignment(VerticalAlignment::Top)
                 .margin(Thickness::new(0.0, 10.0, 0.0, 0.0)),
@@ -1649,7 +1686,9 @@ pub(crate) fn settings_content_bottom(
                         .is_checked(settings.auto_save)
                         .is_enabled(editable)
                         .automation_name("Auto-save scans")
-                        .on_is_checked_changed(auto_save_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                            auto_save_changed.call(v.unwrap_or(false));
+                        }),
                     43.0,
                 ),
                 settings_check_row(
@@ -1660,7 +1699,9 @@ pub(crate) fn settings_content_bottom(
                         .is_checked(settings.show_notifications)
                         .is_enabled(editable)
                         .automation_name("Desktop notifications")
-                        .on_is_checked_changed(notifications_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                            notifications_changed.call(v.unwrap_or(false));
+                        }),
                     60.0,
                 ),
                 settings_check_row(
@@ -1671,7 +1712,9 @@ pub(crate) fn settings_content_bottom(
                         .is_checked(settings.scan_on_startup)
                         .is_enabled(editable)
                         .automation_name("Scan on startup")
-                        .on_is_checked_changed(scan_on_startup_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                            scan_on_startup_changed.call(v.unwrap_or(false));
+                        }),
                     42.0,
                 ),
                 settings_check_row(
@@ -1682,7 +1725,9 @@ pub(crate) fn settings_content_bottom(
                         .is_checked(settings.close_to_tray)
                         .is_enabled(editable)
                         .automation_name("Close to tray")
-                        .on_is_checked_changed(close_to_tray_changed),
+                        .on_is_checked_changed(move |v: Option<bool>| {
+                            close_to_tray_changed.call(v.unwrap_or(false));
+                        }),
                     59.0,
                 ),
                 settings_row(
@@ -1703,6 +1748,7 @@ pub(crate) fn settings_content_bottom(
                 ),
             )),
         )
+        .into()
 }
 
 pub(crate) fn settings_section(palette: Palette, label: &'static str) -> View {
@@ -1719,6 +1765,7 @@ pub(crate) fn settings_section(palette: Palette, label: &'static str) -> View {
                 .vertical_alignment(VerticalAlignment::Bottom)
                 .margin(Thickness::new(0.0, 0.0, 0.0, 7.0)),
         )
+        .into()
 }
 
 pub(crate) fn settings_row(
@@ -1749,6 +1796,7 @@ pub(crate) fn settings_row(
                         .content(control),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn settings_label(
@@ -1757,17 +1805,20 @@ pub(crate) fn settings_label(
     hint: Option<&'static str>,
 ) -> View {
     if let Some(hint) = hint {
-        StackPanel::new().spacing(2.0).children((
-            TextBlock::new()
-                .text(label)
-                .font_size(14.0)
-                .font_weight(FontWeight::SEMI_BOLD),
-            TextBlock::new()
-                .text(hint)
-                .font_size(11.5)
-                .foreground(palette.muted)
-                .text_wrapping(TextWrapping::Wrap),
-        ))
+        StackPanel::new()
+            .spacing(2.0)
+            .children((
+                TextBlock::new()
+                    .text(label)
+                    .font_size(14.0)
+                    .font_weight(FontWeight::SEMI_BOLD),
+                TextBlock::new()
+                    .text(hint)
+                    .font_size(11.5)
+                    .foreground(palette.muted)
+                    .text_wrapping(TextWrapping::Wrap),
+            ))
+            .into()
     } else {
         TextBlock::new()
             .text(label)
@@ -1803,6 +1854,7 @@ pub(crate) fn settings_wrapped_row(
                         .content(control),
                 )),
         )
+        .into()
 }
 
 pub(crate) fn settings_check_row(
@@ -1834,6 +1886,7 @@ pub(crate) fn settings_check_row(
                         .content(checkbox),
                 )),
         )
+        .into()
 }
 
 /// The account engine exposes labels and model slugs only; credentials stay in DPAPI.
@@ -1849,7 +1902,7 @@ pub(crate) fn chatgpt_accounts_view(
     use crate::dialogs::settings::msg::SettingsMsg;
     use wfdiag_native_chatgpt::{AccountCommand, AccountState};
     if !visible {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
     let enabled = editable && !snapshot.busy;
     let selected = snapshot.selected();
@@ -1902,9 +1955,9 @@ pub(crate) fn chatgpt_accounts_view(
         StackPanel::new().spacing(8.0).children((
             TextBlock::new().text("ChatGPT is connected. AI requests share your ChatGPT plan allowance and send your question and selected diagnostic context to OpenAI. You can manage usage or disconnect here. Your preferred provider stays the same.").text_wrapping(TextWrapping::Wrap).foreground(palette.muted),
             button("Got it", enabled, vc.callback(|()| Message::Settings(SettingsMsg::ChatGpt(AccountCommand::DismissWelcome)))),
-        ))
+        )).into()
     } else {
-        View::empty()
+        crate::widgets::chrome::empty_view()
     };
     StackPanel::new()
         .spacing(10.0)
@@ -1995,6 +2048,7 @@ pub(crate) fn chatgpt_accounts_view(
                 .text_wrapping(TextWrapping::Wrap)
                 .foreground(palette.muted),
         ))
+        .into()
 }
 
 #[cfg(test)]

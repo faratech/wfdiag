@@ -13,7 +13,7 @@ pub(crate) fn table_header(label: &str, column: i32) -> TextBlock {
         .font_weight(FontWeight::BOLD)
 }
 
-pub(crate) fn table_cell(text: impl Into<String>, column: i32) -> TextBlock {
+pub(crate) fn table_cell(text: impl AsRef<str>, column: i32) -> TextBlock {
     TextBlock::new()
         .text(text)
         .grid_column(column)

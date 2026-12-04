@@ -8,7 +8,7 @@ cutover review:
    release? Any version above 0.0.0 makes `cutover.official_reactor_release`
    actionable.
 2. Runtime drift — Store manifest `PackageDependency` vs the Reactor
-   staging pin (`Microsoft.WindowsAppRuntime.2` / 2.4.0) vs the frameworks
+   staging pin (`Microsoft.WindowsAppRuntime.2` / 2.6.4) vs the frameworks
    installed on this host (when -HostFrameworks is supplied).
 3. Packaging pre-flight — presence of the artifacts and manifests the
    clean-machine protocol (docs/validation/clean-machine-protocol.md) needs.
@@ -69,7 +69,7 @@ def check_crates_io(timeout: float) -> dict:
         for entry in (payload.get("versions") or [])
         if not entry.get("yanked")
     ]
-    # 0.100.0 is ADOPTED as the dependency pin (2026-09-03), so only a
+    # The adopted version in reactor-baselines/manifest.json is pinned, so only a
     # release *newer* than the adopted one is actionable; the placeholder
     # and the adopted version itself are clear.
     def newer_than_adopted(version: str) -> bool:

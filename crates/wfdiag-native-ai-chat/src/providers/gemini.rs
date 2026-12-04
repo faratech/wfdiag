@@ -301,8 +301,7 @@ pub(crate) fn parse_generate_response(v: &Value) -> Result<ChatTurn, String> {
             .get("modelVersion")
             .and_then(Value::as_str)
             .filter(|model| !model.trim().is_empty())
-            .map(|model| vec![model.to_string()])
-            .unwrap_or_default(),
+            .map_or_default(|model| vec![model.to_string()]),
         provider_replay: None,
     })
 }

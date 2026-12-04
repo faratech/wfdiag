@@ -24,7 +24,7 @@ pub(crate) fn about_dialog(
     on_github: Callback<()>,
     on_close: Callback<()>,
 ) -> View {
-    let update_status: View = update.map_or_else(View::empty, |update| {
+    let update_status: View = update.map_or_else(crate::widgets::chrome::empty_view, |update| {
         Border::new()
             .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
             .content(
@@ -40,18 +40,20 @@ pub(crate) fn about_dialog(
                             .foreground(palette.muted),
                     )),
             )
-    });
-
-    let action_error: View = action_error.map_or_else(View::empty, |error| {
-        TextBlock::new()
-            .text(error)
-            .font_size(12.0)
-            .foreground(palette.err)
-            .text_wrapping(TextWrapping::Wrap)
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
             .into()
     });
+
+    let action_error: View =
+        action_error.map_or_else(crate::widgets::chrome::empty_view, |error| {
+            TextBlock::new()
+                .text(error)
+                .font_size(12.0)
+                .foreground(palette.err)
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
+                .into()
+        });
 
     let header_close = on_close.clone();
     let mut action_buttons = Vec::new();
@@ -161,8 +163,7 @@ pub(crate) fn about_dialog(
                                 .width(12.0)
                                 .height(12.0)
                                 .stretch(Stretch::Uniform)
-                                .slot(
-                                    ViewboxSlot::Child,
+                                .content(
                                     FontIcon::new()
                                         // Segoe Fluent Icons: Cancel. The
                                         // Viewbox prevents the font baseline
@@ -173,65 +174,67 @@ pub(crate) fn about_dialog(
                 )),
         );
 
-    ContentDialog::new()
-        .title("About")
-        .is_open(open)
-        .on_closed(on_closed)
-        .content(
-            Grid::new()
-                // Store 2.5.8's card is ~457 DIPs wide while its description
-                // line box is ~385 DIPs. ContentDialog contributes ~45 DIPs of
-                // native padding, so a 412-DIP content slot reproduces the card
-                // width and the body remains centered at its measured width.
-                .width(412.0)
-                .background(palette.card_strong)
-                .children((
-                    StackPanel::new()
-                        .width(385.0)
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .spacing(0.0)
-                        .children((
-                            Border::new()
-                                .width(56.0)
-                                .height(56.0)
-                                .margin(Thickness::new(0.0, 8.0, 0.0, 31.5))
-                                .horizontal_alignment(HorizontalAlignment::Center)
-                                .content(
-                                    Image::new()
-                                        .source_data(EncodedImage::from_static(APP_BADGE))
-                                        .width(36.0)
-                                        .height(36.0),
-                                ),
-                            TextBlock::new()
-                                .text("WindowsForum Diagnostics")
-                                .font_size(20.0)
-                                .font_weight(FontWeight::BOLD)
-                                .horizontal_alignment(HorizontalAlignment::Center),
-                            TextBlock::new()
-                                .text(format!("Version {APP_VERSION}"))
-                                .font_size(13.0)
-                                .foreground(palette.muted)
-                                .horizontal_alignment(HorizontalAlignment::Center)
-                                .margin(Thickness::new(0.0, 4.0, 0.0, 16.0)),
-                            TextBlock::new()
-                                .text(ABOUT_DESCRIPTION)
-                                .automation_name(ABOUT_DESCRIPTION)
-                                .font_size(13.0)
-                                .foreground(palette.muted)
-                                .text_wrapping(TextWrapping::Wrap)
-                                .margin(Thickness::new(0.0, 4.0, 0.0, 0.0)),
-                            update_status,
-                            action_error,
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .horizontal_alignment(HorizontalAlignment::Center)
-                                .spacing(7.0)
-                                .margin(Thickness::new(0.0, 23.5, 0.0, 2.0))
-                                .keyed_children(action_buttons),
-                        )),
-                    header_overlay,
-                )),
-        )
+    crate::widgets::chrome::dialog_host(
+        ContentDialog::new()
+            .title("About")
+            .is_open(open)
+            .on_closed(on_closed)
+            .content(
+                Grid::new()
+                    // Store 2.5.8's card is ~457 DIPs wide while its description
+                    // line box is ~385 DIPs. ContentDialog contributes ~45 DIPs of
+                    // native padding, so a 412-DIP content slot reproduces the card
+                    // width and the body remains centered at its measured width.
+                    .width(412.0)
+                    .background(palette.card_strong)
+                    .children((
+                        StackPanel::new()
+                            .width(385.0)
+                            .horizontal_alignment(HorizontalAlignment::Center)
+                            .spacing(0.0)
+                            .children((
+                                Border::new()
+                                    .width(56.0)
+                                    .height(56.0)
+                                    .margin(Thickness::new(0.0, 8.0, 0.0, 31.5))
+                                    .horizontal_alignment(HorizontalAlignment::Center)
+                                    .content(
+                                        Image::new()
+                                            .source_data(EncodedImage::from_static(APP_BADGE))
+                                            .width(36.0)
+                                            .height(36.0),
+                                    ),
+                                TextBlock::new()
+                                    .text("WindowsForum Diagnostics")
+                                    .font_size(20.0)
+                                    .font_weight(FontWeight::BOLD)
+                                    .horizontal_alignment(HorizontalAlignment::Center),
+                                TextBlock::new()
+                                    .text(format!("Version {APP_VERSION}"))
+                                    .font_size(13.0)
+                                    .foreground(palette.muted)
+                                    .horizontal_alignment(HorizontalAlignment::Center)
+                                    .margin(Thickness::new(0.0, 4.0, 0.0, 16.0)),
+                                TextBlock::new()
+                                    .text(ABOUT_DESCRIPTION)
+                                    .automation_name(ABOUT_DESCRIPTION)
+                                    .font_size(13.0)
+                                    .foreground(palette.muted)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .margin(Thickness::new(0.0, 4.0, 0.0, 0.0)),
+                                update_status,
+                                action_error,
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .horizontal_alignment(HorizontalAlignment::Center)
+                                    .spacing(7.0)
+                                    .margin(Thickness::new(0.0, 23.5, 0.0, 2.0))
+                                    .keyed_children(action_buttons),
+                            )),
+                        header_overlay,
+                    )),
+            ),
+    )
 }
 
 pub(crate) fn about_icon_label(icon: FaIcon, label: &'static str) -> View {
@@ -239,6 +242,7 @@ pub(crate) fn about_icon_label(icon: FaIcon, label: &'static str) -> View {
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
         .children((icons::path(icon), TextBlock::new().text(label)))
+        .into()
 }
 
 #[cfg(test)]

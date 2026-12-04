@@ -54,14 +54,13 @@ pub fn parse_ollama_tags(value: &Value) -> Vec<String> {
     value
         .get("models")
         .and_then(Value::as_array)
-        .map(|models| {
+        .map_or_default(|models| {
             models
                 .iter()
                 .filter_map(|model| model.get("name").and_then(Value::as_str))
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub fn parse_ollama_capabilities(body: &Value) -> Result<Vec<String>, String> {

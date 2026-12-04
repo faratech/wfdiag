@@ -4,7 +4,7 @@
 
 use windows_reactor::*;
 
-pub(crate) fn status_pill(label: impl Into<String>, foreground: Color, background: Color) -> View {
+pub(crate) fn status_pill(label: impl AsRef<str>, foreground: Color, background: Color) -> View {
     Border::new()
         .height(24.0)
         .background(background)
@@ -19,10 +19,11 @@ pub(crate) fn status_pill(label: impl Into<String>, foreground: Color, backgroun
                 .font_weight(FontWeight::SEMI_BOLD)
                 .vertical_alignment(VerticalAlignment::Center),
         )
+        .into()
 }
 
 pub(crate) fn icon_status_pill(
-    label: impl Into<String>,
+    label: impl AsRef<str>,
     icon: &'static [u8],
     foreground: Color,
     background: Color,
@@ -51,4 +52,5 @@ pub(crate) fn icon_status_pill(
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
+        .into()
 }

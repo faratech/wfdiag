@@ -304,9 +304,8 @@ impl ModelCatalogService {
                 let key = request
                     .draft_api_key
                     .or_else(|| self.keys.load(ProviderKeyId::Custom));
-                let headers = key
-                    .map(|key| vec![("authorization", format!("Bearer {key}"))])
-                    .unwrap_or_default();
+                let headers =
+                    key.map_or_default(|key| vec![("authorization", format!("Bearer {key}"))]);
                 let json = self
                     .http
                     .get_json(format!("{base}/v1/models"), headers, Vec::new())
@@ -493,20 +492,19 @@ fn non_empty(value: Option<String>) -> Option<String> {
 fn parse_id_list(json: &Value) -> Vec<String> {
     json.get("data")
         .and_then(Value::as_array)
-        .map(|models| {
+        .map_or_default(|models| {
             models
                 .iter()
                 .filter_map(|model| model.get("id").and_then(Value::as_str))
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn parse_anthropic_list(json: &Value) -> Vec<ModelCatalogEntry> {
     json.get("data")
         .and_then(Value::as_array)
-        .map(|models| {
+        .map_or_default(|models| {
             models
                 .iter()
                 .filter_map(|model| {
@@ -523,7 +521,6 @@ fn parse_anthropic_list(json: &Value) -> Vec<ModelCatalogEntry> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn parse_current_foundry_models(json: &Value) -> Result<Vec<String>, String> {

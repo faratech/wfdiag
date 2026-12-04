@@ -129,19 +129,16 @@ impl ProcessesScreen {
         // latency, which is the shell's problem.
         let revision = self.debounce_revision;
         self.accept_query(origin);
-        self.debounce_task = Some(cx.context.spawn_background_with_rejection(
-            move |cancellation| {
-                let started = Instant::now();
-                while started.elapsed() < PROCESS_FILTER_DEBOUNCE {
-                    if cancellation.is_cancelled() {
-                        return Message::Processes(ProcessesMsg::QueryDebounceEnded { revision });
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+        self.debounce_task = Some(cx.context.spawn_background(move |cancellation| {
+            let started = Instant::now();
+            while started.elapsed() < PROCESS_FILTER_DEBOUNCE {
+                if cancellation.is_cancelled() {
+                    return Message::Processes(ProcessesMsg::QueryDebounceEnded { revision });
                 }
-                Message::Processes(ProcessesMsg::QueryDue { revision })
-            },
-            Message::Processes(ProcessesMsg::QueryDebounceEnded { revision }),
-        ));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Message::Processes(ProcessesMsg::QueryDue { revision })
+        }));
     }
 
     /// Send the process page the current controls describe.

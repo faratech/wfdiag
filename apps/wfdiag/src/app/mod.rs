@@ -498,7 +498,7 @@ impl Component for WfdiagShell {
         context.window_visuals(
             WindowVisuals::new()
                 .theme(self.shell.theme)
-                .backdrop(WindowBackdrop::Acrylic)
+                .backdrop(SystemBackdrop::Acrylic)
                 .client_size(
                     self.shell.requested_client_width,
                     self.shell.requested_client_height,
@@ -633,8 +633,9 @@ impl Component for WfdiagShell {
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(page_body)
+                .into()
         } else {
-            page_body
+            page_body.into()
         };
 
         let content_panel = Border::new()
@@ -771,5 +772,6 @@ impl Component for WfdiagShell {
                     subscription_install_dialog,
                 )),
             ))
+            .into()
     }
 }

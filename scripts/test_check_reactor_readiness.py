@@ -44,7 +44,7 @@ def appx_manifest(runtime: str) -> str:
   <Properties>
     <PublisherDisplayName>{readiness.EXPECTED_PUBLISHER_DISPLAY_NAME}</PublisherDisplayName>
   </Properties>
-  <Dependencies><PackageDependency Name="{runtime}" MinVersion="2.4.0.0" /></Dependencies>
+  <Dependencies><PackageDependency Name="{runtime}" MinVersion="{readiness.EXPECTED_REACTOR_RUNTIME_MIN_VERSION}" /></Dependencies>
   <Capabilities>
     <Capability Name="internetClient" />
     <Capability Name="internetClientServer" />
@@ -158,7 +158,7 @@ serde = "1"
                     "",
                     "[[package]]",
                     'name = "windows-core"',
-                    'version = "0.100.0"',
+                    f'version = "{readiness.EXPECTED_REACTOR_VERSION}"',
                     "",
                 ]
             ),
@@ -293,7 +293,7 @@ class ReactorReadinessTests(unittest.TestCase):
         # MinVersion must not report READY for a package that can never
         # activate the pinned runtime (2026-09-03 audit).
         changed = appx_manifest(readiness.EXPECTED_REACTOR_FRAMEWORK).replace(
-            'MinVersion="2.4.0.0"', 'MinVersion="0.0.0.0"'
+            f'MinVersion="{readiness.EXPECTED_REACTOR_RUNTIME_MIN_VERSION}"', 'MinVersion="0.0.0.0"'
         )
         self.fixture.write_text("AppxManifest.xml", changed)
 
@@ -303,7 +303,10 @@ class ReactorReadinessTests(unittest.TestCase):
         self.assertIn("runtime.alignment", codes(report, "blocker"))
         finding = next(f for f in report.findings if f.code == "runtime.alignment")
         self.assertEqual(finding.details["store_min_version"], "0.0.0.0")
-        self.assertEqual(finding.details["baseline_min_version"], "2.4.0.0")
+        self.assertEqual(
+            finding.details["baseline_min_version"],
+            readiness.EXPECTED_REACTOR_RUNTIME_MIN_VERSION,
+        )
 
     def test_duplicate_gate_id_is_an_error_not_a_silent_overwrite(self):
         # A dict comprehension used to let a later duplicate "passed" entry
@@ -371,7 +374,7 @@ class ReactorReadinessTests(unittest.TestCase):
         # A floating branch, and a drifted version, are both refusals.
         floating = cargo.replace(
             f'windows-reactor = "{readiness.EXPECTED_REACTOR_VERSION}"',
-            'windows-reactor = { version = "0.100.0", branch = "master" }',
+            f'windows-reactor = {{ version = "{readiness.EXPECTED_REACTOR_VERSION}", branch = "master" }}',
             1,
         )
         drifted = cargo.replace(

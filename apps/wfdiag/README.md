@@ -42,18 +42,18 @@ layers.
 
 | Feature | Purpose |
 | --- | --- |
-| *(default)* | **Framework-dependent.** Reactor resolves the runtime through Windows package-dependency APIs without an app-local bootstrap DLL; the machine must have Windows App Runtime 2.4 installed. This is what the Store package ships. |
+| *(default)* | **Framework-dependent.** Reactor resolves the runtime through Windows package-dependency APIs without an app-local bootstrap DLL; the machine must have Windows App Runtime 2.6.4+ installed. This is what the Store package ships. |
 | `self-contained` | Stages the complete Windows App Runtime beside the executable for direct-installer (MSI/NSIS/portable) validation. **Native Windows Cargo only** — see below. |
 | `settings-test-path` | Enables the exact-path settings store used by integration validation. Never enable it for a Store or direct-installer production artifact. |
 | `validation` | Superset of `settings-test-path`. Also compiles in `src/fixtures/knobs.rs` — every environment knob (`WFDIAG_REACTOR_*`, `WFDIAG_NO_*`) and the `--wfdiag-version-probe` entry point. Without it the shell performs **no** environment reads at all and every knob is a compile-time production default (#186, #212). Never enable it for a production artifact. |
 
 ## Dependency pin
 
-`windows-reactor`, `windows-reactor-setup`, and `windows-core` are consumed from the
-official crates.io 0.100.0 release (adopted 2026-09-03, superseding the git-revision pin of
-the same reviewed source). A branch, tag, floating git dependency, or any other version is
-prohibited. Moving the pin means updating the three Cargo dependencies,
-`reactor-baselines/manifest.json` (`reactor_pin`), `scripts/build-reactor-msix-probe.py`, and
+`windows`, `windows-core`, `windows-reactor`, and `windows-reactor-setup` are consumed from the
+official crates.io 0.101.0 release (adopted 2026-12-03, consolidating the workspace onto one
+windows-rs generation and Windows App Runtime 2.6.4). A branch, tag, floating git dependency, or any other version is
+prohibited. Moving the pin means updating the Cargo dependencies, `AppxManifest.xml` (if the
+runtime floor moves), `reactor-baselines/manifest.json` (`reactor_pin`), and
 the readiness script's `EXPECTED_REACTOR_*` constants together in one reviewed change.
 `scripts/check-external-gates.py` watches crates.io for anything newer than the adopted
 release.
@@ -337,7 +337,7 @@ Still open — all of these need real x64/ARM64 hardware evidence, not more code
 - Store/MSIX and self-contained MSI/NSIS/portable deployment still require clean-machine x64
   and ARM64 validation (`store_packaging_validation`, `direct_distribution_validation`,
   `aion_store_validation`). The Windows App Runtime strategy itself is decided:
-  `Microsoft.WindowsAppRuntime.2`, MinVersion 2.4.0.0.
+  `Microsoft.WindowsAppRuntime.2`, MinVersion 2.6.4.0.
 
 Run `python3 scripts/check-reactor-readiness.py` for the authoritative current state; it exits
 1 while any gate is blocked, and that is expected.

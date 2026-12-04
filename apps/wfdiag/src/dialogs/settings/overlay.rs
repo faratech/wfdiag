@@ -256,7 +256,7 @@ impl SettingsDialog {
                 vc.callback(|value| Message::Settings(SettingsMsg::ToggleQuickScanTask(value))),
             )
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
 
         let install_dialog: View = if let Some(prompt) = self.subscription_install_prompt {
@@ -302,27 +302,29 @@ impl SettingsDialog {
             let on_closed = vc.callback(move |result| {
                 Message::Settings(SettingsMsg::SubscriptionInstallPromptClosed { prompt, result })
             });
-            ContentDialog::new()
-                .title(title)
-                .is_open(true)
-                .primary_button_text(primary)
-                .secondary_button_text("Cancel")
-                .on_closed(on_closed)
-                .content(
-                    Border::new()
-                        .width(430.0)
-                        .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                        .background(env.palette.card_strong)
-                        .content(
-                            TextBlock::new()
-                                .text(body)
-                                .font_size(12.5)
-                                .is_text_selection_enabled(true)
-                                .text_wrapping(TextWrapping::Wrap),
-                        ),
-                )
+            crate::widgets::chrome::dialog_host(
+                ContentDialog::new()
+                    .title(title)
+                    .is_open(true)
+                    .primary_button_text(primary)
+                    .secondary_button_text("Cancel")
+                    .on_closed(on_closed)
+                    .content(
+                        Border::new()
+                            .width(430.0)
+                            .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
+                            .background(env.palette.card_strong)
+                            .content(
+                                TextBlock::new()
+                                    .text(body)
+                                    .font_size(12.5)
+                                    .is_text_selection_enabled(true)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                    ),
+            )
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
         (dialog, install_dialog)
     }

@@ -29,5 +29,4 @@ pub(crate) enum UpdateNoticeMsg {
     PointerEntered { epoch: u64 },
     PointerExited { epoch: u64 },
     TimerCancelled { epoch: u64, timer_generation: u64 },
-    TimerRejected { epoch: u64, timer_generation: u64 },
 }

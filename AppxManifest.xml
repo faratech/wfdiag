@@ -28,7 +28,7 @@
     <!-- Windows App SDK framework: the native WinUI 3 shell (windows-reactor) targets the 2.x
          line; the pinned value is single-sourced from reactor-baselines/manifest.json (reactor_pin). -->
     <PackageDependency Name="Microsoft.WindowsAppRuntime.2"
-                       MinVersion="2.4.0.0"
+                       MinVersion="2.6.4.0"
                        Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
   </Dependencies>
 

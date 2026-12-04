@@ -1124,8 +1124,7 @@ fn ensure_feature_ready(is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
                 format_hresult(error),
                 format_hresult(extended),
                 display
-                    .map(|message| format!(" message={message}"))
-                    .unwrap_or_default(),
+                    .map_or_default(|message| format!(" message={message}")),
             ))
         }
         Ok(state) if state == AIFeatureReadyState::DisabledByUser => {

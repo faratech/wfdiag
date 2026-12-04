@@ -22,11 +22,11 @@ from typing import Any, Iterable
 
 
 EXPECTED_REACTOR_REPOSITORY = "https://github.com/microsoft/windows-rs"
-EXPECTED_REACTOR_REVISION = "1be5649497b59fe7cc2fb0ae5b0ebd7787327cc8"
-EXPECTED_REACTOR_VERSION = "0.100.0"
-EXPECTED_REACTOR_RUNTIME_RELEASE = "2.4.0"
+EXPECTED_REACTOR_REVISION = "ac9f713f12ba61f08ad93636c7b5d602988b8320"
+EXPECTED_REACTOR_VERSION = "0.101.0"
+EXPECTED_REACTOR_RUNTIME_RELEASE = "2.6.4"
 EXPECTED_REACTOR_FRAMEWORK = "Microsoft.WindowsAppRuntime.2"
-EXPECTED_REACTOR_RUNTIME_MIN_VERSION = "2.4.0.0"
+EXPECTED_REACTOR_RUNTIME_MIN_VERSION = "2.6.4.0"
 EXPECTED_SCHEMA_VERSION = 2
 
 EXPECTED_UI_ARCHITECTURE = "native_winui3_reactor"
@@ -54,13 +54,11 @@ FORBIDDEN_UI_SOURCE_MARKERS = (
 ALLOWED_UI_SOURCE_DATA_LITERALS = (
     '"msedgewebview2.exe"',
 )
-# The workspace links two windows-rs type systems: crates.io windows /
-# windows-core 0.62 (engine crates and the Win32 edges) and the pinned
-# 0.100.0 revision (Reactor and its companions). Their types are distinct,
-# so no typed value may cross between them — raw ABI only. In the native
-# shell these markers may appear only in the files/directories below; see
-# the pin policy in CLAUDE.md and the type-boundary note in
-# docs/REACTOR_MIGRATION.md (#213).
+# All first-party workspace crates are consolidated onto the 0.101.0
+# windows-rs family (windows, windows-core, windows-reactor). In the native
+# shell, direct Win32/WinRT/COM markers remain confined to platform/ (and
+# windows_core to the focus projection files) to keep FFI isolated; see
+# the pin policy in CLAUDE.md and docs/REACTOR_MIGRATION.md (#213).
 WINDOWS_CORE_0100_SHELL_FILES = {
     "apps/wfdiag/src/platform/focus.rs",
     "apps/wfdiag/src/platform/winui_focus_bindings.rs",
@@ -68,12 +66,12 @@ WINDOWS_CORE_0100_SHELL_FILES = {
 WINDOWS_062_SHELL_DIRECTORIES = (
     "apps/wfdiag/src/platform/",
 )
-# Cargo.lock may carry one windows-core per linked type system. A version
-# outside these major.minor families means a third type system (or an
-# unexpected crates.io windows-core edge in the shell) has appeared.
+# Cargo.lock carries 0.101 for all workspace crates, plus 0.62 transitively
+# via third-party dependencies (process-wrap, iana-time-zone). Any family
+# outside this set means an unexpected windows-core generation appeared.
 ALLOWED_WINDOWS_CORE_LOCK_FAMILIES = {
     "0.62",
-    "0.100",
+    "0.101",
 }
 FORBIDDEN_WEB_ASSET_SUFFIXES = {
     ".css",
@@ -601,7 +599,7 @@ def _check_native_ui(
 
 
 def _check_windows_type_boundary(root: Path, report: ReadinessReport) -> None:
-    """Keep the crates.io 0.62 and pinned 0.100 windows-rs type systems disjoint (#213)."""
+    """Keep shell platform FFI confined and Cargo.lock windows-core families allowlisted (#213)."""
 
     source_root = _safe_repo_path(root, EXPECTED_UI_SOURCE_ROOT)
     if not source_root.is_dir():
@@ -672,7 +670,7 @@ def _check_windows_type_boundary(root: Path, report: ReadinessReport) -> None:
         report.add(
             "types.boundary",
             "pass",
-            "crates.io 0.62 and pinned 0.100 windows-rs types stay disjoint in the shell",
+            "windows-rs 0.101 platform FFI stays confined in the shell and Cargo.lock families are allowlisted",
             source_root=EXPECTED_UI_SOURCE_ROOT,
         )
 

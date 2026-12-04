@@ -1124,9 +1124,8 @@ async fn collect_stats_optimized(
     let gpu_available = gpu_info.is_some();
     let gpu_name = gpu_info.map(|gpu| gpu.name.clone());
     let gpu_utilization = gpu_info.map(|gpu| gpu.utilization);
-    let (gpu_memory_used, gpu_memory_total) = gpu_info
-        .map(crate::adapter_monitor::AdapterMetrics::meter_memory)
-        .unwrap_or_default();
+    let (gpu_memory_used, gpu_memory_total) =
+        gpu_info.map_or_default(crate::adapter_monitor::AdapterMetrics::meter_memory);
 
     let d3d_npu = fast_stats.adapter_snapshot.npu.as_ref();
     let (legacy_npu_available, legacy_npu_name) = if d3d_npu.is_some() {
@@ -1150,9 +1149,8 @@ async fn collect_stats_optimized(
     let npu_utilization = d3d_npu
         .map(|npu| npu.utilization)
         .or(legacy_npu_utilization);
-    let (npu_memory_used, npu_memory_total) = d3d_npu
-        .map(crate::adapter_monitor::AdapterMetrics::meter_memory)
-        .unwrap_or_default();
+    let (npu_memory_used, npu_memory_total) =
+        d3d_npu.map_or_default(crate::adapter_monitor::AdapterMetrics::meter_memory);
 
     #[allow(deprecated)]
     SystemStats {

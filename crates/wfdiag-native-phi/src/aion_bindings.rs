@@ -40,7 +40,7 @@ impl IClosable_Vtbl {
             }
         }
         Self {
-            base__: windows_core::IInspectable_Vtbl::new::<Identity, IClosable, OFFSET>(),
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
             Close: Close::<Identity, OFFSET>,
         }
     }
@@ -176,7 +176,7 @@ impl LanguageModel {
                 core::mem::transmute_copy(prompt),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
     pub fn CreateContext(&self) -> windows_core::Result<LanguageModelContext> {
@@ -186,7 +186,7 @@ impl LanguageModel {
                 windows_core::Interface::as_raw(self),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
     pub fn GenerateResponseAsync2<P0>(
@@ -210,7 +210,7 @@ impl LanguageModel {
                 core::mem::transmute_copy(prompt),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
     pub fn CreateAsync() -> windows_core::Result<windows_future::IAsyncOperation<Self>> {
@@ -220,7 +220,7 @@ impl LanguageModel {
                 windows_core::Interface::as_raw(this),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         })
     }
     fn ILanguageModelStatics<R, F: FnOnce(&ILanguageModelStatics) -> windows_core::Result<R>>(

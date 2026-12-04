@@ -11,6 +11,20 @@ use crate::widgets::palette_colors::Palette;
 use wfdiag_native_system::{ArchitectureSnapshot, SystemInfo};
 use windows_reactor::*;
 
+/// Zero-size non-interactive placeholder view (replaces `View::empty()` from Reactor 0.100).
+pub(crate) fn empty_view() -> View {
+    Border::new()
+        .width(0.0)
+        .height(0.0)
+        .is_hit_test_visible(false)
+        .into()
+}
+
+/// Attaches a `ContentDialog` to a zero-size host view.
+pub(crate) fn dialog_host(dialog: ContentDialog) -> View {
+    empty_view().content_dialog(dialog)
+}
+
 pub(crate) fn nav_brand(palette: Palette, expanded: bool) -> View {
     let content: View = if expanded {
         StackPanel::new()
@@ -32,6 +46,7 @@ pub(crate) fn nav_brand(palette: Palette, expanded: bool) -> View {
                         .foreground(palette.muted),
                 )),
             ))
+            .into()
     } else {
         Image::new()
             .source_data(EncodedImage::from_static(APP_BADGE))
@@ -48,6 +63,7 @@ pub(crate) fn nav_brand(palette: Palette, expanded: bool) -> View {
             Thickness::new(0.0, 10.0, 0.0, 18.0)
         })
         .content(content)
+        .into()
 }
 
 pub(crate) fn nav_section(label: &'static str, expanded: bool, palette: Palette) -> View {
@@ -61,6 +77,7 @@ pub(crate) fn nav_section(label: &'static str, expanded: bool, palette: Palette)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .foreground(palette.muted),
             )
+            .into()
     } else {
         Border::new().height(12.0).into()
     }
@@ -96,8 +113,9 @@ pub(crate) fn nav_button(
                         .foreground(palette.warn)
                         .horizontal_alignment(HorizontalAlignment::Center),
                 )
+                .into()
         } else {
-            View::empty()
+            crate::widgets::chrome::empty_view()
         };
         Grid::new()
             .columns([
@@ -120,6 +138,7 @@ pub(crate) fn nav_button(
                     .vertical_alignment(VerticalAlignment::Center),
                 badge,
             ))
+            .into()
     } else {
         icons::path(icon).into()
     };
@@ -165,19 +184,21 @@ pub(crate) fn nav_button(
         .content(content);
 
     let view: View = if selected {
-        Grid::new().children((
-            button,
-            Border::new()
-                .width(3.0)
-                .height(17.0)
-                .margin(Thickness::new(0.0, 0.0, 0.0, 0.0))
-                .background(palette.accent)
-                .corner_radius(999.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .vertical_alignment(VerticalAlignment::Center),
-        ))
+        Grid::new()
+            .children((
+                button,
+                Border::new()
+                    .width(3.0)
+                    .height(17.0)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 0.0))
+                    .background(palette.accent)
+                    .corner_radius(999.0)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .vertical_alignment(VerticalAlignment::Center),
+            ))
+            .into()
     } else {
-        button
+        button.into()
     };
     // An icon-only rail item names itself on hover, with its shortcut, as
     // the Store shell's collapsed-rail tooltips do.
@@ -199,7 +220,7 @@ pub(crate) fn machine_card(
     system_error: Option<&str>,
 ) -> View {
     if !expanded {
-        return View::empty();
+        return crate::widgets::chrome::empty_view();
     }
 
     Border::new()
@@ -217,9 +238,10 @@ pub(crate) fn machine_card(
             machine_icon_label(FaIcon::Windows, system_info.os_version.clone()),
             machine_icon_label(FaIcon::UserShield, privilege_label(system_info.is_admin)),
         )))
+        .into()
 }
 
-pub(crate) fn machine_icon_label(icon: FaIcon, label: impl Into<String>) -> View {
+pub(crate) fn machine_icon_label(icon: FaIcon, label: impl AsRef<str>) -> View {
     Grid::new()
         .columns([GridLength::Pixel(17.0), GridLength::Star(1.0)])
         .column_spacing(8.0)
@@ -230,6 +252,7 @@ pub(crate) fn machine_icon_label(icon: FaIcon, label: impl Into<String>) -> View
                 .grid_column(1)
                 .text_trimming(TextTrimming::CharacterEllipsis),
         ))
+        .into()
 }
 
 pub(crate) fn fa_icon_label(icon: FaIcon, label: impl Into<String>) -> View {
@@ -237,6 +260,7 @@ pub(crate) fn fa_icon_label(icon: FaIcon, label: impl Into<String>) -> View {
         .orientation(Orientation::Horizontal)
         .spacing(8.0)
         .children((icons::path(icon), label.into()))
+        .into()
 }
 
 pub(crate) fn page_header(palette: Palette, page: Page, trailing: impl Into<View>) -> View {
@@ -257,6 +281,7 @@ pub(crate) fn page_header(palette: Palette, page: Page, trailing: impl Into<View
             )),
             Border::new().grid_column(1).content(trailing),
         ))
+        .into()
 }
 
 pub(crate) fn placed(view: impl Into<View>, column: i32, row: i32) -> View {
@@ -264,4 +289,5 @@ pub(crate) fn placed(view: impl Into<View>, column: i32, row: i32) -> View {
         .grid_column(column)
         .grid_row(row)
         .content(view)
+        .into()
 }

@@ -22,7 +22,7 @@ impl NoticeDialog {
         vc: &mut ViewContext<WfdiagShell>,
     ) -> View {
         if !self.visible {
-            return View::empty();
+            return crate::widgets::chrome::empty_view();
         }
         let epoch = self.epoch;
         let severity = match self.kind {
@@ -52,5 +52,6 @@ impl NoticeDialog {
                     .is_closable(true)
                     .on_closed(vc.message(Message::Notice(NoticeMsg::Closed { epoch }))),
             )
+            .into()
     }
 }

@@ -15,7 +15,7 @@
 //! is never advertised.
 
 use agent_client_protocol as acp;
-use agent_client_protocol::schema::v1;
+use agent_client_protocol::v1::schema as v1;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -225,33 +225,36 @@ async fn list_claude_models_inner(
         .compat();
     let stderr_task = spawn_stderr_reader(child.stderr.take());
 
-    let builder = acp::Client
-        .builder()
-        .name("wfdiag-model-discovery")
-        .on_receive_request(
-            move |req: v1::AgentRequest,
-                  responder: acp::Responder<serde_json::Value>,
-                  _cx| async move {
-                match req {
-                    v1::AgentRequest::RequestPermissionRequest(request) => {
-                        let response = v1::ClientResponse::RequestPermissionResponse(
-                            v1::RequestPermissionResponse::new(reject_outcome(&request.options)),
-                        );
-                        match serde_json::to_value(response) {
-                            Ok(value) => responder.respond(value),
-                            Err(error) => responder
-                                .respond_with_error(acp::Error::into_internal_error(error)),
+    let builder =
+        acp::Client
+            .v1()
+            .name("wfdiag-model-discovery")
+            .on_receive_request(
+                move |req: v1::AgentRequest,
+                      responder: acp::v1::Responder<serde_json::Value>,
+                      _cx| async move {
+                    match req {
+                        v1::AgentRequest::RequestPermissionRequest(request) => {
+                            let response = v1::ClientResponse::RequestPermissionResponse(
+                                v1::RequestPermissionResponse::new(reject_outcome(
+                                    &request.options,
+                                )),
+                            );
+                            match serde_json::to_value(response) {
+                                Ok(value) => responder.respond(value),
+                                Err(error) => responder
+                                    .respond_with_error(acp::Error::into_internal_error(error)),
+                            }
                         }
+                        _ => responder.respond_with_error(acp::Error::method_not_found()),
                     }
-                    _ => responder.respond_with_error(acp::Error::method_not_found()),
-                }
-            },
-            acp::on_receive_request!(),
-        )
-        .on_receive_notification(
-            |_notification: v1::AgentNotification, _cx| async move { Ok(()) },
-            acp::on_receive_notification!(),
-        );
+                },
+                acp::on_receive_request!(),
+            )
+            .on_receive_notification(
+                |_notification: v1::AgentNotification, _cx| async move { Ok(()) },
+                acp::on_receive_notification!(),
+            );
 
     let workdir_for_session = workdir.clone();
     let connect =
@@ -396,7 +399,7 @@ pub async fn claude_prompt(
         // JobObject temporarily adds CREATE_SUSPENDED, assigns the child,
         // then resumes it. KillOnDrop enables KILL_ON_JOB_CLOSE for
         // descendants.
-        wrapped.wrap(CreationFlags(CREATE_NO_WINDOW));
+        wrapped.wrap(CreationFlags(CREATE_NO_WINDOW.0));
         wrapped.wrap(JobObject);
     }
     #[cfg(unix)]
@@ -418,61 +421,65 @@ pub async fn claude_prompt(
 
     let collected: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
 
-    let builder = acp::Client
-        .builder()
-        .name("wfdiag")
-        .on_receive_request(
-            move |req: v1::AgentRequest,
-                  responder: acp::Responder<serde_json::Value>,
-                  _cx| async move {
-                match req {
-                    // Q&A bridge: never grant tool permissions — the agent
-                    // answers from the prompt text alone. (Enum-level
-                    // handlers respond with the serialized variant, same as
-                    // Intelligent Terminal's respond_enum.)
-                    v1::AgentRequest::RequestPermissionRequest(request) => {
-                        let response = v1::ClientResponse::RequestPermissionResponse(
-                            v1::RequestPermissionResponse::new(reject_outcome(&request.options)),
-                        );
-                        match serde_json::to_value(response) {
-                            Ok(value) => responder.respond(value),
-                            Err(e) => responder
-                                .respond_with_error(acp::Error::into_internal_error(e)),
+    let builder =
+        acp::Client
+            .v1()
+            .name("wfdiag")
+            .on_receive_request(
+                move |req: v1::AgentRequest,
+                      responder: acp::v1::Responder<serde_json::Value>,
+                      _cx| async move {
+                    match req {
+                        // Q&A bridge: never grant tool permissions — the agent
+                        // answers from the prompt text alone. (Enum-level
+                        // handlers respond with the serialized variant, same as
+                        // Intelligent Terminal's respond_enum.)
+                        v1::AgentRequest::RequestPermissionRequest(request) => {
+                            let response = v1::ClientResponse::RequestPermissionResponse(
+                                v1::RequestPermissionResponse::new(reject_outcome(
+                                    &request.options,
+                                )),
+                            );
+                            match serde_json::to_value(response) {
+                                Ok(value) => responder.respond(value),
+                                Err(e) => {
+                                    responder.respond_with_error(acp::Error::into_internal_error(e))
+                                }
+                            }
                         }
+                        // fs/terminal capability is never advertised, so anything
+                        // else is out of contract
+                        _ => responder.respond_with_error(acp::Error::method_not_found()),
                     }
-                    // fs/terminal capability is never advertised, so anything
-                    // else is out of contract
-                    _ => responder.respond_with_error(acp::Error::method_not_found()),
-                }
-            },
-            acp::on_receive_request!(),
-        )
-        .on_receive_notification(
-            {
-                let collected = collected.clone();
-                move |notif: v1::AgentNotification, _cx| {
+                },
+                acp::on_receive_request!(),
+            )
+            .on_receive_notification(
+                {
                     let collected = collected.clone();
-                    let delta_tx = delta_tx.clone();
-                    async move {
-                        if let v1::AgentNotification::SessionNotification(n) = notif
-                            && let v1::SessionUpdate::AgentMessageChunk(chunk) = n.update
-                            && let v1::ContentBlock::Text(text) = chunk.content
-                        {
-                            if let Ok(mut collected) = collected.lock()
-                                && collected.len() < COLLECTED_ANSWER_LIMIT
+                    move |notif: v1::AgentNotification, _cx| {
+                        let collected = collected.clone();
+                        let delta_tx = delta_tx.clone();
+                        async move {
+                            if let v1::AgentNotification::SessionNotification(n) = notif
+                                && let v1::SessionUpdate::AgentMessageChunk(chunk) = n.update
+                                && let v1::ContentBlock::Text(text) = chunk.content
                             {
-                                collected.push_str(&text.text);
+                                if let Ok(mut collected) = collected.lock()
+                                    && collected.len() < COLLECTED_ANSWER_LIMIT
+                                {
+                                    collected.push_str(&text.text);
+                                }
+                                if let Some(tx) = delta_tx {
+                                    let _ = tx.send(text.text).await;
+                                }
                             }
-                            if let Some(tx) = delta_tx {
-                                let _ = tx.send(text.text).await;
-                            }
+                            Ok(())
                         }
-                        Ok(())
                     }
-                }
-            },
-            acp::on_receive_notification!(),
-        );
+                },
+                acp::on_receive_notification!(),
+            );
 
     let workdir_for_session = workdir.clone();
     let connect =
@@ -521,7 +528,7 @@ pub async fn claude_prompt(
 
     let stderr = reap_adapter(&mut child, stderr_task).await;
 
-    let text = collected.lock().map(|t| t.clone()).unwrap_or_default();
+    let text = collected.lock().map_or_default(|t| t.clone());
     match turn {
         Ok(stop) => finish_adapter_turn(stop, text),
         Err(e) => {

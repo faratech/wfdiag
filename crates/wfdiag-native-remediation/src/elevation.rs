@@ -34,7 +34,7 @@ fn relaunch_self_elevated_inner(flag: Option<&str>) -> Result<bool, String> {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HRESULT, PCWSTR};
+    use windows::core::PCWSTR;
 
     let exe = std::env::current_exe()
         .map_err(|e| format!("Could not resolve the running program path: {e}"))?;
@@ -91,10 +91,10 @@ fn relaunch_self_elevated_inner(flag: Option<&str>) -> Result<bool, String> {
         Ok(()) => Ok(true),
         Err(e) => {
             let code = e.code();
-            if code == HRESULT::from_win32(ERROR_CANCELLED.0) {
+            if code == ERROR_CANCELLED.to_hresult() {
                 // User clicked "No" on the UAC prompt — deliberate, not an error.
                 Ok(false)
-            } else if code == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {
+            } else if code == ERROR_ACCESS_DENIED.to_hresult() {
                 Err(
                     "Windows denied elevation. Try launching the app as administrator manually."
                         .to_string(),

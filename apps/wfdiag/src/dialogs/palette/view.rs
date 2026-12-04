@@ -324,11 +324,12 @@ pub(crate) fn command_palette_key_chip(palette: Palette, keys: impl Into<String>
         .corner_radius(4.0)
         .content(
             TextBlock::new()
-                .text(keys)
+                .text(keys.into())
                 .font_size(10.0)
                 .foreground(palette.muted)
                 .vertical_alignment(VerticalAlignment::Center),
         )
+        .into()
 }
 
 pub(crate) fn command_palette_highlighted_label(
@@ -397,6 +398,7 @@ pub(crate) fn command_palette_footer(palette: Palette, expanded: bool) -> View {
                     footer_label("close"),
                 )),
         ))
+        .into()
 }
 
 #[cfg(test)]

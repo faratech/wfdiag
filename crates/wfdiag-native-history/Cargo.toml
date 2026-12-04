@@ -16,7 +16,7 @@ wfdiag-native-core = { workspace = true }
 wfdiag-native-issues = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",

@@ -138,7 +138,7 @@ fn optional_distinct_string(value: Option<&str>, id: &str) -> Option<String> {
 fn parse_gemini_list(json: &serde_json::Value) -> Vec<ModelCatalogEntry> {
     json.get("models")
         .and_then(serde_json::Value::as_array)
-        .map(|models| {
+        .map_or_default(|models| {
             models
                 .iter()
                 .filter(|model| {
@@ -172,14 +172,13 @@ fn parse_gemini_list(json: &serde_json::Value) -> Vec<ModelCatalogEntry> {
                     let supported_generation_methods = model
                         .get("supportedGenerationMethods")
                         .and_then(serde_json::Value::as_array)
-                        .map(|methods| {
+                        .map_or_default(|methods| {
                             methods
                                 .iter()
                                 .filter_map(serde_json::Value::as_str)
                                 .map(str::to_string)
                                 .collect()
-                        })
-                        .unwrap_or_default();
+                        });
                     Some(ModelCatalogEntry {
                         label: optional_distinct_string(
                             model.get("displayName").and_then(serde_json::Value::as_str),
@@ -215,7 +214,6 @@ fn parse_gemini_list(json: &serde_json::Value) -> Vec<ModelCatalogEntry> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn explicit_gemini_lifecycle(model: &ModelCatalogEntry) -> Option<GeminiLifecycle> {

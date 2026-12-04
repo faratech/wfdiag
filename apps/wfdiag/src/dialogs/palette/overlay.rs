@@ -63,9 +63,11 @@ impl PaletteDialog {
                 let enabled = command.enabled;
                 let label_view =
                     command_palette_highlighted_label(env.palette, label, &match_indices, enabled);
-                let shortcut: View = command.shortcut.map_or_else(View::empty, |shortcut| {
-                    command_palette_key_chip(env.palette, shortcut.into_owned())
-                });
+                let shortcut: View = command
+                    .shortcut
+                    .map_or_else(crate::widgets::chrome::empty_view, |shortcut| {
+                        command_palette_key_chip(env.palette, shortcut.into_owned())
+                    });
                 palette_rows.push(KeyedView::new(
                     tag,
                     Border::new()
@@ -166,80 +168,88 @@ impl PaletteDialog {
         let palette_width = (env.window_size.width - 48.0).clamp(360.0, 560.0);
         let palette_list_height = (env.window_size.height * 0.60 - 94.0).clamp(220.0, 430.0);
         let close_palette = vc.message(Message::Palette(PaletteMsg::Close));
-        ContentDialog::new()
-            .is_open(self.open)
-            .on_closed(move |_| {
-                let _ = close_palette.call(());
-            })
-            .content(
-                Border::new().width(palette_width).content(
-                    Grid::new()
-                        .automation_name("Command palette")
-                        .rows([
-                            GridLength::Pixel(54.0),
-                            GridLength::Auto,
-                            GridLength::Pixel(39.0),
-                        ])
-                        .children((
-                            Border::new()
-                                .padding(Thickness::new(16.0, 7.0, 13.0, 7.0))
-                                .border_brush(env.palette.border)
-                                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                                .content(
-                                    Grid::new()
-                                        .columns([
-                                            GridLength::Pixel(19.0),
-                                            GridLength::Star(1.0),
-                                            GridLength::Pixel(42.0),
-                                        ])
-                                        .column_spacing(9.0)
-                                        .children((
-                                            icons::path(FaIcon::MagnifyingGlass)
-                                                .width(14.0)
-                                                .height(14.0)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                            TextBox::new()
-                                                .grid_column(1)
-                                                .height(40.0)
-                                                .text(self.query.clone())
-                                                .automation_name("Search commands")
-                                                .placeholder_text(
-                                                    "Search commands, screens and diagnostics…",
-                                                )
-                                                .background(Color::transparent())
-                                                .border_thickness(Thickness::uniform(0.0))
-                                                .on_text_changed(query_changed)
-                                                .element_ref(&self.query_reference),
-                                            Border::new()
-                                                .grid_column(2)
-                                                .horizontal_alignment(HorizontalAlignment::Right)
-                                                .vertical_alignment(VerticalAlignment::Center)
-                                                .content(command_palette_key_chip(
-                                                    env.palette,
-                                                    "Esc",
-                                                )),
-                                        )),
-                                ),
-                            ScrollViewer::new()
-                                .grid_row(1)
-                                .max_height(palette_list_height)
-                                .margin(Thickness::uniform(6.0))
-                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                                .content(
-                                    StackPanel::new().spacing(2.0).keyed_children(palette_rows),
-                                ),
-                            Border::new()
-                                .grid_row(2)
-                                .padding(Thickness::xy(14.0, 0.0))
-                                .border_brush(env.palette.border)
-                                .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                                .content(command_palette_footer(
-                                    env.palette,
-                                    palette_width >= 450.0,
-                                )),
-                        )),
+        crate::widgets::chrome::dialog_host(
+            ContentDialog::new()
+                .is_open(self.open)
+                .on_closed(move |_| {
+                    close_palette.call(());
+                })
+                .content(
+                    Border::new().width(palette_width).content(
+                        Grid::new()
+                            .automation_name("Command palette")
+                            .rows([
+                                GridLength::Pixel(54.0),
+                                GridLength::Auto,
+                                GridLength::Pixel(39.0),
+                            ])
+                            .children((
+                                Border::new()
+                                    .padding(Thickness::new(16.0, 7.0, 13.0, 7.0))
+                                    .border_brush(env.palette.border)
+                                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                                    .content(
+                                        Grid::new()
+                                            .columns([
+                                                GridLength::Pixel(19.0),
+                                                GridLength::Star(1.0),
+                                                GridLength::Pixel(42.0),
+                                            ])
+                                            .column_spacing(9.0)
+                                            .children((
+                                                icons::path(FaIcon::MagnifyingGlass)
+                                                    .width(14.0)
+                                                    .height(14.0)
+                                                    .vertical_alignment(VerticalAlignment::Center),
+                                                TextBox::new()
+                                                    .grid_column(1)
+                                                    .height(40.0)
+                                                    .text(self.query.clone())
+                                                    .automation_name("Search commands")
+                                                    .placeholder_text(
+                                                        "Search commands, screens and diagnostics…",
+                                                    )
+                                                    .background(Color::transparent())
+                                                    .border_thickness(Thickness::uniform(0.0))
+                                                    .on_text_changed(
+                                                        move |value: std::rc::Rc<str>| {
+                                                            query_changed.call(value.to_string());
+                                                        },
+                                                    )
+                                                    .element_ref(&self.query_reference),
+                                                Border::new()
+                                                    .grid_column(2)
+                                                    .horizontal_alignment(
+                                                        HorizontalAlignment::Right,
+                                                    )
+                                                    .vertical_alignment(VerticalAlignment::Center)
+                                                    .content(command_palette_key_chip(
+                                                        env.palette,
+                                                        "Esc",
+                                                    )),
+                                            )),
+                                    ),
+                                ScrollViewer::new()
+                                    .grid_row(1)
+                                    .max_height(palette_list_height)
+                                    .margin(Thickness::uniform(6.0))
+                                    .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                                    .content(
+                                        StackPanel::new().spacing(2.0).keyed_children(palette_rows),
+                                    ),
+                                Border::new()
+                                    .grid_row(2)
+                                    .padding(Thickness::xy(14.0, 0.0))
+                                    .border_brush(env.palette.border)
+                                    .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                                    .content(command_palette_footer(
+                                        env.palette,
+                                        palette_width >= 450.0,
+                                    )),
+                            )),
+                    ),
                 ),
-            )
+        )
     }
 }

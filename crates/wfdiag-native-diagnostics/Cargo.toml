@@ -24,7 +24,7 @@ thiserror = { workspace = true }
 wfdiag-native-core = { workspace = true }
 wfdiag-native-monitor = { workspace = true }
 winreg = { workspace = true }
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "ApplicationModel",
     "Foundation",
     "Foundation_Collections",

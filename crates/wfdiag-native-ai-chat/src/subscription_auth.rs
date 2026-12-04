@@ -421,7 +421,7 @@ async fn run_console_process(
     wrapped.wrap(KillOnDrop);
     #[cfg(windows)]
     {
-        wrapped.wrap(CreationFlags(CREATE_NEW_CONSOLE));
+        wrapped.wrap(CreationFlags(CREATE_NEW_CONSOLE.0));
         wrapped.wrap(JobObject);
     }
     #[cfg(unix)]

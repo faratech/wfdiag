@@ -18,7 +18,6 @@ use windows::Win32::System::EventLog::{
 };
 use windows::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService};
-use windows::core::HRESULT;
 use windows::core::PCWSTR;
 // Performance counter imports removed - not used in current implementation
 use winreg::RegKey;
@@ -363,9 +362,7 @@ impl NativeDiagnostics {
                 // results", reporting a prefix of the window as if it were
                 // complete - fail the query instead (2026-09-03 audit).
                 let code = error.code();
-                if code != HRESULT::from_win32(ERROR_NO_MORE_ITEMS.0)
-                    && code != HRESULT::from_win32(ERROR_TIMEOUT.0)
-                {
+                if code != ERROR_NO_MORE_ITEMS.to_hresult() && code != ERROR_TIMEOUT.to_hresult() {
                     anyhow::bail!("EvtNext failed while reading '{channel}': {code:?}");
                 }
                 break;
@@ -1879,7 +1876,7 @@ impl NativeDiagnostics {
             // Get package ID info
             if let Ok(id) = package.Id() {
                 if let Ok(name) = id.Name() {
-                    let name_str = name.to_string();
+                    let name_str = name.display().to_string();
                     // Skip system framework packages
                     if name_str.contains("Microsoft.NET")
                         || name_str.contains("Microsoft.VCLibs")
@@ -1899,10 +1896,16 @@ impl NativeDiagnostics {
                     );
                 }
                 if let Ok(publisher) = id.Publisher() {
-                    app_info.insert("Publisher".to_string(), json!(publisher.to_string()));
+                    app_info.insert(
+                        "Publisher".to_string(),
+                        json!(publisher.display().to_string()),
+                    );
                 }
                 if let Ok(full_name) = id.FullName() {
-                    app_info.insert("PackageFullName".to_string(), json!(full_name.to_string()));
+                    app_info.insert(
+                        "PackageFullName".to_string(),
+                        json!(full_name.display().to_string()),
+                    );
                 }
                 // Architecture is available via ProcessorArchitecture which requires additional features
                 // Skip for now as it's not critical
@@ -1910,7 +1913,10 @@ impl NativeDiagnostics {
 
             // Get display name if available
             if let Ok(display_name) = package.DisplayName() {
-                app_info.insert("DisplayName".to_string(), json!(display_name.to_string()));
+                app_info.insert(
+                    "DisplayName".to_string(),
+                    json!(display_name.display().to_string()),
+                );
             }
 
             if app_info.contains_key("Name") {
@@ -2133,10 +2139,12 @@ impl NativeDiagnostics {
                         let mut task_info = serde_json::Map::new();
 
                         if let Ok(name) = task.Name() {
-                            task_info.insert("TaskName".to_string(), json!(name.to_string()));
+                            task_info
+                                .insert("TaskName".to_string(), json!(name.display().to_string()));
                         }
                         if let Ok(path) = task.Path() {
-                            task_info.insert("TaskPath".to_string(), json!(path.to_string()));
+                            task_info
+                                .insert("TaskPath".to_string(), json!(path.display().to_string()));
                         }
                         let mut state_str = "Unknown";
                         if let Ok(state) = task.State() {

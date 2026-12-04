@@ -217,8 +217,7 @@ impl SharedAiCache {
     pub fn retained_bytes(&self) -> usize {
         self.inner
             .lock()
-            .map(|cache| cache.retained_bytes)
-            .unwrap_or_default()
+            .map_or_default(|cache| cache.retained_bytes)
     }
 }
 

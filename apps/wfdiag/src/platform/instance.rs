@@ -249,8 +249,8 @@ fn initialize_primary(identifier: &str) -> SingleInstanceDecision {
     SingleInstanceDecision::Primary(InstanceWatch { wait_handle })
 }
 
-unsafe extern "system" fn on_activation_event(_context: *mut c_void, timed_out: bool) {
-    if timed_out {
+unsafe extern "system" fn on_activation_event(_context: *mut c_void, timed_out: u8) {
+    if timed_out != 0 {
         return;
     }
     let Some(EventHandle(event)) = ACTIVATION_EVENT.get() else {

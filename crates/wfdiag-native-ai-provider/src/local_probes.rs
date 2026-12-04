@@ -664,8 +664,7 @@ impl ProcessSubscriptionCliStatusSource {
             provider,
             configured_path
                 .as_deref()
-                .map(str::trim)
-                .unwrap_or_default()
+                .map_or_default(str::trim)
                 .to_string(),
         );
         if let Some(probe) = self.cached_snapshot(&cache_key) {

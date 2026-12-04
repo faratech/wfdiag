@@ -402,7 +402,7 @@ impl WfdiagShell {
                     // single-instance mutex. Close this copy for real (not to
                     // tray) so that child can become the new primary.
                     window::request_forced_close();
-                    if !context.window().request_close() {
+                    if !context.close_window() {
                         window::cancel_forced_close();
                         self.shell.status = "The elevated copy launched, but this window could not close · exit the current copy and try again"
                             .to_string();
