@@ -377,7 +377,7 @@ function Set-OwnedCandidatePage {
         history = "History"
     }[$Page]
     $headingName = @{
-        diagnostics = "System Analysis"
+        diagnostics = "Diagnostics"
         monitor = "Live Monitor"
         processes = "Processes"
         ai = "AI Analysis"

@@ -75,17 +75,17 @@ impl WfdiagShell {
                     self.begin_chat_send(prompt, context);
                 }
                 Effect::RestartAsAdmin => self.request_admin_relaunch(),
-                Effect::CopyReport(text) => match write_text_to_clipboard(&text) {
+                Effect::CopyText { text, label } => match write_text_to_clipboard(&text) {
                     Ok(()) => {
-                        self.shell.status = "AI report copied to the clipboard".to_string();
+                        self.shell.status = format!("{label} copied to the clipboard");
                         self.show_notice(NoticeRequest::new(
                             NoticeKind::Success,
                             "Copied",
-                            "The AI report is on the clipboard",
+                            format!("{label} is on the clipboard"),
                         ));
                     }
                     Err(error) => {
-                        self.shell.status = format!("Could not copy the AI report · {error}");
+                        self.shell.status = format!("Could not copy {label} · {error}");
                         self.show_notice(NoticeRequest::new(
                             NoticeKind::Error,
                             "Copy failed",
@@ -114,7 +114,22 @@ impl WfdiagShell {
     }
 
     pub(crate) fn route_ai(&mut self, message: AiMsg, context: &ComponentContext<Self>) {
+        if matches!(message, AiMsg::StreamTick) {
+            self.ai.stream_timer = None;
+        }
         route_screen!(self, context, ai.update(message));
+        self.sync_ai_stream_timer(context);
+    }
+
+    pub(crate) fn sync_ai_stream_timer(&mut self, context: &ComponentContext<Self>) {
+        if self.ai.pending_stream_chars.is_empty() {
+            self.ai.stream_timer = None;
+        } else if self.ai.stream_timer.is_none() {
+            self.ai.stream_timer = Some(context.set_timeout(
+                std::time::Duration::from_millis(16),
+                crate::app::message::Message::Ai(AiMsg::StreamTick),
+            ));
+        }
     }
 
     /// Send one prompt to the assistant from shell-owned orchestration.

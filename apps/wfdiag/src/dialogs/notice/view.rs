@@ -1,10 +1,11 @@
-//! The outcome notice's info bar.
+//! The outcome notice: a palette-painted toast above the status bar.
 
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
 use crate::app::message::Message;
 use crate::dialogs::notice::state::{NoticeDialog, NoticeKind, NoticeMsg};
+use crate::widgets::feedback::{Severity, toast};
 use windows_reactor::*;
 
 /// Bottom margin when the notice has the bottom edge to itself.
@@ -18,6 +19,7 @@ impl NoticeDialog {
     /// The transient info bar, or nothing when it is not showing.
     pub(crate) fn view(
         &self,
+        palette: crate::widgets::palette_colors::Palette,
         update_notice_visible: bool,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> View {
@@ -26,10 +28,10 @@ impl NoticeDialog {
         }
         let epoch = self.epoch;
         let severity = match self.kind {
-            NoticeKind::Success => InfoBarSeverity::Success,
-            NoticeKind::Info => InfoBarSeverity::Informational,
-            NoticeKind::Warning => InfoBarSeverity::Warning,
-            NoticeKind::Error => InfoBarSeverity::Error,
+            NoticeKind::Success => Severity::Success,
+            NoticeKind::Info => Severity::Info,
+            NoticeKind::Warning => Severity::Warning,
+            NoticeKind::Error => Severity::Error,
         };
         let bottom = if update_notice_visible {
             NOTICE_BOTTOM_MARGIN + UPDATE_NOTICE_CLEARANCE
@@ -43,15 +45,13 @@ impl NoticeDialog {
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Bottom)
             .automation_name(self.title.clone())
-            .content(
-                InfoBar::new()
-                    .title(self.title.clone())
-                    .message(self.message.clone())
-                    .severity(severity)
-                    .is_open(true)
-                    .is_closable(true)
-                    .on_closed(vc.message(Message::Notice(NoticeMsg::Closed { epoch }))),
-            )
+            .content(toast(
+                palette,
+                severity,
+                &self.title,
+                &self.message,
+                vc.message(Message::Notice(NoticeMsg::Closed { epoch })),
+            ))
             .into()
     }
 }

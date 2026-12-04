@@ -3,11 +3,7 @@
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
-use crate::app::consts::{
-    ISSUE_INFO_DARK, ISSUE_INFO_LIGHT, ISSUE_SHIELD_DARK, ISSUE_SHIELD_LIGHT,
-    ISSUE_STETHOSCOPE_DARK, ISSUE_STETHOSCOPE_LIGHT, ISSUE_USER_SHIELD_DARK,
-    ISSUE_USER_SHIELD_LIGHT, ISSUE_WARN_DARK, ISSUE_WARN_LIGHT, STATUS_OK_DARK, STATUS_OK_LIGHT,
-};
+use crate::app::consts::{ISSUE_SHIELD_DARK, ISSUE_SHIELD_LIGHT};
 use crate::app::message::Message;
 use crate::app::policy::action_run_status_text;
 use crate::app::screen::ShellEnv;
@@ -16,10 +12,17 @@ use crate::app::state::{FixPlanActionSelection, IssuePrioritizationDisplay, Page
 use crate::screens::ai::view::report_provider_attribution;
 use crate::screens::diagnostics::state::DiagnosticsMsg;
 use crate::screens::issues::state::{IssuesMsg, IssuesScreen};
-use crate::widgets::chrome::{fa_icon_label, page_header};
-use crate::widgets::icons::FaIcon;
+use crate::widgets::badges::{status_dot, status_pill, tag};
+use crate::widgets::buttons::{Tone, Toned, accent_icon_label};
+use crate::widgets::chrome::{
+    estimated_label_width, fa_icon_label, flow_rows, page_header, page_header_with, section_label,
+};
+use crate::widgets::icons::{self, FaIcon};
 use crate::widgets::markdown_render::{MarkdownStyle, render_markdown_lite};
 use crate::widgets::palette_colors::Palette;
+use crate::widgets::typography::{
+    BODY, CAPTION, CARD_RADIUS, DISPLAY, LABEL, MONOSPACE_FONT, ROW_RADIUS, SECTION,
+};
 use std::collections::HashSet;
 use wfdiag_native_ai_analysis::ValidatedFixPlan;
 use wfdiag_native_issues::auto_fix::safe_fix_plan;
@@ -27,7 +30,9 @@ use wfdiag_native_issues::correlation::{cause_hint, likely_cause};
 use wfdiag_native_issues::next_steps::{
     DO_THIS_FIRST_LIMIT, InAppAction, NextStep, do_this_first, in_app_action,
 };
-use wfdiag_native_issues::projection::{missing_check_tasks, project_issues, unknown_check_hint};
+use wfdiag_native_issues::projection::{
+    IssueCounts, missing_check_tasks, project_issues, unknown_check_hint,
+};
 use wfdiag_native_issues::{Issue, IssueSeverity, RemediationSummary, RemediationTier};
 use wfdiag_native_remediation::broker::{ActionRequest, MAX_BATCH_ACTIONS};
 use wfdiag_native_remediation::remediation;
@@ -142,49 +147,43 @@ pub(crate) fn issues_page(
     }
 
     let projection = project_issues(issues);
-    let (admin_icon, category_icon) = if theme == WindowTheme::Light {
-        (ISSUE_USER_SHIELD_LIGHT, ISSUE_STETHOSCOPE_LIGHT)
+    let safe_fix_count = if action_busy {
+        0
     } else {
-        (ISSUE_USER_SHIELD_DARK, ISSUE_STETHOSCOPE_DARK)
+        safe_fix_plan(issues, is_admin, MAX_BATCH_ACTIONS).action_count()
     };
+    let has_detected = !projection.detected.is_empty();
 
-    let mut children = vec![
-        KeyedView::new("header", page_header(palette, Page::Issues, crate::widgets::chrome::empty_view())),
-        KeyedView::new(
-            "summary",
-            TextBlock::new()
-                .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                .font_size(12.0)
-                .foreground(palette.muted)
-                .text(if projection_current {
-                    projection.counts.summary_text()
-                } else {
-                    format!(
-                        "Previous scan issue results · {} detected · {} passed · {} couldn’t verify",
-                        projection.counts.detected,
-                        projection.counts.passed,
-                        projection.counts.unknown,
-                    )
-                }),
+    let header = page_header_with(
+        palette,
+        Page::Issues,
+        TextBlock::new()
+            .text(issues_meta_text(&projection.counts, projection_current))
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .text_wrapping(TextWrapping::NoWrap)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center),
+        issues_header_actions(
+            palette,
+            has_detected,
+            issue_prioritization.busy,
+            fix_plan_pending,
+            ai_enabled,
+            safe_fix_count,
+            prioritize_issues,
+            cancel_issue_prioritization,
+            propose_fix_plan,
+            cancel_fix_plan,
+            run_safe_fixes,
         ),
-        KeyedView::new(
-            "do-this-first",
-            next_steps_card(
-                palette,
-                theme,
-                &do_this_first(&projection, DO_THIS_FIRST_LIMIT),
-                is_admin,
-                if action_busy {
-                    0
-                } else {
-                    safe_fix_plan(issues, is_admin, MAX_BATCH_ACTIONS).action_count()
-                },
-                run_remediation.clone(),
-                show_processes.clone(),
-                run_safe_fixes,
-            ),
-        ),
-    ];
+    );
+    // The header carries its own 16 px bottom margin; cancel it here so the
+    // page's 16 px child spacing is not doubled under the header.
+    let header = Border::new()
+        .margin(Thickness::new(0.0, 0.0, 0.0, -16.0))
+        .content(header);
+    let mut children = vec![KeyedView::new("header", header)];
 
     if detection_pending {
         children.push(KeyedView::new(
@@ -214,6 +213,13 @@ pub(crate) fn issues_page(
         ));
     }
 
+    if !is_admin {
+        children.push(KeyedView::new(
+            "admin-notice",
+            admin_banner(palette, restart_admin),
+        ));
+    }
+
     if active_action_run.is_some() || !action_run_history.is_empty() {
         children.push(KeyedView::new(
             "action-run",
@@ -228,20 +234,7 @@ pub(crate) fn issues_page(
         ));
     }
 
-    if !projection.detected.is_empty() {
-        children.push(KeyedView::new(
-            "ai-assistance",
-            issue_ai_assistance(
-                palette,
-                issue_prioritization.busy,
-                fix_plan_pending,
-                ai_enabled,
-                prioritize_issues,
-                cancel_issue_prioritization,
-                propose_fix_plan,
-                cancel_fix_plan,
-            ),
-        ));
+    if has_detected {
         if issue_prioritization.busy
             || issue_prioritization.text.is_some()
             || issue_prioritization.error.is_some()
@@ -256,7 +249,6 @@ pub(crate) fn issues_page(
                 "ai-fix-plan",
                 fix_plan_panel(
                     palette,
-                    theme,
                     issues,
                     maintenance,
                     fix_plan,
@@ -269,89 +261,110 @@ pub(crate) fn issues_page(
         }
     }
 
-    if !is_admin {
+    // "Do this first" only earns its place when it narrows a longer list:
+    // with DO_THIS_FIRST_LIMIT issues or fewer it repeated every row below.
+    if projection.detected.len() > DO_THIS_FIRST_LIMIT {
         children.push(KeyedView::new(
-            "admin-notice",
-            issue_card(
+            "do-this-first",
+            next_steps_card(
                 palette,
-                palette.active,
-                palette.accent,
-                admin_icon,
-                category_icon,
-                "Some checks need administrator access",
-                "Crash dumps (BSOD), SMART & disk health, system-file (DISM) and battery checks only run when the app is elevated, so they were skipped. Restart as administrator to include them.",
-                None,
-                None,
-                Some(("Restart as administrator", FaIcon::UserShield, move || {
-                    restart_admin.call(());
-                })),
-                None::<(&str, bool, fn())>,
-                112.0,
-                198.0,
+                &do_this_first(&projection, DO_THIS_FIRST_LIMIT),
+                is_admin,
+                run_remediation.clone(),
+                show_processes.clone(),
             ),
         ));
     }
 
-    for issue in &projection.detected {
-        let (tint, accent, icon_data, severity_label) =
-            issue_severity_visual(palette, theme, issue.severity);
-        // One button: the catalog remediation, else the in-app destination
-        // (the rules guarantee at most one of the two exists).
-        let primary_action: Option<IssueAction<'_>> =
-            match (issue.remediation.as_ref(), in_app_action(&issue.id)) {
-                (Some(remediation), _) => {
-                    let run = run_remediation.clone();
-                    let remediation_id = remediation.id.clone();
-                    Some((
-                        remediation.label.as_str(),
-                        remediation_icon(remediation),
-                        Box::new(move || {
-                            run.call(remediation_id.clone());
-                        }),
-                    ))
+    if has_detected {
+        // Most severe first. A stable sort keeps the engine's root-cause-
+        // before-symptom order within one severity.
+        let mut detected = projection.detected.clone();
+        detected.sort_by_key(|issue| severity_rank(issue.severity));
+        let last = detected.len().saturating_sub(1);
+        let rows = detected
+            .iter()
+            .enumerate()
+            .map(|(index, issue)| {
+                // One action: the catalog remediation, else the in-app
+                // destination (the rules guarantee at most one exists).
+                let action: Option<IssueAction> =
+                    match (issue.remediation.as_ref(), in_app_action(&issue.id)) {
+                        (Some(remediation), _) => {
+                            let run = run_remediation.clone();
+                            let remediation_id = remediation.id.clone();
+                            Some(IssueAction {
+                                label: remediation.label.clone(),
+                                icon: remediation_icon(remediation),
+                                external: remediation.tier == RemediationTier::OpenTool,
+                                on_click: Box::new(move || {
+                                    run.call(remediation_id.clone());
+                                }),
+                            })
+                        }
+                        (None, Some(target)) => {
+                            let show = show_processes.clone();
+                            Some(IssueAction {
+                                label: target.label().to_string(),
+                                icon: FaIcon::Processes,
+                                external: false,
+                                on_click: Box::new(move || {
+                                    show.call(target);
+                                }),
+                            })
+                        }
+                        (None, None) => None,
+                    };
+                let ask_ai_callback = {
+                    let ask_ai = ask_ai.clone();
+                    let issue_id = issue.id.clone();
+                    move || {
+                        ask_ai.call(issue_id.clone());
+                    }
+                };
+                // A symptom names its likely cause ahead of its own
+                // recommendation.
+                let recommendation_text = match likely_cause(&issue.id, &projection.detected) {
+                    Some((cause, note)) if issue.recommendation.is_empty() => {
+                        cause_hint(cause, note)
+                    }
+                    Some((cause, note)) => {
+                        format!("{} {}", cause_hint(cause, note), issue.recommendation)
+                    }
+                    None => issue.recommendation.clone(),
+                };
+                let mut tags = vec![issue.category.clone()];
+                if let Some(remediation) = issue.remediation.as_ref() {
+                    tags.push(tier_tag(remediation.tier).to_string());
+                    if remediation.admin_required {
+                        tags.push("Admin".to_string());
+                    }
                 }
-                (None, Some(action)) => {
-                    let show = show_processes.clone();
-                    Some((
-                        action.label(),
-                        FaIcon::Processes,
-                        Box::new(move || {
-                            show.call(action);
-                        }),
-                    ))
-                }
-                (None, None) => None,
-            };
-        let ask_ai_callback = {
-            let ask_ai = ask_ai.clone();
-            let issue_id = issue.id.clone();
-            move || {
-                ask_ai.call(issue_id.clone());
-            }
-        };
-        // A symptom names its likely cause ahead of its own recommendation.
-        let recommendation_text = match likely_cause(&issue.id, &projection.detected) {
-            Some((cause, note)) if issue.recommendation.is_empty() => cause_hint(cause, note),
-            Some((cause, note)) => format!("{} {}", cause_hint(cause, note), issue.recommendation),
-            None => issue.recommendation.clone(),
-        };
+                KeyedView::new(
+                    format!("issue:{}", issue.id),
+                    issue_row(
+                        palette,
+                        issue.severity,
+                        &issue.title,
+                        &issue.description,
+                        (!recommendation_text.is_empty()).then_some(recommendation_text.as_str()),
+                        &tags,
+                        action,
+                        ai_enabled,
+                        ask_ai_callback,
+                        index == last,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
         children.push(KeyedView::new(
-            format!("issue:{}", issue.id),
-            issue_card(
-                palette,
-                tint,
-                accent,
-                icon_data,
-                category_icon,
-                &issue.title,
-                &issue.description,
-                (!recommendation_text.is_empty()).then_some(recommendation_text.as_str()),
-                Some((issue.category.as_str(), severity_label)),
-                primary_action,
-                Some(("Ask AI", ai_enabled, ask_ai_callback)),
-                153.0,
-                190.0,
-            ),
+            "issues",
+            Border::new()
+                .border_brush(palette.border)
+                .border_thickness(1.0)
+                .corner_radius(CARD_RADIUS)
+                .automation_name("Detected issues")
+                .content(StackPanel::new().keyed_children(rows)),
         ));
     }
 
@@ -398,16 +411,200 @@ pub(crate) fn issues_page(
     ));
 
     // #193: pages never nest ScrollViewers. This content overflows the
-    // viewport (issue cards plus eight maintenance rows), and it used to wrap
+    // viewport (issue rows plus eight maintenance rows), and it used to wrap
     // itself in a viewer nested inside the shell's page host. The inner viewer
     // was measured with unbounded height by the outer one, so it never
     // scrolled, while the outer one had its scrollbar hidden — which is why
     // only the first three maintenance rows were reachable for a standard
     // user. The host now owns the single, visible viewer; the page returns
     // plain content.
+    let _ = theme;
     StackPanel::new()
-        .spacing(12.0)
+        .spacing(16.0)
         .keyed_children(children)
+        .into()
+}
+
+/// "3 need attention · 2 warnings · 1 info · from the latest scan".
+fn issues_meta_text(counts: &IssueCounts, projection_current: bool) -> String {
+    let info = counts
+        .detected
+        .saturating_sub(counts.critical + counts.warnings);
+    let mut parts = Vec::with_capacity(5);
+    if counts.detected == 0 {
+        parts.push("No issues detected".to_string());
+    } else {
+        parts.push(format!(
+            "{} need{} attention",
+            counts.detected,
+            if counts.detected == 1 { "s" } else { "" }
+        ));
+    }
+    if counts.critical > 0 {
+        parts.push(format!("{} critical", counts.critical));
+    }
+    if counts.warnings > 0 {
+        parts.push(format!(
+            "{} warning{}",
+            counts.warnings,
+            if counts.warnings == 1 { "" } else { "s" }
+        ));
+    }
+    if info > 0 {
+        parts.push(format!("{info} info"));
+    }
+    parts.push(
+        if projection_current {
+            "from the latest scan"
+        } else {
+            "previous scan results"
+        }
+        .to_string(),
+    );
+    parts.join(" · ")
+}
+
+const fn severity_rank(severity: IssueSeverity) -> u8 {
+    match severity {
+        IssueSeverity::Critical => 0,
+        IssueSeverity::Warning => 1,
+        IssueSeverity::Info => 2,
+        IssueSeverity::Ok => 3,
+    }
+}
+
+const fn tier_tag(tier: RemediationTier) -> &'static str {
+    match tier {
+        RemediationTier::OpenTool => "Opens a tool",
+        RemediationTier::AutoSafe => "Auto-safe",
+        RemediationTier::Repair => "Repair",
+    }
+}
+
+/// The page actions: AI triage and fix plan as secondary buttons, and the
+/// screen's one primary — "Fix N safe issues now" — when there is one.
+#[allow(clippy::too_many_arguments)]
+fn issues_header_actions(
+    palette: Palette,
+    has_detected: bool,
+    prioritization_busy: bool,
+    fix_plan_busy: bool,
+    ai_enabled: bool,
+    safe_fix_count: usize,
+    prioritize: Callback<()>,
+    cancel_prioritization: Callback<()>,
+    propose_fix_plan: Callback<()>,
+    cancel_fix_plan: Callback<()>,
+    run_safe_fixes: Callback<()>,
+) -> View {
+    let mut actions: Vec<View> = Vec::with_capacity(3);
+    if has_detected {
+        actions.push(if prioritization_busy {
+            Button::new()
+                .tone(palette, Tone::Secondary)
+                .on_click(cancel_prioritization)
+                .automation_name("Cancel issue prioritization")
+                .content(fa_icon_label(FaIcon::Xmark, "Cancel prioritization"))
+                .into()
+        } else {
+            Button::new()
+                .tone(palette, Tone::SecondaryAccentIcon)
+                .is_enabled(issue_ai_action_enabled(ai_enabled, fix_plan_busy))
+                .on_click(prioritize)
+                .automation_name("Prioritize")
+                .content(accent_icon_label(
+                    palette,
+                    FaIcon::RankingStar,
+                    "Prioritize",
+                    issue_ai_action_enabled(ai_enabled, fix_plan_busy),
+                ))
+                .into()
+        });
+        actions.push(if fix_plan_busy {
+            Button::new()
+                .tone(palette, Tone::Secondary)
+                .on_click(cancel_fix_plan)
+                .automation_name("Cancel fix plan")
+                .content(fa_icon_label(FaIcon::Xmark, "Cancel"))
+                .into()
+        } else {
+            Button::new()
+                .tone(palette, Tone::SecondaryAccentIcon)
+                .is_enabled(issue_ai_action_enabled(ai_enabled, prioritization_busy))
+                .on_click(propose_fix_plan)
+                .automation_name("Propose fix plan")
+                .content(accent_icon_label(
+                    palette,
+                    FaIcon::ListCheck,
+                    "Propose fix plan",
+                    issue_ai_action_enabled(ai_enabled, prioritization_busy),
+                ))
+                .into()
+        });
+    }
+    if safe_fix_count > 0 {
+        actions.push(
+            Button::new()
+                .tone(palette, Tone::Primary)
+                .on_click(run_safe_fixes)
+                .automation_name("Fix safe issues now")
+                .content(fa_icon_label(
+                    FaIcon::WandMagicSparkles,
+                    format!(
+                        "Fix {safe_fix_count} safe issue{} now",
+                        if safe_fix_count == 1 { "" } else { "s" }
+                    ),
+                ))
+                .into(),
+        );
+    }
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .children(actions)
+        .into()
+}
+
+/// The elevation notice: a slim banner, deliberately unlike an issue row.
+fn admin_banner(palette: Palette, restart_admin: Callback<()>) -> View {
+    Border::new()
+        .padding(Thickness::new(14.0, 10.0, 12.0, 10.0))
+        .background(palette.card)
+        .border_brush(palette.border)
+        .border_thickness(1.0)
+        .corner_radius(CARD_RADIUS)
+        .content(
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(12.0)
+                .children((
+                    Border::new()
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(icons::path(FaIcon::UserShield)),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .spacing(1.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children((
+                            TextBlock::new()
+                                .text("Some checks need administrator access")
+                                .font_size(BODY)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBlock::new()
+                                .text("Crash dumps, SMART and disk health, system-file (DISM) and battery checks were skipped.")
+                                .font_size(CAPTION)
+                                .foreground(palette.muted)
+                                .text_wrapping(TextWrapping::Wrap),
+                        )),
+                    Button::new()
+                        .grid_column(2)
+                        .tone(palette, Tone::Secondary)
+                        .on_click(restart_admin)
+                        .automation_name("Run Restart as administrator")
+                        .content(fa_icon_label(FaIcon::UserShield, "Restart as administrator")),
+                )),
+        )
         .into()
 }
 
@@ -450,7 +647,7 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
             "message",
             TextBlock::new()
                 .text(result.message.clone())
-                .font_size(11.5)
+                .font_size(CAPTION)
                 .foreground(if result.success {
                     palette.text
                 } else {
@@ -475,7 +672,8 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
                         remediation_step_label(step.status),
                         detail
                     ))
-                    .font_size(10.5)
+                    .font_size(LABEL)
+                    .font_family(MONOSPACE_FONT)
                     .foreground(match step.status {
                         remediation::RemediationStepStatus::Succeeded
                         | remediation::RemediationStepStatus::AlreadySatisfied => palette.ok,
@@ -491,8 +689,8 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
                 "restart",
                 TextBlock::new()
                     .text("A Windows restart is required for this action to take effect.")
-                    .font_size(10.5)
-                    .font_weight(FontWeight::SEMI_BOLD)
+                    .font_size(CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
                     .foreground(palette.warn)
                     .text_wrapping(TextWrapping::Wrap),
             ));
@@ -502,7 +700,7 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
             "error",
             TextBlock::new()
                 .text(error)
-                .font_size(11.0)
+                .font_size(CAPTION)
                 .foreground(palette.err)
                 .is_text_selection_enabled(true)
                 .text_wrapping(TextWrapping::Wrap),
@@ -517,7 +715,7 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
                     ActionItemStatus::Skipped => "The action was skipped.",
                     _ => "Waiting for this vetted action to start…",
                 })
-                .font_size(10.5)
+                .font_size(CAPTION)
                 .foreground(palette.muted),
         ));
     }
@@ -527,30 +725,30 @@ pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> 
     // the next unrelated render. The run-level Expander remains interactive;
     // once open, exact action results are always readable and stable.
     Border::new()
-        .padding(Thickness::new(10.0, 8.0, 10.0, 8.0))
+        .padding(Thickness::new(12.0, 10.0, 12.0, 10.0))
         .background(palette.card_strong)
         .border_brush(palette.border)
         .border_thickness(1.0)
-        .corner_radius(6.0)
+        .corner_radius(ROW_RADIUS)
         .content(
-            StackPanel::new().spacing(7.0).children((
+            StackPanel::new().spacing(6.0).children((
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
                     .column_spacing(10.0)
                     .children((
                         TextBlock::new()
                             .text(action.label.clone())
-                            .font_size(11.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
+                            .font_size(BODY)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         TextBlock::new()
                             .grid_column(1)
                             .text(action_item_status_label(action.status))
-                            .font_size(10.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
+                            .font_size(CAPTION)
+                            .font_weight(FontWeight::MEDIUM)
                             .foreground(action_item_status_color(palette, action.status)),
                     )),
-                StackPanel::new().spacing(6.0).keyed_children(details),
+                StackPanel::new().spacing(4.0).keyed_children(details),
             )),
         )
         .into()
@@ -575,7 +773,7 @@ pub(crate) fn action_run_summary_view(
     let cancel_action: View = if live && !run.status.terminal() {
         Button::new()
             .grid_column(1)
-            .height(30.0)
+            .tone(palette, Tone::Secondary)
             .is_enabled(can_cancel)
             .on_click(cancel)
             .automation_name("Cancel remediation run")
@@ -604,23 +802,25 @@ pub(crate) fn action_run_summary_view(
     Expander::new()
         .is_expanded(expanded)
         .on_is_expanded_changed(expanded_changed)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .header(
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
                 .column_spacing(10.0)
                 .children((
-                    StackPanel::new().spacing(2.0).children((
+                    StackPanel::new().spacing(1.0).children((
                         TextBlock::new()
                             .text(if live {
                                 "Active remediation"
                             } else {
                                 "Recent remediation"
                             })
-                            .font_size(12.0)
-                            .font_weight(FontWeight::SEMI_BOLD),
+                            .font_size(BODY)
+                            .font_weight(FontWeight::MEDIUM),
                         TextBlock::new()
                             .text(action_run_status_text(run))
-                            .font_size(10.5)
+                            .font_size(CAPTION)
                             .foreground(palette.muted)
                             .text_wrapping(TextWrapping::Wrap),
                     )),
@@ -679,27 +879,46 @@ pub(crate) fn action_run_panel(
         ));
     }
 
+    panel(
+        palette,
+        StackPanel::new().spacing(10.0).children((
+            panel_heading(
+                palette,
+                "Remediation activity",
+                "Live status and exact per-step results from vetted catalog actions",
+            ),
+            StackPanel::new().spacing(6.0).keyed_children(runs),
+        )),
+    )
+}
+
+/// A bordered card on the panel: the one surface every Issues section uses.
+fn panel(palette: Palette, content: impl Into<View>) -> View {
     Border::new()
-        .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
+        .padding(Thickness::new(16.0, 14.0, 16.0, 14.0))
         .background(palette.card)
         .border_brush(palette.border)
         .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            StackPanel::new().spacing(8.0).children((
-                StackPanel::new().spacing(2.0).children((
-                    TextBlock::new()
-                        .text("Remediation activity")
-                        .font_size(12.5)
-                        .font_weight(FontWeight::BOLD),
-                    TextBlock::new()
-                        .text("Live status and exact per-step results from vetted catalog actions")
-                        .font_size(10.5)
-                        .foreground(palette.muted),
-                )),
-                StackPanel::new().spacing(6.0).keyed_children(runs),
-            )),
-        )
+        .corner_radius(CARD_RADIUS)
+        .content(content)
+        .into()
+}
+
+/// A card heading: 14 px title over a muted caption.
+fn panel_heading(palette: Palette, title: &str, caption: &str) -> View {
+    StackPanel::new()
+        .spacing(2.0)
+        .children((
+            TextBlock::new()
+                .text(title)
+                .font_size(SECTION)
+                .font_weight(FontWeight::SEMI_BOLD),
+            TextBlock::new()
+                .text(caption)
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::Wrap),
+        ))
         .into()
 }
 
@@ -743,49 +962,42 @@ pub(crate) fn issues_empty_page(
         crate::widgets::chrome::empty_view()
     } else {
         Button::new()
-            .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
-            .height(34.0)
-            .resource_overrides(issue_primary_button_resources())
+            .margin(Thickness::new(0.0, 18.0, 0.0, 0.0))
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .tone_sized(palette, Tone::Primary, 34.0)
             .on_click(quick_scan)
             .content(fa_icon_label(FaIcon::Bolt, "Quick Scan"))
             .into()
     };
 
-    let hero = Border::new().height(359.0).content(
+    let hero = Border::new().min_height(320.0).content(
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
+            .max_width(460.0)
             .spacing(0.0)
             .children((
-                Border::new()
-                    .width(56.0)
-                    .height(56.0)
-                    .margin(Thickness::new(0.0, 0.0, 0.0, 18.0))
-                    .background(palette.active)
-                    .corner_radius(12.0)
-                    .content(
-                        Image::new()
-                            .source_data(EncodedImage::from_static(
-                                if theme == WindowTheme::Light {
-                                    ISSUE_SHIELD_LIGHT
-                                } else {
-                                    ISSUE_SHIELD_DARK
-                                },
-                            ))
-                            .width(27.0)
-                            .height(27.0),
-                    ),
+                Image::new()
+                    .source_data(EncodedImage::from_static(if theme == WindowTheme::Light {
+                        ISSUE_SHIELD_LIGHT
+                    } else {
+                        ISSUE_SHIELD_DARK
+                    }))
+                    .width(28.0)
+                    .height(28.0)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 14.0)),
                 TextBlock::new()
                     .text(title)
-                    .font_size(22.0)
-                    .font_weight(FontWeight::BOLD),
+                    .font_size(DISPLAY)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .horizontal_alignment(HorizontalAlignment::Center),
                 TextBlock::new()
                     .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
                     .text(description)
-                    .font_size(12.5)
-                    .foreground(palette.muted)
+                    .font_size(SECTION)
+                    .foreground(palette.secondary)
+                    .text_alignment(TextAlignment::Center)
                     .text_wrapping(TextWrapping::Wrap)
-                    .max_width(590.0)
                     .horizontal_alignment(HorizontalAlignment::Center),
                 quick_scan_action,
             )),
@@ -793,7 +1005,7 @@ pub(crate) fn issues_empty_page(
 
     let action_panel: View = if active_action_run.is_some() || !action_run_history.is_empty() {
         Border::new()
-            .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+            .margin(Thickness::new(0.0, 0.0, 0.0, 16.0))
             .content(action_run_panel(
                 palette,
                 active_action_run,
@@ -825,123 +1037,28 @@ pub(crate) const fn issue_ai_action_enabled(ai_enabled: bool, competing_action_b
     ai_enabled && !competing_action_busy
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn issue_ai_assistance(
-    palette: Palette,
-    prioritization_busy: bool,
-    fix_plan_busy: bool,
-    ai_enabled: bool,
-    prioritize: Callback<()>,
-    cancel_prioritization: Callback<()>,
-    propose_fix_plan: Callback<()>,
-    cancel_fix_plan: Callback<()>,
-) -> View {
-    let prioritization_action: View = if prioritization_busy {
-        Button::new()
-            .height(32.0)
-            .on_click(cancel_prioritization)
-            .automation_name("Cancel issue prioritization")
-            .content(fa_icon_label(FaIcon::Xmark, "Cancel prioritization"))
-            .into()
-    } else {
-        Button::new()
-            .height(32.0)
-            .is_enabled(issue_ai_action_enabled(ai_enabled, fix_plan_busy))
-            .on_click(prioritize)
-            .resource_overrides(
-                ResourceOverrides::new()
-                    .set("ButtonBackground", Color::transparent())
-                    .set("ButtonBackgroundPointerOver", palette.active)
-                    .set("ButtonBackgroundPressed", palette.active)
-                    .set("ButtonBackgroundDisabled", Color::transparent())
-                    .set("ButtonForeground", palette.text)
-                    .set("ButtonForegroundDisabled", palette.muted)
-                    .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                    .set("ButtonPadding", Thickness::xy(10.0, 0.0)),
-            )
-            .content(fa_icon_label(FaIcon::RankingStar, "Prioritize"))
-            .into()
-    };
-    let plan_action: View = if fix_plan_busy {
-        Button::new()
-            .height(32.0)
-            .on_click(cancel_fix_plan)
-            .automation_name("Cancel fix plan")
-            .content(fa_icon_label(FaIcon::Xmark, "Cancel"))
-            .into()
-    } else {
-        Button::new()
-            .height(32.0)
-            .is_enabled(issue_ai_action_enabled(ai_enabled, prioritization_busy))
-            .on_click(propose_fix_plan)
-            .resource_overrides(
-                ResourceOverrides::new()
-                    .set("ButtonBackground", Color::transparent())
-                    .set("ButtonBackgroundPointerOver", palette.active)
-                    .set("ButtonBackgroundPressed", palette.active)
-                    .set("ButtonBackgroundDisabled", Color::transparent())
-                    .set("ButtonForeground", palette.text)
-                    .set("ButtonForegroundDisabled", palette.muted)
-                    .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                    .set("ButtonPadding", Thickness::xy(10.0, 0.0)),
-            )
-            .content(fa_icon_label(FaIcon::ListCheck, "Propose fix plan"))
-            .into()
-    };
-    Border::new()
-        .height(61.0)
-        .padding(Thickness::xy(18.0, 0.0))
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            Grid::new()
-                .columns([
-                    GridLength::Pixel(3.0),
-                    GridLength::Star(1.0),
-                    GridLength::Auto,
-                ])
-                .column_spacing(10.0)
-                .children((
-                    Border::new()
-                        .width(3.0)
-                        .height(15.0)
-                        .background(palette.accent)
-                        .corner_radius(999.0)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new()
-                        .text("AI Assistance")
-                        .grid_column(1)
-                        .font_size(12.0)
-                        .font_weight(FontWeight::BOLD)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    StackPanel::new()
-                        .grid_column(2)
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .children((prioritization_action, plan_action)),
-                )),
-        )
-        .into()
-}
-
 pub(crate) fn issue_prioritization_panel(
     palette: Palette,
     prioritization: &IssuePrioritizationDisplay,
 ) -> View {
-    let mut panel_children: Vec<View> = Vec::with_capacity(2);
+    let mut panel_children: Vec<View> = Vec::with_capacity(3);
+    panel_children.push(
+        TextBlock::new()
+            .text("AI prioritization")
+            .font_size(SECTION)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .into(),
+    );
     if prioritization.busy && prioritization.text.is_none() {
         panel_children.push(
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(10.0)
                 .children((
-                    ProgressRing::new().width(20.0).height(20.0).is_active(true),
+                    crate::widgets::feedback::spinner(palette, 16.0),
                     TextBlock::new()
                         .text("Prioritizing issues…")
-                        .font_size(12.5)
+                        .font_size(BODY)
                         .foreground(palette.muted)
                         .vertical_alignment(VerticalAlignment::Center),
                 ))
@@ -951,7 +1068,7 @@ pub(crate) fn issue_prioritization_panel(
         panel_children.push(
             TextBlock::new()
                 .text(format!("AI triage failed · {error}"))
-                .font_size(12.5)
+                .font_size(BODY)
                 .foreground(palette.err)
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
@@ -977,26 +1094,21 @@ pub(crate) fn issue_prioritization_panel(
         panel_children.push(
             TextBlock::new()
                 .text(attribution)
-                .font_size(10.5)
+                .font_size(CAPTION)
                 .foreground(palette.muted)
                 .into(),
         );
     }
 
-    Border::new()
-        .padding(Thickness::uniform(16.0))
-        .background(palette.dim)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(StackPanel::new().spacing(8.0).children(panel_children))
-        .into()
+    panel(
+        palette,
+        StackPanel::new().spacing(8.0).children(panel_children),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fix_plan_panel(
     palette: Palette,
-    theme: WindowTheme,
     issues: &[Issue],
     maintenance: &[RemediationSummary],
     plan: Option<&ValidatedFixPlan>,
@@ -1006,25 +1118,20 @@ pub(crate) fn fix_plan_panel(
     review_actions: Callback<FixPlanActionSelection>,
 ) -> View {
     if pending {
-        return Border::new()
-            .padding(Thickness::uniform(18.0))
-            .background(palette.card)
-            .border_brush(palette.border)
-            .border_thickness(1.0)
-            .corner_radius(9.0)
-            .content(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(10.0)
-                    .children((
-                        ProgressRing::new().width(20.0).height(20.0).is_active(true),
-                        TextBlock::new()
-                            .text("Generating and validating an ordered fix plan…")
-                            .font_size(12.5)
-                            .vertical_alignment(VerticalAlignment::Center),
-                    )),
-            )
-            .into();
+        return panel(
+            palette,
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(10.0)
+                .children((
+                    crate::widgets::feedback::spinner(palette, 16.0),
+                    TextBlock::new()
+                        .text("Generating and validating an ordered fix plan…")
+                        .font_size(BODY)
+                        .foreground(palette.muted)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )),
+        );
     }
 
     if let Some(error) = error {
@@ -1070,7 +1177,8 @@ pub(crate) fn fix_plan_panel(
             expected_catalog_fingerprint: plan.catalog_fingerprint.clone(),
         };
         Button::new()
-            .height(34.0)
+            .tone(palette, Tone::Secondary)
+            .horizontal_alignment(HorizontalAlignment::Left)
             .is_enabled(!action_busy)
             .automation_name(format!(
                 "Review {} low-impact fix-plan actions together",
@@ -1079,7 +1187,6 @@ pub(crate) fn fix_plan_panel(
             .on_click(move || {
                 review.call(selection.clone());
             })
-            .resource_overrides(issue_primary_button_resources())
             .content(fa_icon_label(
                 FaIcon::ListCheck,
                 format!("Review {} low-impact actions together", batch_actions.len()),
@@ -1100,12 +1207,6 @@ pub(crate) fn fix_plan_panel(
         let Some(remediation) = find_remediation(&entry.remediation_id) else {
             continue;
         };
-        let (tint, accent, icon_data, _) = issue_severity_visual(palette, theme, issue.severity);
-        let tier = match entry.tier {
-            RemediationTier::OpenTool => "Open tool",
-            RemediationTier::AutoSafe => "Auto-safe",
-            RemediationTier::Repair => "Repair",
-        };
         let review = review_actions.clone();
         let selection = FixPlanActionSelection {
             actions: vec![ActionRequest {
@@ -1120,36 +1221,27 @@ pub(crate) fn fix_plan_panel(
         rows.push(KeyedView::new(
             format!("{}:{}", entry.issue_id, entry.remediation_id),
             Border::new()
-                .min_height(98.0)
-                .padding(Thickness::uniform(14.0))
-                .background(palette.card)
+                .padding(Thickness::new(0.0, 12.0, 0.0, 12.0))
                 .border_brush(palette.border)
-                .border_thickness(1.0)
-                .corner_radius(8.0)
+                .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
                 .content(
                     Grid::new()
                         .columns([
-                            GridLength::Pixel(36.0),
+                            GridLength::Pixel(SEVERITY_COLUMN),
                             GridLength::Star(1.0),
                             GridLength::Auto,
                         ])
-                        .column_spacing(12.0)
+                        .column_spacing(16.0)
                         .children((
                             Border::new()
-                                .width(36.0)
-                                .height(36.0)
-                                .background(tint)
-                                .corner_radius(9.0)
-                                .content(
-                                    Image::new()
-                                        .source_data(EncodedImage::from_static(icon_data))
-                                        .width(17.0)
-                                        .height(17.0),
-                                ),
-                            StackPanel::new().grid_column(1).spacing(5.0).children((
+                                .vertical_alignment(VerticalAlignment::Top)
+                                .content(severity_pill(palette, issue.severity)),
+                            StackPanel::new().grid_column(1).spacing(6.0).children((
                                 TextBlock::new()
                                     .text(issue.title.clone())
-                                    .font_weight(FontWeight::BOLD),
+                                    .font_size(SECTION)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .text_wrapping(TextWrapping::Wrap),
                                 render_markdown_lite(
                                     &entry.rationale,
                                     MarkdownStyle::with_palette(
@@ -1158,25 +1250,20 @@ pub(crate) fn fix_plan_panel(
                                         palette.border,
                                     ),
                                 ),
-                                TextBlock::new()
-                                    .text(tier)
-                                    .font_size(10.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .foreground(accent),
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .children((tag(palette, tier_tag(entry.tier)),)),
                             )),
                             Button::new()
                                 .grid_column(2)
-                                .height(32.0)
+                                .tone(palette, Tone::Secondary)
+                                .vertical_alignment(VerticalAlignment::Top)
                                 .is_enabled(!action_busy)
                                 .automation_name(automation_name)
                                 .on_click(move || {
                                     review.call(selection.clone());
                                 })
-                                .resource_overrides(issue_primary_button_resources())
-                                .content(fa_icon_label(
-                                    remediation_icon(remediation),
-                                    &remediation_label,
-                                )),
+                                .content(remediation_button_label(remediation, &remediation_label)),
                         )),
                 ),
         ));
@@ -1192,7 +1279,7 @@ pub(crate) fn fix_plan_panel(
             MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
         )
     } else {
-        StackPanel::new().spacing(8.0).keyed_children(rows).into()
+        StackPanel::new().keyed_children(rows).into()
     };
     let notes: Option<View> =
         (!plan.notes.trim().is_empty() && !plan.entries.is_empty()).then(|| {
@@ -1208,15 +1295,17 @@ pub(crate) fn fix_plan_panel(
     let mut plan_children: Vec<View> = vec![
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(12.0)
             .children((
                 TextBlock::new()
                     .text("Vetted fix plan")
-                    .font_size(14.0)
-                    .font_weight(FontWeight::BOLD),
+                    .font_size(SECTION)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .vertical_alignment(VerticalAlignment::Center),
                 TextBlock::new()
                     .grid_column(1)
                     .text(provider)
-                    .font_size(10.5)
+                    .font_size(CAPTION)
                     .foreground(palette.muted)
                     .vertical_alignment(VerticalAlignment::Center),
             ))
@@ -1228,38 +1317,40 @@ pub(crate) fn fix_plan_panel(
         plan_children.push(notes);
     }
 
-    Border::new()
-        .padding(Thickness::uniform(16.0))
-        .background(palette.dim)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(StackPanel::new().spacing(9.0).children(plan_children))
-        .into()
+    panel(
+        palette,
+        StackPanel::new().spacing(10.0).children(plan_children),
+    )
 }
 
 pub(crate) fn issue_detection_notice(palette: Palette, text: &str, is_error: bool) -> View {
     Border::new()
-        .min_height(40.0)
-        .padding(Thickness::xy(14.0, 8.0))
+        .padding(Thickness::new(14.0, 9.0, 14.0, 9.0))
         .background(if is_error {
             palette.err_bg
         } else {
-            palette.active
+            palette.card
         })
-        .border_brush(if is_error {
-            palette.err
-        } else {
-            palette.accent
-        })
-        .border_thickness(Thickness::new(3.0, 0.0, 0.0, 0.0))
-        .corner_radius(8.0)
+        .border_brush(palette.border)
+        .border_thickness(1.0)
+        .corner_radius(CARD_RADIUS)
         .content(
-            TextBlock::new()
-                .text(text)
-                .font_size(11.5)
-                .foreground(if is_error { palette.err } else { palette.muted })
-                .text_wrapping(TextWrapping::Wrap),
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0)])
+                .column_spacing(10.0)
+                .children((
+                    status_dot(if is_error { palette.err } else { palette.muted }),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .text(text)
+                        .font_size(CAPTION)
+                        .foreground(if is_error {
+                            palette.err
+                        } else {
+                            palette.secondary
+                        })
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
         )
         .into()
 }
@@ -1269,300 +1360,279 @@ pub(crate) fn maintenance_card(
     maintenance: &[RemediationSummary],
     run_remediation: Callback<String>,
 ) -> View {
+    let last = maintenance.len().saturating_sub(1);
     let rows = maintenance
         .iter()
-        .map(|remediation| {
+        .enumerate()
+        .map(|(index, remediation)| {
             let run = run_remediation.clone();
             let remediation_id = remediation.id.clone();
             KeyedView::new(
                 remediation.id.clone(),
-                maintenance_row(palette, remediation, move || {
+                maintenance_row(palette, remediation, index == last, move || {
                     run.call(remediation_id.clone());
                 }),
             )
         })
         .collect::<Vec<_>>();
 
-    Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            StackPanel::new().children((
-                Border::new()
-                    .height(46.0)
-                    .padding(Thickness::xy(18.0, 0.0))
-                    .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Pixel(3.0), GridLength::Star(1.0)])
-                            .column_spacing(11.0)
-                            .children((
-                                Border::new()
-                                    .width(3.0)
-                                    .height(18.0)
-                                    .background(palette.accent)
-                                    .corner_radius(999.0)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Maintenance")
-                                    .grid_column(1)
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                    ),
-                StackPanel::new().keyed_children(rows),
-            )),
-        )
+    StackPanel::new()
+        .spacing(8.0)
+        .children((
+            section_label(palette, "Maintenance"),
+            Border::new()
+                .border_brush(palette.border)
+                .border_thickness(1.0)
+                .corner_radius(CARD_RADIUS)
+                .content(StackPanel::new().keyed_children(rows)),
+        ))
         .into()
 }
 
 pub(crate) fn maintenance_row(
     palette: Palette,
     remediation: &RemediationSummary,
+    last: bool,
     run: impl Fn() + 'static,
 ) -> View {
-    let mut title = remediation.label.clone();
+    let mut title_badges: Vec<View> = Vec::with_capacity(2);
     if remediation.tier == RemediationTier::Repair {
-        title.push_str(" repair");
+        title_badges.push(status_pill("Repair", palette.warn, palette.warn_bg));
     }
     if remediation.admin_required {
-        title.push_str(" admin");
+        title_badges.push(tag(palette, "Admin"));
     }
+    // The label trims inside its own (Auto, but width-bounded) grid column;
+    // in a horizontal StackPanel it measured unbounded, clipped mid-glyph and
+    // pushed the badges out of view.
+    let title = Grid::new()
+        .columns([GridLength::Auto, GridLength::Star(1.0)])
+        .column_spacing(8.0)
+        .children((
+            TextBlock::new()
+                .text(&remediation.label)
+                .font_size(BODY)
+                .font_weight(FontWeight::MEDIUM)
+                .text_wrapping(TextWrapping::NoWrap)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .vertical_alignment(VerticalAlignment::Center),
+            StackPanel::new()
+                .grid_column(1)
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .children(title_badges),
+        ));
     let run_automation = format!("Run {}", remediation.label);
 
     Border::new()
-        .min_height(54.0)
-        .padding(Thickness::xy(14.0, 0.0))
+        .min_height(52.0)
+        .padding(Thickness::new(16.0, 8.0, 12.0, 8.0))
         .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+        .border_thickness(Thickness::new(0.0, 0.0, 0.0, if last { 0.0 } else { 1.0 }))
         .content(
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(16.0)
                 .children((
                     StackPanel::new()
                         .vertical_alignment(VerticalAlignment::Center)
                         .spacing(2.0)
                         .children((
-                            TextBlock::new()
-                                .text(title)
-                                .font_size(12.0)
-                                .font_weight(FontWeight::SEMI_BOLD),
+                            title,
                             TextBlock::new()
                                 .text(&remediation.description)
-                                .font_size(10.5)
+                                .font_size(CAPTION)
                                 .foreground(palette.muted)
+                                .text_wrapping(TextWrapping::NoWrap)
                                 .text_trimming(TextTrimming::CharacterEllipsis),
                         )),
                     Button::new()
                         .grid_column(1)
-                        .width(58.0)
-                        .height(31.0)
+                        .min_width(64.0)
+                        .tone(palette, Tone::Secondary)
                         .on_click(run)
                         .automation_name(run_automation)
-                        .resource_overrides(
-                            ResourceOverrides::new().set("ButtonForegroundDisabled", palette.text),
-                        )
-                        .vertical_alignment(VerticalAlignment::Center)
                         .content("Run"),
                 )),
         )
         .into()
 }
 
-pub(crate) fn issue_primary_button_resources() -> ResourceOverrides {
-    ResourceOverrides::new()
-        .set("ButtonBackground", Color::rgb(15, 108, 189))
-        .set("ButtonBackgroundPointerOver", Color::rgb(0, 120, 212))
-        .set("ButtonBackgroundPressed", Color::rgb(0, 90, 158))
-        .set("ButtonBackgroundDisabled", Color::rgb(15, 108, 189))
-        .set("ButtonForeground", Color::rgb(255, 255, 255))
-        .set("ButtonForegroundDisabled", Color::rgb(255, 255, 255))
-        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-        .set("ButtonPadding", Thickness::xy(15.0, 0.0))
-        .set("ControlCornerRadius", CornerRadius::uniform(7.0))
+/// Width of the leading severity column, shared by issue and fix-plan rows.
+const SEVERITY_COLUMN: f64 = 76.0;
+
+/// An issue row's one remediation action.
+struct IssueAction {
+    label: String,
+    icon: FaIcon,
+    /// Opens an external Windows tool: the label is followed by an
+    /// "opens elsewhere" glyph instead of being led by the action icon.
+    external: bool,
+    on_click: Box<dyn Fn()>,
 }
 
-/// A card's one primary button: label, icon, and what it does.
-type IssueAction<'a> = (&'a str, FaIcon, Box<dyn Fn()>);
+/// Label for a remediation button: external tools trail an "opens
+/// elsewhere" glyph; in-app actions lead with their icon.
+fn remediation_button_label(remediation: &RemediationSummary, label: &str) -> View {
+    if remediation.tier == RemediationTier::OpenTool {
+        external_label(label)
+    } else {
+        fa_icon_label(remediation_icon(remediation), label)
+    }
+}
 
+fn external_label(label: &str) -> View {
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(7.0)
+        .children((
+            TextBlock::new()
+                .text(label)
+                .font_size(BODY)
+                .font_weight(FontWeight::MEDIUM)
+                .vertical_alignment(VerticalAlignment::Center),
+            icons::path(FaIcon::ArrowUpRightFromSquare)
+                .width(12.0)
+                .height(12.0)
+                .vertical_alignment(VerticalAlignment::Center),
+        ))
+        .into()
+}
+
+/// One detected issue: severity first, then what is wrong, what to do, and
+/// the two actions. Rows share one bordered container separated by hairlines.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn issue_card(
+fn issue_row(
     palette: Palette,
-    tint: Color,
-    accent: Color,
-    icon_data: &'static [u8],
-    category_icon_data: &'static [u8],
+    severity: IssueSeverity,
     title: &str,
     description: &str,
     recommendation: Option<&str>,
-    chips: Option<(&str, &str)>,
-    primary_action: Option<(&str, FaIcon, impl Fn() + 'static)>,
-    secondary_action: Option<(&str, bool, impl Fn() + 'static)>,
-    min_height: f64,
-    action_width: f64,
+    tags: &[String],
+    action: Option<IssueAction>,
+    ai_enabled: bool,
+    ask_ai: impl Fn() + 'static,
+    last: bool,
 ) -> View {
-    let mut middle_children: Vec<View> = vec![
+    let mut middle: Vec<View> = vec![
         TextBlock::new()
             .text(title)
-            .font_weight(FontWeight::BOLD)
+            .font_size(SECTION)
+            .font_weight(FontWeight::SEMI_BOLD)
             .text_wrapping(TextWrapping::Wrap)
             .into(),
         TextBlock::new()
             .text(description)
+            .font_size(BODY)
+            .foreground(palette.secondary)
             .text_wrapping(TextWrapping::Wrap)
-            .font_size(12.5)
-            .foreground(palette.muted)
-            .max_width(560.0)
+            .max_width(640.0)
             .horizontal_alignment(HorizontalAlignment::Left)
             .into(),
     ];
     if let Some(text) = recommendation {
-        middle_children.push(
-            Border::new()
-                .background(palette.card)
-                .border_brush(accent)
-                .border_thickness(Thickness::new(3.0, 0.0, 0.0, 0.0))
-                .padding(Thickness::new(10.0, 7.0, 10.0, 7.0))
-                .content(
+        middle.push(
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0)])
+                .column_spacing(6.0)
+                .max_width(640.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .children((
                     TextBlock::new()
-                        .text(format!("Recommended: {text}"))
-                        .font_size(12.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text("Recommended")
+                        .font_size(BODY)
+                        .foreground(palette.muted),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .text(text)
+                        .font_size(BODY)
                         .text_wrapping(TextWrapping::Wrap),
-                )
+                ))
                 .into(),
         );
     }
-    if let Some((category, severity)) = chips {
-        middle_children.push(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(7.0)
-                .children((
-                    issue_chip(
-                        palette,
-                        category,
-                        palette.muted,
-                        palette.card,
-                        Some(category_icon_data),
-                    ),
-                    issue_chip(palette, severity, accent, tint, None),
+    if !tags.is_empty() {
+        middle.push(
+            Border::new()
+                .margin(Thickness::new(0.0, 2.0, 0.0, 0.0))
+                .content(flow_rows(
+                    tags.iter()
+                        .map(|label| {
+                            (
+                                tag(palette, label),
+                                estimated_label_width(label, LABEL, 16.0),
+                            )
+                        })
+                        .collect(),
+                    360.0,
+                    6.0,
+                    HorizontalAlignment::Left,
                 ))
                 .into(),
         );
     }
 
-    let mut action_children: Vec<View> = Vec::with_capacity(2);
-    if let Some((label, icon, on_click)) = primary_action {
+    let mut actions: Vec<View> = Vec::with_capacity(2);
+    actions.push(
+        Button::new()
+            .tone(palette, Tone::Ghost)
+            .is_enabled(ai_enabled)
+            .on_click(ask_ai)
+            .automation_name("Ask AI")
+            .content(fa_icon_label(FaIcon::CommentDots, "Ask AI"))
+            .into(),
+    );
+    if let Some(IssueAction {
+        label,
+        icon,
+        external,
+        on_click,
+    }) = action
+    {
         let automation = format!("Run {label}");
-        action_children.push(
+        actions.push(
             Button::new()
-                .width(action_width)
-                .height(32.0)
+                .tone(palette, Tone::Secondary)
                 .on_click(on_click)
                 .automation_name(automation)
-                .resource_overrides(issue_primary_button_resources())
-                .content(fa_icon_label(icon, label))
-                .into(),
-        );
-    }
-    if let Some((label, enabled, on_click)) = secondary_action {
-        action_children.push(
-            Button::new()
-                .width(action_width)
-                .style(ButtonStyle::Subtle)
-                .is_enabled(enabled)
-                .on_click(on_click)
-                .resource_overrides(
-                    ResourceOverrides::new().set("ButtonForegroundDisabled", palette.muted),
-                )
-                .content(fa_icon_label(FaIcon::CommentDots, label))
+                .content(if external {
+                    external_label(&label)
+                } else {
+                    fa_icon_label(icon, label)
+                })
                 .into(),
         );
     }
 
     Border::new()
-        .min_height(min_height)
-        .background(palette.card)
+        .padding(Thickness::new(20.0, 16.0, 16.0, 16.0))
         .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .padding(Thickness::new(18.0, 16.0, 18.0, 16.0))
+        .border_thickness(Thickness::new(0.0, 0.0, 0.0, if last { 0.0 } else { 1.0 }))
         .content(
             Grid::new()
-                .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                .columns([
+                    GridLength::Pixel(SEVERITY_COLUMN),
+                    GridLength::Star(1.0),
+                    GridLength::Auto,
+                ])
+                .column_spacing(16.0)
                 .children((
                     Border::new()
-                        .width(36.0)
-                        .height(36.0)
-                        .background(tint)
-                        .corner_radius(9.0)
                         .vertical_alignment(VerticalAlignment::Top)
-                        .content(
-                            Image::new()
-                                .source_data(EncodedImage::from_static(icon_data))
-                                .width(17.0)
-                                .height(17.0),
-                        ),
+                        .content(severity_pill(palette, severity)),
                     StackPanel::new()
                         .grid_column(1)
-                        .margin(Thickness::xy(15.0, 0.0))
-                        .spacing(7.0)
-                        .children(middle_children),
+                        .spacing(6.0)
+                        .children(middle),
                     StackPanel::new()
                         .grid_column(2)
+                        .orientation(Orientation::Horizontal)
                         .spacing(6.0)
-                        .children(action_children),
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .children(actions),
                 )),
         )
-        .into()
-}
-
-pub(crate) fn issue_chip(
-    palette: Palette,
-    label: &str,
-    foreground: Color,
-    background: Color,
-    icon_data: Option<&'static [u8]>,
-) -> View {
-    let content: View = if let Some(icon_data) = icon_data {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(5.0)
-            .vertical_alignment(VerticalAlignment::Center)
-            .children((
-                Image::new()
-                    .source_data(EncodedImage::from_static(icon_data))
-                    .width(10.0)
-                    .height(10.0),
-                TextBlock::new()
-                    .text(label)
-                    .font_size(9.5)
-                    .font_weight(FontWeight::BOLD)
-                    .foreground(foreground),
-            ))
-            .into()
-    } else {
-        TextBlock::new()
-            .text(label)
-            .font_size(9.5)
-            .font_weight(FontWeight::BOLD)
-            .foreground(foreground)
-            .into()
-    };
-
-    Border::new()
-        .height(22.0)
-        .padding(Thickness::xy(9.0, 0.0))
-        .background(background)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(999.0)
-        .content(content)
         .into()
 }
 
@@ -1581,12 +1651,12 @@ pub(crate) fn issue_check_group(
             .children((
                 TextBlock::new()
                     .text(label)
-                    .font_size(12.0)
-                    .font_weight(FontWeight::BOLD)
+                    .font_size(BODY)
+                    .font_weight(FontWeight::MEDIUM)
                     .vertical_alignment(VerticalAlignment::Center),
                 Button::new()
                     .grid_column(1)
-                    .height(28.0)
+                    .tone(palette, Tone::Secondary)
                     .on_click(callback)
                     .automation_name("Run the missing checks")
                     .content(fa_icon_label(FaIcon::Refresh, &text)),
@@ -1594,50 +1664,35 @@ pub(crate) fn issue_check_group(
             .into(),
         None => TextBlock::new()
             .text(label)
-            .font_size(12.0)
-            .font_weight(FontWeight::BOLD)
+            .font_size(BODY)
+            .font_weight(FontWeight::MEDIUM)
             .into(),
     };
     let rows = issues
         .iter()
         .map(|issue| {
-            let indicator: View = if passed {
-                TextBlock::new()
-                    .text("✓")
-                    .font_size(11.0)
-                    .font_weight(FontWeight::BOLD)
-                    .foreground(palette.ok)
-                    .into()
-            } else {
-                TextBlock::new()
-                    .text("—")
-                    .font_size(12.0)
-                    .font_weight(FontWeight::BOLD)
-                    .foreground(palette.muted)
-                    .into()
-            };
             KeyedView::new(
                 issue.id.clone(),
                 Border::new()
-                    .min_height(34.0)
-                    .padding(Thickness::new(2.0, 5.0, 2.0, 5.0))
+                    .min_height(32.0)
+                    .padding(Thickness::new(0.0, 6.0, 0.0, 6.0))
                     .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                    .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
                     .content(
                         Grid::new()
                             .columns([
-                                GridLength::Pixel(16.0),
+                                GridLength::Pixel(12.0),
                                 GridLength::Auto,
                                 GridLength::Star(1.0),
                             ])
                             .column_spacing(8.0)
                             .children((
-                                indicator,
+                                status_dot(if passed { palette.ok } else { palette.muted }),
                                 TextBlock::new()
                                     .grid_column(1)
                                     .text(issue.title.clone())
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .font_size(CAPTION)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .vertical_alignment(VerticalAlignment::Top),
                                 TextBlock::new()
                                     .grid_column(2)
@@ -1648,7 +1703,7 @@ pub(crate) fn issue_check_group(
                                                 str::to_string,
                                             ),
                                     )
-                                    .font_size(12.0)
+                                    .font_size(CAPTION)
                                     .foreground(palette.muted)
                                     .text_wrapping(TextWrapping::Wrap),
                             )),
@@ -1661,93 +1716,61 @@ pub(crate) fn issue_check_group(
         .background(palette.card)
         .border_brush(palette.border)
         .border_thickness(1.0)
-        .corner_radius(8.0)
+        .corner_radius(CARD_RADIUS)
         .content(
-            Expander::new().is_expanded(false).header(header).content(
-                Border::new()
-                    .padding(Thickness::new(14.0, 0.0, 14.0, 10.0))
-                    .content(StackPanel::new().keyed_children(rows)),
-            ),
+            // Uncontrolled on purpose: declaring `is_expanded(false)` with no
+            // change handler made Reactor write `false` back on the next
+            // render, so the group snapped shut right after it was opened.
+            Expander::new()
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .header(header)
+                .content(StackPanel::new().keyed_children(rows)),
         )
         .into()
 }
 
-/// "Do this first": the three most actionable detected issues, each with its
-/// vetted remediation running through the normal broker path. Empty when
-/// nothing is detected.
-#[allow(clippy::too_many_arguments)]
+/// "Do this first": the most actionable detected issues, each with its
+/// vetted remediation running through the normal broker path. Shown only
+/// when there are more detected issues than it lists.
 pub(crate) fn next_steps_card(
     palette: Palette,
-    theme: WindowTheme,
     steps: &[NextStep],
     is_admin: bool,
-    safe_fix_count: usize,
     run_remediation: Callback<String>,
     show_processes: Callback<InAppAction>,
-    run_safe_fixes: Callback<()>,
 ) -> View {
     if steps.is_empty() {
         return crate::widgets::chrome::empty_view();
     }
-    let fix_all: View = if safe_fix_count == 0 {
-        crate::widgets::chrome::empty_view()
-    } else {
-        Button::new()
-            .grid_column(1)
-            .height(30.0)
-            .on_click(run_safe_fixes)
-            .automation_name("Fix safe issues now")
-            .resource_overrides(
-                ResourceOverrides::new()
-                    .set("ButtonBackground", palette.accent)
-                    .set("ButtonBackgroundPointerOver", palette.accent)
-                    .set("ButtonBackgroundPressed", palette.accent)
-                    .set("ButtonForeground", Color::rgb(255, 255, 255))
-                    .set("ButtonForegroundPointerOver", Color::rgb(255, 255, 255))
-                    .set("ButtonForegroundPressed", Color::rgb(255, 255, 255))
-                    .set("ButtonBorderThemeThickness", Thickness::uniform(0.0)),
-            )
-            .content(fa_icon_label(
-                FaIcon::WandMagicSparkles,
-                format!(
-                    "Fix {safe_fix_count} safe issue{} now",
-                    if safe_fix_count == 1 { "" } else { "s" }
-                ),
-            ))
-            .into()
-    };
     let rows: Vec<KeyedView> = steps
         .iter()
         .map(|step| {
-            let (_, accent, _, _) = issue_severity_visual(palette, theme, step.severity);
-            let blocked_by_admin = step.needs_admin && !is_admin;
+            // Same rule as the issue rows below: the action stays enabled
+            // for a standard user, because the review dialog it opens is
+            // what offers "Restart as Administrator". (A disabled button
+            // could not even show its tooltip.) The requirement is stated
+            // as visible text instead.
+            let needs_elevation = step.needs_admin && !is_admin;
             let action: View = match (step.remediation.as_ref(), step.in_app) {
                 (Some(remediation), _) => {
                     let run = run_remediation.clone();
                     let remediation_id = remediation.id.clone();
-                    let button = Button::new()
+                    Button::new()
                         .grid_column(2)
-                        .height(30.0)
-                        .is_enabled(!blocked_by_admin)
+                        .tone(palette, Tone::Secondary)
                         .on_click(move || {
                             run.call(remediation_id.clone());
                         })
                         .automation_name(format!("{} for {}", remediation.label, step.title))
-                        .content(fa_icon_label(
-                            remediation_icon(remediation),
-                            &remediation.label,
-                        ));
-                    if blocked_by_admin {
-                        button.tooltip("Restart as administrator to run this fix")
-                    } else {
-                        button.into()
-                    }
+                        .content(remediation_button_label(remediation, &remediation.label))
+                        .into()
                 }
                 (None, Some(in_app)) => {
                     let show = show_processes.clone();
                     Button::new()
                         .grid_column(2)
-                        .height(30.0)
+                        .tone(palette, Tone::Secondary)
                         .on_click(move || {
                             show.call(in_app);
                         })
@@ -1761,19 +1784,15 @@ pub(crate) fn next_steps_card(
                 step.issue_id.clone(),
                 Grid::new()
                     .columns([
-                        GridLength::Pixel(14.0),
+                        GridLength::Pixel(SEVERITY_COLUMN),
                         GridLength::Star(1.0),
                         GridLength::Auto,
                     ])
-                    .column_spacing(10.0)
+                    .column_spacing(16.0)
                     .children((
                         Border::new()
-                            .width(8.0)
-                            .height(8.0)
-                            .background(accent)
-                            .corner_radius(999.0)
-                            .horizontal_alignment(HorizontalAlignment::Center)
-                            .vertical_alignment(VerticalAlignment::Center),
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .content(severity_pill(palette, step.severity)),
                         StackPanel::new()
                             .grid_column(1)
                             .spacing(1.0)
@@ -1781,12 +1800,16 @@ pub(crate) fn next_steps_card(
                             .children((
                                 TextBlock::new()
                                     .text(step.title.clone())
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .font_size(BODY)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                                 TextBlock::new()
-                                    .text(step.why.clone())
-                                    .font_size(11.0)
+                                    .text(if needs_elevation {
+                                        format!("{} · needs administrator", step.why)
+                                    } else {
+                                        step.why.clone()
+                                    })
+                                    .font_size(CAPTION)
                                     .foreground(palette.muted)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                             )),
@@ -1800,45 +1823,29 @@ pub(crate) fn next_steps_card(
         .background(palette.card)
         .border_brush(palette.border)
         .border_thickness(1.0)
-        .corner_radius(9.0)
-        .padding(Thickness::new(18.0, 16.0, 18.0, 16.0))
+        .corner_radius(CARD_RADIUS)
+        .padding(Thickness::new(16.0, 14.0, 16.0, 14.0))
         .automation_name("Do this first")
-        .content(
-            StackPanel::new().spacing(10.0).children((
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(10.0)
-                    .children((
-                        TextBlock::new()
-                            .text("DO THIS FIRST")
-                            .font_size(10.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .foreground(palette.muted)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        fix_all,
-                    )),
-                StackPanel::new().spacing(8.0).keyed_children(rows),
-            )),
-        )
+        .content(StackPanel::new().spacing(10.0).children((
+            section_label(palette, "Do this first"),
+            StackPanel::new().spacing(8.0).keyed_children(rows),
+        )))
         .into()
 }
 
-pub(crate) fn issue_severity_visual(
-    palette: Palette,
-    theme: WindowTheme,
-    severity: IssueSeverity,
-) -> (Color, Color, &'static [u8], &'static str) {
-    let (info_icon, warning_icon, ok_icon) = if theme == WindowTheme::Light {
-        (ISSUE_INFO_LIGHT, ISSUE_WARN_LIGHT, STATUS_OK_LIGHT)
-    } else {
-        (ISSUE_INFO_DARK, ISSUE_WARN_DARK, STATUS_OK_DARK)
+/// The leading severity pill: Critical / Warning in their status colours,
+/// Info in the accent, never a filled icon tile.
+pub(crate) fn severity_pill(palette: Palette, severity: IssueSeverity) -> View {
+    let (label, foreground, background) = match severity {
+        IssueSeverity::Critical => ("Critical", palette.err, palette.err_bg),
+        IssueSeverity::Warning => ("Warning", palette.warn, palette.warn_bg),
+        IssueSeverity::Info => ("Info", palette.accent, palette.info_bg),
+        IssueSeverity::Ok => ("OK", palette.ok, palette.ok_bg),
     };
-    match severity {
-        IssueSeverity::Critical => (palette.err_bg, palette.err, warning_icon, "CRITICAL"),
-        IssueSeverity::Warning => (palette.warn_bg, palette.warn, warning_icon, "WARNING"),
-        IssueSeverity::Info => (palette.active, palette.accent, info_icon, "INFO"),
-        IssueSeverity::Ok => (palette.ok_bg, palette.ok, ok_icon, "OK"),
-    }
+    Border::new()
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .content(status_pill(label, foreground, background))
+        .into()
 }
 
 pub(crate) fn remediation_icon(remediation: &RemediationSummary) -> FaIcon {

@@ -105,6 +105,9 @@ impl WfdiagShell {
             return;
         }
         self.next_settings_dialog_epoch();
+        // Always open on General: the UIA suites look up its "Export format"
+        // combo straight after opening, and a remembered section would hide it.
+        self.settings.section = crate::dialogs::settings::state::SettingsSection::General;
         self.settings.draft = self.shell.settings.clone();
         self.settings.provider_setup_index = configured_provider_setup_index(&self.shell.settings);
         self.settings.provider_key_drafts = Default::default();

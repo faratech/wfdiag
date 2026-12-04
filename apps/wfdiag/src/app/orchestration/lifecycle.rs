@@ -372,7 +372,7 @@ impl WfdiagShell {
                 + PALETTE_APP_TEMPLATES.len()
                 + self.diagnostics.results.len()
                 + self.diagnostics.catalog.len()
-                + 3,
+                + 4,
         );
         commands.extend(
             PALETTE_NAVIGATION_TEMPLATES
@@ -431,6 +431,20 @@ impl WfdiagShell {
             } else {
                 FaIcon::AnglesRight
             },
+            shortcut: None,
+        });
+
+        // The Processes table dropped its Status column (every row said
+        // Running); the status sort stays reachable from here.
+        commands.push(PaletteCommandSpec {
+            // Its own section: the empty-query list shows only Navigate and
+            // Scan, so this stays a search result.
+            section: "Processes",
+            label: Cow::Borrowed("Sort Processes by Status"),
+            tag: Cow::Borrowed("sort-processes-status"),
+            keywords: Cow::Borrowed("processes status suspended not responding sort"),
+            enabled: true,
+            icon: FaIcon::Processes,
             shortcut: None,
         });
 
@@ -583,6 +597,13 @@ impl WfdiagShell {
             "share" => self.request_share_to_windowsforum(),
             "email" => self.request_email_report(),
             "toggle-pane" => self.toggle_navigation_rail(),
+            "sort-processes-status" => {
+                self.transition_to_page(Page::Processes);
+                self.route_processes(
+                    crate::screens::processes::state::ProcessesMsg::SortByStatus,
+                    context,
+                );
+            }
             "settings" => self.open_settings(),
             "about" => self.open_about(),
             "shortcut-help" => self.shortcuts.open = true,

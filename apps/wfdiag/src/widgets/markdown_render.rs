@@ -23,6 +23,12 @@ pub struct MarkdownStyle {
     pub code_padding: f64,
     pub code_corner_radius: f64,
     pub table_cell_padding: f64,
+    /// Line height for prose paragraphs, in px; `0.0` keeps WinUI's default.
+    /// Plain paragraphs render as a `TextBlock` and set it directly. Reactor's
+    /// `RichTextBlock` has no line-height property, so formatted paragraphs
+    /// and lists get the same value from the implicit style installed by
+    /// `platform::focus::apply_prose_line_height`.
+    pub line_height: f64,
     pub code_foreground: Brush,
     pub code_background: Brush,
     pub border: Brush,
@@ -53,6 +59,7 @@ impl Default for MarkdownStyle {
             code_padding: 10.0,
             code_corner_radius: 6.0,
             table_cell_padding: 7.0,
+            line_height: f64::from(crate::widgets::typography::PROSE_LINE_HEIGHT),
             code_foreground: ThemeBrush::PrimaryText.into(),
             code_background: ThemeBrush::CardBackground.into(),
             border: ThemeBrush::CardStroke.into(),
@@ -124,7 +131,16 @@ fn render_block(block: &MarkdownBlock, style: MarkdownStyle) -> View {
         MarkdownBlock::Heading { content, .. } => rich_text_block(content, style, true)
             .font_size(style.heading_font_size)
             .into(),
-        MarkdownBlock::Paragraph(content) => rich_text_block(content, style, false).into(),
+        MarkdownBlock::Paragraph(content) => match plain_paragraph_text(content) {
+            Some(text) if style.line_height > 0.0 => TextBlock::new()
+                .text(text)
+                .font_size(style.body_font_size)
+                .line_height(style.line_height)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+            _ => rich_text_block(content, style, false).into(),
+        },
         MarkdownBlock::List { ordered, items } => render_list(*ordered, items, style),
         MarkdownBlock::CodeBlock(code) => render_code_block(code, style),
         MarkdownBlock::Table {
@@ -133,6 +149,18 @@ fn render_block(block: &MarkdownBlock, style: MarkdownStyle) -> View {
             rows,
         } => render_table(headers, alignments, rows, style),
     }
+}
+
+/// The paragraph's text when it is nothing but plain runs.
+fn plain_paragraph_text(content: &[MarkdownInline]) -> Option<String> {
+    let mut text = String::new();
+    for inline in content {
+        match inline {
+            MarkdownInline::Text(run) => text.push_str(run),
+            _ => return None,
+        }
+    }
+    Some(text)
 }
 
 fn rich_text_block(

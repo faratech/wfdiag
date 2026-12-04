@@ -27,6 +27,13 @@ impl ProcessesScreen {
                 self.request_page(ProcessQueryOrigin::User, true, cx);
             }
             ProcessesMsg::Sort(sort_key) => self.set_sort(sort_key, cx),
+            ProcessesMsg::SortByStatus => {
+                self.sort_key = ProcessSortKey::Status;
+                self.sort_direction = ProcessSortDirection::Asc;
+                self.offset = 0;
+                self.selected = None;
+                self.request_page(ProcessQueryOrigin::User, false, cx);
+            }
             ProcessesMsg::Previous => {
                 self.offset = self.offset.saturating_sub(PROCESS_PAGE_SIZE);
                 self.selected = None;

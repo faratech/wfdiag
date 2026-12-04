@@ -17,6 +17,14 @@ pub(crate) struct ActionReviewDialog {
     /// The second, explicit Repair-tier gate, reached only after the broker
     /// revalidated the immutable preview.
     pub(crate) repair_confirm: Option<ActionProposal>,
+    /// The proposal the user already answered. The confirm buttons live in
+    /// the dialog's content (so they can carry the brand colours), and the
+    /// dialog stays up until the snapshot drops the proposal: a second click
+    /// in that window must not approve or discard twice.
+    pub(crate) answered_review: Option<String>,
+    /// The same guard for the Repair confirmation, which can follow a review
+    /// of the very same proposal.
+    pub(crate) answered_repair: Option<String>,
 }
 
 impl ActionReviewDialog {

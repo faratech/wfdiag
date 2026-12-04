@@ -13,11 +13,44 @@ use wfdiag_app::domain::subscriptions::{AccountState, InstallPrompt};
 use wfdiag_native_ai_chat::workers::subscription_install::SubscriptionInstallProgress;
 use wfdiag_native_settings::{AppSettings, ProviderCredentialTransaction, ProviderKeyId};
 
+/// The Settings dialog's sections, shown one at a time beside a section rail.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum SettingsSection {
+    #[default]
+    General,
+    AiAssistant,
+    Providers,
+    Automation,
+    QuickScanTasks,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::General,
+        Self::AiAssistant,
+        Self::Providers,
+        Self::Automation,
+        Self::QuickScanTasks,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::AiAssistant => "AI assistant",
+            Self::Providers => "Providers",
+            Self::Automation => "Automation",
+            Self::QuickScanTasks => "Quick Scan tasks",
+        }
+    }
+}
+
 /// Everything the Settings dialog renders.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct SettingsDialog {
     pub(crate) chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     pub(crate) open: bool,
+    /// The section the rail has selected (view state only; never persisted).
+    pub(crate) section: SettingsSection,
     pub(crate) draft: AppSettings,
     pub(crate) epoch: u64,
     /// The dialog epoch of the Save that is still being persisted.
@@ -49,6 +82,7 @@ impl SettingsDialog {
         Self {
             chatgpt: Default::default(),
             open,
+            section: SettingsSection::default(),
             draft: defaults,
             epoch: u64::from(open),
             save_epoch: None,

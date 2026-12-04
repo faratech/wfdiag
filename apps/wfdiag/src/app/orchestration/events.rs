@@ -44,6 +44,7 @@ impl WfdiagShell {
             // the part that is theirs; what is left below is the shell's own
             // (status text, focus, notifications, navigation).
             self.fan_out_app_event(&event, context);
+            self.sync_ai_stream_timer(context);
             match event {
                 AppEvent::Started { .. } | AppEvent::Terminated => {}
                 AppEvent::Scan(event) => self.apply_scan_event(&event, context),
@@ -263,6 +264,12 @@ impl WfdiagShell {
             if changes.contains(wfdiag_app::SnapshotChanges::ACTIONS) {
                 self.action_review.review = snapshot.actions.review.clone();
                 self.action_review.repair_confirm = snapshot.actions.repair_confirmation.clone();
+                // The double-answer guards only cover the gap between a click
+                // and the engine's next ACTIONS snapshot. Any such snapshot
+                // re-arms them: a proposal the engine restages after a failed
+                // run (same id) must be answerable again.
+                self.action_review.answered_review = None;
+                self.action_review.answered_repair = None;
                 self.issues.active_run = snapshot.actions.active_run.clone();
                 self.issues
                     .run_history

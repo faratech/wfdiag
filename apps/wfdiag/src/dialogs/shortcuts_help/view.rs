@@ -6,6 +6,7 @@ use crate::app::WfdiagShell;
 use crate::app::message::Message;
 use crate::app::screen::ShellEnv;
 use crate::dialogs::shortcuts_help::state::{SHORTCUT_ROWS, ShortcutHelpDialog, ShortcutHelpMsg};
+use crate::widgets::typography::{BODY, LABEL, MONOSPACE_FONT};
 use windows_reactor::*;
 
 impl ShortcutHelpDialog {
@@ -19,32 +20,41 @@ impl ShortcutHelpDialog {
         let content: View = if self.open {
             Border::new()
                 .width(400.0)
-                .background(env.palette.card_strong)
-                .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
+                .padding(Thickness::new(0.0, 4.0, 0.0, 4.0))
                 .content(
-                    StackPanel::new().spacing(6.0).keyed_children(
+                    StackPanel::new().spacing(0.0).keyed_children(
                         SHORTCUT_ROWS
                             .iter()
                             .map(|(keys, description)| {
                                 KeyedView::new(
                                     *keys,
                                     Grid::new()
-                                        .min_height(28.0)
+                                        .min_height(34.0)
                                         .columns([GridLength::Star(1.0), GridLength::Auto])
                                         .column_spacing(16.0)
                                         .children((
                                             TextBlock::new()
                                                 .text(*description)
-                                                .font_size(13.0)
+                                                .font_size(BODY)
+                                                .foreground(env.palette.secondary)
                                                 .text_wrapping(TextWrapping::Wrap)
                                                 .vertical_alignment(VerticalAlignment::Center),
-                                            TextBlock::new()
+                                            // One chip, one text element per chord: the UIA
+                                            // regression finds the chord by its full name.
+                                            Border::new()
                                                 .grid_column(1)
-                                                .text(*keys)
-                                                .font_size(12.0)
-                                                .font_weight(FontWeight::SEMI_BOLD)
-                                                .foreground(env.palette.muted)
-                                                .vertical_alignment(VerticalAlignment::Center),
+                                                .border_brush(env.palette.border_strong)
+                                                .border_thickness(1.0)
+                                                .corner_radius(4.0)
+                                                .padding(Thickness::xy(6.0, 1.0))
+                                                .vertical_alignment(VerticalAlignment::Center)
+                                                .content(
+                                                    TextBlock::new()
+                                                        .text(*keys)
+                                                        .font_family(MONOSPACE_FONT)
+                                                        .font_size(LABEL)
+                                                        .foreground(env.palette.muted),
+                                                ),
                                         )),
                                 )
                             })

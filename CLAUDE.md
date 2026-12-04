@@ -120,7 +120,10 @@ then `App::run_component::<WfdiagShell>`. Everything else lives in the modules b
 * `screens/{diagnostics,monitor,processes,ai,issues,history}/view.rs` — one module per page.
 * `dialogs/` — `about`, `action_review`, `export`, `notice`, `palette`, `settings`,
   `shortcuts_help`, `update_notice`.
-* `widgets/` — `badges`, `cards`, `chrome`, `icons`, `markdown_render`, `palette_colors`, `table`.
+* `widgets/` — `badges`, `buttons` (button tones; one Primary per screen), `cards`, `chrome`,
+  `feedback` (palette callouts, toasts, spinner, progress line — WinUI's own follow the system
+  accent), `icons`, `markdown_render`, `palette_colors` (the Graphite palette), `table`,
+  `typography` (type ramp, radii, gutters).
 * `platform/` — every Win32/WinRT/WinUI edge: `window` (subclass, lifecycle snapshots,
   keyboard hook), `instance`, `notifications`, `save_picker`, `external`, `focus`,
   `winui_focus_bindings`, `ui_wake`, `crash`.

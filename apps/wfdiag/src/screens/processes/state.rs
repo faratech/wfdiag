@@ -136,6 +136,9 @@ impl ProcessesScreen {
 pub(crate) enum ProcessesMsg {
     FilterChanged(String),
     Sort(ProcessSortKey),
+    /// The palette's status sort: always ascending, never a toggle, so
+    /// running it twice does not silently reverse the order.
+    SortByStatus,
     Previous,
     Next,
     /// The process-filter debounce elapsed. The engine is only asked for a

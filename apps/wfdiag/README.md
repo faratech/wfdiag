@@ -32,11 +32,13 @@ Backend events enter through `Message::Backend`, so `wfdiag_ui_core::UiEvent` is
 shell boundary. State and callbacks are owned by the Reactor `Component`; there is no DOM and
 no IPC bridge between the controls and the component.
 
-The shell embeds the current WFDiag badge and AI avatar from `public/wf-ds`. WinUI/Reactor
-does not expose the CSS-style per-element backdrop blur used by the previous UI at the pinned
-revision, so `assets/bg-24H4-*-native-blurred.webp` are deterministic, pre-blurred derivatives
-of the two canonical WF wallpapers, combined with native image, tint, border, and Acrylic
-layers.
+The shell embeds the WFDiag badge, the AI avatar and the issue shield glyph from `assets/`.
+The look is "Graphite": opaque neutral surfaces separated by hairlines, one brand accent
+(`#0F6CBD`), and no wallpaper backdrop. Every colour comes from `widgets/palette_colors.rs`,
+every size and radius from `widgets/typography.rs`, and every button picks a tone from
+`widgets/buttons.rs`. `widgets/feedback.rs` replaces WinUI's `InfoBar`, `ProgressBar` and
+`ProgressRing` colours, which otherwise follow the user's system accent. The protected copies
+of the brand wallpapers and icon live in `reactor-baselines/assets/`.
 
 ## Cargo features
 

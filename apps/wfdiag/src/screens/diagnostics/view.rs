@@ -1,29 +1,51 @@
 //! The Diagnostics page and its result surfaces.
+//!
+//! Graphite layout: a toolbar header (title, scan status, one line of
+//! counts, the scan actions), then two full-bleed panes split by a hairline —
+//! the grouped task list on the left and the selected result on the right.
+//! The old stat block (COLLECTED / ERRORS / DURATION), the list's own
+//! "17 of 17 diagnostics" line and the status bar all repeated the same
+//! numbers; the header line is now the only place they appear.
 
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
-use crate::app::consts::{
-    BOT_AVATAR, DESKTOP_DARK, DESKTOP_LIGHT, STATUS_OK_DARK, STATUS_OK_LIGHT, STATUS_WARN_DARK,
-    STATUS_WARN_LIGHT, STETHOSCOPE_DARK, STETHOSCOPE_LIGHT, WAND_DARK, WAND_LIGHT,
-};
+use crate::app::consts::BOT_AVATAR;
 use crate::app::message::Message;
 use crate::app::screen::ShellEnv;
 use crate::app::state::{DiagnosticAnalysisDisplay, Page};
 use crate::screens::ai::state::AiMsg;
 use crate::screens::diagnostics::state::{DiagnosticsMsg, DiagnosticsScreen};
-use crate::widgets::badges::icon_status_pill;
-use crate::widgets::cards::statistic;
-use crate::widgets::chrome::{fa_icon_label, page_header, placed};
+use crate::widgets::badges::{dot_status_pill, status_dot, status_pill, tag};
+use crate::widgets::buttons::{Tone, Toned, accent_icon_label};
+use crate::widgets::chrome::{
+    empty_view, estimated_label_width, fa_icon_label, filter_field, flow_rows, page_header_with,
+    section_label, segment_button, segmented,
+};
 use crate::widgets::icons::FaIcon;
 use crate::widgets::markdown_render::{MarkdownStyle, render_markdown_lite};
 use crate::widgets::palette_colors::Palette;
+use crate::widgets::table::table_header_strip;
+use crate::widgets::typography::{
+    BODY, CAPTION, CARD_RADIUS, DISPLAY, KPI_VALUE, LABEL, MONOSPACE_FONT, PAGE_GUTTER, ROW_RADIUS,
+    SECTION,
+};
 use std::collections::HashMap;
 use wfdiag_native_ai_analysis::{GroundingTrace, GroundingTraceSource};
 use wfdiag_native_diagnostics::DiagnosticTask;
 use wfdiag_native_projection::markdown::safe_markdown_link_target;
+use wfdiag_native_projection::task_output::{PropertyRow, property_rows};
 use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgressStatus};
 use windows_reactor::*;
+
+/// Width of the task list pane at full width.
+const TASK_PANE_WIDTH: f64 = 280.0;
+/// Width of the property-name column in the structured output table.
+const PROPERTY_COLUMN_WIDTH: f64 = 230.0;
+/// The header's bottom margin, which the full-bleed body cancels.
+const HEADER_GAP: f64 = 16.0;
+/// The page host's bottom padding, which the full-bleed body cancels.
+const PAGE_BOTTOM_PADDING: f64 = 18.0;
 
 pub(crate) fn format_diagnostic_duration(duration_ms: u64) -> String {
     if duration_ms == 0 {
@@ -131,25 +153,27 @@ pub(crate) fn diagnostic_category_progress_chip(
     } else if terminal == progress.total {
         (palette.ok, palette.ok_bg, "complete")
     } else if progress.running > 0 {
-        (palette.accent, palette.active, "running")
+        (palette.accent, palette.info_bg, "running")
     } else {
-        (palette.muted, palette.dim, "queued")
+        (palette.muted, palette.subtle_hover, "queued")
     };
     let label = format!("{} {terminal}/{}", progress.category, progress.total);
 
     Border::new()
-        .height(25.0)
+        .height(24.0)
         .margin(Thickness::new(0.0, 0.0, 6.0, 6.0))
-        .padding(Thickness::xy(10.0, 0.0))
+        .padding(Thickness::xy(8.0, 0.0))
         .background(background)
-        .corner_radius(999.0)
+        .corner_radius(crate::widgets::typography::BADGE_RADIUS)
         .content(
             TextBlock::new()
                 .text(label.clone())
-                .font_size(10.5)
-                .font_weight(FontWeight::SEMI_BOLD)
+                .font_size(CAPTION)
+                .font_weight(FontWeight::MEDIUM)
                 .foreground(foreground)
+                .horizontal_alignment(HorizontalAlignment::Center)
                 .vertical_alignment(VerticalAlignment::Center)
+                .text_trimming(TextTrimming::CharacterEllipsis)
                 .automation_name(format!("{label}, {state}")),
         )
         .into()
@@ -190,119 +214,82 @@ pub(crate) fn diagnostics_scanning_page(
         })
         .collect::<Vec<_>>();
 
+    let meta = meta_row(
+        dot_status_pill(
+            if cancelling { "Stopping" } else { "Scanning" },
+            palette.accent,
+            palette.accent,
+            palette.info_bg,
+        ),
+        meta_text(palette, format!("{completed} of {total} collected")),
+    );
+    let stop = Button::new()
+        .tone(palette, Tone::Secondary)
+        .is_enabled(!cancelling)
+        .on_click(cancel_scan)
+        .automation_name("Stop scan")
+        .content(fa_icon_label(
+            FaIcon::Xmark,
+            if cancelling {
+                "Stopping…"
+            } else {
+                "Stop scan"
+            },
+        ));
+
     let hero = StackPanel::new()
         .horizontal_alignment(HorizontalAlignment::Center)
         .vertical_alignment(VerticalAlignment::Center)
-        .spacing(0.0)
         .children((
-            Grid::new().width(124.0).height(124.0).children((
-                ProgressRing::new()
-                    .width(124.0)
-                    .height(124.0)
-                    .minimum(0.0)
-                    .maximum(100.0)
-                    .value(progress)
-                    .is_active(true),
-                TextBlock::new()
-                    .text(progress_text)
-                    .font_size(20.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .vertical_alignment(VerticalAlignment::Center),
-            )),
+            StackPanel::new()
+                .width(320.0)
+                .spacing(10.0)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .children((
+                    TextBlock::new()
+                        .text(progress_text)
+                        .font_family(MONOSPACE_FONT)
+                        .font_size(KPI_VALUE)
+                        .font_weight(FontWeight::MEDIUM)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                    // A palette-painted line: WinUI's ProgressRing would take
+                    // the system accent colour.
+                    crate::widgets::feedback::progress_line(palette, progress / 100.0),
+                )),
             TextBlock::new()
                 .text("Scanning this PC…")
                 .margin(Thickness::new(0.0, 20.0, 0.0, 0.0))
-                .font_size(22.0)
-                .font_weight(FontWeight::BOLD)
+                .font_size(DISPLAY)
+                .font_weight(FontWeight::SEMI_BOLD)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .automation_heading_level(AutomationHeadingLevel::Level2),
             TextBlock::new()
                 .text(activity)
-                .margin(Thickness::new(0.0, 9.0, 0.0, 0.0))
-                .font_size(13.0)
-                .foreground(palette.muted)
-                .horizontal_alignment(HorizontalAlignment::Center),
-            ProgressBar::new()
-                .width(280.0)
-                .height(4.0)
-                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
-                .minimum(0.0)
-                .maximum(100.0)
-                .value(progress),
-            TextBlock::new()
-                .text(format!("{completed} of {total} diagnostics collected"))
-                .margin(Thickness::new(0.0, 9.0, 0.0, 0.0))
-                .font_size(11.5)
-                .foreground(palette.muted)
+                .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
+                .font_size(BODY)
+                .foreground(palette.secondary)
+                .text_trimming(TextTrimming::CharacterEllipsis)
                 .horizontal_alignment(HorizontalAlignment::Center),
             VariableSizedWrapGrid::new()
-                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
+                .margin(Thickness::new(0.0, 18.0, 0.0, 0.0))
                 .max_width(640.0)
                 .orientation(Orientation::Horizontal)
-                .item_height(31.0)
+                // Without an item width every cell takes the FIRST chip's
+                // width and longer chips are clipped.
+                .item_width(152.0)
+                .item_height(30.0)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .keyed_children(category_chips),
-            Button::new()
-                .height(33.0)
-                .margin(Thickness::new(0.0, 18.0, 0.0, 0.0))
-                .is_enabled(!cancelling)
-                .on_click(cancel_scan)
-                .automation_name("Stop scan")
-                .content(fa_icon_label(
-                    FaIcon::Xmark,
-                    if cancelling {
-                        "Stopping…"
-                    } else {
-                        "Stop scan"
-                    },
-                )),
         ));
 
     Grid::new()
         .rows([GridLength::Auto, GridLength::Star(1.0)])
         .children((
-            page_header(
-                palette,
-                Page::Diagnostics,
-                crate::widgets::chrome::empty_view(),
-            ),
+            page_header_with(palette, Page::Diagnostics, meta, stop),
             Border::new()
                 .grid_row(1)
                 .padding(Thickness::new(0.0, 0.0, 0.0, 18.0))
                 .content(hero),
-        ))
-        .into()
-}
-
-pub(crate) fn live_collected_statistic(
-    palette: Palette,
-    collected: usize,
-    completed: usize,
-) -> View {
-    StackPanel::new()
-        .spacing(1.0)
-        .children((
-            TextBlock::new()
-                .text("COLLECTED")
-                .font_size(10.5)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .foreground(palette.muted),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(3.0)
-                .children((
-                    TextBlock::new()
-                        .text(collected.to_string())
-                        .font_size(21.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(palette.accent),
-                    TextBlock::new()
-                        .text(format!("/ {completed}"))
-                        .font_size(12.0)
-                        .foreground(palette.muted)
-                        .margin(Thickness::new(0.0, 7.0, 0.0, 0.0)),
-                )),
         ))
         .into()
 }
@@ -399,7 +386,7 @@ pub(crate) fn diagnostic_grounding_source_row(source: &GroundingTraceSource) -> 
     }
     RichTextBlock::new()
         .paragraphs(RichText::single_paragraph(inlines))
-        .font_size(10.5)
+        .font_size(LABEL)
         .is_text_selection_enabled(true)
         .text_wrapping(TextWrapping::Wrap)
         .into()
@@ -426,7 +413,7 @@ pub(crate) fn diagnostic_grounding_view(palette: Palette, trace: &GroundingTrace
             .map_or_else(crate::widgets::chrome::empty_view, |error| {
                 TextBlock::new()
                     .text(error)
-                    .font_size(10.5)
+                    .font_size(LABEL)
                     .foreground(palette.err)
                     .is_text_selection_enabled(true)
                     .text_wrapping(TextWrapping::Wrap)
@@ -459,7 +446,7 @@ pub(crate) fn diagnostic_grounding_view(palette: Palette, trace: &GroundingTrace
         .children((
             TextBlock::new()
                 .text(summary)
-                .font_size(10.5)
+                .font_size(LABEL)
                 .foreground(palette.muted)
                 .is_text_selection_enabled(true)
                 .text_wrapping(TextWrapping::Wrap),
@@ -469,18 +456,18 @@ pub(crate) fn diagnostic_grounding_view(palette: Palette, trace: &GroundingTrace
         .into()
 }
 
+/// The AI interpretation of the selected result, shown under its output once
+/// one is running, has failed or has arrived. Starting one is the header's
+/// "Interpret" button, so this panel never renders an empty call to action.
 pub(crate) fn diagnostic_analysis_panel(
     palette: Palette,
     analysis: Option<&DiagnosticAnalysisDisplay>,
-    available: bool,
-    analyze: Callback<()>,
     retry: Callback<()>,
     cancel: Callback<()>,
 ) -> View {
-    if analysis.is_none() && !available {
-        return crate::widgets::chrome::empty_view();
-    }
-    let analysis = analysis.cloned().unwrap_or_default();
+    let Some(analysis) = analysis else {
+        return empty_view();
+    };
     let provider = analysis.provider_use.as_ref().map_or_else(
         || "AI Analysis".to_string(),
         |provider| {
@@ -501,21 +488,22 @@ pub(crate) fn diagnostic_analysis_panel(
     let grounding: View = analysis
         .grounding
         .as_ref()
-        .map_or_else(crate::widgets::chrome::empty_view, |trace| {
+        .map_or_else(empty_view, |trace| {
             diagnostic_grounding_view(palette, trace)
         });
     let body: View = if analysis.busy {
         StackPanel::new()
             .orientation(Orientation::Horizontal)
-            .spacing(9.0)
+            .spacing(10.0)
             .children((
-                ProgressRing::new().width(18.0).height(18.0).is_active(true),
+                crate::widgets::feedback::spinner(palette, 16.0),
                 TextBlock::new()
                     .text("Interpreting the current diagnostic evidence…")
-                    .font_size(12.0)
+                    .font_size(CAPTION)
                     .foreground(palette.muted)
                     .vertical_alignment(VerticalAlignment::Center),
                 Button::new()
+                    .tone(palette, Tone::Ghost)
                     .on_click(cancel)
                     .automation_name("Cancel diagnostic analysis")
                     .content("Cancel"),
@@ -527,10 +515,11 @@ pub(crate) fn diagnostic_analysis_panel(
             .children((
                 TextBlock::new()
                     .text(error)
-                    .font_size(12.0)
+                    .font_size(CAPTION)
                     .foreground(palette.err)
                     .text_wrapping(TextWrapping::Wrap),
                 Button::new()
+                    .tone(palette, Tone::Secondary)
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .on_click(retry)
                     .automation_name("Retry diagnostic analysis")
@@ -539,7 +528,7 @@ pub(crate) fn diagnostic_analysis_panel(
             .into()
     } else if let Some(interpretation) = analysis.interpretation.as_deref() {
         StackPanel::new()
-            .spacing(8.0)
+            .spacing(10.0)
             .children((
                 grounding,
                 render_markdown_lite(
@@ -547,6 +536,7 @@ pub(crate) fn diagnostic_analysis_panel(
                     MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
                 ),
                 Button::new()
+                    .tone(palette, Tone::Ghost)
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .on_click(retry)
                     .automation_name("Retry diagnostic analysis")
@@ -558,38 +548,33 @@ pub(crate) fn diagnostic_analysis_panel(
             ))
             .into()
     } else {
-        Button::new()
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .on_click(analyze)
-            .automation_name("Interpret this diagnostic")
-            .content(fa_icon_label(
-                FaIcon::WandMagicSparkles,
-                "Interpret this diagnostic",
-            ))
-            .into()
+        return empty_view();
     };
 
     Border::new()
-        .margin(Thickness::new(0.0, 16.0, 0.0, 0.0))
+        .margin(Thickness::new(PAGE_GUTTER, 16.0, PAGE_GUTTER, 16.0))
         .padding(Thickness::uniform(14.0))
-        .background(palette.dim)
+        .background(palette.card)
         .border_brush(palette.border)
         .border_thickness(1.0)
-        .corner_radius(8.0)
+        .corner_radius(CARD_RADIUS)
         .content(
             StackPanel::new().spacing(10.0).children((
-                Grid::new()
-                    .columns([GridLength::Pixel(24.0), GridLength::Star(1.0)])
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
                     .children((
                         Image::new()
                             .source_data(EncodedImage::from_static(BOT_AVATAR))
-                            .width(20.0)
-                            .height(20.0),
+                            .width(18.0)
+                            .height(18.0)
+                            .vertical_alignment(VerticalAlignment::Center),
                         TextBlock::new()
                             .text(provider)
-                            .grid_column(1)
-                            .font_size(12.0)
+                            .font_size(CAPTION)
                             .font_weight(FontWeight::SEMI_BOLD)
+                            .foreground(palette.secondary)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
                             .vertical_alignment(VerticalAlignment::Center),
                     )),
                 body,
@@ -598,49 +583,807 @@ pub(crate) fn diagnostic_analysis_panel(
         .into()
 }
 
-pub(crate) fn diagnostic_output_mode_button(
-    palette: Palette,
-    label: &'static str,
-    selected: bool,
-    action: Callback<()>,
-) -> View {
-    Button::new()
-        .height(28.0)
-        .min_width(if label == "Output" { 70.0 } else { 56.0 })
-        .on_click(action)
-        .automation_name(format!("Show diagnostic {label}"))
-        .resource_overrides(
-            ResourceOverrides::new()
-                .set(
-                    "ButtonBackground",
-                    if selected {
-                        palette.active
-                    } else {
-                        Color::transparent()
-                    },
-                )
-                .set("ButtonBackgroundPointerOver", palette.active)
-                .set("ButtonBackgroundPressed", palette.active)
-                .set(
-                    "ButtonForeground",
-                    if selected {
-                        palette.text
-                    } else {
-                        palette.muted
-                    },
-                )
-                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
+/// What the result pane shows for the selected task.
+enum DetailBody {
+    Properties {
+        rows: Vec<PropertyRow>,
+        truncated: bool,
+    },
+    Text(String),
+    Raw(String),
+}
+
+/// The list's projection of one result.
+struct TaskRowModel {
+    task_id: String,
+    name: String,
+    category: String,
+    success: bool,
+    duration_ms: u64,
+}
+
+/// The selected result, projected for the detail pane.
+struct DetailModel {
+    name: String,
+    category: String,
+    duration_ms: u64,
+    success: bool,
+    error: Option<String>,
+    admin_required: bool,
+    body: DetailBody,
+}
+
+/// The scan's totals for the header line.
+#[derive(Clone, Copy)]
+struct ScanSummary {
+    collected: usize,
+    total: usize,
+    errors: usize,
+    duration_ms: u64,
+}
+
+/// The callbacks the results layout wires.
+struct ResultCallbacks {
+    quick_scan: Callback<()>,
+    full_scan: Callback<()>,
+    explain_scan: Callback<()>,
+    select_result: Callback<String>,
+    filter_changed: Callback<String>,
+    show_output: Callback<()>,
+    show_raw: Callback<()>,
+    analyze: Callback<()>,
+    retry_analysis: Callback<()>,
+    cancel_analysis: Callback<()>,
+}
+
+fn meta_text(palette: Palette, text: impl AsRef<str>) -> View {
+    TextBlock::new()
+        .text(text)
+        .font_size(CAPTION)
+        .foreground(palette.muted)
+        .text_wrapping(TextWrapping::NoWrap)
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .vertical_alignment(VerticalAlignment::Center)
+        .into()
+}
+
+/// A status pill beside a counts line. The line sits in a Star column: in a
+/// horizontal `StackPanel` it would measure unbounded and clip mid-glyph
+/// instead of trimming with an ellipsis.
+fn meta_row(pill: View, text: View) -> View {
+    Grid::new()
+        .columns([GridLength::Auto, GridLength::Star(1.0)])
+        .column_spacing(12.0)
+        .children((pill, Border::new().grid_column(1).content(text)))
+        .into()
+}
+
+fn scan_meta(palette: Palette, summary: ScanSummary) -> View {
+    let pill = if summary.errors == 0 {
+        dot_status_pill("Scan complete", palette.ok, palette.ok, palette.ok_bg)
+    } else {
+        dot_status_pill(
+            "Completed with errors",
+            palette.warn,
+            palette.warn,
+            palette.warn_bg,
         )
-        .content(label)
+    };
+    let errors = match summary.errors {
+        1 => "1 error".to_string(),
+        count => format!("{count} errors"),
+    };
+    meta_row(
+        pill,
+        meta_text(
+            palette,
+            format!(
+                "{} of {} collected · {errors} · {}",
+                summary.collected,
+                summary.total,
+                format_diagnostic_duration(summary.duration_ms)
+            ),
+        ),
+    )
+}
+
+/// Explain (when AI is on), Full Scan and the page's one primary action.
+/// The scan buttons stay in the header after a scan so a rescan never means
+/// hunting for the empty state.
+fn scan_actions(
+    palette: Palette,
+    explain_scan: Option<Callback<()>>,
+    quick_scan: Callback<()>,
+    full_scan: Callback<()>,
+) -> View {
+    let mut actions: Vec<View> = Vec::with_capacity(3);
+    if let Some(explain_scan) = explain_scan {
+        actions.push(
+            Button::new()
+                .tone(palette, Tone::SecondaryAccentIcon)
+                .on_click(explain_scan)
+                .automation_name("Explain this scan with AI")
+                .content(accent_icon_label(
+                    palette,
+                    FaIcon::WandMagicSparkles,
+                    "Explain this scan",
+                    true,
+                ))
+                .into(),
+        );
+    }
+    actions.push(
+        Button::new()
+            .tone(palette, Tone::Secondary)
+            .on_click(full_scan)
+            .automation_name("Full Scan")
+            .content(fa_icon_label(FaIcon::List, "Full Scan"))
+            .into(),
+    );
+    actions.push(
+        Button::new()
+            .tone(palette, Tone::Primary)
+            .on_click(quick_scan)
+            .automation_name("Quick Scan")
+            .content(fa_icon_label(FaIcon::Bolt, "Quick Scan"))
+            .into(),
+    );
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .children(actions)
+        .into()
+}
+
+fn task_group_header(palette: Palette, category: &str, count: usize) -> View {
+    Border::new()
+        .padding(Thickness::new(10.0, 12.0, 10.0, 4.0))
+        .content(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .children((
+                    section_label(palette, category),
+                    TextBlock::new()
+                        .text(count.to_string())
+                        .grid_column(1)
+                        .font_family(MONOSPACE_FONT)
+                        .font_size(LABEL)
+                        .foreground(palette.muted),
+                )),
+        )
+        .into()
+}
+
+fn task_row(
+    palette: Palette,
+    row: &TaskRowModel,
+    selected: bool,
+    select_result: &Callback<String>,
+) -> View {
+    let pointer_task_id = row.task_id.clone();
+    let pointer_select = select_result.clone();
+    let click_task_id = row.task_id.clone();
+    let click_select = select_result.clone();
+    // A failed check is the one row that earns a mark; a dot on every row
+    // (the old identical blue bullet) said nothing.
+    let marker: View = if row.success {
+        empty_view()
+    } else {
+        Border::new()
+            .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
+            .content(status_dot(palette.err))
+            .into()
+    };
+    let accessible = if row.success {
+        format!("Diagnostic result: {}", row.name)
+    } else {
+        format!("Diagnostic result: {}, collection error", row.name)
+    };
+    Border::new()
+        // WinUI Button.Click fires on pointer release. Select on pointer
+        // press as well so the native row acknowledges the user's action
+        // immediately; Click remains for keyboard use.
+        .on_pointer_pressed(move |_| {
+            pointer_select.call(pointer_task_id.clone());
+        })
+        .content(
+            Button::new()
+                .height(28.0)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .padding(Thickness::xy(10.0, 0.0))
+                .background(if selected {
+                    palette.selected
+                } else {
+                    Color::transparent()
+                })
+                .resource_overrides(
+                    ResourceOverrides::new()
+                        .set(
+                            "ButtonBackground",
+                            if selected {
+                                palette.selected
+                            } else {
+                                Color::transparent()
+                            },
+                        )
+                        .set(
+                            "ButtonBackgroundPointerOver",
+                            if selected {
+                                palette.selected
+                            } else {
+                                palette.subtle_hover
+                            },
+                        )
+                        .set("ButtonBackgroundPressed", palette.active)
+                        .set(
+                            "ButtonForeground",
+                            if selected {
+                                palette.text
+                            } else {
+                                palette.secondary
+                            },
+                        )
+                        .set("ButtonForegroundPointerOver", palette.text)
+                        .set("ButtonForegroundPressed", palette.text)
+                        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
+                        .set("ButtonPadding", Thickness::xy(10.0, 0.0))
+                        .set("ControlCornerRadius", CornerRadius::uniform(ROW_RADIUS)),
+                )
+                .on_click(move || {
+                    click_select.call(click_task_id.clone());
+                })
+                .automation_name(accessible)
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(0.0)
+                        .children((
+                            marker,
+                            TextBlock::new()
+                                .text(row.name.clone())
+                                .grid_column(1)
+                                .font_size(BODY)
+                                .font_weight(if selected {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_wrapping(TextWrapping::NoWrap)
+                                .text_trimming(TextTrimming::CharacterEllipsis)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBlock::new()
+                                .text(format_diagnostic_duration(row.duration_ms))
+                                .grid_column(2)
+                                .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
+                                .font_family(MONOSPACE_FONT)
+                                .font_size(LABEL)
+                                .foreground(palette.muted)
+                                .vertical_alignment(VerticalAlignment::Center),
+                        )),
+                ),
+        )
+        .into()
+}
+
+/// The order that puts every item beside the others of its category, with
+/// categories in order of first appearance and items in their original
+/// order inside each. The catalog interleaves categories (System, Hardware,
+/// Storage, Hardware, …), so emitting a header whenever the category changed
+/// repeated "SYSTEM 6" three times.
+fn group_by_first_appearance<'a>(categories: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let mut first_seen: Vec<&str> = Vec::new();
+    let mut keyed: Vec<(usize, usize)> = categories
+        .enumerate()
+        .map(|(index, category)| {
+            let rank = first_seen
+                .iter()
+                .position(|seen| *seen == category)
+                .unwrap_or_else(|| {
+                    first_seen.push(category);
+                    first_seen.len() - 1
+                });
+            (rank, index)
+        })
+        .collect();
+    keyed.sort_by_key(|(rank, _)| *rank);
+    keyed.into_iter().map(|(_, index)| index).collect()
+}
+
+fn task_pane(
+    palette: Palette,
+    rows: &[TaskRowModel],
+    selected_task_id: Option<&str>,
+    filter: &str,
+    filter_changed: Callback<String>,
+    select_result: &Callback<String>,
+) -> View {
+    let mut group_counts: HashMap<&str, usize> = HashMap::new();
+    for row in rows {
+        *group_counts.entry(row.category.as_str()).or_insert(0) += 1;
+    }
+    let categories = rows.iter().map(|row| row.category.as_str());
+    let rows: Vec<&TaskRowModel> = group_by_first_appearance(categories)
+        .into_iter()
+        .map(|index| &rows[index])
+        .collect();
+    let task_rows = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let first_in_group = index == 0 || rows[index - 1].category != row.category;
+            let header = if first_in_group {
+                task_group_header(
+                    palette,
+                    &row.category,
+                    group_counts
+                        .get(row.category.as_str())
+                        .copied()
+                        .unwrap_or(0),
+                )
+            } else {
+                empty_view()
+            };
+            let selected = selected_task_id == Some(row.task_id.as_str());
+            KeyedView::new(
+                row.task_id.clone(),
+                StackPanel::new()
+                    .children((header, task_row(palette, row, selected, select_result))),
+            )
+        })
+        .collect::<Vec<_>>();
+    let list: View = if task_rows.is_empty() {
+        TextBlock::new()
+            .text("No diagnostics match this filter.")
+            .margin(Thickness::new(10.0, 14.0, 10.0, 0.0))
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    } else {
+        StackPanel::new().keyed_children(task_rows).into()
+    };
+
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::Star(1.0)])
+        .children((
+            Border::new()
+                .padding(Thickness::new(8.0, 10.0, 8.0, 4.0))
+                .content(
+                    filter_field(palette, "Filter diagnostics…")
+                        .text(filter)
+                        .on_text_changed(move |value: std::rc::Rc<str>| {
+                            filter_changed.call(value.to_string());
+                        }),
+                ),
+            ScrollViewer::new()
+                .grid_row(1)
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(
+                    Border::new()
+                        .padding(Thickness::new(8.0, 0.0, 8.0, 12.0))
+                        .content(list),
+                ),
+        ))
+        .into()
+}
+
+fn property_row_view(palette: Palette, row: PropertyRow) -> View {
+    match row {
+        PropertyRow::Group(label) => Border::new()
+            .padding(Thickness::new(PAGE_GUTTER, 14.0, PAGE_GUTTER, 6.0))
+            .border_brush(palette.border)
+            .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+            .content(section_label(palette, label))
+            .into(),
+        PropertyRow::Field { key, value } => {
+            let is_null = value.is_empty() || value == "null";
+            Border::new()
+                .min_height(32.0)
+                .padding(Thickness::new(PAGE_GUTTER, 7.0, PAGE_GUTTER, 7.0))
+                .border_brush(palette.border)
+                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                .content(
+                    Grid::new()
+                        .columns([
+                            GridLength::Pixel(PROPERTY_COLUMN_WIDTH),
+                            GridLength::Star(1.0),
+                        ])
+                        .column_spacing(16.0)
+                        .children((
+                            TextBlock::new()
+                                .text(key)
+                                .font_size(BODY)
+                                .foreground(palette.secondary)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBlock::new()
+                                .text(if is_null { "null".to_string() } else { value })
+                                .grid_column(1)
+                                .font_family(MONOSPACE_FONT)
+                                .font_size(CAPTION)
+                                .foreground(if is_null { palette.muted } else { palette.text })
+                                .is_text_selection_enabled(true)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .vertical_alignment(VerticalAlignment::Center),
+                        )),
+                )
+                .into()
+        }
+    }
+}
+
+fn property_header(palette: Palette) -> View {
+    table_header_strip(
+        palette,
+        Border::new()
+            .padding(Thickness::new(PAGE_GUTTER, 7.0, PAGE_GUTTER, 7.0))
+            .content(
+                Grid::new()
+                    .columns([
+                        GridLength::Pixel(PROPERTY_COLUMN_WIDTH),
+                        GridLength::Star(1.0),
+                    ])
+                    .column_spacing(16.0)
+                    .children((
+                        section_label(palette, "Property"),
+                        section_label(palette, "Value").grid_column(1),
+                    )),
+            ),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detail_pane(
+    palette: Palette,
+    detail: DetailModel,
+    raw_output: bool,
+    show_output: Callback<()>,
+    show_raw: Callback<()>,
+    analysis: Option<&DiagnosticAnalysisDisplay>,
+    analysis_available: bool,
+    analyze: Callback<()>,
+    retry_analysis: Callback<()>,
+    cancel_analysis: Callback<()>,
+) -> View {
+    // The status pills sit under the title, not beside the controls: at the
+    // compact width they left the task name almost no room.
+    let mut status_row: Vec<View> = Vec::with_capacity(3);
+    status_row.push(if detail.success {
+        status_pill("Collected", palette.ok, palette.ok_bg)
+    } else {
+        status_pill("Collection error", palette.err, palette.err_bg)
+    });
+    if detail.admin_required {
+        status_row.push(status_pill("Admin", palette.warn, palette.warn_bg));
+    }
+    let mut header_actions: Vec<View> = Vec::with_capacity(2);
+    header_actions.push(segmented(
+        palette,
+        vec![
+            segment_button(palette, "Output", !raw_output, show_output),
+            segment_button(palette, "Raw", raw_output, show_raw),
+        ],
+    ));
+    if analysis_available && analysis.is_none() {
+        header_actions.push(
+            Button::new()
+                .tone(palette, Tone::SecondaryAccentIcon)
+                .on_click(analyze)
+                .automation_name("Interpret this diagnostic")
+                .content(accent_icon_label(
+                    palette,
+                    FaIcon::WandMagicSparkles,
+                    "Interpret",
+                    true,
+                ))
+                .into(),
+        );
+    }
+
+    let header = Border::new()
+        .padding(Thickness::new(PAGE_GUTTER, 12.0, 14.0, 12.0))
+        .content(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(12.0)
+                .children((
+                    StackPanel::new().spacing(5.0).children((
+                        TextBlock::new()
+                            .text(detail.name.clone())
+                            .font_size(SECTION)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .automation_heading_level(AutomationHeadingLevel::Level2),
+                        Grid::new()
+                            .columns([GridLength::Auto, GridLength::Star(1.0)])
+                            .column_spacing(8.0)
+                            .children((
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .children(status_row),
+                                TextBlock::new()
+                                    .grid_column(1)
+                                    .text(format!(
+                                        "{} · {} in {}",
+                                        detail.category,
+                                        if detail.success {
+                                            "completed"
+                                        } else {
+                                            "failed"
+                                        },
+                                        format_diagnostic_duration(detail.duration_ms)
+                                    ))
+                                    .font_size(CAPTION)
+                                    .foreground(palette.muted)
+                                    .text_wrapping(TextWrapping::NoWrap)
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                    )),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children(header_actions),
+                )),
+        );
+
+    let failure: View = if detail.success {
+        empty_view()
+    } else {
+        Border::new()
+            .margin(Thickness::new(PAGE_GUTTER, 0.0, PAGE_GUTTER, 12.0))
+            .padding(Thickness::new(12.0, 10.0, 12.0, 10.0))
+            .background(palette.err_bg)
+            .corner_radius(CARD_RADIUS)
+            .content(
+                StackPanel::new().spacing(2.0).children((
+                    TextBlock::new()
+                        .text(
+                            detail
+                                .error
+                                .clone()
+                                .filter(|error| !error.trim().is_empty())
+                                .unwrap_or_else(|| "Diagnostic collection failed".to_string()),
+                        )
+                        .font_size(BODY)
+                        .font_weight(FontWeight::MEDIUM)
+                        .foreground(palette.err)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("This diagnostic could not complete. Administrator-only diagnostics require relaunching the app elevated.")
+                        .font_size(CAPTION)
+                        .foreground(palette.secondary)
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
+            )
+            .into()
+    };
+
+    let (table_header, content): (View, View) = match detail.body {
+        DetailBody::Properties { rows, truncated } => {
+            let mut keyed_rows: Vec<KeyedView> = rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| KeyedView::new(index, property_row_view(palette, row)))
+                .collect();
+            if truncated {
+                keyed_rows.push(KeyedView::new(
+                    keyed_rows.len(),
+                    Border::new()
+                        .padding(Thickness::new(PAGE_GUTTER, 10.0, PAGE_GUTTER, 2.0))
+                        .content(
+                            TextBlock::new()
+                                .text(format!(
+                                    "Structured output truncated at {MAX_STRUCTURED_OUTPUT_ROWS} rows or {} KiB; the complete result remains available for export.",
+                                    MAX_STRUCTURED_OUTPUT_BYTES / 1024
+                                ))
+                                .font_size(CAPTION)
+                                .foreground(palette.warn)
+                                .text_wrapping(TextWrapping::Wrap),
+                        ),
+                ));
+            }
+            (
+                property_header(palette),
+                StackPanel::new().keyed_children(keyed_rows).into(),
+            )
+        }
+        DetailBody::Text(text) => (
+            View::from(Border::new().height(1.0).background(palette.border)),
+            TextBlock::new()
+                .text(text)
+                .margin(Thickness::new(PAGE_GUTTER, 14.0, PAGE_GUTTER, 0.0))
+                .font_size(BODY)
+                .foreground(palette.text)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        ),
+        DetailBody::Raw(text) => (
+            View::from(Border::new().height(1.0).background(palette.border)),
+            Border::new()
+                .margin(Thickness::new(PAGE_GUTTER, 14.0, PAGE_GUTTER, 0.0))
+                .padding(Thickness::uniform(12.0))
+                .background(palette.card_strong)
+                .border_brush(palette.border)
+                .border_thickness(1.0)
+                .corner_radius(CARD_RADIUS)
+                .content(
+                    TextBlock::new()
+                        .text(text)
+                        .font_family(MONOSPACE_FONT)
+                        .font_size(CAPTION)
+                        .foreground(palette.text)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+                .into(),
+        ),
+    };
+
+    // The interpretation leads the scrolled area: appended after the output
+    // it landed below up to hundreds of rows, so clicking Interpret seemed
+    // to do nothing. While it is showing, the table header scrolls with the
+    // table under it; otherwise the header stays pinned.
+    let (fixed_table_header, scrolled_table_header): (View, View) = if analysis.is_some() {
+        (
+            Border::new().height(1.0).background(palette.border).into(),
+            table_header,
+        )
+    } else {
+        (table_header, empty_view())
+    };
+
+    Grid::new()
+        .rows([
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Star(1.0),
+        ])
+        .children((
+            header,
+            Border::new().grid_row(1).content(failure),
+            Border::new().grid_row(2).content(fixed_table_header),
+            ScrollViewer::new()
+                .grid_row(3)
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(
+                    Border::new()
+                        .padding(Thickness::new(0.0, 0.0, 0.0, 20.0))
+                        .content(StackPanel::new().children((
+                            diagnostic_analysis_panel(
+                                palette,
+                                analysis,
+                                retry_analysis,
+                                cancel_analysis,
+                            ),
+                            scrolled_table_header,
+                            content,
+                        ))),
+                ),
+        ))
+        .into()
+}
+
+/// The populated page: header, then the list and result panes bleeding to
+/// the panel edges with a hairline between them.
+#[allow(clippy::too_many_arguments)]
+fn results_layout(
+    palette: Palette,
+    compact: Option<f64>,
+    summary: ScanSummary,
+    rows: &[TaskRowModel],
+    selected_task_id: Option<&str>,
+    detail: Option<DetailModel>,
+    filter: &str,
+    raw_output: bool,
+    analysis: Option<&DiagnosticAnalysisDisplay>,
+    analysis_available: bool,
+    callbacks: ResultCallbacks,
+) -> View {
+    let ResultCallbacks {
+        quick_scan,
+        full_scan,
+        explain_scan,
+        select_result,
+        filter_changed,
+        show_output,
+        show_raw,
+        analyze,
+        retry_analysis,
+        cancel_analysis,
+    } = callbacks;
+    let list = task_pane(
+        palette,
+        rows,
+        selected_task_id,
+        filter,
+        filter_changed,
+        &select_result,
+    );
+    let detail: View = match detail {
+        Some(detail) => detail_pane(
+            palette,
+            detail,
+            raw_output,
+            show_output,
+            show_raw,
+            analysis,
+            analysis_available,
+            analyze,
+            retry_analysis,
+            cancel_analysis,
+        ),
+        None => TextBlock::new()
+            .text("No diagnostics match this filter.")
+            .font_size(BODY)
+            .foreground(palette.muted)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .into(),
+    };
+
+    let panes: View = if let Some(detail_height) = compact {
+        // The compact arm scrolls as a page, so each pane gets a height.
+        StackPanel::new()
+            .children((
+                Border::new().height(detail_height.min(320.0)).content(list),
+                Border::new().height(1.0).background(palette.border),
+                Border::new().height(detail_height).content(detail),
+            ))
+            .into()
+    } else {
+        Grid::new()
+            .columns([GridLength::Pixel(TASK_PANE_WIDTH), GridLength::Star(1.0)])
+            .children((
+                Border::new()
+                    .border_brush(palette.border)
+                    .border_thickness(Thickness::new(0.0, 0.0, 1.0, 0.0))
+                    .content(list),
+                Border::new().grid_column(1).content(detail),
+            ))
+            .into()
+    };
+
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::Star(1.0)])
+        .children((
+            page_header_with(
+                palette,
+                Page::Diagnostics,
+                scan_meta(palette, summary),
+                scan_actions(
+                    palette,
+                    analysis_available.then_some(explain_scan),
+                    quick_scan,
+                    full_scan,
+                ),
+            ),
+            Border::new()
+                .grid_row(1)
+                .margin(Thickness::new(
+                    -PAGE_GUTTER,
+                    -HEADER_GAP,
+                    -PAGE_GUTTER,
+                    -PAGE_BOTTOM_PADDING,
+                ))
+                .content(panes),
+        ))
         .into()
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn diagnostics_live_results_page(
     palette: Palette,
-    theme: WindowTheme,
-    narrow: bool,
+    compact: Option<f64>,
     results: &[DiagnosticTaskResult],
     catalog: &[DiagnosticTask],
     duration_ms: u64,
@@ -651,6 +1394,8 @@ pub(crate) fn diagnostics_live_results_page(
     raw_output: bool,
     show_output: Callback<()>,
     show_raw: Callback<()>,
+    quick_scan: Callback<()>,
+    full_scan: Callback<()>,
     explain_scan: Callback<()>,
     analysis: Option<&DiagnosticAnalysisDisplay>,
     analysis_available: bool,
@@ -658,655 +1403,85 @@ pub(crate) fn diagnostics_live_results_page(
     retry_analysis: Callback<()>,
     cancel_analysis: Callback<()>,
 ) -> View {
+    let collected = results.iter().filter(|result| result.success).count();
+    let summary = ScanSummary {
+        collected,
+        total: results.len(),
+        errors: results.len().saturating_sub(collected),
+        duration_ms,
+    };
     let visible_results = results
         .iter()
         .filter(|result| diagnostic_matches_filter(result, catalog, filter))
         .collect::<Vec<_>>();
-    if visible_results.is_empty() {
-        return Grid::new()
-            .rows([GridLength::Auto, GridLength::Star(1.0)])
-            .children((
-                page_header(
-                    palette,
-                    Page::Diagnostics,
-                    crate::widgets::chrome::empty_view(),
-                ),
-                StackPanel::new()
-                    .grid_row(1)
-                    .spacing(16.0)
-                    .margin(Thickness::new(0.0, 24.0, 0.0, 0.0))
-                    .children((
-                        TextBox::new()
-                            .height(32.0)
-                            .text(filter)
-                            .placeholder_text("Filter diagnostics…")
-                            .on_text_changed(move |value: std::rc::Rc<str>| {
-                                filter_changed.call(value.to_string());
-                            }),
-                        Border::new()
-                            .padding(Thickness::uniform(28.0))
-                            .background(palette.card)
-                            .border_brush(palette.border)
-                            .border_thickness(1.0)
-                            .corner_radius(9.0)
-                            .content(
-                                TextBlock::new()
-                                    .text("No diagnostics match this filter.")
-                                    .foreground(palette.muted)
-                                    .horizontal_alignment(HorizontalAlignment::Center),
-                            ),
-                    )),
-            ))
-            .into();
-    }
-    let selected_task_id_effective = selected_task_id
-        .filter(|id| visible_results.iter().any(|result| result.task_id == *id))
-        .unwrap_or_else(|| visible_results[0].task_id.as_str());
-    let collected = results.iter().filter(|result| result.success).count();
-    let errors = results.len().saturating_sub(collected);
-    let duration = format_diagnostic_duration(duration_ms);
-    let wand_icon = if theme == WindowTheme::Light {
-        WAND_LIGHT
-    } else {
-        WAND_DARK
-    };
-    let status_icon = if errors == 0 {
-        if theme == WindowTheme::Light {
-            STATUS_OK_LIGHT
-        } else {
-            STATUS_OK_DARK
-        }
-    } else if theme == WindowTheme::Light {
-        STATUS_WARN_LIGHT
-    } else {
-        STATUS_WARN_DARK
-    };
-
     let rows = visible_results
         .iter()
         .map(|result| {
             let task = catalog.iter().find(|task| task.id == result.task_id);
-            (
-                result.task_id.clone(),
-                task.map_or_else(|| result.task_id.clone(), |task| task.name.clone()),
-                task.map_or_else(|| "Other".to_string(), |task| task.category.clone()),
-                result.success,
-                result.duration_ms,
-            )
+            TaskRowModel {
+                task_id: result.task_id.clone(),
+                name: task.map_or_else(|| result.task_id.clone(), |task| task.name.clone()),
+                category: task.map_or_else(|| "Other".to_string(), |task| task.category.clone()),
+                success: result.success,
+                duration_ms: result.duration_ms,
+            }
         })
         .collect::<Vec<_>>();
+    let selected = selected_task_id
+        .and_then(|id| visible_results.iter().find(|result| result.task_id == id))
+        .or_else(|| visible_results.first())
+        .copied();
 
-    // Precompute grouping before the rows are consumed by the view build.
-    let first_in_group_flags: Vec<bool> = rows
-        .iter()
-        .enumerate()
-        .map(|(index, (_, _, category, _, _))| index == 0 || rows[index - 1].2 != *category)
-        .collect();
-    let group_counts: std::collections::HashMap<String, usize> = rows.iter().fold(
-        std::collections::HashMap::new(),
-        |mut counts, (_, _, category, _, _)| {
-            *counts.entry(category.clone()).or_insert(0) += 1;
-            counts
-        },
-    );
-
-    let task_rows = rows
-        .into_iter()
-        .enumerate()
-        .map(|(index, (task_id, name, category, passed, duration_ms))| {
-            let select_result = select_result.clone();
-            let first_in_group = first_in_group_flags[index];
-            let group_count = group_counts.get(&category).copied().unwrap_or(0);
-            let group_header: View = if first_in_group {
-                Border::new()
-                    .padding(Thickness::new(8.0, 11.0, 8.0, 5.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Star(1.0), GridLength::Auto])
-                            .children((
-                                TextBlock::new()
-                                    .text(category.to_uppercase())
-                                    .font_size(10.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .foreground(palette.muted),
-                                TextBlock::new()
-                                    .text(group_count.to_string())
-                                    .grid_column(1)
-                                    .font_size(10.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .foreground(palette.muted),
-                            )),
-                    )
-                    .into()
-            } else {
-                crate::widgets::chrome::empty_view()
-            };
-            let duration = format_diagnostic_duration(duration_ms);
-            let is_selected = selected_task_id_effective == task_id;
-            let row_background = if is_selected {
-                palette.active
-            } else {
-                Color::transparent()
-            };
-            let name_weight = if is_selected {
-                FontWeight::SEMI_BOLD
-            } else {
-                FontWeight::NORMAL
-            };
-            let pointer_task_id = task_id.clone();
-            let pointer_select = select_result.clone();
-            let task_row = Border::new()
-                .height(32.0)
-                .background(row_background)
-                .corner_radius(6.0)
-                // WinUI Button.Click fires on pointer release. Select on
-                // pointer press as well so the native row acknowledges the
-                // user's action immediately; Click remains for keyboard use.
-                .on_pointer_pressed(move |_| {
-                    pointer_select.call(pointer_task_id.clone());
-                })
-                .content(
-                    Button::new()
-                        .height(32.0)
-                        .resource_overrides(
-                            ResourceOverrides::new()
-                                .set("ButtonBackground", Color::transparent())
-                                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                                .set("ButtonBackgroundPointerOver", palette.active)
-                                .set("ButtonBackgroundPressed", palette.active),
-                        )
-                        .on_click({
-                            let task_id = task_id.clone();
-                            let select_result = select_result.clone();
-                            move || {
-                                select_result.call(task_id.clone());
-                            }
-                        })
-                        .automation_name(format!("Diagnostic result: {name}"))
-                        .content(
-                            Grid::new()
-                                .columns([
-                                    GridLength::Pixel(7.0),
-                                    GridLength::Star(1.0),
-                                    GridLength::Auto,
-                                ])
-                                .column_spacing(9.0)
-                                .children((
-                                    Border::new()
-                                        .width(7.0)
-                                        .height(7.0)
-                                        .background(if passed {
-                                            palette.accent
-                                        } else {
-                                            palette.err
-                                        })
-                                        .corner_radius(999.0)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                    TextBlock::new()
-                                        .text(name.clone())
-                                        .grid_column(1)
-                                        .font_size(12.5)
-                                        .font_weight(name_weight)
-                                        .text_trimming(TextTrimming::CharacterEllipsis)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                    TextBlock::new()
-                                        .text(duration)
-                                        .grid_column(2)
-                                        .font_size(10.5)
-                                        .foreground(palette.muted)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                )),
-                        ),
-                );
-            KeyedView::new(
-                task_id,
-                StackPanel::new().children((group_header, task_row)),
-            )
-        })
-        .collect::<Vec<_>>();
-
-    let task_card = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            Grid::new()
-                .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
-                .children((
-                    Border::new()
-                        .padding(Thickness::new(14.0, 12.0, 14.0, 9.0))
-                        .content(
-                            Grid::new()
-                                .columns([GridLength::Star(1.0), GridLength::Auto])
-                                .children((
-                                    TextBlock::new()
-                                        .text(format!(
-                                            "{} of {} diagnostics",
-                                            visible_results.len(),
-                                            results.len()
-                                        ))
-                                        .font_size(11.5)
-                                        .foreground(palette.muted),
-                                    TextBlock::new()
-                                        .text(if errors == 0 {
-                                            String::new()
-                                        } else {
-                                            format!("{errors} errors")
-                                        })
-                                        .grid_column(1)
-                                        .font_size(11.5)
-                                        .foreground(palette.err)
-                                        .font_weight(FontWeight::SEMI_BOLD),
-                                )),
-                        ),
-                    Border::new()
-                        .grid_row(1)
-                        .padding(Thickness::new(10.0, 0.0, 10.0, 8.0))
-                        .content(
-                            TextBox::new()
-                                .height(30.0)
-                                .text(filter)
-                                .placeholder_text("Filter diagnostics…")
-                                .on_text_changed(move |value: std::rc::Rc<str>| {
-                                    filter_changed.call(value.to_string());
-                                }),
-                        ),
-                    ScrollViewer::new()
-                        .grid_row(2)
-                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Hidden)
-                        .content(
-                            Border::new()
-                                .padding(Thickness::new(8.0, 0.0, 8.0, 10.0))
-                                .content(StackPanel::new().keyed_children(task_rows)),
-                        ),
-                )),
-        );
-
-    let selected = visible_results
-        .iter()
-        .copied()
-        .find(|result| result.task_id == selected_task_id_effective)
-        .unwrap_or(visible_results[0]);
-    let selected_task = catalog.iter().find(|task| task.id == selected.task_id);
-    let selected_name =
-        selected_task.map_or_else(|| selected.task_id.clone(), |task| task.name.clone());
-    let selected_category = selected_task.map_or("Other", |task| task.category.as_str());
-    let selected_admin_required = selected_task.is_some_and(|task| task.admin_required);
-    let selected_duration = format_diagnostic_duration(selected.duration_ms);
-    let selected_output_rows = (!raw_output)
-        .then(|| format_output_key_values(&selected.task_id, &selected.output))
-        .flatten();
-    let desktop_icon = if theme == WindowTheme::Light {
-        DESKTOP_LIGHT
-    } else {
-        DESKTOP_DARK
-    };
-    let selected_status = if selected.success {
-        "● Collected"
-    } else {
-        "● Collection error"
-    };
-    let selected_status_color = if selected.success {
-        palette.accent
-    } else {
-        palette.err
-    };
-    let selected_status_bg = if selected.success {
-        palette.active
-    } else {
-        palette.err_bg
-    };
-    let selected_output_view: View = if let Some(rows) = selected_output_rows {
-        let truncated = rows.truncated;
-        let mut grid_rows: Vec<KeyedView> = rows
-            .rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, (key, value))| {
-                KeyedView::new(
-                    index,
-                    Border::new()
-                        .padding(Thickness::new(0.0, 4.0, 0.0, 4.0))
-                        .border_brush(palette.border)
-                        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 0.5))
-                        .content(
-                            Grid::new()
-                                .columns([GridLength::Pixel(240.0), GridLength::Star(1.0)])
-                                .children((
-                                    TextBlock::new()
-                                        .text(key)
-                                        .font_size(12.0)
-                                        .font_weight(FontWeight::SEMI_BOLD)
-                                        .text_wrapping(TextWrapping::Wrap)
-                                        .vertical_alignment(VerticalAlignment::Top),
-                                    TextBlock::new()
-                                        .text(value)
-                                        .grid_column(1)
-                                        .font_size(12.0)
-                                        .foreground(palette.muted)
-                                        .is_text_selection_enabled(true)
-                                        .text_wrapping(TextWrapping::Wrap),
-                                )),
-                        ),
-                )
-            })
-            .collect();
-        if truncated {
-            grid_rows.push(KeyedView::new(
-                grid_rows.len(),
-                Border::new()
-                    .padding(Thickness::new(0.0, 8.0, 0.0, 2.0))
-                    .content(
-                        TextBlock::new()
-                            .text(format!(
-                                "… Structured output truncated at {MAX_STRUCTURED_OUTPUT_ROWS} rows or {} KiB; the complete result remains available for export.",
-                                MAX_STRUCTURED_OUTPUT_BYTES / 1024
-                            ))
-                            .font_size(11.5)
-                            .foreground(palette.warn)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ),
-            ));
-        }
-        StackPanel::new().keyed_children(grid_rows).into()
-    } else {
-        let selected_output = if raw_output {
-            visible_text_preview(
-                &diagnostic_raw_document(selected, selected_task),
+    let detail = selected.map(|selected| {
+        let task = catalog.iter().find(|task| task.id == selected.task_id);
+        let body = if raw_output {
+            DetailBody::Raw(visible_text_preview(
+                &diagnostic_raw_document(selected, task),
                 "(no raw diagnostic document)",
-            )
+            ))
+        } else if let Some(rows) = format_output_key_values(&selected.task_id, &selected.output) {
+            DetailBody::Properties {
+                rows: property_rows(rows.rows),
+                truncated: rows.truncated,
+            }
         } else {
-            diagnostic_output_preview(selected)
+            DetailBody::Text(diagnostic_output_preview(selected))
         };
-        TextBlock::new()
-            .text(selected_output)
-            .font_size(12.0)
-            .foreground(palette.text)
-            .is_text_selection_enabled(true)
-            .text_wrapping(TextWrapping::Wrap)
-            .into()
-    };
-    let failure_callout: Option<View> = (!selected.success).then(|| {
-        Border::new()
-            .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
-            .background(palette.err_bg)
-            .border_brush(palette.err)
-            .border_thickness(1.0)
-            .corner_radius(6.0)
-            .content(
-                Grid::new()
-                    .columns([GridLength::Pixel(24.0), GridLength::Star(1.0)])
-                    .column_spacing(10.0)
-                    .children((
-                        TextBlock::new()
-                            .text("!")
-                            .font_size(18.0)
-                            .font_weight(FontWeight::BOLD)
-                            .foreground(palette.err),
-                        StackPanel::new()
-                            .grid_column(1)
-                            .spacing(4.0)
-                            .children((
-                                TextBlock::new()
-                                    .text(
-                                        selected
-                                            .error
-                                            .as_deref()
-                                            .filter(|error| !error.trim().is_empty())
-                                            .unwrap_or("Diagnostic collection failed"),
-                                    )
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .foreground(palette.err)
-                                    .is_text_selection_enabled(true)
-                                    .text_wrapping(TextWrapping::Wrap),
-                                TextBlock::new()
-                                    .text("This diagnostic could not complete. Administrator-only diagnostics require relaunching the app elevated.")
-                                    .font_size(12.0)
-                                    .foreground(palette.muted)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            )),
-                    )),
-            )
-            .into()
+        DetailModel {
+            name: task.map_or_else(|| selected.task_id.clone(), |task| task.name.clone()),
+            category: task.map_or_else(|| "Other".to_string(), |task| task.category.clone()),
+            duration_ms: selected.duration_ms,
+            success: selected.success,
+            error: selected.error.clone(),
+            admin_required: task.is_some_and(|task| task.admin_required),
+            body,
+        }
     });
-    let analysis_view = diagnostic_analysis_panel(
+
+    results_layout(
         palette,
+        compact,
+        summary,
+        &rows,
+        selected.map(|result| result.task_id.as_str()),
+        detail,
+        filter,
+        raw_output,
         analysis,
         analysis_available,
-        analyze,
-        retry_analysis,
-        cancel_analysis,
-    );
-    let output_tabs = Border::new()
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .background(palette.card_strong)
-        .corner_radius(6.0)
-        .padding(Thickness::uniform(2.0))
-        .content(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(2.0)
-                .children((
-                    diagnostic_output_mode_button(palette, "Output", !raw_output, show_output),
-                    diagnostic_output_mode_button(palette, "Raw", raw_output, show_raw),
-                )),
-        );
-    let mut status_badge_items: Vec<View> = vec![
-        Border::new()
-            .min_width(if selected.success { 100.0 } else { 132.0 })
-            .height(28.0)
-            .padding(Thickness::xy(12.0, 0.0))
-            .background(selected_status_bg)
-            .corner_radius(999.0)
-            .vertical_alignment(VerticalAlignment::Center)
-            .content(
-                TextBlock::new()
-                    .text(selected_status)
-                    .font_size(11.5)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(selected_status_color)
-                    .vertical_alignment(VerticalAlignment::Center),
-            )
-            .into(),
-    ];
-    if selected_admin_required {
-        status_badge_items.push(
-            Border::new()
-                .height(28.0)
-                .padding(Thickness::xy(11.0, 0.0))
-                .background(palette.warn_bg)
-                .corner_radius(999.0)
-                .content(
-                    TextBlock::new()
-                        .text("◆ Admin")
-                        .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(palette.warn)
-                        .vertical_alignment(VerticalAlignment::Center),
-                )
-                .into(),
-        );
-    }
-    let status_badges = StackPanel::new()
-        .grid_column(2)
-        .orientation(Orientation::Horizontal)
-        .spacing(7.0)
-        .vertical_alignment(VerticalAlignment::Center)
-        .children(status_badge_items);
-
-    let detail_card = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            Grid::new()
-                .rows([GridLength::Auto, GridLength::Star(1.0)])
-                .children((
-                    Border::new()
-                        .min_height(65.0)
-                        .padding(Thickness::new(20.0, 15.0, 20.0, 13.0))
-                        .border_brush(palette.border)
-                        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                        .content(
-                            Grid::new()
-                                .columns([
-                                    GridLength::Pixel(36.0),
-                                    GridLength::Star(1.0),
-                                    GridLength::Auto,
-                                ])
-                                .children((
-                                    Border::new()
-                                        .width(36.0)
-                                        .height(36.0)
-                                        .background(palette.active)
-                                        .corner_radius(9.0)
-                                        .content(
-                                            Image::new()
-                                                .source_data(EncodedImage::from_static(
-                                                    desktop_icon,
-                                                ))
-                                                .width(16.0)
-                                                .height(16.0),
-                                        ),
-                                    StackPanel::new()
-                                        .grid_column(1)
-                                        .margin(Thickness::xy(12.0, 0.0))
-                                        .spacing(2.0)
-                                        .children((
-                                            TextBlock::new()
-                                                .text(selected_name)
-                                                .font_size(15.0)
-                                                .font_weight(FontWeight::BOLD),
-                                            TextBlock::new()
-                                                .text(format!(
-                                                    "{selected_category} · completed in {selected_duration}"
-                                                ))
-                                                .font_size(11.5)
-                                                .foreground(palette.muted),
-                                        )),
-                                    status_badges,
-                                )),
-                        ),
-                    ScrollViewer::new()
-                        .grid_row(1)
-                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                        .content(
-                            Border::new()
-                                .padding(Thickness::uniform(16.0))
-                                .content(
-                                    StackPanel::new().spacing(12.0).children({
-                                        let mut detail_items: Vec<View> = Vec::with_capacity(4);
-                                        if let Some(callout) = failure_callout {
-                                            detail_items.push(callout);
-                                        }
-                                        detail_items.push(output_tabs.into());
-                                        detail_items.push(selected_output_view);
-                                        detail_items.push(analysis_view);
-                                        detail_items
-                                    }),
-                                ),
-                        ),
-                )),
-        );
-
-    let body: View = if narrow {
-        StackPanel::new()
-            .spacing(14.0)
-            .children((
-                Border::new().height(320.0).content(task_card),
-                Border::new().height(520.0).content(detail_card),
-            ))
-            .into()
-    } else {
-        Grid::new()
-            .columns([GridLength::Pixel(295.0), GridLength::Star(1.0)])
-            .column_spacing(14.0)
-            .children((task_card, placed(detail_card, 1, 0)))
-            .into()
-    };
-
-    let stats = StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(28.0)
-        .children((
-            live_collected_statistic(palette, collected, results.len()),
-            statistic(
-                "ERRORS",
-                &errors.to_string(),
-                if errors == 0 {
-                    palette.text
-                } else {
-                    palette.err
-                },
-            ),
-            statistic("DURATION", &duration, palette.muted),
-        ));
-    let scan_color = if errors == 0 {
-        palette.ok
-    } else {
-        palette.warn
-    };
-    let scan_background = if errors == 0 {
-        palette.ok_bg
-    } else {
-        palette.warn_bg
-    };
-
-    Grid::new()
-        .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
-        .children((
-            page_header(
-                palette,
-                Page::Diagnostics,
-                Border::new()
-                    .width(120.0)
-                    .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                    .content(icon_status_pill(
-                        "Scan complete",
-                        status_icon,
-                        scan_color,
-                        scan_background,
-                    )),
-            ),
-            Border::new()
-                .grid_row(1)
-                .margin(Thickness::new(0.0, 24.0, 0.0, 0.0))
-                .content(
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .children((
-                            stats,
-                            Button::new()
-                                .grid_column(1)
-                                .width(154.0)
-                                .height(33.0)
-                                .on_click(explain_scan)
-                                .automation_name("Explain this scan with AI")
-                                .content(
-                                    StackPanel::new()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(8.0)
-                                        .children((
-                                            Image::new()
-                                                .source_data(EncodedImage::from_static(wand_icon))
-                                                .width(17.0)
-                                                .height(16.0),
-                                            TextBlock::new()
-                                                .text("Explain this scan")
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                        )),
-                                ),
-                        )),
-                ),
-            Border::new()
-                .grid_row(2)
-                .margin(Thickness::new(0.0, 16.0, 0.0, 0.0))
-                .content(body),
-        ))
-        .into()
+        ResultCallbacks {
+            quick_scan,
+            full_scan,
+            explain_scan,
+            select_result,
+            filter_changed,
+            show_output,
+            show_raw,
+            analyze,
+            retry_analysis,
+            cancel_analysis,
+        },
+    )
 }
 
 impl DiagnosticsScreen {
@@ -1327,8 +1502,11 @@ impl DiagnosticsScreen {
             .and_then(|task_id| self.analyses.get(task_id));
         diagnostics_page(
             env.palette,
-            env.theme,
-            env.compact,
+            // Compact: the result pane gets a height that fits the visible
+            // area (window minus title bar, status bar and panel border), so
+            // its inner scroller never sits partly off-screen.
+            env.compact
+                .then(|| (env.window_size.height - 94.0).clamp(280.0, 560.0)),
             &self.results,
             &self.catalog,
             &self.expected_task_ids,
@@ -1362,8 +1540,7 @@ impl DiagnosticsScreen {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn diagnostics_page(
     palette: Palette,
-    theme: WindowTheme,
-    narrow: bool,
+    compact: Option<f64>,
     results: &[DiagnosticTaskResult],
     catalog: &[DiagnosticTask],
     expected_task_ids: &[String],
@@ -1405,606 +1582,261 @@ pub(crate) fn diagnostics_page(
         );
     }
     if results.is_empty() {
-        return diagnostics_empty_page(palette, theme, quick_scan, full_scan);
+        return diagnostics_empty_page(palette, catalog, quick_scan, full_scan);
     }
-    if !results
+    let callbacks = ResultCallbacks {
+        quick_scan,
+        full_scan,
+        explain_scan,
+        select_result,
+        filter_changed,
+        show_output,
+        show_raw,
+        analyze,
+        retry_analysis,
+        cancel_analysis,
+    };
+    if results
         .iter()
         .any(|result| result.session_id == "visual-fixture")
     {
-        return diagnostics_live_results_page(
-            palette,
-            theme,
-            narrow,
-            results,
-            catalog,
-            duration_ms,
-            selected_result_task_id.as_deref(),
-            select_result,
-            filter,
-            filter_changed,
-            raw_output,
-            show_output,
-            show_raw,
-            explain_scan,
-            analysis,
-            analysis_available,
-            analyze,
-            retry_analysis,
-            cancel_analysis,
-        );
+        return visual_fixture_results_page(palette, compact, filter, raw_output, callbacks);
     }
-
-    let wand_icon = if theme == WindowTheme::Light {
-        WAND_LIGHT
-    } else {
-        WAND_DARK
-    };
-    let desktop_icon = if theme == WindowTheme::Light {
-        DESKTOP_LIGHT
-    } else {
-        DESKTOP_DARK
-    };
-    let ok_icon = if theme == WindowTheme::Light {
-        STATUS_OK_LIGHT
-    } else {
-        STATUS_OK_DARK
-    };
-
-    let stats = StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(28.0)
-        .children((
-            collected_statistic(palette),
-            statistic("ERRORS", "0", palette.text),
-            statistic("DURATION", "2.3s", palette.muted),
-        ));
-
-    let tasks = [
-        ("SYSTEM", "6", "Computer System", "29 ms", true),
-        ("", "", "Operating System", "262 ms", true),
-        ("", "", "Startup Commands", "138 ms", true),
-        ("", "", "System Information", "254 ms", true),
-        ("", "", "System Services", "478 ms", true),
-        ("", "", "Restart Requirements", "", true),
-        ("HARDWARE", "3", "Processor", "1.7 s", true),
-        ("", "", "Physical Memory", "15 ms", true),
-        ("", "", "Device Errors", "312 ms", true),
-        ("STORAGE", "2", "Disk Drives", "16 ms", true),
-        ("", "", "Logical Disks", "18 ms", true),
-        ("NETWORK", "2", "Network Adapters", "247 ms", true),
-        ("", "", "HOSTS File", "8 ms", true),
-        ("PERFORMANCE", "1", "Performance Data", "92 ms", true),
-        ("SECURITY", "2", "Antivirus Status", "310 ms", true),
-        ("", "", "Firewall Status", "36 ms", true),
-        ("LOGS", "1", "Critical Event Codes", "418 ms", true),
-    ];
-    let task_rows = tasks
-        .into_iter()
-        .enumerate()
-        .map(|(index, (group, count, name, time, passed))| {
-            let group_header: View = if group.is_empty() {
-                crate::widgets::chrome::empty_view()
-            } else {
-                Border::new()
-                    .padding(Thickness::new(8.0, 11.0, 8.0, 5.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Star(1.0), GridLength::Auto])
-                            .children((
-                                TextBlock::new()
-                                    .text(group)
-                                    .font_size(10.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .foreground(palette.muted),
-                                TextBlock::new()
-                                    .text(count)
-                                    .grid_column(1)
-                                    .font_size(10.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .foreground(palette.muted),
-                            )),
-                    )
-                    .into()
-            };
-
-            let task = Border::new()
-                .height(32.0)
-                .background(if index == 0 {
-                    palette.active
-                } else {
-                    Color::transparent()
-                })
-                .corner_radius(6.0)
-                .padding(Thickness::xy(9.0, 0.0))
-                .content(
-                    Grid::new()
-                        .columns([
-                            GridLength::Pixel(7.0),
-                            GridLength::Star(1.0),
-                            GridLength::Auto,
-                        ])
-                        .column_spacing(9.0)
-                        .children((
-                            Border::new()
-                                .width(7.0)
-                                .height(7.0)
-                                .background(if passed { palette.accent } else { palette.err })
-                                .corner_radius(999.0)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBlock::new()
-                                .text(name)
-                                .grid_column(1)
-                                .font_size(12.5)
-                                .font_weight(if index == 0 {
-                                    FontWeight::SEMI_BOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBlock::new()
-                                .text(time)
-                                .grid_column(2)
-                                .font_size(10.5)
-                                .foreground(palette.muted)
-                                .vertical_alignment(VerticalAlignment::Center),
-                        )),
-                );
-
-            KeyedView::new(
-                index.to_string(),
-                StackPanel::new().children((group_header, task)),
-            )
-        })
-        .collect::<Vec<_>>();
-    let task_card = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            Grid::new()
-                .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
-                .children((
-                    Border::new()
-                        .padding(Thickness::new(14.0, 12.0, 14.0, 9.0))
-                        .content(
-                            Grid::new()
-                                .columns([GridLength::Star(1.0), GridLength::Auto])
-                                .children((
-                                    TextBlock::new()
-                                        .text("17 of 17 diagnostics")
-                                        .font_size(11.5)
-                                        .foreground(palette.muted),
-                                    TextBlock::new()
-                                        .text("")
-                                        .grid_column(1)
-                                        .font_size(11.5)
-                                        .foreground(palette.err)
-                                        .font_weight(FontWeight::SEMI_BOLD),
-                                )),
-                        ),
-                    Border::new()
-                        .grid_row(1)
-                        .padding(Thickness::new(10.0, 0.0, 10.0, 8.0))
-                        .content(
-                            TextBox::new()
-                                .height(30.0)
-                                .placeholder_text("Filter diagnostics…"),
-                        ),
-                    ScrollViewer::new()
-                        .grid_row(2)
-                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Hidden)
-                        .content(
-                            Border::new()
-                                .padding(Thickness::new(8.0, 0.0, 8.0, 10.0))
-                                .content(StackPanel::new().keyed_children(task_rows)),
-                        ),
-                )),
-        );
-
-    let detail_actions = StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(4.0)
-        .children((
-            small_segment_button(palette, "Output", 70.0, true),
-            small_segment_button(palette, "Raw", 56.0, false),
-            Border::new()
-                .width(90.0)
-                .height(28.0)
-                .padding(Thickness::xy(12.0, 0.0))
-                .background(palette.active)
-                .corner_radius(999.0)
-                .content(
-                    TextBlock::new()
-                        .text("● Collected")
-                        .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(palette.accent)
-                        .vertical_alignment(VerticalAlignment::Center),
-                ),
-        ));
-
-    let detail_card = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            Grid::new()
-                .rows([GridLength::Auto, GridLength::Star(1.0)])
-                .children((
-                    Border::new()
-                        .min_height(65.0)
-                        .padding(Thickness::new(20.0, 15.0, 20.0, 13.0))
-                        .border_brush(palette.border)
-                        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                        .content(
-                            Grid::new()
-                                .columns([
-                                    GridLength::Pixel(36.0),
-                                    GridLength::Star(1.0),
-                                    GridLength::Auto,
-                                ])
-                                .children((
-                                    Border::new()
-                                        .width(36.0)
-                                        .height(36.0)
-                                        .background(palette.active)
-                                        .corner_radius(9.0)
-                                        .content(
-                                            Image::new()
-                                                .source_data(EncodedImage::from_static(
-                                                    desktop_icon,
-                                                ))
-                                                .width(16.0)
-                                                .height(16.0),
-                                        ),
-                                    StackPanel::new()
-                                        .grid_column(1)
-                                        .margin(Thickness::xy(12.0, 0.0))
-                                        .spacing(2.0)
-                                        .children((
-                                            TextBlock::new()
-                                                .text("Computer System")
-                                                .font_size(15.0)
-                                                .font_weight(FontWeight::BOLD),
-                                            TextBlock::new()
-                                                .text("System · completed in 29 ms")
-                                                .font_size(11.5)
-                                                .foreground(palette.muted),
-                                        )),
-                                    Border::new()
-                                        .grid_column(2)
-                                        .vertical_alignment(VerticalAlignment::Center)
-                                        .content(detail_actions),
-                                )),
-                        ),
-                    ScrollViewer::new()
-                        .grid_row(1)
-                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Hidden)
-                        .content(
-                            Border::new()
-                                .padding(Thickness::new(0.0, 5.0, 0.0, 8.0))
-                                .content(StackPanel::new().children((
-                                    detail_kv_row(palette, 0, "0 · HypervisorPresent", "true"),
-                                    detail_kv_row(
-                                        palette,
-                                        1,
-                                        "0 · SystemSKUNumber",
-                                        "Surface_Laptop_7th_Edition_2037",
-                                    ),
-                                    detail_kv_row(palette, 2, "0 · SystemStartupDelay", "null"),
-                                    detail_kv_row(palette, 3, "0 · AdminPasswordStatus", "1"),
-                                    detail_kv_row(
-                                        palette,
-                                        4,
-                                        "0 · AutomaticResetBootOption",
-                                        "true",
-                                    ),
-                                    detail_kv_row(
-                                        palette,
-                                        5,
-                                        "0 · NetworkServerModeEnabled",
-                                        "true",
-                                    ),
-                                    detail_kv_row(
-                                        palette,
-                                        6,
-                                        "0 · AutomaticManagedPagefile",
-                                        "true",
-                                    ),
-                                    detail_kv_row(palette, 7, "0 · DaylightInEffect", "true"),
-                                    detail_kv_row(palette, 8, "0 · WakeUpType", "2"),
-                                    detail_kv_row(palette, 9, "0 · CurrentTimeZone", "-240"),
-                                    detail_kv_row(palette, 10, "0 · SystemType", "ARM64-based PC"),
-                                    detail_kv_row(palette, 11, "0 · KeyboardPasswordStatus", "2"),
-                                    detail_kv_row(
-                                        palette,
-                                        12,
-                                        "0 · Manufacturer",
-                                        "Microsoft Corporation",
-                                    ),
-                                    detail_kv_row(
-                                        palette,
-                                        13,
-                                        "0 · PowerManagementSupported",
-                                        "null",
-                                    ),
-                                    detail_kv_row(
-                                        palette,
-                                        14,
-                                        "0 · __SUPERCLASS",
-                                        "CIM_UnitaryComputerSystem",
-                                    ),
-                                    detail_kv_row(palette, 15, "0 · PartOfDomain", "false"),
-                                ))),
-                        ),
-                )),
-        );
-
-    let body: View = if narrow {
-        StackPanel::new()
-            .spacing(14.0)
-            .children((
-                Border::new().height(320.0).content(task_card),
-                Border::new().height(520.0).content(detail_card),
-            ))
-            .into()
-    } else {
-        Grid::new()
-            .columns([GridLength::Pixel(295.0), GridLength::Star(1.0)])
-            .column_spacing(14.0)
-            .children((task_card, placed(detail_card, 1, 0)))
-            .into()
-    };
-
-    Grid::new()
-        .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
-        .children((
-            page_header(
-                palette,
-                Page::Diagnostics,
-                Border::new()
-                    .width(120.0)
-                    .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                    .content(icon_status_pill(
-                        "Scan complete",
-                        ok_icon,
-                        palette.ok,
-                        palette.ok_bg,
-                    )),
-            ),
-            Border::new()
-                .grid_row(1)
-                .margin(Thickness::new(0.0, 24.0, 0.0, 0.0))
-                .content(
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .children((
-                            stats,
-                            Button::new()
-                                .grid_column(1)
-                                .width(154.0)
-                                .height(33.0)
-                                .on_click(explain_scan)
-                                .automation_name("Explain this scan with AI")
-                                .content(
-                                    StackPanel::new()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(8.0)
-                                        .children((
-                                            Image::new()
-                                                .source_data(EncodedImage::from_static(wand_icon))
-                                                .width(17.0)
-                                                .height(16.0),
-                                            TextBlock::new()
-                                                .text("Explain this scan")
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                        )),
-                                ),
-                        )),
-                ),
-            Border::new()
-                .grid_row(2)
-                .margin(Thickness::new(0.0, 16.0, 0.0, 0.0))
-                .content(body),
-        ))
-        .into()
+    let ResultCallbacks {
+        quick_scan,
+        full_scan,
+        explain_scan,
+        select_result,
+        filter_changed,
+        show_output,
+        show_raw,
+        analyze,
+        retry_analysis,
+        cancel_analysis,
+    } = callbacks;
+    diagnostics_live_results_page(
+        palette,
+        compact,
+        results,
+        catalog,
+        duration_ms,
+        selected_result_task_id.as_deref(),
+        select_result,
+        filter,
+        filter_changed,
+        raw_output,
+        show_output,
+        show_raw,
+        quick_scan,
+        full_scan,
+        explain_scan,
+        analysis,
+        analysis_available,
+        analyze,
+        retry_analysis,
+        cancel_analysis,
+    )
 }
 
+/// The deterministic screenshot state (`visual-fixture` session): the same
+/// layout as a live scan, fed from a fixed Quick Scan so captures are stable.
+fn visual_fixture_results_page(
+    palette: Palette,
+    compact: Option<f64>,
+    filter: &str,
+    raw_output: bool,
+    callbacks: ResultCallbacks,
+) -> View {
+    const TASKS: [(&str, &str, u64); 17] = [
+        ("System", "Computer System", 29),
+        ("System", "Operating System", 262),
+        ("System", "Startup Commands", 138),
+        ("System", "System Information", 254),
+        ("System", "System Services", 478),
+        ("System", "Restart Requirements", 41),
+        ("Hardware", "Processor", 1_700),
+        ("Hardware", "Physical Memory", 15),
+        ("Hardware", "Device Errors", 312),
+        ("Storage", "Disk Drives", 16),
+        ("Storage", "Logical Disks", 18),
+        ("Network", "Network Adapters", 247),
+        ("Network", "HOSTS File", 8),
+        ("Performance", "Performance Data", 92),
+        ("Security", "Antivirus Status", 310),
+        ("Security", "Firewall Status", 36),
+        ("Logs", "Critical Event Codes", 418),
+    ];
+    const PROPERTIES: [(&str, &str); 16] = [
+        ("HypervisorPresent", "true"),
+        ("SystemSKUNumber", "Surface_Laptop_7th_Edition_2037"),
+        ("SystemStartupDelay", ""),
+        ("AdminPasswordStatus", "1"),
+        ("AutomaticResetBootOption", "true"),
+        ("NetworkServerModeEnabled", "true"),
+        ("AutomaticManagedPagefile", "true"),
+        ("DaylightInEffect", "true"),
+        ("WakeUpType", "2"),
+        ("CurrentTimeZone", "-240"),
+        ("SystemType", "ARM64-based PC"),
+        ("KeyboardPasswordStatus", "2"),
+        ("Manufacturer", "Microsoft Corporation"),
+        ("PowerManagementSupported", ""),
+        ("__SUPERCLASS", "CIM_UnitaryComputerSystem"),
+        ("PartOfDomain", "false"),
+    ];
+    let rows = TASKS
+        .iter()
+        .map(|(category, name, duration_ms)| TaskRowModel {
+            task_id: (*name).to_string(),
+            name: (*name).to_string(),
+            category: (*category).to_string(),
+            success: true,
+            duration_ms: *duration_ms,
+        })
+        .collect::<Vec<_>>();
+    let body = if raw_output {
+        DetailBody::Raw(
+            "Visual fixture; real results arrive through UiEvent::DiagnosticResult".to_string(),
+        )
+    } else {
+        DetailBody::Properties {
+            rows: PROPERTIES
+                .iter()
+                .map(|(key, value)| PropertyRow::Field {
+                    key: (*key).to_string(),
+                    value: (*value).to_string(),
+                })
+                .collect(),
+            truncated: false,
+        }
+    };
+    results_layout(
+        palette,
+        compact,
+        ScanSummary {
+            collected: 17,
+            total: 17,
+            errors: 0,
+            duration_ms: 2_300,
+        },
+        &rows,
+        Some("Computer System"),
+        Some(DetailModel {
+            name: "Computer System".to_string(),
+            category: "System".to_string(),
+            duration_ms: 29,
+            success: true,
+            error: None,
+            admin_required: false,
+            body,
+        }),
+        filter,
+        raw_output,
+        None,
+        false,
+        callbacks,
+    )
+}
+
+/// No scan yet: a centred call to action straight on the panel — no card
+/// behind it — with Quick Scan as the page's one primary button.
 pub(crate) fn diagnostics_empty_page(
     palette: Palette,
-    theme: WindowTheme,
+    catalog: &[DiagnosticTask],
     quick_scan: Callback<()>,
     full_scan: Callback<()>,
 ) -> View {
-    let primary_button = Button::new()
-        .height(36.0)
-        .min_width(126.0)
-        .resource_overrides(
-            ResourceOverrides::new()
-                .set("ButtonBackground", Color::rgb(15, 108, 189))
-                .set("ButtonBackgroundPointerOver", Color::rgb(0, 120, 212))
-                .set("ButtonBackgroundPressed", Color::rgb(0, 90, 158))
-                .set("ButtonForeground", Color::rgb(255, 255, 255))
-                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                .set("ButtonPadding", Thickness::xy(18.0, 0.0))
-                .set("ControlCornerRadius", CornerRadius::uniform(6.0)),
-        )
-        .on_click(quick_scan)
-        .automation_name("Quick Scan")
-        .content(fa_icon_label(FaIcon::Bolt, "Quick Scan"));
-
-    let secondary_button = Button::new()
-        .height(36.0)
-        .min_width(108.0)
-        .resource_overrides(ResourceOverrides::new().set("ButtonPadding", Thickness::xy(18.0, 0.0)))
-        .on_click(full_scan)
-        .automation_name("Full Scan")
-        .content(fa_icon_label(FaIcon::List, "Full Scan"));
+    let mut categories: Vec<&str> = Vec::new();
+    for task in catalog {
+        if !categories.contains(&task.category.as_str()) {
+            categories.push(task.category.as_str());
+        }
+    }
+    let category_tags: View = if categories.is_empty() {
+        empty_view()
+    } else {
+        Border::new()
+            .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .content(flow_rows(
+                categories
+                    .into_iter()
+                    .map(|category| {
+                        (
+                            tag(palette, category),
+                            estimated_label_width(category, LABEL, 16.0),
+                        )
+                    })
+                    .collect(),
+                460.0,
+                6.0,
+                HorizontalAlignment::Center,
+            ))
+            .into()
+    };
 
     let hero = StackPanel::new()
         .horizontal_alignment(HorizontalAlignment::Center)
         .vertical_alignment(VerticalAlignment::Center)
-        .spacing(0.0)
+        .max_width(480.0)
         .children((
-            Border::new()
-                .width(68.0)
-                .height(68.0)
-                .margin(Thickness::new(0.0, 0.0, 0.0, 20.0))
-                .background(palette.active)
-                .corner_radius(16.0)
-                .content(
-                    Image::new()
-                        .source_data(EncodedImage::from_static(if theme == WindowTheme::Light {
-                            STETHOSCOPE_LIGHT
-                        } else {
-                            STETHOSCOPE_DARK
-                        }))
-                        .width(30.0)
-                        .height(27.0)
-                        .stretch(Stretch::Fill),
-                ),
+            FontIcon::new()
+                .glyph("\u{E9D9}")
+                .font_size(28.0)
+                .foreground(palette.accent)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 16.0))
+                .horizontal_alignment(HorizontalAlignment::Center),
             TextBlock::new()
                 .text("Ready to diagnose")
-                .font_size(22.0)
-                .font_weight(FontWeight::BOLD)
+                .font_size(DISPLAY)
+                .font_weight(FontWeight::SEMI_BOLD)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .automation_heading_level(AutomationHeadingLevel::Level2),
+            TextBlock::new()
+                .text("Run a Quick Scan to inventory this PC. Checks are read-only, finish in seconds, and nothing leaves this machine unless you turn on connectivity tests.")
+                .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
+                .font_size(SECTION)
+                .line_height(21.0)
+                .foreground(palette.secondary)
+                .text_wrapping(TextWrapping::Wrap)
+                .text_alignment(TextAlignment::Center)
+                .horizontal_alignment(HorizontalAlignment::Center),
             StackPanel::new()
-                .margin(Thickness::new(0.0, 9.0, 0.0, 0.0))
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .spacing(4.0)
-                .children((
-                    TextBlock::new()
-                        .text("Run a Quick Scan to inventory this PC. Checks are read-only, finish in")
-                        .font_size(13.5)
-                        .foreground(palette.muted)
-                        .horizontal_alignment(HorizontalAlignment::Center),
-                    TextBlock::new()
-                        .text("seconds, and nothing leaves this machine unless you turn on connectivity tests.")
-                        .font_size(13.5)
-                        .foreground(palette.muted)
-                        .horizontal_alignment(HorizontalAlignment::Center),
-                )),
-            StackPanel::new()
-                .margin(Thickness::new(0.0, 24.0, 0.0, 0.0))
+                .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
                 .orientation(Orientation::Horizontal)
                 .horizontal_alignment(HorizontalAlignment::Center)
-                .spacing(10.0)
-                .children((primary_button, secondary_button)),
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .tone(palette, Tone::Primary)
+                        .min_height(34.0)
+                        .on_click(quick_scan)
+                        .automation_name("Quick Scan")
+                        .content(fa_icon_label(FaIcon::Bolt, "Quick Scan")),
+                    Button::new()
+                        .tone(palette, Tone::Secondary)
+                        .min_height(34.0)
+                        .on_click(full_scan)
+                        .automation_name("Full Scan")
+                        .content(fa_icon_label(FaIcon::List, "Full Scan")),
+                )),
+            category_tags,
         ));
 
     Grid::new()
         .rows([GridLength::Auto, GridLength::Star(1.0)])
         .children((
-            page_header(
+            page_header_with(
                 palette,
                 Page::Diagnostics,
-                crate::widgets::chrome::empty_view(),
+                meta_text(palette, "No scan yet"),
+                empty_view(),
             ),
             Border::new()
                 .grid_row(1)
                 .padding(Thickness::new(0.0, 0.0, 0.0, 18.0))
                 .content(hero),
         ))
-        .into()
-}
-
-pub(crate) fn collected_statistic(palette: Palette) -> View {
-    StackPanel::new()
-        .spacing(1.0)
-        .children((
-            TextBlock::new()
-                .text("COLLECTED")
-                .font_size(10.5)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .foreground(palette.muted),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(3.0)
-                .children((
-                    TextBlock::new()
-                        .text("17")
-                        .font_size(21.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(palette.accent),
-                    TextBlock::new()
-                        .text("/ 17")
-                        .font_size(12.0)
-                        .foreground(palette.muted)
-                        .vertical_alignment(VerticalAlignment::Bottom),
-                )),
-        ))
-        .into()
-}
-
-pub(crate) fn small_segment_button(
-    palette: Palette,
-    label: &'static str,
-    width: f64,
-    selected: bool,
-) -> View {
-    Button::new()
-        .width(width)
-        .height(28.0)
-        .resource_overrides(
-            ResourceOverrides::new()
-                .set(
-                    "ButtonBackground",
-                    if selected {
-                        palette.active
-                    } else {
-                        Color::transparent()
-                    },
-                )
-                .set("ButtonBackgroundPointerOver", palette.active)
-                .set("ButtonBackgroundPressed", palette.active)
-                .set(
-                    "ButtonForeground",
-                    if selected {
-                        palette.text
-                    } else {
-                        palette.muted
-                    },
-                )
-                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                .set("ButtonPadding", Thickness::xy(12.0, 0.0))
-                .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
-        )
-        .content(TextBlock::new().text(label).font_size(11.5))
-        .into()
-}
-
-pub(crate) fn detail_kv_row(
-    palette: Palette,
-    row: i32,
-    label: &'static str,
-    value: &'static str,
-) -> View {
-    Border::new()
-        .grid_row(row)
-        .height(32.0)
-        .padding(Thickness::xy(20.0, 0.0))
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(
-            Grid::new()
-                .columns([GridLength::Pixel(200.0), GridLength::Star(1.0)])
-                .column_spacing(16.0)
-                .children((
-                    TextBlock::new()
-                        .text(label)
-                        .font_size(12.0)
-                        .foreground(palette.muted)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new()
-                        .text(value)
-                        .grid_column(1)
-                        .font_size(12.5)
-                        .vertical_alignment(VerticalAlignment::Center),
-                )),
-        )
         .into()
 }
 
@@ -2189,5 +2021,17 @@ mod tests {
         assert!(raw_output.contains(RAW_OUTPUT_TRUNCATION_NOTICE));
         assert!(!raw_output.contains("RAW_TAIL_SENTINEL"));
         assert_eq!(result.output, output);
+    }
+
+    #[test]
+    fn rows_group_by_category_in_first_appearance_order() {
+        let categories = [
+            "System", "Hardware", "Storage", "Hardware", "System", "Network",
+        ];
+        assert_eq!(
+            group_by_first_appearance(categories.into_iter()),
+            vec![0, 4, 1, 3, 2, 5]
+        );
+        assert!(group_by_first_appearance(std::iter::empty()).is_empty());
     }
 }

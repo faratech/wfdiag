@@ -11,7 +11,7 @@ use crate::app::policy::{
 };
 use crate::app::screen::ShellEnv;
 use crate::dialogs::settings::msg::SettingsMsg;
-use crate::dialogs::settings::state::SettingsDialog;
+use crate::dialogs::settings::state::{SettingsDialog, SettingsSection};
 use crate::dialogs::settings::view::settings_dialog;
 use crate::fixtures::visual::VisualState;
 use wfdiag_app::domain::subscriptions::InstallPrompt;
@@ -19,7 +19,36 @@ use wfdiag_native_ai_chat::SubscriptionAuthProvider;
 use wfdiag_native_ai_chat::workers::subscription_install::SubscriptionInstallFallbackReason;
 use wfdiag_native_ai_provider::AIProviderStatus;
 use wfdiag_native_diagnostics::DiagnosticTask;
+use wfdiag_native_settings::AppSettings;
 use windows_reactor::*;
+
+/// Whether the draft differs from the saved settings in a way Save would
+/// persist. The Quick Scan selection compares as a set, with "no custom
+/// selection" equal to the shipping defaults: un-ticking and re-ticking a task
+/// reorders the list without changing what a Quick Scan runs.
+fn settings_draft_is_dirty(draft: &AppSettings, saved: &AppSettings) -> bool {
+    fn quick_scan_set(settings: &AppSettings) -> Vec<String> {
+        let mut tasks: Vec<String> = settings
+            .quick_scan_tasks
+            .clone()
+            .filter(|tasks| !tasks.is_empty())
+            .unwrap_or_else(|| {
+                crate::app::consts::QUICK_SCAN_TASK_IDS
+                    .iter()
+                    .map(|id| (*id).to_string())
+                    .collect()
+            });
+        tasks.sort_unstable();
+        tasks.dedup();
+        tasks
+    }
+    if quick_scan_set(draft) != quick_scan_set(saved) {
+        return true;
+    }
+    let mut draft = draft.clone();
+    draft.quick_scan_tasks.clone_from(&saved.quick_scan_tasks);
+    draft != *saved
+}
 
 impl SettingsDialog {
     /// The dialog itself, and the install prompt it can raise.
@@ -72,11 +101,27 @@ impl SettingsDialog {
             let subscription_install_active = self.subscription_install_busy
                 && subscription_auth_provider_for_setup(self.provider_setup_index)
                     == Some(subscription_provider);
+            // The fixture that used to scroll to the dialog's foot now opens
+            // the General section, which holds the same rows.
+            let section = if env.visual_state == VisualState::SettingsBottom {
+                SettingsSection::General
+            } else {
+                self.section
+            };
+            let dirty = settings_draft_is_dirty(&self.draft, env.settings)
+                || self
+                    .provider_key_drafts
+                    .iter()
+                    .any(|draft| !draft.is_empty());
+            let (dialog_width, dialog_height) =
+                settings_dialog_size(env.window_size.width, env.window_size.height);
             settings_dialog(
                 env.palette,
                 env.theme,
-                env.visual_state == VisualState::SettingsBottom,
-                settings_dialog_size(env.window_size.width, env.window_size.height),
+                section,
+                dirty,
+                vc.callback(|section| Message::Settings(SettingsMsg::SelectSection(section))),
+                (dialog_width, dialog_height),
                 &self.draft,
                 &settings_phi_gate,
                 provider_status,
@@ -313,11 +358,10 @@ impl SettingsDialog {
                         Border::new()
                             .width(430.0)
                             .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                            .background(env.palette.card_strong)
                             .content(
                                 TextBlock::new()
                                     .text(body)
-                                    .font_size(12.5)
+                                    .font_size(crate::widgets::typography::BODY)
                                     .is_text_selection_enabled(true)
                                     .text_wrapping(TextWrapping::Wrap),
                             ),

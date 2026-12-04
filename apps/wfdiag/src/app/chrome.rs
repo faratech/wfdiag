@@ -8,10 +8,7 @@
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
-use crate::app::consts::{
-    APP_BADGE, APP_VERSION, STATUS_INFO_DARK, STATUS_INFO_LIGHT, STATUS_OK_DARK, STATUS_OK_LIGHT,
-    STATUS_WARN_DARK, STATUS_WARN_LIGHT, WALLPAPER_DARK, WALLPAPER_LIGHT,
-};
+use crate::app::consts::{APP_BADGE, APP_VERSION};
 use crate::app::message::Message;
 use crate::app::policy::privilege_label;
 use crate::app::screen::ShellEnv;
@@ -21,98 +18,76 @@ use crate::dialogs::about::state::AboutMsg;
 use crate::dialogs::palette::msg::PaletteMsg;
 use crate::dialogs::settings::msg::SettingsMsg;
 use crate::dialogs::shortcuts_help::state::ShortcutHelpMsg;
-use crate::screens::diagnostics::view::format_diagnostic_duration;
-use crate::widgets::chrome::{fa_icon_label, machine_card, nav_brand, nav_button, nav_section};
+use crate::widgets::badges::status_dot;
+use crate::widgets::buttons::{Tone, Toned};
+use crate::widgets::chrome::{kbd, machine_card, nav_button, nav_section};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
+use crate::widgets::typography::{CAPTION, CONTROL_RADIUS, LABEL, MONOSPACE_FONT};
 use windows_reactor::*;
 
 impl WfdiagShell {
-    /// The one-line status bar under the open page.
+    /// The one-line status bar along the foot of the window.
+    ///
+    /// It carries only what no page header already shows: the latest status
+    /// message, the privilege level and the version. (It used to repeat the
+    /// scan's duration and counts, which the Diagnostics header owns.)
     pub(crate) fn status_bar(&self, env: &ShellEnv<'_>) -> View {
-        let status_icon = if self.diagnostics.results.is_empty() {
-            if env.theme == WindowTheme::Light {
-                STATUS_INFO_LIGHT
-            } else {
-                STATUS_INFO_DARK
-            }
+        // The dot speaks for the scan only while the line beside it is the
+        // scan's own summary; next to any other message (a refusal, an
+        // export result) a green dot would contradict the text.
+        let scan_line = self.shell.status.contains(" collected");
+        let status_color = if !scan_line || self.diagnostics.results.is_empty() {
+            env.palette.muted
         } else if self.diagnostics.errors > 0 {
-            if env.theme == WindowTheme::Light {
-                STATUS_WARN_LIGHT
-            } else {
-                STATUS_WARN_DARK
-            }
-        } else if env.theme == WindowTheme::Light {
-            STATUS_OK_LIGHT
+            env.palette.warn
         } else {
-            STATUS_OK_DARK
-        };
-
-        let fixture_scan = self
-            .diagnostics
-            .results
-            .iter()
-            .any(|result| result.session_id == "visual-fixture");
-        let elapsed_prefix = if self.diagnostics.results.is_empty()
-            || matches!(self.shell.page, Page::Monitor | Page::Processes)
-        {
-            String::new()
-        } else if fixture_scan {
-            match self.shell.page {
-                Page::Issues => "1.8s · ".to_string(),
-                _ => "2.3s · ".to_string(),
-            }
-        } else if self.diagnostics.duration_ms > 0 {
-            format!(
-                "{} · ",
-                format_diagnostic_duration(self.diagnostics.duration_ms)
-            )
-        } else {
-            String::new()
+            env.palette.ok
         };
         let privilege = privilege_label(env.is_admin);
 
         Border::new()
-                .grid_row(1)
-                .height(33.0)
-                .padding(Thickness::xy(18.0, 0.0))
-                .border_brush(env.palette.border)
-                .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                .content(
-                    // The status text lives in a bounded Star column so a long
-                    // message trims with an ellipsis instead of pushing the
-                    // version stamp off the window.
-                    Grid::new()
-                        .columns([
-                            GridLength::Auto,
-                            GridLength::Star(1.0),
-                            GridLength::Auto,
-                        ])
-                        .column_spacing(7.0)
-                        .children((
-                            Image::new()
-                                .source_data(EncodedImage::from_static(status_icon))
-                                .width(11.0)
-                                .height(11.0)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBlock::new()
-                                .text(self.shell.status.clone())
-                                .grid_column(1)
-                                .foreground(env.palette.muted)
-                                .font_size(11.5)
-                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBlock::new()
-                                .text(format!(
-                                    "{elapsed_prefix}{privilege}    wfdiag {APP_VERSION} · WindowsForum.com"
-                                ))
-                                .grid_column(2)
-                                .margin(Thickness::new(11.0, 0.0, 0.0, 0.0))
-                                .foreground(env.palette.muted)
-                                .font_size(11.5)
-                                .vertical_alignment(VerticalAlignment::Center),
-                        )),
-                ).into()
+            .grid_row(1)
+            .grid_column_span(2)
+            .height(28.0)
+            .padding(Thickness::xy(14.0, 0.0))
+            .content(
+                // The status text lives in a bounded Star column so a long
+                // message trims with an ellipsis instead of pushing the
+                // version stamp off the window.
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(7.0)
+                    .children((
+                        status_dot(status_color),
+                        TextBlock::new()
+                            .text(self.shell.status.clone())
+                            .grid_column(1)
+                            .foreground(env.palette.muted)
+                            .font_size(CAPTION)
+                            .text_wrapping(TextWrapping::NoWrap)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        StackPanel::new()
+                            .grid_column(2)
+                            .orientation(Orientation::Horizontal)
+                            .spacing(14.0)
+                            .margin(Thickness::new(12.0, 0.0, 0.0, 0.0))
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .children((
+                                TextBlock::new()
+                                    .text(privilege)
+                                    .foreground(env.palette.muted)
+                                    .font_size(CAPTION),
+                                TextBlock::new()
+                                    .text(format!("wfdiag {APP_VERSION}"))
+                                    .foreground(env.palette.muted)
+                                    .font_family(MONOSPACE_FONT)
+                                    .font_size(LABEL),
+                            )),
+                    )),
+            )
+            .into()
     }
 
     /// The navigation rail: pages, tools, the pane toggle, and the host card.
@@ -120,7 +95,7 @@ impl WfdiagShell {
         &self,
         env: &ShellEnv<'_>,
         issue_projection_current: bool,
-        rail_forced_collapsed: bool,
+        _rail_forced_collapsed: bool,
         vc: &mut ViewContext<Self>,
     ) -> View {
         let issue_badge = issue_projection_current
@@ -202,27 +177,6 @@ impl WfdiagShell {
                 true,
             ),
         ];
-        if !rail_forced_collapsed {
-            footer_children.push(nav_button(
-                env.palette,
-                if env.pane_expanded {
-                    FaIcon::AnglesLeft
-                } else {
-                    FaIcon::AnglesRight
-                },
-                if env.pane_expanded {
-                    "Collapse"
-                } else {
-                    "Expand"
-                },
-                false,
-                env.pane_expanded,
-                None,
-                None,
-                vc.message(Message::Shell(ShellMsg::TogglePane)),
-                true,
-            ));
-        }
         if env.pane_expanded {
             footer_children.push(machine_card(
                 env.palette,
@@ -236,17 +190,12 @@ impl WfdiagShell {
 
         Border::new()
             .grid_column(0)
-            .padding(if env.pane_expanded {
-                Thickness::new(14.0, 4.0, 12.0, 14.0)
-            } else {
-                Thickness::new(4.0, 4.0, 12.0, 14.0)
-            })
+            .padding(Thickness::new(8.0, 4.0, 8.0, 6.0))
             .content(
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
                     .children((
                         StackPanel::new().children((
-                            nav_brand(env.palette, env.pane_expanded),
                             StackPanel::new().spacing(2.0).keyed_children(primary_nav),
                             nav_section("TOOLS", env.pane_expanded, env.palette),
                             StackPanel::new().spacing(2.0).keyed_children(tools_nav),
@@ -257,134 +206,156 @@ impl WfdiagShell {
             .into()
     }
 
-    /// The custom title bar: the brand, and the four action buttons.
-    ///
-    /// Returns `(brand, bar, actions)` — three siblings of the root grid.
+    /// The title bar: rail toggle and brand on the left, a labelled
+    /// command-palette field in the middle, theme and shortcut help on the
+    /// right. (Settings lives in the rail; a third gear here was redundant.)
     pub(crate) fn title_bar(
         &self,
         env: &ShellEnv<'_>,
+        rail_forced_collapsed: bool,
         vc: &mut ViewContext<Self>,
-    ) -> (View, View, View) {
-        let title_brand = Border::new()
-            .grid_row(0)
-            .padding(Thickness::new(16.0, 0.0, 0.0, 0.0))
+    ) -> View {
+        let palette = env.palette;
+        let pane_toggle: View = if rail_forced_collapsed {
+            // Same slot, no width: the negative margin cancels the row's
+            // 8 px spacing so the brand does not sit 8 px further in.
+            Border::new()
+                .width(0.0)
+                .margin(Thickness::new(0.0, 0.0, -8.0, 0.0))
+                .into()
+        } else {
+            let label = if env.pane_expanded {
+                "Collapse sidebar"
+            } else {
+                "Expand sidebar"
+            };
+            View::from(
+                Button::new()
+                    .width(30.0)
+                    .tone_sized(palette, Tone::Icon, 28.0)
+                    .on_click(vc.message(Message::Shell(ShellMsg::TogglePane)))
+                    .automation_name(label)
+                    .content(icons::path(if env.pane_expanded {
+                        FaIcon::AnglesLeft
+                    } else {
+                        FaIcon::AnglesRight
+                    })),
+            )
+            .tooltip(label)
+        };
+        let left_brand = Border::new()
+            .padding(Thickness::new(8.0, 0.0, 0.0, 0.0))
+            .vertical_alignment(VerticalAlignment::Center)
             .content(
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
-                    .spacing(9.0)
+                    .spacing(8.0)
                     .children((
+                        pane_toggle,
                         Image::new()
                             .source_data(EncodedImage::from_static(APP_BADGE))
-                            .width(17.0)
-                            .height(17.0),
+                            .width(18.0)
+                            .height(18.0)
+                            .vertical_alignment(VerticalAlignment::Center),
                         TextBlock::new()
                             .text("WindowsForum Diagnostics")
-                            .font_size(12.0)
+                            .font_size(CAPTION)
                             .font_weight(FontWeight::SEMI_BOLD)
-                            .foreground(env.palette.muted)
+                            .foreground(palette.text)
                             .vertical_alignment(VerticalAlignment::Center),
                     )),
             );
 
-        let title_bar = TitleBar::new()
-            .grid_row(0)
-            .height(42.0)
-            .min_height(42.0)
-            .max_height(42.0)
-            .preferred_height(WindowTitleBarHeight::Standard)
-            .title("")
-            .subtitle("")
-            .is_back_button_visible(false)
-            .is_pane_toggle_button_visible(false);
-
-        let title_settings = Button::new()
-            .grid_row(0)
-            .width(46.0)
-            .height(42.0)
-            .margin(Thickness::new(0.0, 0.0, 144.0, 0.0))
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .style(ButtonStyle::Subtle)
-            .on_click(vc.message(Message::Settings(SettingsMsg::Open)))
-            .automation_name("Open Settings")
-            .content(icons::path(FaIcon::Settings));
-
-        let title_palette = Button::new()
-            .grid_row(0)
-            .width(46.0)
-            .height(42.0)
-            .margin(Thickness::new(0.0, 0.0, 190.0, 0.0))
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .style(ButtonStyle::Subtle)
+        let search = Button::new()
+            .height(28.0)
+            .min_width(220.0)
+            .max_width(380.0)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .on_click(vc.message(Message::Palette(PaletteMsg::Toggle)))
             .element_ref(&self.palette.button_reference)
-            .automation_name("Open the command palette")
-            .content(fa_icon_label(FaIcon::MagnifyingGlass, ""));
-        let title_help = Button::new()
-            .grid_row(0)
-            .width(46.0)
-            .height(42.0)
-            .margin(Thickness::new(0.0, 0.0, 236.0, 0.0))
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .style(ButtonStyle::Subtle)
-            .on_click(vc.message(Message::Shortcuts(ShortcutHelpMsg::Show)))
-            .automation_name("Keyboard shortcuts")
-            .content(icons::path(FaIcon::CircleInfo));
-        let (theme_icon, theme_automation_name) = if env.theme == WindowTheme::Dark {
+            .automation_name("Search or run a command")
+            .padding(Thickness::new(10.0, 0.0, 6.0, 0.0))
+            .resource_overrides(
+                ResourceOverrides::new()
+                    .set("ButtonBackground", palette.panel)
+                    .set("ButtonBackgroundPointerOver", palette.subtle_hover)
+                    .set("ButtonBackgroundPressed", palette.selected)
+                    .set("ButtonForeground", palette.muted)
+                    .set("ButtonForegroundPointerOver", palette.secondary)
+                    .set("ButtonForegroundPressed", palette.secondary)
+                    .set("ButtonBorderBrush", palette.border)
+                    .set("ButtonBorderBrushPointerOver", palette.border_strong)
+                    .set("ButtonBorderBrushPressed", palette.border_strong)
+                    .set("ButtonBorderThemeThickness", Thickness::uniform(1.0))
+                    .set("ButtonPadding", Thickness::new(10.0, 0.0, 6.0, 0.0))
+                    .set("ControlCornerRadius", CornerRadius::uniform(CONTROL_RADIUS)),
+            )
+            .content(
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        icons::path(FaIcon::MagnifyingGlass)
+                            .width(13.0)
+                            .height(13.0)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        TextBlock::new()
+                            .grid_column(1)
+                            .text("Search or run a command")
+                            .font_size(CAPTION)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Border::new().grid_column(2).content(kbd(palette, "Ctrl K")),
+                    )),
+            );
+
+        let (theme_icon, theme_tooltip) = if env.theme == WindowTheme::Dark {
             (FaIcon::Sun, "Switch to light theme")
         } else {
             (FaIcon::Moon, "Switch to dark theme")
         };
-        let title_theme = Button::new()
+        let title_actions = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(2.0)
+            .margin(Thickness::new(0.0, 0.0, 6.0, 0.0))
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((
+                View::from(
+                    Button::new()
+                        .width(30.0)
+                        .tone_sized(palette, Tone::Icon, 28.0)
+                        .on_click(vc.message(Message::Shell(ShellMsg::ToggleTheme)))
+                        .automation_name(theme_tooltip)
+                        .content(icons::path(theme_icon)),
+                )
+                .tooltip(theme_tooltip),
+                View::from(
+                    Button::new()
+                        .width(30.0)
+                        .tone_sized(palette, Tone::Icon, 28.0)
+                        .on_click(vc.message(Message::Shortcuts(ShortcutHelpMsg::Show)))
+                        .automation_name("Keyboard shortcuts")
+                        // Segoe Fluent "Keyboard": the info circle it used to
+                        // share with About said nothing about shortcuts.
+                        .content(FontIcon::new().glyph("\u{E765}").font_size(15.0)),
+                )
+                .tooltip("Keyboard shortcuts (?)"),
+            ));
+
+        TitleBar::new()
             .grid_row(0)
-            .width(46.0)
-            .height(42.0)
-            .margin(Thickness::new(0.0, 0.0, 282.0, 0.0))
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .style(ButtonStyle::Subtle)
-            .on_click(vc.message(Message::Shell(ShellMsg::ToggleTheme)))
-            .automation_name(theme_automation_name)
-            .content(icons::path(theme_icon));
-        let title_actions = Grid::new().grid_row(0).children((
-            title_theme,
-            title_help,
-            title_palette,
-            title_settings,
-        ));
-
-        (title_brand.into(), title_bar.into(), title_actions.into())
-    }
-
-    /// The two cross-faded wallpapers behind everything else.
-    pub(crate) fn wallpapers(env: &ShellEnv<'_>) -> (View, View) {
-        let light_wallpaper: View = Border::new()
-            .grid_row_span(2)
-            .opacity(if env.theme == WindowTheme::Light {
-                1.0
-            } else {
-                0.0
-            })
-            .opacity_transition(std::time::Duration::from_millis(500))
-            .content(
-                Image::new()
-                    .source_data(EncodedImage::from_static(WALLPAPER_LIGHT))
-                    .stretch(Stretch::UniformToFill),
-            )
-            .into();
-        let dark_wallpaper: View = Border::new()
-            .grid_row_span(2)
-            .opacity(if env.theme == WindowTheme::Light {
-                0.0
-            } else {
-                1.0
-            })
-            .opacity_transition(std::time::Duration::from_millis(500))
-            .content(
-                Image::new()
-                    .source_data(EncodedImage::from_static(WALLPAPER_DARK))
-                    .stretch(Stretch::UniformToFill),
-            )
-            .into();
-
-        (light_wallpaper, dark_wallpaper)
+            .height(40.0)
+            .min_height(40.0)
+            .max_height(40.0)
+            .preferred_height(WindowTitleBarHeight::Standard)
+            .title("")
+            .subtitle("")
+            .is_back_button_visible(false)
+            .is_pane_toggle_button_visible(false)
+            .left_header(left_brand)
+            .content(search)
+            .right_header(title_actions)
+            .into()
     }
 }

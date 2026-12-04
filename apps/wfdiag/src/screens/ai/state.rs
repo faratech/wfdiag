@@ -12,7 +12,6 @@ use wfdiag_native_ai_provider::AIProviderStatus;
 use windows_reactor::*;
 
 /// Everything the AI page renders: the assistant and the scan report.
-#[derive(Default)]
 pub(crate) struct AiScreen {
     pub(crate) chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     pub(crate) mode: AiMode,
@@ -20,6 +19,10 @@ pub(crate) struct AiScreen {
     // ---- assistant --------------------------------------------------------
     pub(crate) chat_input: String,
     pub(crate) composer_reference: ElementRef<TextBox>,
+    pub(crate) transcript_reference: ElementRef<ScrollView>,
+    pub(crate) pinned_to_bottom: bool,
+    pub(crate) scroll_revision: u64,
+    pub(crate) scroll_animate: bool,
     pub(crate) focus_revision: u64,
     pub(crate) answer: Option<String>,
     pub(crate) messages: Vec<ChatDisplayMessage>,
@@ -31,6 +34,11 @@ pub(crate) struct AiScreen {
     /// second pair.
     pub(crate) turn_open: bool,
     pub(crate) streaming: bool,
+    /// Live preparation / waiting status surfaced inline in the active bubble.
+    pub(crate) preparing_label: Option<String>,
+    /// Incoming streamed text awaiting smooth 60 Hz typewriter reveal.
+    pub(crate) pending_stream_chars: String,
+    pub(crate) stream_timer: Option<ComponentTimer>,
     pub(crate) last_prompt: Option<String>,
     pub(crate) full_scan_consent: Option<FullScanConsent>,
     pub(crate) cloud_fallback_consent: Option<CloudFallbackConsent>,
@@ -54,6 +62,45 @@ pub(crate) struct AiScreen {
     pub(crate) sign_in_banner_dismissed: Option<SignInRequirement>,
 }
 
+impl Default for AiScreen {
+    fn default() -> Self {
+        Self {
+            chatgpt: wfdiag_native_chatgpt::AccountSnapshot::default(),
+            mode: AiMode::default(),
+            chat_input: String::new(),
+            composer_reference: ElementRef::new(),
+            transcript_reference: ElementRef::new(),
+            pinned_to_bottom: true,
+            scroll_revision: 0,
+            scroll_animate: false,
+            focus_revision: 0,
+            answer: None,
+            messages: Vec::new(),
+            turn: 0,
+            turn_open: false,
+            streaming: false,
+            preparing_label: None,
+            pending_stream_chars: String::new(),
+            stream_timer: None,
+            last_prompt: None,
+            full_scan_consent: None,
+            cloud_fallback_consent: None,
+            report_text: None,
+            report_provider: None,
+            report_provider_use: None,
+            report_generating: false,
+            report_error: None,
+            pending_intent: None,
+            preparation_error: None,
+            provider_status: None,
+            status_loading: false,
+            status_error: None,
+            sign_in_required: None,
+            sign_in_banner_dismissed: None,
+        }
+    }
+}
+
 impl AiScreen {
     /// Whether a consent surface is blocking the composer.
     pub(crate) const fn interaction_blocked(&self) -> bool {
@@ -72,6 +119,16 @@ pub(crate) enum AiMsg {
     SendChat,
     CancelChat,
     NewConversation,
+    /// Reveal the next smooth typewriter slice of `pending_stream_chars`.
+    StreamTick,
+    /// Live scroll metrics from the transcript `ScrollView`.
+    TranscriptScrolled(ScrollViewMetrics),
+    /// Snap the transcript back to the latest message and re-pin auto-scroll.
+    JumpToLatest,
+    /// Copy a completed assistant turn's Markdown text to the clipboard.
+    CopyMessage(u64),
+    /// Re-send the last submitted prompt.
+    RetryLastPrompt,
     AllowCloudFallback,
     NeverCloudFallback,
     ApproveFullScan,
@@ -118,5 +175,28 @@ mod tests {
             ..AiScreen::default()
         };
         assert!(pending.interaction_blocked());
+    }
+
+    #[test]
+    fn typewriter_drain_respects_utf8_boundaries_and_adapts_step_size() {
+        let mut screen = AiScreen {
+            turn_open: true,
+            ..AiScreen::default()
+        };
+        screen.push_turn("Hello".to_string());
+        screen.pending_stream_chars = "Hi 👋 — café!".to_string();
+        let initial_rev = screen.scroll_revision;
+        screen.drain_stream_step();
+        let visible = &screen.messages.last().expect("assistant bubble").text;
+        assert!(!visible.is_empty());
+        assert!(visible.chars().count() >= 2);
+        assert!(screen.scroll_revision > initial_rev);
+        while !screen.pending_stream_chars.is_empty() {
+            screen.drain_stream_step();
+        }
+        assert_eq!(
+            screen.messages.last().expect("assistant bubble").text,
+            "Hi 👋 — café!"
+        );
     }
 }

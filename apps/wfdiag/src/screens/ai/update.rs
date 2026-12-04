@@ -37,9 +37,54 @@ impl AiScreen {
                     self.begin_chat_send(value, cx);
                 }
             }
-            AiMsg::SendChat => self.begin_chat_send(self.chat_input.clone(), cx),
+            AiMsg::SendChat => {
+                // Enter stays live while a reply streams; without this guard
+                // the rejected draft would overwrite the prompt Retry resends.
+                if self.streaming || self.interaction_blocked() {
+                    cx.status("Finish or cancel the current AI request before starting another");
+                } else {
+                    self.begin_chat_send(self.chat_input.clone(), cx);
+                }
+            }
             AiMsg::CancelChat => self.cancel_chat(cx),
             AiMsg::NewConversation => self.begin_new_conversation(cx),
+            AiMsg::StreamTick => self.drain_stream_step(),
+            AiMsg::TranscriptScrolled(metrics) => {
+                // Keep auto-scroll pinned when the user is within 48 px of the
+                // bottom extent; pause it as soon as they scroll up to read.
+                self.pinned_to_bottom = metrics.vertical_offset + metrics.viewport_height
+                    >= metrics.extent_height - 48.0;
+            }
+            AiMsg::JumpToLatest => {
+                self.pinned_to_bottom = true;
+                self.request_scroll_to_bottom(true);
+            }
+            AiMsg::CopyMessage(turn) => {
+                let text = self
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| {
+                        message.turn == turn && message.role == ChatDisplayRole::Assistant
+                    })
+                    .map(|message| message.text.clone())
+                    .filter(|text| !text.trim().is_empty());
+                if let Some(text) = text {
+                    cx.effect(Effect::CopyText {
+                        text,
+                        label: "AI response",
+                    });
+                } else {
+                    cx.status("There is no assistant response to copy");
+                }
+            }
+            AiMsg::RetryLastPrompt => {
+                if self.streaming || self.interaction_blocked() {
+                    cx.status("Finish or cancel the current AI request before retrying");
+                } else if let Some(prompt) = self.last_prompt.clone() {
+                    self.begin_chat_send(prompt, cx);
+                }
+            }
             AiMsg::AllowCloudFallback => self.answer_cloud_fallback(true, cx),
             AiMsg::NeverCloudFallback => self.answer_cloud_fallback(false, cx),
             AiMsg::ApproveFullScan => self.approve_full_scan(cx),
@@ -55,7 +100,10 @@ impl AiScreen {
                     cx.status("There is no completed AI report to copy");
                     return;
                 };
-                cx.effect(Effect::CopyReport(report));
+                cx.effect(Effect::CopyText {
+                    text: report,
+                    label: "AI report",
+                });
             }
             AiMsg::CancelPendingIntent => self.cancel_pending_intent(cx),
             AiMsg::RetryPendingIntent => self.retry_pending_intent(cx),
@@ -171,10 +219,21 @@ impl AiScreen {
             return;
         }
         self.last_prompt = Some(prompt.clone());
-        match cx.dispatch(AppCommand::ChatSend { prompt }) {
+        match cx.dispatch(AppCommand::ChatSend {
+            prompt: prompt.clone(),
+        }) {
             DispatchOutcome::Accepted { .. } => {
                 self.answer = None;
                 self.chat_input.clear();
+                self.preparing_label = None;
+                self.pending_stream_chars.clear();
+                self.pinned_to_bottom = true;
+                if !self.turn_open {
+                    self.turn_open = true;
+                    self.push_turn(prompt);
+                }
+                self.request_scroll_to_bottom(false);
+                self.focus_revision = self.focus_revision.wrapping_add(1);
             }
             DispatchOutcome::Ignored { .. } => {}
             outcome => {
@@ -185,6 +244,9 @@ impl AiScreen {
     }
 
     pub(crate) fn cancel_chat(&mut self, cx: &mut ScreenCx<'_>) {
+        if !self.streaming && self.pending_intent.is_none() {
+            return;
+        }
         match cx.dispatch(AppCommand::ChatCancel) {
             DispatchOutcome::Accepted { .. } => {
                 cx.status("Cancelling the AI response…".to_string());
@@ -335,25 +397,35 @@ impl AiScreen {
                     self.turn_open = true;
                     let prompt = self.last_prompt.clone().unwrap_or_default();
                     self.push_turn(prompt);
+                    if self.pinned_to_bottom {
+                        self.request_scroll_to_bottom(false);
+                    }
                 }
                 cx.status(format!(
                     "Asking the AI assistant · {}…",
                     provider_display_name(provider_from_wire(&provider))
                 ));
             }
-            ChatEvent::Deferred { reason } => cx.status(reason),
+            ChatEvent::Deferred { reason } => {
+                self.preparing_label = Some(reason.clone());
+                cx.status(reason);
+            }
             ChatEvent::Delta { text } => {
+                self.preparing_label = None;
                 self.answer.get_or_insert_with(String::new).push_str(&text);
-                let turn = self.turn;
-                if let Some(message) = self.assistant_message_mut(turn) {
-                    message.text.push_str(&text);
-                }
+                self.pending_stream_chars.push_str(&text);
+                // Reveal the first slice immediately so the very first token
+                // has zero 16 ms timer lag; remaining backlog paces smoothly.
+                self.drain_stream_step();
             }
             ChatEvent::ToolActivity { activity, history } => {
                 let summary = activity.compatibility_summary();
                 let turn = self.turn;
                 if let Some(message) = self.assistant_message_mut(turn) {
                     message.tools = *history;
+                }
+                if self.pinned_to_bottom {
+                    self.request_scroll_to_bottom(false);
                 }
                 cx.status(summary);
             }
@@ -398,42 +470,63 @@ impl AiScreen {
                 finish_reason,
                 tool_history,
             } => {
+                self.preparing_label = None;
+                self.flush_pending_stream();
                 let notice = crate::app::policy::chat_completion_notice(&finish_reason);
                 let turn = self.turn;
                 if let Some(message) = self.assistant_message_mut(turn) {
+                    message.cached_text = Some(std::sync::Arc::from(message.text.as_str()));
                     message.provider_use = Some(*provider_use);
                     message.finish_reason = Some(finish_reason);
                     message.terminal_message = notice.map(str::to_string);
                     message.tools = *tool_history;
                 }
                 self.turn_open = false;
+                if self.pinned_to_bottom {
+                    self.request_scroll_to_bottom(false);
+                }
                 cx.status(notice.map_or_else(
                     || format!("AI response complete · {provider}"),
                     |notice| format!("AI response complete · {provider} · {notice}"),
                 ));
             }
             ChatEvent::Failed { message } => {
+                self.preparing_label = None;
+                self.flush_pending_stream();
                 if std::mem::take(&mut self.turn_open) {
                     let turn = self.turn;
                     if let Some(display) = self.assistant_message_mut(turn) {
+                        display.cached_text = Some(std::sync::Arc::from(display.text.as_str()));
                         display.finish_reason = Some("error".to_string());
                         display.terminal_message = Some(message.clone());
                     }
                 }
+                if self.pinned_to_bottom {
+                    self.request_scroll_to_bottom(false);
+                }
                 cx.status(message);
             }
             ChatEvent::Cancelled => {
+                self.preparing_label = None;
+                self.flush_pending_stream();
                 if std::mem::take(&mut self.turn_open) {
                     let turn = self.turn;
                     if let Some(display) = self.assistant_message_mut(turn) {
+                        display.cached_text = Some(std::sync::Arc::from(display.text.as_str()));
                         display.finish_reason = Some("cancelled".to_string());
                         display.terminal_message = Some("Response cancelled".to_string());
                     }
+                }
+                if self.pinned_to_bottom {
+                    self.request_scroll_to_bottom(false);
                 }
                 cx.status("AI response cancelled".to_string());
             }
             ChatEvent::SessionReset => {
                 self.turn_open = false;
+                self.preparing_label = None;
+                self.pending_stream_chars.clear();
+                self.pinned_to_bottom = true;
                 self.messages.clear();
                 self.answer = None;
                 cx.status("New AI conversation started".to_string());
@@ -445,6 +538,50 @@ impl AiScreen {
         }
     }
 
+    fn request_scroll_to_bottom(&mut self, animate: bool) {
+        self.scroll_animate = animate;
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
+        if self.scroll_revision == 0 {
+            self.scroll_revision = 1;
+        }
+    }
+
+    /// Reveal the next smooth typewriter slice from `pending_stream_chars`.
+    /// Adapts step size to the backlog so short tokens type smoothly while
+    /// large buffered chunks catch up cleanly without lagging behind.
+    pub(crate) fn drain_stream_step(&mut self) {
+        if self.pending_stream_chars.is_empty() {
+            return;
+        }
+        let backlog_chars = self.pending_stream_chars.chars().count();
+        let step_chars = (backlog_chars / 12).clamp(2, 48);
+        let split_byte = self
+            .pending_stream_chars
+            .char_indices()
+            .nth(step_chars)
+            .map_or(self.pending_stream_chars.len(), |(index, _)| index);
+        let chunk: String = self.pending_stream_chars.drain(..split_byte).collect();
+        let turn = self.turn;
+        if let Some(message) = self.assistant_message_mut(turn) {
+            message.text.push_str(&chunk);
+        }
+        if self.pinned_to_bottom {
+            self.request_scroll_to_bottom(false);
+        }
+    }
+
+    /// Flush all buffered typewriter text immediately into the active bubble.
+    fn flush_pending_stream(&mut self) {
+        if self.pending_stream_chars.is_empty() {
+            return;
+        }
+        let rest = std::mem::take(&mut self.pending_stream_chars);
+        let turn = self.turn;
+        if let Some(message) = self.assistant_message_mut(turn) {
+            message.text.push_str(&rest);
+        }
+    }
+
     /// Append the user and assistant bubbles for one submitted turn.
     pub(crate) fn push_turn(&mut self, prompt: String) {
         self.turn = self.turn.wrapping_add(1);
@@ -453,6 +590,7 @@ impl AiScreen {
             turn,
             role: ChatDisplayRole::User,
             text: prompt,
+            cached_text: None,
             provider_use: None,
             finish_reason: Some("submitted".to_string()),
             terminal_message: None,
@@ -463,6 +601,7 @@ impl AiScreen {
             turn,
             role: ChatDisplayRole::Assistant,
             text: String::new(),
+            cached_text: None,
             provider_use: None,
             finish_reason: None,
             terminal_message: None,

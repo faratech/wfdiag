@@ -12,12 +12,13 @@ use crate::app::policy::{
     subscription_account_pill, subscription_auth_provider_for_setup,
     subscription_install_progress_label,
 };
-use crate::screens::ai::view::primary_button_resources;
-use crate::widgets::badges::status_pill;
-use crate::widgets::chrome::fa_icon_label;
+use crate::dialogs::settings::state::SettingsSection;
+use crate::widgets::badges::{status_dot, status_pill};
+use crate::widgets::buttons::{Tone, Toned};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
 use crate::widgets::palette_colors::Palette;
+use crate::widgets::typography::{BODY, CAPTION, CONTROL_HEIGHT, DIALOG_RADIUS, ROW_RADIUS};
 use wfdiag_app::domain::catalog::CatalogState as ProviderCatalogUiState;
 use wfdiag_app::domain::subscriptions::AccountState as SubscriptionAuthUiState;
 use wfdiag_native_ai_chat::SubscriptionAuthProvider;
@@ -29,11 +30,13 @@ use wfdiag_native_diagnostics::DiagnosticTask;
 use wfdiag_native_settings::{AppSettings, CloudFallbackPolicy, ProviderKeyId};
 use windows_reactor::*;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn settings_dialog(
     palette: Palette,
     theme: WindowTheme,
-    bottom: bool,
+    section: SettingsSection,
+    dirty: bool,
+    select_section: Callback<SettingsSection>,
     dialog_size: (f64, f64),
     settings: &AppSettings,
     ondevice_preference_gate: &OnDevicePreferenceGate,
@@ -97,102 +100,184 @@ pub(crate) fn settings_dialog(
         .vertical_alignment(VerticalAlignment::Center)
         .children((
             Button::new()
-                .width(71.0)
-                .height(32.0)
+                .tone(palette, Tone::Secondary)
                 .is_enabled(!saving)
                 .on_click(cancel.clone())
                 .content("Cancel"),
             Button::new()
-                .width(59.0)
-                .height(32.0)
+                .tone(palette, Tone::Primary)
                 .is_enabled(can_save)
-                .resource_overrides(primary_button_resources())
                 .on_click(save)
                 .content(if saving { "Saving…" } else { "Save" }),
         ))
         .into();
-    let footer: View = if let Some((status, is_error)) = operation_status {
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(12.0)
+    // The footer's left side: an operation status when there is one, else
+    // whether the draft has unsaved changes, else the credential note.
+    let footer_status: View = if let Some((status, is_error)) = operation_status {
+        TextBlock::new()
+            .text(status)
+            .font_size(CAPTION)
+            .foreground(if is_error { palette.err } else { palette.muted })
+            .text_wrapping(TextWrapping::Wrap)
+            .vertical_alignment(VerticalAlignment::Center)
+            .into()
+    } else if dirty {
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(7.0)
+            .vertical_alignment(VerticalAlignment::Center)
             .children((
+                status_dot(palette.warn),
                 TextBlock::new()
-                    .text(status)
-                    .font_size(10.5)
-                    .foreground(if is_error { palette.err } else { palette.muted })
-                    .text_wrapping(TextWrapping::Wrap)
-                    .vertical_alignment(VerticalAlignment::Center),
-                Border::new().grid_column(1).content(actions),
+                    .text("Unsaved changes")
+                    .font_size(CAPTION)
+                    .foreground(palette.warn),
             ))
             .into()
     } else {
-        actions
+        TextBlock::new()
+            .text("Keys are stored with Windows DPAPI and never written to settings.json")
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .text_wrapping(TextWrapping::NoWrap)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center)
+            .into()
     };
+    let footer: View = Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(12.0)
+        .children((
+            Border::new()
+                .vertical_alignment(VerticalAlignment::Center)
+                .content(footer_status),
+            Border::new().grid_column(1).content(actions),
+        ))
+        .into();
+
+    let rail = settings_section_rail(palette, section, &select_section);
+    let body = settings_content(
+        palette,
+        theme,
+        section,
+        settings_body_size(dialog_size),
+        settings,
+        ondevice_preference_gate,
+        provider_status,
+        provider_status_loading,
+        provider_setup_partial,
+        provider_setup_index,
+        provider_catalog_state,
+        chatgpt_accounts,
+        subscription_auth_state,
+        subscription_auth_runtime_error,
+        subscription_install_active,
+        subscription_install_progress,
+        subscription_install_error,
+        editable,
+        scan_catalog,
+        toggle_quick_task,
+        provider_key_drafts,
+        provider_keys_set,
+        key_busy,
+        key_draft_changed,
+        key_store,
+        key_clear,
+        theme_changed,
+        export_format_changed,
+        auto_save_changed,
+        notifications_changed,
+        scan_on_startup_changed,
+        close_to_tray_changed,
+        max_concurrent_tasks_changed,
+        ai_enabled_changed,
+        preferred_ai_provider_changed,
+        cloud_fallback_changed,
+        network_grounding_changed,
+        network_tests_changed,
+        auto_fix_changed,
+        assistant_fixes_changed,
+        codex_cli_path_changed,
+        codex_model_changed,
+        provider_setup_changed,
+        provider_model_changed,
+        refresh_provider_models,
+        cancel_provider_models,
+        refresh_subscription_auth,
+        start_subscription_sign_in,
+        start_subscription_sign_out,
+        cancel_subscription_auth,
+        request_subscription_install,
+        cancel_subscription_install,
+        provider_text_changed,
+    );
+    let middle: View = Grid::new()
+        .grid_row(1)
+        .columns([
+            GridLength::Pixel(SETTINGS_RAIL_WIDTH),
+            GridLength::Star(1.0),
+        ])
+        .children((rail, Border::new().grid_column(1).content(body)))
+        .into();
 
     Border::new()
         .grid_row_span(2)
-        // Reactor does not yet expose the CSS backdrop-filter used by the
-        // Store shell. A slightly stronger scrim suppresses the otherwise
-        // sharp page detail while retaining the same modal hierarchy.
-        .background(Color::argb(140, 0, 0, 0))
+        .background(palette.dim)
         .content(
             Border::new()
-                // Fitted to the client area by `settings_dialog_size`, so the
-                // Save/Cancel footer is on screen at every window size.
+                // Fitted to the client area, so the Save/Cancel footer is on
+                // screen at every window size.
                 .width(dialog_size.0)
                 .height(dialog_size.1)
-                .margin(Thickness::new(0.0, 0.0, 12.0, 0.0))
                 .automation_name("Settings dialog")
+                // The scrim covers the whole window; the panel is centred in
+                // the area under the title bar so it never sits beneath the
+                // drag region or the caption buttons.
+                .margin(Thickness::new(
+                    0.0,
+                    crate::app::consts::SHELL_TITLE_BAR_HEIGHT,
+                    0.0,
+                    0.0,
+                ))
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .vertical_alignment(VerticalAlignment::Center)
-                .background(palette.card_strong)
-                .border_brush(palette.border)
+                .background(palette.panel)
+                .border_brush(palette.border_strong)
                 .border_thickness(1.0)
-                .corner_radius(10.0)
+                .corner_radius(DIALOG_RADIUS)
                 .content(
                     Grid::new()
                         .rows([
-                            GridLength::Pixel(58.0),
+                            GridLength::Pixel(SETTINGS_HEADER_HEIGHT),
                             GridLength::Star(1.0),
-                            GridLength::Pixel(60.0),
+                            GridLength::Pixel(SETTINGS_FOOTER_HEIGHT),
                         ])
                         .children((
                             Border::new()
-                                .padding(Thickness::xy(18.0, 0.0))
+                                .padding(Thickness::new(20.0, 0.0, 12.0, 0.0))
                                 .border_brush(palette.border)
                                 .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
                                 .content(
                                     Grid::new()
-                                        .columns([
-                                            GridLength::Pixel(3.0),
-                                            GridLength::Star(1.0),
-                                            GridLength::Auto,
-                                        ])
-                                        .column_spacing(11.0)
+                                        .columns([GridLength::Star(1.0), GridLength::Auto])
                                         .children((
-                                            Border::new()
-                                                .width(3.0)
-                                                .height(15.0)
-                                                .background(palette.accent)
-                                                .corner_radius(999.0)
-                                                .vertical_alignment(VerticalAlignment::Center),
                                             TextBlock::new()
                                                 .text("Settings")
-                                                .grid_column(1)
-                                                .font_size(13.0)
+                                                .font_size(15.0)
                                                 .font_weight(FontWeight::SEMI_BOLD)
                                                 .automation_heading_level(
                                                     AutomationHeadingLevel::Level1,
                                                 )
                                                 .vertical_alignment(VerticalAlignment::Center),
                                             Button::new()
-                                                .grid_column(2)
-                                                .width(34.0)
-                                                .height(34.0)
+                                                .grid_column(1)
+                                                .width(30.0)
+                                                .height(28.0)
                                                 .style(ButtonStyle::Subtle)
                                                 // Keep the Subtle style's theme resources intact.
                                                 // Replacing its full button resource set here makes
                                                 // WinUI raise E_FAIL while opening Settings.
+                                                .padding(Thickness::uniform(0.0))
                                                 .resource_overrides(
                                                     ResourceOverrides::new().set(
                                                         "ButtonPadding",
@@ -205,6 +290,7 @@ pub(crate) fn settings_dialog(
                                                 .vertical_content_alignment(
                                                     VerticalAlignment::Center,
                                                 )
+                                                .vertical_alignment(VerticalAlignment::Center)
                                                 .is_enabled(!saving)
                                                 .on_click(cancel.clone())
                                                 .automation_name("Close Settings")
@@ -217,73 +303,98 @@ pub(crate) fn settings_dialog(
                                                 ),
                                         )),
                                 ),
-                            Border::new()
-                                .grid_row(1)
-                                .padding(Thickness::new(14.0, 0.0, 23.0, 0.0))
-                                .content(settings_content(
-                                    theme,
-                                    bottom,
-                                    dialog_size,
-                                    settings,
-                                    ondevice_preference_gate,
-                                    provider_status,
-                                    provider_status_loading,
-                                    provider_setup_partial,
-                                    provider_setup_index,
-                                    provider_catalog_state,
-                                    chatgpt_accounts,
-                                    subscription_auth_state,
-                                    subscription_auth_runtime_error,
-                                    subscription_install_active,
-                                    subscription_install_progress,
-                                    subscription_install_error,
-                                    editable,
-                                    scan_catalog,
-                                    toggle_quick_task,
-                                    provider_key_drafts,
-                                    provider_keys_set,
-                                    key_busy,
-                                    key_draft_changed,
-                                    key_store,
-                                    key_clear,
-                                    theme_changed,
-                                    export_format_changed,
-                                    auto_save_changed,
-                                    notifications_changed,
-                                    scan_on_startup_changed,
-                                    close_to_tray_changed,
-                                    max_concurrent_tasks_changed,
-                                    ai_enabled_changed,
-                                    preferred_ai_provider_changed,
-                                    cloud_fallback_changed,
-                                    network_grounding_changed,
-                                    network_tests_changed,
-                                    auto_fix_changed,
-                                    assistant_fixes_changed,
-                                    codex_cli_path_changed,
-                                    codex_model_changed,
-                                    provider_setup_changed,
-                                    provider_model_changed,
-                                    refresh_provider_models,
-                                    cancel_provider_models,
-                                    refresh_subscription_auth,
-                                    start_subscription_sign_in,
-                                    start_subscription_sign_out,
-                                    cancel_subscription_auth,
-                                    request_subscription_install,
-                                    cancel_subscription_install,
-                                    provider_text_changed,
-                                )),
+                            middle,
                             Border::new()
                                 .grid_row(2)
-                                .padding(Thickness::xy(18.0, 0.0))
-                                .background(palette.card_strong)
+                                .padding(Thickness::new(20.0, 0.0, 16.0, 0.0))
                                 .border_brush(palette.border)
                                 .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
                                 .content(footer),
                         )),
                 ),
         )
+        .into()
+}
+
+const SETTINGS_RAIL_WIDTH: f64 = 184.0;
+const SETTINGS_HEADER_HEIGHT: f64 = 52.0;
+const SETTINGS_FOOTER_HEIGHT: f64 = 56.0;
+
+/// The section rail: one row per [`SettingsSection`], the selected one filled.
+fn settings_section_rail(
+    palette: Palette,
+    selected: SettingsSection,
+    select: &Callback<SettingsSection>,
+) -> View {
+    let items: Vec<View> = SettingsSection::ALL
+        .into_iter()
+        .map(|section| {
+            let is_selected = section == selected;
+            let select = select.clone();
+            Button::new()
+                .height(30.0)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Left)
+                .on_click(move || select.call(section))
+                .automation_name(section.label())
+                .padding(Thickness::xy(10.0, 0.0))
+                .background(if is_selected {
+                    palette.selected
+                } else {
+                    Color::transparent()
+                })
+                .resource_overrides(
+                    ResourceOverrides::new()
+                        .set(
+                            "ButtonBackground",
+                            if is_selected {
+                                palette.selected
+                            } else {
+                                Color::transparent()
+                            },
+                        )
+                        .set(
+                            "ButtonBackgroundPointerOver",
+                            if is_selected {
+                                palette.selected
+                            } else {
+                                palette.subtle_hover
+                            },
+                        )
+                        .set("ButtonBackgroundPressed", palette.active)
+                        .set(
+                            "ButtonForeground",
+                            if is_selected {
+                                palette.text
+                            } else {
+                                palette.secondary
+                            },
+                        )
+                        .set("ButtonForegroundPointerOver", palette.text)
+                        .set("ButtonForegroundPressed", palette.text)
+                        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
+                        .set("ButtonPadding", Thickness::xy(10.0, 0.0))
+                        .set("ControlCornerRadius", CornerRadius::uniform(ROW_RADIUS)),
+                )
+                .content(
+                    TextBlock::new()
+                        .text(section.label())
+                        .font_size(BODY)
+                        .font_weight(if is_selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        }),
+                )
+                .into()
+        })
+        .collect();
+    Border::new()
+        .padding(Thickness::xy(8.0, 12.0))
+        .border_brush(palette.border)
+        .border_thickness(Thickness::new(0.0, 0.0, 1.0, 0.0))
+        .automation_name("Settings sections")
+        .content(StackPanel::new().spacing(2.0).children(items))
         .into()
 }
 
@@ -325,7 +436,7 @@ pub(crate) fn settings_quick_scan_tasks_section(
                     View::from(
                         TextBlock::new()
                             .text(hint)
-                            .font_size(11.0)
+                            .font_size(CAPTION)
                             .foreground(palette.muted),
                     )
                 })
@@ -333,7 +444,7 @@ pub(crate) fn settings_quick_scan_tasks_section(
             KeyedView::new(
                 task.id.clone(),
                 Border::new()
-                    .padding(Thickness::xy(4.0, 4.0))
+                    .padding(Thickness::xy(0.0, 6.0))
                     .border_brush(palette.border)
                     .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
                     .content(
@@ -344,7 +455,7 @@ pub(crate) fn settings_quick_scan_tasks_section(
                                 Border::new()
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .content(StackPanel::new().spacing(1.0).children((
-                                        TextBlock::new().text(task.name.clone()).font_size(12.0),
+                                        TextBlock::new().text(task.name.clone()).font_size(BODY),
                                         hint,
                                     ))),
                                 Border::new()
@@ -373,29 +484,11 @@ pub(crate) fn settings_quick_scan_tasks_section(
     StackPanel::new()
         .spacing(4.0)
         .children((
-            settings_section(palette, "QUICK SCAN TASKS"),
-            Border::new()
-                .padding(Thickness::new(0.0, 4.0, 0.0, 4.0))
-                .content(
-                    TextBlock::new()
-                        .text("Choose which diagnostics a customized Quick Scan runs. Detection-only tasks stay included automatically; an empty selection restores the defaults.")
-                        .font_size(11.0)
-                        .foreground(palette.muted)
-                        .text_wrapping(TextWrapping::Wrap),
-                ),
-            Border::new()
-                .height(180.0)
-                .background(palette.card_strong)
-                .border_brush(palette.border)
-                .border_thickness(1.0)
-                .corner_radius(6.0)
-                .padding(Thickness::new(8.0, 4.0, 8.0, 4.0))
-                .content(
-                    ScrollViewer::new()
-                        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                        .content(StackPanel::new().keyed_children(rows)),
-                ),
+            settings_intro(
+                palette,
+                "Choose which diagnostics a customized Quick Scan runs. Detection-only tasks stay included automatically; an empty selection restores the defaults.",
+            ),
+            StackPanel::new().keyed_children(rows),
         )).into()
 }
 
@@ -446,12 +539,12 @@ pub(crate) fn provider_secret_key_row(
 
     let mut action_children: Vec<View> = Vec::with_capacity(4);
     if set && draft.is_empty() {
-        action_children.push(status_pill("Configured", palette.ok, palette.card_strong));
+        action_children.push(status_pill("Configured", palette.ok, palette.ok_bg));
     }
     action_children.push(
         PasswordBox::new()
             .width(180.0)
-            .height(32.0)
+            .height(CONTROL_HEIGHT)
             .password(draft.clone())
             .placeholder_text(placeholder)
             .is_enabled(editable && !key_busy)
@@ -463,8 +556,7 @@ pub(crate) fn provider_secret_key_row(
     );
     action_children.push(
         Button::new()
-            .height(32.0)
-            .width(58.0)
+            .tone(palette, Tone::Secondary)
             .is_enabled(editable && !key_busy && !draft.is_empty())
             .on_click(move || {
                 store.call(key_index);
@@ -474,8 +566,7 @@ pub(crate) fn provider_secret_key_row(
     );
     action_children.push(
         Button::new()
-            .height(32.0)
-            .width(68.0)
+            .tone(palette, Tone::Secondary)
             .is_enabled(editable && !key_busy && set)
             .on_click(move || {
                 clear.call(key_index);
@@ -489,7 +580,7 @@ pub(crate) fn provider_secret_key_row(
         .spacing(6.0)
         .children(action_children);
 
-    settings_wrapped_row(palette, label, Some(hint), actions, 58.0)
+    settings_wrapped_row(palette, label, Some(hint), actions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -508,8 +599,8 @@ pub(crate) fn provider_text_setting_row(
         label,
         Some(hint),
         TextBox::new()
-            .width(260.0)
-            .height(32.0)
+            .width(SETTINGS_CONTROL_WIDTH)
+            .height(CONTROL_HEIGHT)
             .text(value.unwrap_or_default())
             .placeholder_text(placeholder)
             .is_enabled(editable)
@@ -517,7 +608,6 @@ pub(crate) fn provider_text_setting_row(
             .on_text_changed(move |value: std::rc::Rc<str>| {
                 changed.call((field, value.to_string()));
             }),
-        92.0,
     )
 }
 
@@ -601,14 +691,12 @@ pub(crate) fn provider_model_catalog_row(
     };
     let action = if state.loading {
         Button::new()
-            .height(32.0)
-            .width(72.0)
+            .tone(palette, Tone::Secondary)
             .on_click(cancel)
             .content("Cancel")
     } else {
         Button::new()
-            .height(32.0)
-            .width(72.0)
+            .tone(palette, Tone::Secondary)
             .is_enabled(editable)
             .on_click(refresh)
             .content("Refresh")
@@ -624,7 +712,7 @@ pub(crate) fn provider_model_catalog_row(
                 .children((
                     ComboBox::new()
                         .width(182.0)
-                        .height(32.0)
+                        .height(CONTROL_HEIGHT)
                         .items_source(items)
                         .selected_index(selected_index)
                         .is_enabled(editable && state.catalog.is_some())
@@ -634,7 +722,7 @@ pub(crate) fn provider_model_catalog_row(
                 )),
             TextBlock::new()
                 .text(status)
-                .font_size(10.5)
+                .font_size(CAPTION)
                 .foreground(if state.error.is_some() {
                     palette.err
                 } else {
@@ -642,7 +730,6 @@ pub(crate) fn provider_model_catalog_row(
                 })
                 .text_wrapping(TextWrapping::Wrap),
         )),
-        112.0,
     )
 }
 
@@ -678,8 +765,7 @@ pub(crate) fn subscription_auth_row(
         effective_error.map_or_else(|| subscription_account_detail(&state), ToString::to_string);
     let action: View = if state.operation.is_some() {
         Button::new()
-            .height(32.0)
-            .width(82.0)
+            .tone(palette, Tone::Secondary)
             .is_enabled(editable)
             .on_click(cancel)
             .content("Cancel")
@@ -687,8 +773,7 @@ pub(crate) fn subscription_auth_row(
     } else {
         match state.status.as_ref().map(|status| status.state) {
             Some(SubscriptionAuthState::SignedIn) => Button::new()
-                .height(32.0)
-                .width(82.0)
+                .tone(palette, Tone::Secondary)
                 .is_enabled(editable)
                 .on_click(sign_out)
                 .content("Sign out")
@@ -697,17 +782,14 @@ pub(crate) fn subscription_auth_row(
                 if subscription_account_offers_sign_in(&state) =>
             {
                 Button::new()
-                    .height(32.0)
-                    .width(82.0)
+                    .tone(palette, Tone::Secondary)
                     .is_enabled(editable)
-                    .resource_overrides(primary_button_resources())
                     .on_click(sign_in)
                     .content("Sign in")
                     .into()
             }
             _ => Button::new()
-                .height(32.0)
-                .width(82.0)
+                .tone(palette, Tone::Secondary)
                 .is_enabled(editable)
                 .on_click(refresh)
                 .content("Check")
@@ -723,10 +805,13 @@ pub(crate) fn subscription_auth_row(
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .horizontal_alignment(HorizontalAlignment::Right)
-                .children((status_pill(status, palette.accent, palette.active), action)),
+                .children((
+                    status_pill(status, palette.secondary, palette.accent_surface),
+                    action,
+                )),
             TextBlock::new()
                 .text(detail)
-                .font_size(10.5)
+                .font_size(CAPTION)
                 .foreground(if effective_error.is_some() {
                     palette.err
                 } else {
@@ -734,7 +819,6 @@ pub(crate) fn subscription_auth_row(
                 })
                 .text_wrapping(TextWrapping::Wrap),
         )),
-        126.0,
     )
 }
 
@@ -789,18 +873,15 @@ pub(crate) fn subscription_install_row(
     };
     let action: View = if active {
         Button::new()
-            .height(32.0)
-            .width(82.0)
+            .tone(palette, Tone::Secondary)
             .on_click(cancel)
             .automation_name(format!("Cancel {provider_label} installation"))
             .content("Cancel")
             .into()
     } else {
         Button::new()
-            .height(32.0)
-            .width(82.0)
+            .tone(palette, Tone::Secondary)
             .is_enabled(editable)
-            .resource_overrides(primary_button_resources())
             .on_click(install)
             .automation_name(format!("Install {provider_label}"))
             .content("Install")
@@ -814,7 +895,7 @@ pub(crate) fn subscription_install_row(
             action,
             TextBlock::new()
                 .text(detail)
-                .font_size(10.5)
+                .font_size(CAPTION)
                 .foreground(if error.is_some() {
                     palette.err
                 } else {
@@ -822,7 +903,6 @@ pub(crate) fn subscription_install_row(
                 })
                 .text_wrapping(TextWrapping::Wrap),
         )),
-        130.0,
     )
 }
 
@@ -927,28 +1007,26 @@ pub(crate) fn provider_setup_fields(
                     "Codex CLI path",
                     Some("Optional. Empty auto-detects codex"),
                     TextBox::new()
-                        .width(260.0)
-                        .height(32.0)
+                        .width(SETTINGS_CONTROL_WIDTH)
+                        .height(CONTROL_HEIGHT)
                         .text(settings.codex_cli_path.clone().unwrap_or_default())
                         .placeholder_text("Auto-detected")
                         .is_enabled(editable)
                         .on_text_changed(move |value: std::rc::Rc<str>| {
                         codex_cli_path_changed.call(value.to_string());
                     }),
-                    92.0,
                 ),
                 settings_wrapped_row(
                     palette,
                     "Codex model",
                     Some("Optional. Empty uses the CLI default"),
                     ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
+                        .width(SETTINGS_CONTROL_WIDTH)
+                        .height(CONTROL_HEIGHT)
                         .items_source(model_items)
                         .selected_index(model_index)
                         .is_enabled(editable)
                         .on_selection_changed(codex_model_changed),
-                    92.0,
                 ),
             )).into()
         }
@@ -1061,17 +1139,25 @@ pub(crate) fn settings_ondevice_preference_status(
         .padding(Thickness::new(0.0, 0.0, 0.0, 8.0))
         .automation_name("On-device AI availability")
         .content(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(7.0)
+            // A Grid, not a horizontal StackPanel: the Star column gives the
+            // message a real width to wrap within.
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0)])
+                .column_spacing(7.0)
                 .children((
-                    icons::path(icon).width(13.0).height(13.0),
+                    icons::path(icon)
+                        .width(13.0)
+                        .height(13.0)
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .margin(Thickness::new(0.0, 2.0, 0.0, 0.0)),
                     TextBlock::new()
+                        .grid_column(1)
                         .text(message)
-                        .font_size(10.5)
+                        .font_size(CAPTION)
                         .foreground(palette.muted)
                         .text_wrapping(TextWrapping::Wrap)
-                        .max_width(545.0),
+                        .max_width(545.0)
+                        .horizontal_alignment(HorizontalAlignment::Left),
                 )),
         )
         .into()
@@ -1087,39 +1173,80 @@ fn settings_provider_selector_caption(palette: Palette, caption: Option<String>)
         .content(
             TextBlock::new()
                 .text(text)
-                .font_size(11.5)
+                .font_size(CAPTION)
                 .foreground(palette.muted)
                 .text_wrapping(TextWrapping::Wrap),
         )
         .into()
 }
 
-/// Horizontal chrome around the scrolling body: the dialog border, the
-/// content padding (14 + 23) and the scrollbar gutter.
-const SETTINGS_BODY_HORIZONTAL_CHROME: f64 = 47.0;
-
-/// Vertical chrome around the scrolling body: the 58 px header row, the
-/// 60 px footer row and the dialog border.
-const SETTINGS_BODY_VERTICAL_CHROME: f64 = 120.0;
-
-fn settings_body_width(dialog_size: (f64, f64)) -> f64 {
-    (dialog_size.0 - SETTINGS_BODY_HORIZONTAL_CHROME).max(1.0)
+/// The scrolling body's size: the dialog less its header, footer, border and
+/// the section rail beside it.
+fn settings_body_size(dialog_size: (f64, f64)) -> (f64, f64) {
+    let chrome_h = SETTINGS_HEADER_HEIGHT + SETTINGS_FOOTER_HEIGHT + 2.0;
+    (
+        (dialog_size.0 - SETTINGS_RAIL_WIDTH - 2.0).max(1.0),
+        (dialog_size.1 - chrome_h).max(1.0),
+    )
 }
 
-fn settings_body_height(dialog_size: (f64, f64)) -> f64 {
-    (dialog_size.1 - SETTINGS_BODY_VERTICAL_CHROME).max(1.0)
+/// A muted lead paragraph at the top of a section.
+fn settings_intro(palette: Palette, text: &'static str) -> View {
+    Border::new()
+        .padding(Thickness::new(0.0, 0.0, 0.0, 6.0))
+        .content(
+            TextBlock::new()
+                .text(text)
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .max_width(560.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .text_wrapping(TextWrapping::Wrap),
+        )
+        .into()
 }
 
-#[allow(clippy::too_many_arguments)]
+fn settings_toggle(
+    is_on: bool,
+    editable: bool,
+    name: &'static str,
+    changed: Callback<bool>,
+) -> ToggleSwitch {
+    ToggleSwitch::new()
+        // WinUI's default 154 px minimum would leave the switch well left of
+        // the right edge the combos end at.
+        .min_width(0.0)
+        .is_on(is_on)
+        .is_enabled(editable)
+        .on_content("")
+        .off_content("")
+        .automation_name(name)
+        .on_toggled(move |v: bool| {
+            changed.call(v);
+        })
+}
+
+fn settings_combo(name: &'static str) -> ComboBox {
+    ComboBox::new()
+        .width(SETTINGS_CONTROL_WIDTH)
+        .height(CONTROL_HEIGHT)
+        .automation_name(name)
+}
+
+/// The width every right-hand settings control shares.
+const SETTINGS_CONTROL_WIDTH: f64 = 260.0;
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn settings_content(
+    palette: Palette,
     theme: WindowTheme,
-    bottom: bool,
-    dialog_size: (f64, f64),
+    section: SettingsSection,
+    body_size: (f64, f64),
     settings: &AppSettings,
     ondevice_preference_gate: &OnDevicePreferenceGate,
     provider_status: Option<&AIProviderStatus>,
     provider_status_loading: bool,
-    provider_setup_partial: bool,
+    _provider_setup_partial: bool,
     provider_setup_index: usize,
     provider_catalog_state: Option<&ProviderCatalogUiState>,
     chatgpt_accounts: View,
@@ -1165,187 +1292,199 @@ pub(crate) fn settings_content(
     cancel_subscription_install: Callback<()>,
     provider_text_changed: Callback<(usize, String)>,
 ) -> View {
-    let palette = Palette::for_theme(theme);
-    if bottom {
-        return settings_content_bottom(
-            palette,
-            theme,
-            dialog_size,
-            settings,
-            provider_setup_partial,
-            editable,
-            scan_catalog,
-            toggle_quick_task,
-            theme_changed,
-            export_format_changed,
-            auto_save_changed,
-            notifications_changed,
-            scan_on_startup_changed,
-            close_to_tray_changed,
-            max_concurrent_tasks_changed,
-            codex_cli_path_changed,
-            codex_model_changed,
-        );
-    }
-    let theme_index = match theme {
-        WindowTheme::System => 0,
-        WindowTheme::Light => 1,
-        WindowTheme::Dark => 2,
-    };
-    let export_format_index =
-        selected_setting_index(&settings.export_format, &["text", "json", "html"]);
-    let provider_index = selected_setting_index(&settings.preferred_ai_provider, &AI_PROVIDER_IDS);
-    let provider_labels = provider_selector_labels(provider_status, provider_status_loading);
-    let provider_caption =
-        provider_selector_caption(&settings.preferred_ai_provider, provider_status);
-    let cloud_fallback_index = Some(match settings.cloud_fallback_policy {
-        CloudFallbackPolicy::Ask => 0,
-        CloudFallbackPolicy::Allow => 1,
-        CloudFallbackPolicy::Never => 2,
-    });
-
-    ScrollViewer::new()
-        .width(settings_body_width(dialog_size))
-        .height(settings_body_height(dialog_size))
-        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-        .content(
-            StackPanel::new().children((
-                settings_section(palette, "AI ASSISTANT"),
-                Border::new()
-                    .padding(Thickness::new(0.0, 8.0, 0.0, 5.0))
-                    .content(
-                        TextBlock::new()
-                            .text("Choose how AI is used across Assistant, Scan Report, and issue explanations. Provider credentials are managed below.")
-                            .font_size(11.5)
-                            .foreground(palette.muted)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ),
-                settings_check_row(
-                    palette,
-                    "Enable AI insights",
-                    None,
-                    CheckBox::new()
-                        .is_checked(settings.ai_enabled)
-                        .is_enabled(editable)
-                        .automation_name("Enable AI insights")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        ai_enabled_changed.call(v.unwrap_or(false));
-                    }),
-                    44.0,
-                ),
-                StackPanel::new().children((
+    let rows: View = match section {
+        SettingsSection::General => {
+            let theme_index = match theme {
+                WindowTheme::System => 0,
+                WindowTheme::Light => 1,
+                WindowTheme::Dark => 2,
+            };
+            let export_format_index =
+                selected_setting_index(&settings.export_format, &["text", "json", "html"]);
+            StackPanel::new()
+                .children((
                     settings_row(
                         palette,
-                        "AI provider",
-                        Some("Auto picks local first, then configured cloud providers"),
-                        ComboBox::new()
-                            .width(260.0)
-                            .height(32.0)
-                            .items_source(provider_labels)
-                            .selected_index(provider_index)
+                        "Theme",
+                        None,
+                        settings_combo("Theme")
+                            .items_source(["System", "Light", "Dark"])
+                            .selected_index(Some(theme_index))
                             .is_enabled(editable)
-                            .automation_name("AI provider")
-                            .on_selection_changed(preferred_ai_provider_changed),
-                        59.0,
+                            .on_selection_changed(theme_changed),
                     ),
-                    settings_ondevice_preference_status(palette, ondevice_preference_gate),
-                    settings_provider_selector_caption(palette, provider_caption),
-                )),
+                    settings_row(
+                        palette,
+                        "Export format",
+                        None,
+                        settings_combo("Export format")
+                            .items_source(["Text", "JSON", "HTML (print or save as PDF)"])
+                            .selected_index(export_format_index)
+                            .is_enabled(editable)
+                            .on_selection_changed(export_format_changed),
+                    ),
+                    settings_row(
+                        palette,
+                        "Auto-save scans",
+                        Some("Keep every completed scan in History"),
+                        settings_toggle(settings.auto_save, editable, "Auto-save scans", auto_save_changed),
+                    ),
+                    settings_row(
+                        palette,
+                        "Desktop notifications",
+                        Some("Notify when a scan finishes in the background"),
+                        settings_toggle(
+                            settings.show_notifications,
+                            editable,
+                            "Desktop notifications",
+                            notifications_changed,
+                        ),
+                    ),
+                    settings_row(
+                        palette,
+                        "Scan on startup",
+                        Some("Run a Quick Scan each time the app opens"),
+                        settings_toggle(
+                            settings.scan_on_startup,
+                            editable,
+                            "Scan on startup",
+                            scan_on_startup_changed,
+                        ),
+                    ),
+                    settings_row(
+                        palette,
+                        "Close to tray",
+                        Some("Closing the window keeps the app running in the system tray"),
+                        settings_toggle(settings.close_to_tray, editable, "Close to tray", close_to_tray_changed),
+                    ),
+                    settings_row(
+                        palette,
+                        "Connectivity tests during scans",
+                        Some("Sends up to three small probes: to your router, to 1.1.1.1 and 8.8.8.8 on port 443, and one DNS lookup of www.msftconnecttest.com. Off: nothing in a scan leaves this PC."),
+                        settings_toggle(
+                            settings.network_tests_enabled,
+                            editable,
+                            "Enable connectivity tests during scans",
+                            network_tests_changed,
+                        ),
+                    ),
+                    settings_row(
+                        palette,
+                        "Max concurrent tasks",
+                        Some("How many checks a scan runs at once"),
+                        NumberBox::new()
+                            .width(96.0)
+                            .height(CONTROL_HEIGHT)
+                            .minimum(1.0)
+                            .maximum(f64::from(SETTINGS_MAX_CONCURRENT_TASKS))
+                            .value(Some(f64::from(settings.max_concurrent_tasks)))
+                            .is_enabled(editable)
+                            .automation_name("Max concurrent tasks")
+                            .on_value_changed(max_concurrent_tasks_changed)
+                            .horizontal_alignment(HorizontalAlignment::Right),
+                    ),
+                ))
+                .into()
+        }
+        SettingsSection::AiAssistant => {
+            let provider_index =
+                selected_setting_index(&settings.preferred_ai_provider, &AI_PROVIDER_IDS);
+            let provider_labels = provider_selector_labels(provider_status, provider_status_loading);
+            let provider_caption =
+                provider_selector_caption(&settings.preferred_ai_provider, provider_status);
+            let cloud_fallback_index = Some(match settings.cloud_fallback_policy {
+                CloudFallbackPolicy::Ask => 0,
+                CloudFallbackPolicy::Allow => 1,
+                CloudFallbackPolicy::Never => 2,
+            });
+            StackPanel::new()
+                .children((
+                    settings_intro(
+                        palette,
+                        "Choose how AI is used across Assistant, Scan Report, and issue explanations. Provider credentials are managed under Providers.",
+                    ),
+                    settings_row(
+                        palette,
+                        "Enable AI insights",
+                        Some("Turns the assistant, scan reports and per-diagnostic explanations on or off"),
+                        settings_toggle(settings.ai_enabled, editable, "Enable AI insights", ai_enabled_changed),
+                    ),
+                    StackPanel::new().children((
+                        settings_row(
+                            palette,
+                            "AI provider",
+                            Some("Auto picks local first, then configured cloud providers"),
+                            settings_combo("AI provider")
+                                .items_source(provider_labels)
+                                .selected_index(provider_index)
+                                .is_enabled(editable)
+                                .on_selection_changed(preferred_ai_provider_changed),
+                        ),
+                        settings_ondevice_preference_status(palette, ondevice_preference_gate),
+                        settings_provider_selector_caption(palette, provider_caption),
+                    )),
+                    settings_row(
+                        palette,
+                        "Cloud fallback",
+                        Some("When Auto cannot finish with an on-device or local provider"),
+                        settings_combo("Cloud fallback policy")
+                            .items_source([
+                                "Ask every time",
+                                "Allow automatically",
+                                "Never use cloud fallback",
+                            ])
+                            .selected_index(cloud_fallback_index)
+                            .is_enabled(editable)
+                            .on_selection_changed(cloud_fallback_changed),
+                    ),
+                    settings_row(
+                        palette,
+                        "Web grounding",
+                        Some("Allow supported providers to look up current public information"),
+                        settings_toggle(
+                            settings.network_grounding_enabled,
+                            editable,
+                            "Enable web grounding",
+                            network_grounding_changed,
+                        ),
+                    ),
+                ))
+                .into()
+        }
+        SettingsSection::Providers => StackPanel::new()
+            .children((
+                settings_intro(
+                    palette,
+                    "Configure credentials for any provider here — independent of which one is active. Local providers keep prompts on this PC; subscription and API providers receive only the question and selected diagnostic context.",
+                ),
                 settings_row(
-                    palette,
-                    "Cloud fallback",
-                    Some("When Auto cannot finish with an on-device or local provider"),
-                    ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
-                        .items_source([
-                            "Ask every time",
-                            "Allow automatically",
-                            "Never use cloud fallback",
-                        ])
-                        .selected_index(cloud_fallback_index)
-                        .is_enabled(editable)
-                        .automation_name("Cloud fallback policy")
-                        .on_selection_changed(cloud_fallback_changed),
-                    59.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Web grounding",
-                    Some("Allow supported providers to look up current public information"),
-                    CheckBox::new()
-                        .is_checked(settings.network_grounding_enabled)
-                        .is_enabled(editable)
-                        .automation_name("Enable web grounding")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        network_grounding_changed.call(v.unwrap_or(false));
-                    }),
-                    59.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Connectivity tests during scans",
-                    Some("Sends up to three small probes: to your router, to 1.1.1.1 and 8.8.8.8 on port 443, and one DNS lookup of www.msftconnecttest.com. Off: nothing in a scan leaves this PC."),
-                    CheckBox::new()
-                        .is_checked(settings.network_tests_enabled)
-                        .is_enabled(editable)
-                        .automation_name("Enable connectivity tests during scans")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        network_tests_changed.call(v.unwrap_or(false));
-                    }),
-                    59.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Let the assistant run safe fixes",
-                    Some("A one-click safe fix the assistant stages, or the safe part of a fix plan it proposes, runs without another click. Repairs and anything that opens a Windows tool still wait for you."),
-                    CheckBox::new()
-                        .is_checked(settings.assistant_may_run_safe_fixes)
-                        .is_enabled(editable)
-                        .automation_name("Let the assistant run safe fixes")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        assistant_fixes_changed.call(v.unwrap_or(false));
-                    }),
-                    59.0,
-                ),
-                settings_section(palette, "PROVIDER SETUP"),
-                Border::new()
-                    .padding(Thickness::new(0.0, 8.0, 0.0, 5.0))
-                    .content(
-                        TextBlock::new()
-                            .text("Configure credentials for any provider here — independent of which one is active above. Local providers keep prompts on this PC; subscription and API providers receive only the question and selected diagnostic context.")
-                            .font_size(11.5)
-                            .foreground(palette.muted)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ),
-                settings_wrapped_row(
                     palette,
                     "Set up provider",
                     Some("Browse and edit any provider's settings, whether or not it's currently active"),
-                    ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
+                    settings_combo("Set up provider")
                         .items_source(PROVIDER_SETUP_LABELS)
                         .selected_index(Some(provider_setup_index))
                         .is_enabled(editable)
                         .on_selection_changed(provider_setup_changed),
-                    100.0,
                 ),
-                StackPanel::new().children((chatgpt_accounts, provider_setup_fields(
-                    palette,
-                    settings,
-                    provider_setup_index,
-                    provider_key_drafts,
-                    provider_keys_set,
-                    key_busy,
-                    editable,
-                    provider_text_changed,
-                    codex_cli_path_changed,
-                    codex_model_changed,
-                    key_draft_changed,
-                    key_store,
-                    key_clear,
-                ))),
+                StackPanel::new().children((
+                    chatgpt_accounts,
+                    provider_setup_fields(
+                        palette,
+                        settings,
+                        provider_setup_index,
+                        provider_key_drafts,
+                        provider_keys_set,
+                        key_busy,
+                        editable,
+                        provider_text_changed,
+                        codex_cli_path_changed,
+                        codex_model_changed,
+                        key_draft_changed,
+                        key_store,
+                        key_clear,
+                    ),
+                )),
                 subscription_auth_row(
                     palette,
                     provider_setup_index,
@@ -1378,423 +1517,87 @@ pub(crate) fn settings_content(
                     refresh_provider_models,
                     cancel_provider_models,
                 ),
-
-                StackPanel::new().children((
-                settings_quick_scan_tasks_section(
+            ))
+            .into(),
+        SettingsSection::Automation => StackPanel::new()
+            .children((
+                settings_intro(
                     palette,
-                    scan_catalog,
-                    settings,
-                    editable,
-                    toggle_quick_task,
+                    "Automation only ever runs one-click safe fixes that need no restart. Repairs, and anything that opens a Windows tool, always wait for you.",
                 ),
-                    settings_section(palette, "GENERAL"),
-                    settings_row(
-                    palette,
-                    "Theme",
-                    None,
-                    ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
-                        .items_source(["System", "Light", "Dark"])
-                        .selected_index(Some(theme_index))
-                        .is_enabled(editable)
-                        .automation_name("Theme")
-                        .on_selection_changed(theme_changed),
-                    54.0,
-                ),
-                    settings_row(
-                    palette,
-                    "Export format",
-                    None,
-                    ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
-                        .items_source(["Text", "JSON", "HTML (print or save as PDF)"])
-                        .selected_index(export_format_index)
-                        .is_enabled(editable)
-                        .automation_name("Export format")
-                        .on_selection_changed(export_format_changed),
-                    54.0,
-                ),
-                    settings_check_row(
-                    palette,
-                    "Auto-save scans",
-                    None,
-                    CheckBox::new()
-                        .is_checked(settings.auto_save)
-                        .is_enabled(editable)
-                        .automation_name("Auto-save scans")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        auto_save_changed.call(v.unwrap_or(false));
-                    }),
-                    52.0,
-                ),
-                    settings_check_row(
-                    palette,
-                    "Desktop notifications",
-                    Some("Notify when a scan finishes in the background"),
-                    CheckBox::new()
-                        .is_checked(settings.show_notifications)
-                        .is_enabled(editable)
-                        .automation_name("Desktop notifications")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        notifications_changed.call(v.unwrap_or(false));
-                    }),
-                    62.0,
-                ),
-                    settings_check_row(
-                    palette,
-                    "Scan on startup",
-                    None,
-                    CheckBox::new()
-                        .is_checked(settings.scan_on_startup)
-                        .is_enabled(editable)
-                        .automation_name("Scan on startup")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        scan_on_startup_changed.call(v.unwrap_or(false));
-                    }),
-                    52.0,
-                ),
-                    settings_check_row(
+                settings_row(
                     palette,
                     "Run safe fixes after each scan",
                     Some("One-click safe fixes for detected issues run automatically when a scan finishes; repairs wait for you."),
-                    CheckBox::new()
-                        .is_checked(settings.auto_fix_safe_issues)
-                        .is_enabled(editable)
-                        .automation_name("Run safe fixes after each scan")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        auto_fix_changed.call(v.unwrap_or(false));
-                    }),
-                    59.0,
-                ),
-                    settings_check_row(
-                    palette,
-                    "Close to tray",
-                    Some("Closing the window keeps the app running in the system tray"),
-                    CheckBox::new()
-                        .is_checked(settings.close_to_tray)
-                        .is_enabled(editable)
-                        .automation_name("Close to tray")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                        close_to_tray_changed.call(v.unwrap_or(false));
-                    }),
-                    66.0,
-                ),
-                    settings_row(
-                    palette,
-                    "Max concurrent tasks",
-                    None,
-                    NumberBox::new()
-                        .width(90.0)
-                        .height(32.0)
-                        .minimum(1.0)
-                        .maximum(f64::from(SETTINGS_MAX_CONCURRENT_TASKS))
-                        .value(Some(f64::from(settings.max_concurrent_tasks)))
-                        .is_enabled(editable)
-                        .automation_name("Max concurrent tasks")
-                        .on_value_changed(max_concurrent_tasks_changed)
-                        .horizontal_alignment(HorizontalAlignment::Right),
-                    54.0,
+                    settings_toggle(
+                        settings.auto_fix_safe_issues,
+                        editable,
+                        "Run safe fixes after each scan",
+                        auto_fix_changed,
                     ),
-                )),
-            )),
-        ).into()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn settings_content_bottom(
-    palette: Palette,
-    theme: WindowTheme,
-    dialog_size: (f64, f64),
-    settings: &AppSettings,
-    provider_setup_partial: bool,
-    editable: bool,
-    scan_catalog: &[DiagnosticTask],
-    toggle_quick_task: Callback<String>,
-    theme_changed: Callback<Option<usize>>,
-    export_format_changed: Callback<Option<usize>>,
-    auto_save_changed: Callback<bool>,
-    notifications_changed: Callback<bool>,
-    scan_on_startup_changed: Callback<bool>,
-    close_to_tray_changed: Callback<bool>,
-    max_concurrent_tasks_changed: Callback<Option<f64>>,
-    codex_cli_path_changed: Callback<String>,
-    codex_model_changed: Callback<Option<usize>>,
-) -> View {
-    let theme_index = match theme {
-        WindowTheme::System => 0,
-        WindowTheme::Light => 1,
-        WindowTheme::Dark => 2,
-    };
-    let export_format_index =
-        selected_setting_index(&settings.export_format, &["text", "json", "html"]);
-    let (codex_model_items, codex_model_index) = codex_model_options(settings);
-    let top_tail = Border::new()
-        .height(55.0)
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(
-            TextBox::new()
-                .width(260.0)
-                .height(32.0)
-                .text(settings.codex_cli_path.clone().unwrap_or_default())
-                .placeholder_text("Auto-detected")
-                .is_enabled(editable)
-                .on_text_changed(move |value: std::rc::Rc<str>| {
-                    codex_cli_path_changed.call(value.to_string());
-                })
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .vertical_alignment(VerticalAlignment::Top)
-                .margin(Thickness::new(0.0, 10.0, 0.0, 0.0)),
-        );
-    let model = Border::new()
-        .height(167.0)
-        .padding(Thickness::new(0.0, 13.0, 0.0, 0.0))
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(
-            StackPanel::new().children((
-                StackPanel::new().spacing(2.0).children((
-                    TextBlock::new()
-                        .text("Model")
-                        .font_size(13.0)
-                        .font_weight(FontWeight::SEMI_BOLD),
-                    TextBlock::new()
-                        .text("Optional. Empty uses the CLI’s default model")
-                        .font_size(11.0)
-                        .foreground(palette.muted),
-                )),
-                StackPanel::new()
-                    .width(356.0)
-                    .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .children((
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(8.0)
-                            .children((
-                                ComboBox::new()
-                                    .width(232.0)
-                                    .height(32.0)
-                                    .items_source(codex_model_items)
-                                    .selected_index(codex_model_index)
-                                    .is_enabled(editable)
-                                    .automation_name("Codex model")
-                                    .on_selection_changed(codex_model_changed),
-                                Button::new()
-                                    .width(112.0)
-                                    .height(32.0)
-                                    .is_enabled(!provider_setup_partial)
-                                    .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
-                            )),
-                        Border::new()
-                            .width(356.0)
-                            .height(44.0)
-                            .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
-                            .padding(Thickness::xy(8.0, 0.0))
-                            .background(Color::argb(190, 59, 70, 82))
-                            .corner_radius(5.0)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .content(
-                                Grid::new()
-                                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                                    .children((
-                                        StackPanel::new().spacing(1.0).children((
-                                            TextBlock::new()
-                                                .text("GPT-5.6-Luna")
-                                                .font_size(11.0)
-                                                .font_weight(FontWeight::SEMI_BOLD),
-                                            TextBlock::new()
-                                                .text("Fast and affordable agentic coding model.")
-                                                .font_size(10.0),
-                                        )),
-                                        TextBlock::new()
-                                            .text("gpt-5.6-luna")
-                                            .grid_column(1)
-                                            .font_size(10.5)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .vertical_alignment(VerticalAlignment::Top),
-                                    )),
-                            ),
-                        TextBlock::new()
-                            .text("Provider default: gpt-5.6-sol")
-                            .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
-                            .font_size(10.5)
-                            .foreground(palette.muted)
-                            .horizontal_alignment(HorizontalAlignment::Right),
-                    )),
-            )),
-        );
-    let description_and_general = StackPanel::new().children((
-        Border::new()
-            .height(53.0)
-            .padding(Thickness::new(0.0, 4.0, 0.0, 4.0))
-            .content(
-                TextBlock::new()
-                    .text("Runs through OpenAI's Codex CLI with your ChatGPT plan — no API key, and this app never stores an OpenAI token.")
-                    .font_size(13.0)
-                    .text_wrapping(TextWrapping::Wrap),
-            ),
-        settings_quick_scan_tasks_section(
+                ),
+                settings_row(
+                    palette,
+                    "Let the assistant run safe fixes",
+                    Some("A one-click safe fix the assistant stages, or the safe part of a fix plan it proposes, runs without another click. Repairs and anything that opens a Windows tool still wait for you."),
+                    settings_toggle(
+                        settings.assistant_may_run_safe_fixes,
+                        editable,
+                        "Let the assistant run safe fixes",
+                        assistant_fixes_changed,
+                    ),
+                ),
+            ))
+            .into(),
+        SettingsSection::QuickScanTasks => settings_quick_scan_tasks_section(
             palette,
             scan_catalog,
             settings,
             editable,
             toggle_quick_task,
         ),
-        settings_section(palette, "GENERAL"),
-    ));
+    };
 
-    ScrollViewer::new()
-        .width(settings_body_width(dialog_size))
-        .height(settings_body_height(dialog_size))
-        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-        .vertical_scroll_bar_visibility(ScrollBarVisibility::Visible)
-        .content(
-            StackPanel::new().children((
-                top_tail,
-                model,
-                description_and_general,
-                settings_row(
-                    palette,
-                    "Theme",
-                    None,
-                    ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
-                        .items_source(["System", "Light", "Dark"])
-                        .selected_index(Some(theme_index))
-                        .is_enabled(editable)
-                        .automation_name("Theme")
-                        .on_selection_changed(theme_changed),
-                    53.0,
+    // Keyed by section: a new section mounts a fresh viewer, so it opens at
+    // the top instead of inheriting the previous section's scroll offset.
+    Grid::new()
+        .keyed_children([KeyedView::new(
+            section.label(),
+            ScrollViewer::new()
+                .width(body_size.0)
+                .height(body_size.1)
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(
+                    Border::new()
+                        .padding(Thickness::new(24.0, 16.0, 24.0, 16.0))
+                        .content(rows),
                 ),
-                settings_row(
-                    palette,
-                    "Export format",
-                    None,
-                    ComboBox::new()
-                        .width(260.0)
-                        .height(32.0)
-                        .items_source(["Text", "JSON", "HTML (print or save as PDF)"])
-                        .selected_index(export_format_index)
-                        .is_enabled(editable)
-                        .automation_name("Export format")
-                        .on_selection_changed(export_format_changed),
-                    53.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Auto-save scans",
-                    None,
-                    CheckBox::new()
-                        .is_checked(settings.auto_save)
-                        .is_enabled(editable)
-                        .automation_name("Auto-save scans")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                            auto_save_changed.call(v.unwrap_or(false));
-                        }),
-                    43.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Desktop notifications",
-                    Some("Notify when a scan finishes in the background"),
-                    CheckBox::new()
-                        .is_checked(settings.show_notifications)
-                        .is_enabled(editable)
-                        .automation_name("Desktop notifications")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                            notifications_changed.call(v.unwrap_or(false));
-                        }),
-                    60.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Scan on startup",
-                    None,
-                    CheckBox::new()
-                        .is_checked(settings.scan_on_startup)
-                        .is_enabled(editable)
-                        .automation_name("Scan on startup")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                            scan_on_startup_changed.call(v.unwrap_or(false));
-                        }),
-                    42.0,
-                ),
-                settings_check_row(
-                    palette,
-                    "Close to tray",
-                    Some("Closing the window keeps the app running in the system tray"),
-                    CheckBox::new()
-                        .is_checked(settings.close_to_tray)
-                        .is_enabled(editable)
-                        .automation_name("Close to tray")
-                        .on_is_checked_changed(move |v: Option<bool>| {
-                            close_to_tray_changed.call(v.unwrap_or(false));
-                        }),
-                    59.0,
-                ),
-                settings_row(
-                    palette,
-                    "Max concurrent tasks",
-                    None,
-                    NumberBox::new()
-                        .width(90.0)
-                        .height(32.0)
-                        .minimum(1.0)
-                        .maximum(f64::from(SETTINGS_MAX_CONCURRENT_TASKS))
-                        .value(Some(f64::from(settings.max_concurrent_tasks)))
-                        .is_enabled(editable)
-                        .automation_name("Max concurrent tasks")
-                        .on_value_changed(max_concurrent_tasks_changed)
-                        .horizontal_alignment(HorizontalAlignment::Right),
-                    67.0,
-                ),
-            )),
-        )
+        )])
         .into()
 }
 
-pub(crate) fn settings_section(palette: Palette, label: &'static str) -> View {
-    Border::new()
-        .height(if label == "AI ASSISTANT" { 37.0 } else { 38.0 })
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(
-            TextBlock::new()
-                .text(label)
-                .font_size(10.5)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .foreground(palette.muted)
-                .vertical_alignment(VerticalAlignment::Bottom)
-                .margin(Thickness::new(0.0, 0.0, 0.0, 7.0)),
-        )
-        .into()
-}
-
+/// One settings row: label and help on the left, the control on the right,
+/// over a hairline. Wraps the control under the label when space is short.
 pub(crate) fn settings_row(
     palette: Palette,
     label: &'static str,
     hint: Option<&'static str>,
     control: impl Into<View>,
-    height: f64,
 ) -> View {
-    let label = settings_label(palette, label, hint);
-
     Border::new()
-        .height(height)
+        .min_height(52.0)
+        .padding(Thickness::xy(0.0, 12.0))
         .border_brush(palette.border)
         .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
         .content(
             Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Pixel(260.0)])
-                .column_spacing(16.0)
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(24.0)
                 .children((
                     Border::new()
                         .vertical_alignment(VerticalAlignment::Center)
-                        .content(label),
+                        .content(settings_label(palette, label, hint)),
                     Border::new()
                         .grid_column(1)
                         .vertical_alignment(VerticalAlignment::Center)
@@ -1810,87 +1613,47 @@ pub(crate) fn settings_label(
     label: &'static str,
     hint: Option<&'static str>,
 ) -> View {
+    let title = TextBlock::new()
+        .text(label)
+        .font_size(BODY)
+        .font_weight(FontWeight::MEDIUM)
+        .text_wrapping(TextWrapping::Wrap);
     if let Some(hint) = hint {
         StackPanel::new()
             .spacing(2.0)
             .children((
-                TextBlock::new()
-                    .text(label)
-                    .font_size(14.0)
-                    .font_weight(FontWeight::SEMI_BOLD),
+                title,
                 TextBlock::new()
                     .text(hint)
-                    .font_size(11.5)
+                    .font_size(CAPTION)
                     .foreground(palette.muted)
                     .text_wrapping(TextWrapping::Wrap),
             ))
             .into()
     } else {
-        TextBlock::new()
-            .text(label)
-            .font_size(14.0)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .vertical_alignment(VerticalAlignment::Center)
-            .into()
+        title.vertical_alignment(VerticalAlignment::Center).into()
     }
 }
 
+/// A row whose control is too wide to sit beside the label: the control goes
+/// under it, right-aligned.
 pub(crate) fn settings_wrapped_row(
     palette: Palette,
     label: &'static str,
     hint: Option<&'static str>,
     control: impl Into<View>,
-    height: f64,
 ) -> View {
     Border::new()
-        .height(height)
+        .padding(Thickness::xy(0.0, 12.0))
         .border_brush(palette.border)
         .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
         .content(
-            Grid::new()
-                .rows([GridLength::Star(1.0), GridLength::Auto])
-                .children((
-                    Border::new()
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(settings_label(palette, label, hint)),
-                    Border::new()
-                        .grid_row(1)
-                        .margin(Thickness::new(0.0, 0.0, 0.0, 9.0))
-                        .horizontal_alignment(HorizontalAlignment::Right)
-                        .content(control),
-                )),
-        )
-        .into()
-}
-
-pub(crate) fn settings_check_row(
-    palette: Palette,
-    label: &'static str,
-    hint: Option<&'static str>,
-    checkbox: CheckBox,
-    height: f64,
-) -> View {
-    Border::new()
-        .min_height(height)
-        .padding(Thickness::new(0.0, 4.0, 0.0, 4.0))
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(12.0)
-                .children((
-                    Border::new()
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(settings_label(palette, label, hint)),
-                    Border::new()
-                        .grid_column(1)
-                        .height(32.0)
-                        .margin(Thickness::new(0.0, 0.0, 4.0, 0.0))
-                        .horizontal_alignment(HorizontalAlignment::Right)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(checkbox),
-                )),
+            StackPanel::new().spacing(8.0).children((
+                settings_label(palette, label, hint),
+                Border::new()
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .content(control),
+            )),
         )
         .into()
 }
@@ -1953,6 +1716,7 @@ pub(crate) fn chatgpt_accounts_view(
     });
     let button = |label: &str, enabled: bool, callback: Callback<()>| {
         Button::new()
+            .tone(palette, Tone::Secondary)
             .is_enabled(enabled)
             .on_click(callback)
             .content(label)
@@ -1986,53 +1750,64 @@ pub(crate) fn chatgpt_accounts_view(
             }))
             .into(),
     );
+    // Two short rows: all four in one row overflow the dialog at the
+    // minimum window width and clip Cancel.
     chatgpt_children.push(
         StackPanel::new()
-            .orientation(Orientation::Horizontal)
             .spacing(8.0)
             .children((
-                button(
-                    if consent {
-                        "Enable ChatGPT plan usage"
-                    } else if selected.is_some() {
-                        "Reconnect"
-                    } else {
-                        "Continue with ChatGPT"
-                    },
-                    enabled,
-                    vc.callback(move |()| {
-                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
-                            account: reconnect.clone(),
-                            consent,
-                        }))
-                    }),
-                ),
-                button(
-                    "Add account",
-                    enabled,
-                    vc.callback(|()| {
-                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
-                            account: None,
-                            consent: false,
-                        }))
-                    }),
-                ),
-                button(
-                    "Sign out",
-                    enabled && selected.is_some(),
-                    vc.callback(move |()| {
-                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::SignOut(
-                            signout.clone(),
-                        )))
-                    }),
-                ),
-                button(
-                    "Cancel",
-                    snapshot.busy,
-                    vc.callback(|()| {
-                        Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Cancel))
-                    }),
-                ),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button(
+                            if consent {
+                                "Enable ChatGPT plan usage"
+                            } else if selected.is_some() {
+                                "Reconnect"
+                            } else {
+                                "Continue with ChatGPT"
+                            },
+                            enabled,
+                            vc.callback(move |()| {
+                                Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
+                                    account: reconnect.clone(),
+                                    consent,
+                                }))
+                            }),
+                        ),
+                        button(
+                            "Add account",
+                            enabled,
+                            vc.callback(|()| {
+                                Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Connect {
+                                    account: None,
+                                    consent: false,
+                                }))
+                            }),
+                        ),
+                    )),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button(
+                            "Sign out",
+                            enabled && selected.is_some(),
+                            vc.callback(move |()| {
+                                Message::Settings(SettingsMsg::ChatGpt(AccountCommand::SignOut(
+                                    signout.clone(),
+                                )))
+                            }),
+                        ),
+                        button(
+                            "Cancel",
+                            snapshot.busy,
+                            vc.callback(|()| {
+                                Message::Settings(SettingsMsg::ChatGpt(AccountCommand::Cancel))
+                            }),
+                        ),
+                    )),
             ))
             .into(),
     );
@@ -2068,10 +1843,16 @@ pub(crate) fn chatgpt_accounts_view(
                 .into(),
         );
     }
-    StackPanel::new()
-        .spacing(10.0)
-        .automation_name("ChatGPT plan account")
-        .children(chatgpt_children)
+    Border::new()
+        .padding(Thickness::xy(0.0, 12.0))
+        .border_brush(palette.border)
+        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+        .content(
+            StackPanel::new()
+                .spacing(10.0)
+                .automation_name("ChatGPT plan account")
+                .children(chatgpt_children),
+        )
         .into()
 }
 

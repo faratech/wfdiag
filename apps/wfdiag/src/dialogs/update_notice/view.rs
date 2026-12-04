@@ -9,7 +9,11 @@ use windows_reactor::*;
 
 impl UpdateNoticeDialog {
     /// The transient info bar, or nothing when it is not showing.
-    pub(crate) fn view(&self, vc: &mut ViewContext<WfdiagShell>) -> View {
+    pub(crate) fn view(
+        &self,
+        palette: crate::widgets::palette_colors::Palette,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> View {
         if self.visible {
             self.info
                 .as_ref()
@@ -27,17 +31,13 @@ impl UpdateNoticeDialog {
                         .on_pointer_exited(vc.callback(move |_| {
                             Message::UpdateNotice(UpdateNoticeMsg::PointerExited { epoch })
                         }))
-                        .content(
-                            InfoBar::new()
-                                .title(format!("Update available: v{}", update.version))
-                                .message("Open About to download the new version")
-                                .severity(InfoBarSeverity::Informational)
-                                .is_open(true)
-                                .is_closable(true)
-                                .on_closed(vc.message(Message::UpdateNotice(
-                                    UpdateNoticeMsg::Closed { epoch },
-                                ))),
-                        )
+                        .content(crate::widgets::feedback::toast(
+                            palette,
+                            crate::widgets::feedback::Severity::Info,
+                            format!("Update available: v{}", update.version),
+                            "Open About to download the new version",
+                            vc.message(Message::UpdateNotice(UpdateNoticeMsg::Closed { epoch })),
+                        ))
                         .into()
                 })
         } else {

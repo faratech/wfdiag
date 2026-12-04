@@ -30,15 +30,21 @@ impl ActionReviewDialog {
         let Some(proposal) = self.review.clone() else {
             return;
         };
-        if proposal.proposal_id != proposal_id {
+        if proposal.proposal_id != proposal_id
+            || self.answered_review.as_deref() == Some(proposal_id)
+        {
             return;
         }
+        self.answered_review = Some(proposal_id.to_string());
         let admin_blocked = !cx.shell.is_admin
             && proposal
                 .actions
                 .iter()
                 .any(|action| action.remediation.admin_required);
         if result == ContentDialogResult::Primary && admin_blocked {
+            // No engine command consumed the proposal: if the user declines
+            // the elevation prompt the dialog must stay answerable.
+            self.answered_review = None;
             cx.effect(Effect::RestartAsAdmin);
             return;
         }
@@ -54,12 +60,17 @@ impl ActionReviewDialog {
             if outcome.is_accepted() {
                 cx.status("Revalidating the reviewed remediation…");
             } else {
+                // Refused: the dialog stays up, so let the user answer again.
+                self.answered_review = None;
                 cx.report_rejection(&outcome);
             }
         } else {
             let outcome = cx.dispatch(AppCommand::DiscardProposal {
                 proposal_id: proposal.proposal_id,
             });
+            if !outcome.is_accepted() {
+                self.answered_review = None;
+            }
             cx.report_rejection(&outcome);
         }
     }
@@ -73,9 +84,12 @@ impl ActionReviewDialog {
         let Some(proposal) = self.repair_confirm.clone() else {
             return;
         };
-        if proposal.proposal_id != proposal_id {
+        if proposal.proposal_id != proposal_id
+            || self.answered_repair.as_deref() == Some(proposal_id)
+        {
             return;
         }
+        self.answered_repair = Some(proposal_id.to_string());
         let outcome = if result == ContentDialogResult::Primary {
             cx.dispatch(AppCommand::ApproveAction {
                 proposal_id: proposal.proposal_id,
@@ -86,6 +100,10 @@ impl ActionReviewDialog {
                 proposal_id: proposal.proposal_id,
             })
         };
+        if !outcome.is_accepted() {
+            // Refused: the dialog stays up, so let the user answer again.
+            self.answered_repair = None;
+        }
         if outcome.is_accepted() && result == ContentDialogResult::Primary {
             cx.status("Revalidating the reviewed remediation…");
         } else {

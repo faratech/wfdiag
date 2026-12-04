@@ -59,8 +59,8 @@ pub(crate) enum Effect {
     BeginScan(ScanKind),
     /// Re-collect exactly these tasks (the unverified checks' sources).
     BeginTargetedScan(Vec<String>),
-    /// Copy the finished AI report to the clipboard.
-    CopyReport(String),
+    /// Copy text (e.g. an AI report or assistant reply) to the clipboard.
+    CopyText { text: String, label: &'static str },
     /// Stage the remediation the assistant asked for, through the Issues
     /// page's normal prepare/approve flow.
     StageRemediation {

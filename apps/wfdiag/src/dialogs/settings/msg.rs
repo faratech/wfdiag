@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 use crate::app::message::SettingsDialogAction;
+use crate::dialogs::settings::state::SettingsSection;
 use wfdiag_app::domain::subscriptions::InstallPrompt;
 use wfdiag_native_ai_chat::SubscriptionAuthProvider;
 use windows_reactor::*;
@@ -14,6 +15,8 @@ pub(crate) enum SettingsMsg {
     ChatGptUsage,
     OpenChatGpt,
     Open,
+    /// The section rail selected another section.
+    SelectSection(SettingsSection),
     /// One control changed, or the dialog was committed or cancelled.
     Dialog {
         epoch: u64,

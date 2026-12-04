@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
-use crate::app::consts::{BOT_AVATAR, ISSUE_WARN_DARK};
+use crate::app::consts::BOT_AVATAR;
 use crate::app::message::Message;
 use crate::app::policy::{
     OnboardingAction, OnboardingCandidate, SignInBanner, SignInBannerAction,
@@ -18,11 +18,22 @@ use crate::app::state::{
 use crate::dialogs::settings::msg::SettingsMsg;
 use crate::fixtures::visual::VisualState;
 use crate::screens::ai::state::{AiMsg, AiScreen};
-use crate::widgets::chrome::{fa_icon_label, page_header, placed};
+use crate::widgets::badges::status_dot;
+use crate::widgets::buttons::{Tone, Toned};
+use crate::widgets::chrome::{
+    empty_view, estimated_label_width, fa_icon_label, flow_rows, page_header_with, segment_button,
+    segmented,
+};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
-use crate::widgets::markdown_render::{MarkdownStyle, render_markdown_lite};
+use crate::widgets::markdown_render::{
+    MarkdownStyle, render_markdown_lite, render_markdown_lite_arc,
+};
 use crate::widgets::palette_colors::Palette;
+use crate::widgets::typography::{
+    BODY, CAPTION, CARD_RADIUS, CONTROL_RADIUS, DIALOG_RADIUS, LABEL, MONOSPACE_FONT, ROW_RADIUS,
+    SECTION, TITLE,
+};
 use wfdiag_native_ai_chat::{
     ChatToolActivity, ChatToolActivityState, ChatToolHistory, ProviderUse,
 };
@@ -119,15 +130,18 @@ impl AiScreen {
     /// Paint the page from the screen's own state plus the chrome's env.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
-        let chatgpt_controls = if env.deterministic_visual {
-            crate::widgets::chrome::empty_view()
+        // Hidden at narrow widths, where they would squeeze the Assistant |
+        // Scan Report switch out of the header; both stay reachable in
+        // Settings › Providers (ChatGPT plan account).
+        let chatgpt_controls = if env.deterministic_visual || env.narrow {
+            empty_view()
         } else {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
                     Button::new()
-                        .height(32.0)
+                        .tone(env.palette, Tone::Ghost)
                         .on_click(vc.message(Message::Settings(SettingsMsg::OpenChatGpt)))
                         .content(if self.chatgpt.connected() {
                             "ChatGPT account"
@@ -135,7 +149,7 @@ impl AiScreen {
                             "Continue with ChatGPT"
                         }),
                     Button::new()
-                        .height(32.0)
+                        .tone(env.palette, Tone::Ghost)
                         .on_click(vc.message(Message::Settings(SettingsMsg::ChatGptUsage)))
                         .content("Manage usage"),
                 ))
@@ -169,9 +183,21 @@ impl AiScreen {
                 total: env.scan.total,
                 current_task: env.scan.current_task,
             },
+            AiStreamUi {
+                transcript_reference: &self.transcript_reference,
+                pinned_to_bottom: self.pinned_to_bottom,
+                preparing_label: self.preparing_label.as_deref(),
+                has_last_prompt: self.last_prompt.is_some(),
+                jump_to_latest: vc.message(Message::Ai(AiMsg::JumpToLatest)),
+                copy_message: vc.callback(|turn| Message::Ai(AiMsg::CopyMessage(turn))),
+                retry_last_prompt: vc.message(Message::Ai(AiMsg::RetryLastPrompt)),
+                use_followup: vc.callback(|prompt| Message::Ai(AiMsg::UsePrompt(prompt))),
+            },
             vc.message(Message::Ai(AiMsg::SetMode(AiMode::Assistant))),
             vc.message(Message::Ai(AiMsg::SetMode(AiMode::ScanReport))),
-            vc.callback(|value| Message::Ai(AiMsg::ChatInputChanged(value))),
+            vc.callback(|value: std::rc::Rc<str>| {
+                Message::Ai(AiMsg::ChatInputChanged(value.to_string()))
+            }),
             vc.callback(|value| Message::Ai(AiMsg::UsePrompt(value))),
             vc.message(Message::Ai(AiMsg::SendChat)),
             vc.message(Message::Ai(AiMsg::NewConversation)),
@@ -208,6 +234,17 @@ impl AiScreen {
     }
 }
 
+pub(crate) struct AiStreamUi<'a> {
+    pub(crate) transcript_reference: &'a ElementRef<ScrollView>,
+    pub(crate) pinned_to_bottom: bool,
+    pub(crate) preparing_label: Option<&'a str>,
+    pub(crate) has_last_prompt: bool,
+    pub(crate) jump_to_latest: Callback<()>,
+    pub(crate) copy_message: Callback<u64>,
+    pub(crate) retry_last_prompt: Callback<()>,
+    pub(crate) use_followup: Callback<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ai_page(
     preferred_provider: &str,
@@ -229,9 +266,10 @@ pub(crate) fn ai_page(
     provider_loading: bool,
     provider_error: Option<&str>,
     preparation: AiPreparationUi<'_>,
+    stream_ui: AiStreamUi<'_>,
     assistant_mode: Callback<()>,
     report_mode: Callback<()>,
-    input_changed: Callback<String>,
+    input_changed: Callback<std::rc::Rc<str>>,
     use_prompt: Callback<String>,
     send: Callback<()>,
     new_conversation: Callback<()>,
@@ -272,6 +310,7 @@ pub(crate) fn ai_page(
     let chat_interaction_blocked = preparation.intent.is_some()
         || full_scan_consent.is_some()
         || cloud_fallback_consent.is_some();
+    let conversation_active = visual_state.is_conversation() || !chat_messages.is_empty();
     let prompts = [
         "Summarize my latest scan",
         "What failed and why?",
@@ -285,72 +324,23 @@ pub(crate) fn ai_page(
     } else {
         prompts
             .into_iter()
-            .enumerate()
-            .map(|(index, prompt)| {
+            .map(|prompt| {
                 let callback = use_prompt.clone();
-                KeyedView::new(
-                    index.to_string(),
-                    Border::new()
-                        .height(27.0)
-                        .background(palette.card)
-                        .border_brush(palette.border)
-                        .border_thickness(1.0)
-                        .corner_radius(999.0)
-                        .content(
-                            Button::new()
-                                .height(27.0)
-                                .is_enabled(
-                                    !provider_loading && !chat_pending && !chat_interaction_blocked,
-                                )
-                                .resource_overrides(
-                                    ResourceOverrides::new()
-                                        .set("ButtonBackground", Color::transparent())
-                                        .set("ButtonBackgroundPointerOver", Color::transparent())
-                                        .set("ButtonBackgroundPressed", Color::transparent())
-                                        .set("ButtonForeground", palette.text)
-                                        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                                        .set("ButtonPadding", Thickness::xy(10.0, 0.0)),
-                                )
-                                .on_click(move || {
-                                    callback.call(prompt.to_string());
-                                })
-                                .content(TextBlock::new().text(prompt).font_size(12.0)),
-                        ),
+                (
+                    Button::new()
+                        .tone(palette, Tone::Secondary)
+                        .min_height(28.0)
+                        .is_enabled(!provider_loading && !chat_pending && !chat_interaction_blocked)
+                        .on_click(move || {
+                            callback.call(prompt.to_string());
+                        })
+                        .content(TextBlock::new().text(prompt).font_size(CAPTION))
+                        .into(),
+                    estimated_label_width(prompt, CAPTION, 26.0),
                 )
             })
             .collect::<Vec<_>>()
     };
-
-    let mode_switch = Border::new()
-        .width(217.0)
-        .height(38.0)
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .padding(Thickness::uniform(3.0))
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(8.0)
-        .content(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(3.0)
-                .children((
-                    ai_mode_button(
-                        palette,
-                        FaIcon::CommentDots,
-                        "Assistant",
-                        mode == AiMode::Assistant,
-                        assistant_mode,
-                    ),
-                    ai_mode_button(
-                        palette,
-                        FaIcon::FileExport,
-                        "Scan Report",
-                        mode == AiMode::ScanReport,
-                        report_mode,
-                    ),
-                )),
-        );
 
     let (provider_label, execution_label, model_label, provider_ready, cloud_execution) =
         ai_provider_pill_content(
@@ -362,97 +352,22 @@ pub(crate) fn ai_page(
             provider_error,
         );
     let configure_ai = open_settings.clone();
-    // Compact: only the status dot, the provider name and the gear remain,
-    // as the Store shell hides `.ai-runtime-class` / `.ai-runtime-model`
-    // below 680 px of content width.
-    let provider_view = TextBlock::new()
-        .text(provider_label)
-        .font_size(12.0)
-        .font_weight(FontWeight::SEMI_BOLD)
-        .text_trimming(TextTrimming::CharacterEllipsis);
-    let provider_view = if pill_compact {
-        provider_view.max_width(150.0)
-    } else {
-        provider_view
-    };
-    let mut pill_children: Vec<View> = vec![
-        TextBlock::new()
-            .text("●")
-            .font_size(13.0)
-            .foreground(if cloud_execution {
-                palette.warn
-            } else if provider_ready {
-                palette.ok
-            } else {
-                palette.muted
-            })
-            .into(),
-        provider_view.into(),
-    ];
-    if !pill_compact {
-        pill_children.push(
-            TextBlock::new()
-                .text(execution_label)
-                .font_size(12.0)
-                .foreground(palette.muted)
-                .into(),
-        );
-        if let Some(model) = model_label {
-            pill_children.push(
-                TextBlock::new()
-                    .text(format!("·  {model}"))
-                    .max_width(190.0)
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .into(),
-            );
-        }
-    }
-    pill_children.push(
-        Button::new()
-            .width(27.0)
-            .height(27.0)
-            .resource_overrides(
-                ResourceOverrides::new()
-                    .set("ButtonBackground", Color::transparent())
-                    .set("ButtonBackgroundPointerOver", palette.active)
-                    .set("ButtonBackgroundPressed", palette.active)
-                    .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                    .set("ButtonPadding", Thickness::uniform(6.0))
-                    .set("ControlCornerRadius", CornerRadius::uniform(5.0)),
-            )
-            .automation_name("Open AI settings")
-            .on_click(open_settings.clone())
-            .content(icons::path(FaIcon::Settings))
-            .into(),
+    let locality = execution_label.trim_start_matches('·').trim().to_string();
+    let provider_chip = provider_chip(
+        palette,
+        &provider_label,
+        &locality,
+        model_label.as_deref(),
+        if cloud_execution {
+            palette.warn
+        } else if provider_ready {
+            palette.ok
+        } else {
+            palette.muted
+        },
+        pill_compact,
+        open_settings.clone(),
     );
-    let runtime_pill = Border::new()
-        .min_width(if pill_compact { 0.0 } else { 179.0 })
-        .height(38.0)
-        .padding(Thickness::new(10.0, 0.0, 5.0, 0.0))
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(999.0)
-        .content(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .vertical_alignment(VerticalAlignment::Center)
-                .children(pill_children),
-        );
-
-    // The Store UI keeps the mode tabs and provider status on one row even
-    // in the 900 px compact state. Stacking them steals 46 px from the chat
-    // surface and is the source of the compact composer clipping.
-    let mode_bar = Border::new()
-        .margin(Thickness::new(0.0, 6.0, 0.0, -6.0))
-        .content(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .children((mode_switch, placed(runtime_pill, 1, 0))),
-        );
 
     // The composer is part of the workspace's fixed bottom row. Matching the
     // workspace to the actual client height keeps it pinned in view instead
@@ -463,7 +378,6 @@ pub(crate) fn ai_page(
         ai_assistant_workspace(
             palette,
             narrow,
-            workspace_height,
             visual_state,
             input,
             composer_reference,
@@ -479,12 +393,12 @@ pub(crate) fn ai_page(
             provider_ready || deterministic_visual,
             configure_ai,
             send,
-            new_conversation,
             allow_cloud_fallback,
             never_cloud_fallback,
             approve_full_scan,
             dismiss_full_scan,
             preparation,
+            stream_ui,
             cancel_preparation.clone(),
             retry_preparation.clone(),
             chat_pending,
@@ -492,11 +406,11 @@ pub(crate) fn ai_page(
             &onboarding,
             onboarding_action.clone(),
             dismiss_onboarding.clone(),
+            provider_chip,
         )
     } else {
         ai_scan_report_workspace(
             palette,
-            workspace_height,
             report_text,
             report_provider,
             report_provider_use,
@@ -518,25 +432,163 @@ pub(crate) fn ai_page(
         )
     };
 
-    let mut page_children: Vec<View> = vec![page_header(palette, Page::Ai, chatgpt_controls)];
-    if let Some(banner) = sign_in_banner
-        && ai_enabled
-        && !deterministic_visual
-    {
-        page_children.push(sign_in_banner_card(
+    // Header: the mode switch is the page's metadata; New conversation is
+    // its one page action. (The old "WindowsForum Assistant" card header and
+    // the runtime pill's gear — a third Settings gear on screen — are gone:
+    // the provider chip in the composer opens AI settings.)
+    let mode_switch = segmented(
+        palette,
+        vec![
+            segment_button(
+                palette,
+                "Assistant",
+                mode == AiMode::Assistant,
+                assistant_mode,
+            ),
+            segment_button(
+                palette,
+                "Scan Report",
+                mode == AiMode::ScanReport,
+                report_mode,
+            ),
+        ],
+    );
+    let new_conversation_button: View = if mode == AiMode::Assistant {
+        Button::new()
+            .tone(palette, Tone::Secondary)
+            .is_enabled(conversation_active && !chat_pending && !chat_interaction_blocked)
+            .on_click(new_conversation)
+            .automation_name("New conversation")
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(7.0)
+                    .children((
+                        SymbolIcon::new()
+                            .symbol(Symbol::Add)
+                            .width(12.0)
+                            .height(12.0)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        TextBlock::new()
+                            .text("New conversation")
+                            .font_size(BODY)
+                            .font_weight(FontWeight::MEDIUM)
+                            .vertical_alignment(VerticalAlignment::Center),
+                    )),
+            )
+            .into()
+    } else {
+        empty_view()
+    };
+    let header_actions = StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .children((chatgpt_controls, new_conversation_button));
+
+    // The sign-in banner shares the workspace's fixed height (an Auto row
+    // above it), so it can never push the composer below the viewport.
+    let banner: View = match sign_in_banner {
+        Some(banner) if ai_enabled && !deterministic_visual => sign_in_banner_card(
             palette,
             &banner,
             sign_in_banner_action,
             dismiss_sign_in_banner,
-        ));
-    }
-    page_children.push(mode_bar.into());
-    page_children.push(workspace);
-
+        ),
+        _ => empty_view(),
+    };
     StackPanel::new()
-        .spacing(16.0)
-        .children(page_children)
+        .spacing(0.0)
+        .children((
+            page_header_with(palette, Page::Ai, mode_switch, header_actions),
+            Grid::new()
+                .height(workspace_height)
+                .rows([GridLength::Auto, GridLength::Star(1.0)])
+                .children((banner, Border::new().grid_row(1).content(workspace))),
+        ))
         .into()
+}
+
+/// The provider chip in the composer: status dot, provider, locality and a
+/// chevron. It is the one route to AI settings on this page.
+fn provider_chip(
+    palette: Palette,
+    provider: &str,
+    locality: &str,
+    model: Option<&str>,
+    dot: Color,
+    compact: bool,
+    open_settings: Callback<()>,
+) -> View {
+    let mut children: Vec<View> = vec![
+        status_dot(dot),
+        TextBlock::new()
+            .text(provider)
+            .font_size(CAPTION)
+            .max_width(if compact { 150.0 } else { 220.0 })
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center)
+            .into(),
+    ];
+    if !compact && !locality.is_empty() {
+        children.push(
+            TextBlock::new()
+                .text(locality)
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into(),
+        );
+    }
+    children.push(
+        // A font glyph, not a resized PathIcon: PathIcon geometry is drawn at
+        // its native 16 px and a smaller box clips it instead of scaling.
+        FontIcon::new()
+            .glyph("\u{E70D}")
+            .font_size(10.0)
+            .foreground(palette.muted)
+            .vertical_alignment(VerticalAlignment::Center)
+            .into(),
+    );
+    let mut name = format!("AI provider: {provider}");
+    if !locality.is_empty() {
+        name.push_str(", ");
+        name.push_str(locality);
+    }
+    if let Some(model) = model {
+        name.push_str(", ");
+        name.push_str(model);
+    }
+    name.push_str(". Open AI settings");
+    let chip = Button::new()
+        .height(26.0)
+        .on_click(open_settings)
+        .automation_name(name)
+        .padding(Thickness::xy(8.0, 0.0))
+        .resource_overrides(
+            ResourceOverrides::new()
+                .set("ButtonBackground", Color::transparent())
+                .set("ButtonBackgroundPointerOver", palette.active)
+                .set("ButtonBackgroundPressed", palette.selected)
+                .set("ButtonForeground", palette.secondary)
+                .set("ButtonForegroundPointerOver", palette.text)
+                .set("ButtonForegroundPressed", palette.text)
+                .set("ButtonBorderBrush", palette.border_strong)
+                .set("ButtonBorderBrushPointerOver", palette.border_strong)
+                .set("ButtonBorderBrushPressed", palette.border_strong)
+                .set("ButtonBorderThemeThickness", Thickness::uniform(1.0))
+                .set("ButtonPadding", Thickness::xy(8.0, 0.0))
+                .set("ControlCornerRadius", CornerRadius::uniform(ROW_RADIUS)),
+        )
+        .content(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(7.0)
+                .children(children),
+        );
+    match model {
+        Some(model) => View::from(chip).tooltip(model),
+        None => chip.into(),
+    }
 }
 
 fn sign_in_banner_card(
@@ -553,11 +605,12 @@ fn sign_in_banner_card(
         }
     };
     Border::new()
-        .background(palette.card_strong)
-        .border_brush(palette.accent)
+        .background(palette.card)
+        .border_brush(palette.border)
         .border_thickness(1.0)
-        .corner_radius(9.0)
-        .padding(Thickness::new(16.0, 12.0, 16.0, 12.0))
+        .corner_radius(CARD_RADIUS)
+        .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+        .padding(Thickness::new(14.0, 10.0, 12.0, 10.0))
         .automation_name(banner.title.clone())
         .content(
             Grid::new()
@@ -567,11 +620,11 @@ fn sign_in_banner_card(
                     StackPanel::new().spacing(3.0).children((
                         TextBlock::new()
                             .text(banner.title.clone())
-                            .font_size(13.5)
-                            .font_weight(FontWeight::SEMI_BOLD),
+                            .font_size(BODY)
+                            .font_weight(FontWeight::MEDIUM),
                         TextBlock::new()
                             .text(banner.body.clone())
-                            .font_size(11.5)
+                            .font_size(CAPTION)
                             .foreground(palette.muted)
                             .text_wrapping(TextWrapping::Wrap),
                     )),
@@ -582,20 +635,7 @@ fn sign_in_banner_card(
                         .vertical_alignment(VerticalAlignment::Center)
                         .children((
                             Button::new()
-                                .height(30.0)
-                                .resource_overrides(
-                                    ResourceOverrides::new()
-                                        .set("ButtonBackground", palette.accent)
-                                        .set("ButtonBackgroundPointerOver", palette.accent)
-                                        .set("ButtonBackgroundPressed", palette.accent)
-                                        .set("ButtonForeground", Color::rgb(255, 255, 255))
-                                        .set(
-                                            "ButtonForegroundPointerOver",
-                                            Color::rgb(255, 255, 255),
-                                        )
-                                        .set("ButtonForegroundPressed", Color::rgb(255, 255, 255))
-                                        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0)),
-                                )
+                                .tone(palette, Tone::Secondary)
                                 .automation_name(format!(
                                     "{} · {}",
                                     banner.action_label, banner.title
@@ -603,63 +643,11 @@ fn sign_in_banner_card(
                                 .on_click(act)
                                 .content(banner.action_label),
                             Button::new()
-                                .height(30.0)
+                                .tone(palette, Tone::Ghost)
                                 .automation_name("Not now")
                                 .on_click(dismiss)
                                 .content("Not now"),
                         )),
-                )),
-        )
-        .into()
-}
-
-pub(crate) fn ai_mode_button(
-    palette: Palette,
-    icon: FaIcon,
-    label: &'static str,
-    selected: bool,
-    action: Callback<()>,
-) -> View {
-    Button::new()
-        .width(if label == "Assistant" { 96.0 } else { 112.0 })
-        .height(30.0)
-        .resource_overrides(
-            ResourceOverrides::new()
-                .set(
-                    "ButtonBackground",
-                    if selected {
-                        palette.active
-                    } else {
-                        Color::transparent()
-                    },
-                )
-                .set("ButtonBackgroundPointerOver", palette.active)
-                .set("ButtonBackgroundPressed", palette.active)
-                .set(
-                    "ButtonForeground",
-                    if selected {
-                        palette.text
-                    } else {
-                        palette.muted
-                    },
-                )
-                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                .set("ButtonPadding", Thickness::xy(4.0, 0.0))
-                .set("ControlCornerRadius", CornerRadius::uniform(6.0)),
-        )
-        .on_click(action)
-        .automation_name(label)
-        .content(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .vertical_alignment(VerticalAlignment::Center)
-                .children((
-                    icons::path(icon).width(13.0).height(13.0),
-                    TextBlock::new()
-                        .text(label)
-                        .font_size(12.0)
-                        .vertical_alignment(VerticalAlignment::Center),
                 )),
         )
         .into()
@@ -682,8 +670,12 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
         .or(activity.model_output.as_deref())
         .or(activity.result_preview.as_deref())
         .unwrap_or("No tool output is available yet.");
+    // IsExpanded is left undeclared: a declared `false` is a controlled
+    // property that Reactor writes back on the next render, snapping the
+    // row shut while a reply streams.
     Expander::new()
-        .is_expanded(false)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .header(
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -692,18 +684,19 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
                     StackPanel::new().spacing(2.0).children((
                         TextBlock::new()
                             .text(activity.tool.clone())
-                            .font_size(11.5)
+                            .font_family(MONOSPACE_FONT)
+                            .font_size(CAPTION)
                             .font_weight(FontWeight::SEMI_BOLD),
                         TextBlock::new()
                             .text(activity.args_summary.clone())
-                            .font_size(10.0)
+                            .font_size(LABEL)
                             .foreground(palette.muted)
                             .text_trimming(TextTrimming::CharacterEllipsis),
                     )),
                     TextBlock::new()
                         .grid_column(1)
                         .text(format!("{}{}", activity.state.as_str(), duration))
-                        .font_size(10.0)
+                        .font_size(LABEL)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .foreground(state_color)
                         .vertical_alignment(VerticalAlignment::Center),
@@ -712,7 +705,8 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
         .content(
             TextBlock::new()
                 .text(details)
-                .font_size(10.5)
+                .font_family(MONOSPACE_FONT)
+                .font_size(LABEL)
                 .foreground(if activity.model_error.is_some() {
                     palette.err
                 } else {
@@ -726,7 +720,7 @@ pub(crate) fn chat_tool_activity_view(palette: Palette, activity: &ChatToolActiv
 
 pub(crate) fn chat_tool_history_view(palette: Palette, history: &ChatToolHistory) -> View {
     if history.activities().is_empty() {
-        return crate::widgets::chrome::empty_view();
+        return empty_view();
     }
     let rows = history
         .activities()
@@ -775,13 +769,12 @@ pub(crate) fn ai_preparation_panel(
                     .horizontal_alignment(HorizontalAlignment::Center)
                     .children((
                         Button::new()
-                            .height(32.0)
-                            .resource_overrides(primary_button_resources())
+                            .tone(palette, Tone::Secondary)
                             .on_click(retry)
                             .automation_name("Retry pending AI request")
                             .content("Retry"),
                         Button::new()
-                            .height(32.0)
+                            .tone(palette, Tone::Ghost)
                             .on_click(cancel)
                             .automation_name("Cancel pending AI request")
                             .content("Cancel AI request"),
@@ -803,8 +796,7 @@ pub(crate) fn ai_preparation_panel(
         if !preparation.scan_busy {
             action_buttons.push(
                 Button::new()
-                    .height(32.0)
-                    .resource_overrides(primary_button_resources())
+                    .tone(palette, Tone::Secondary)
                     .on_click(retry)
                     .automation_name("Start prerequisite scan")
                     .content("Start scan")
@@ -813,7 +805,7 @@ pub(crate) fn ai_preparation_panel(
         }
         action_buttons.push(
             Button::new()
-                .height(32.0)
+                .tone(palette, Tone::Ghost)
                 .on_click(cancel)
                 .automation_name("Cancel pending AI request")
                 .content("Cancel AI request")
@@ -827,13 +819,17 @@ pub(crate) fn ai_preparation_panel(
                     .font_size(12.0)
                     .foreground(palette.muted)
                     .horizontal_alignment(HorizontalAlignment::Center),
-                ProgressBar::new()
-                    .width(310.0)
-                    .height(4.0)
-                    .minimum(0.0)
-                    .maximum(100.0)
-                    .value(progress)
-                    .is_indeterminate(preparation.scan_busy && preparation.total == 0),
+                if preparation.scan_busy && preparation.total == 0 {
+                    crate::widgets::feedback::spinner(palette, 16.0)
+                } else {
+                    Border::new()
+                        .width(310.0)
+                        .content(crate::widgets::feedback::progress_line(
+                            palette,
+                            progress / 100.0,
+                        ))
+                        .into()
+                },
                 TextBlock::new()
                     .text(if preparation.total == 0 {
                         "Preparing scan plan".to_string()
@@ -843,7 +839,7 @@ pub(crate) fn ai_preparation_panel(
                             preparation.completed, preparation.total
                         )
                     })
-                    .font_size(10.5)
+                    .font_size(LABEL)
                     .foreground(palette.muted)
                     .horizontal_alignment(HorizontalAlignment::Center),
                 StackPanel::new()
@@ -860,20 +856,15 @@ pub(crate) fn ai_preparation_panel(
         .vertical_alignment(VerticalAlignment::Center)
         .spacing(10.0)
         .children((
-            Border::new()
-                .width(48.0)
-                .height(48.0)
-                .background(palette.active)
-                .corner_radius(10.0)
-                .content(
-                    icons::path(FaIcon::MagnifyingGlass)
-                        .width(22.0)
-                        .height(22.0),
-                ),
+            icons::path(FaIcon::MagnifyingGlass)
+                .width(24.0)
+                .height(24.0)
+                .horizontal_alignment(HorizontalAlignment::Center),
             TextBlock::new()
                 .text(title)
-                .font_size(18.0)
-                .font_weight(FontWeight::BOLD),
+                .font_size(TITLE)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .horizontal_alignment(HorizontalAlignment::Center),
             TextBlock::new()
                 .text(description)
                 .font_size(12.0)
@@ -901,8 +892,7 @@ fn onboarding_rows(
     if onboarding.is_empty() {
         return vec![
             Button::new()
-                .height(32.0)
-                .resource_overrides(primary_button_resources())
+                .tone(palette, Tone::Secondary)
                 .on_click(open_settings)
                 .content(configure_label)
                 .into(),
@@ -912,15 +902,14 @@ fn onboarding_rows(
     for candidate in onboarding {
         let button = match candidate.action {
             OnboardingAction::OpenSettings => Button::new()
-                .height(30.0)
+                .tone(palette, Tone::Ghost)
                 .on_click(open_settings.clone())
                 .content(candidate.label),
             _ => {
                 let callback = onboarding_action.clone();
                 let action = candidate.action;
                 Button::new()
-                    .height(30.0)
-                    .resource_overrides(primary_button_resources())
+                    .tone(palette, Tone::Secondary)
                     .on_click(move || {
                         callback.call(action);
                     })
@@ -945,7 +934,7 @@ fn onboarding_rows(
     }
     rows.push(
         Button::new()
-            .height(26.0)
+            .tone(palette, Tone::Ghost)
             .on_click(dismiss_onboarding)
             .content("Not now")
             .into(),
@@ -953,11 +942,217 @@ fn onboarding_rows(
     rows
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The prose style for assistant replies and the scan report: 14 px body
+/// with roomier block spacing, so a reply reads as text rather than a
+/// widget.
+fn prose_style(palette: Palette) -> MarkdownStyle {
+    MarkdownStyle {
+        body_font_size: SECTION,
+        heading_font_size: TITLE,
+        code_font_size: CAPTION,
+        block_spacing: 12.0,
+        ..MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border)
+    }
+}
+
+/// The reading column every transcript row, consent card and the composer
+/// share, so they line up at any window width.
+const READING_WIDTH: f64 = 760.0;
+
+fn reading_column(content: impl Into<View>) -> Border {
+    Border::new()
+        .max_width(READING_WIDTH)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .content(content)
+}
+
+/// "WF Assistant · <provider>" above an assistant reply.
+fn assistant_attribution(palette: Palette, provider: &str) -> View {
+    // A grid, not a horizontal StackPanel: the provider text needs a bounded
+    // column to ellipsise.
+    Grid::new()
+        .columns([GridLength::Auto, GridLength::Star(1.0)])
+        .column_spacing(8.0)
+        .children((
+            TextBlock::new()
+                .text("WF Assistant")
+                .font_size(CAPTION)
+                .font_weight(FontWeight::MEDIUM)
+                .foreground(palette.secondary),
+            TextBlock::new()
+                .grid_column(1)
+                .text(provider)
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::NoWrap)
+                .text_trimming(TextTrimming::CharacterEllipsis),
+        ))
+        .into()
+}
+
+/// A user turn: a right-aligned bubble with a tucked bottom-right corner.
+fn user_bubble(palette: Palette, text: impl AsRef<str>) -> View {
+    Border::new()
+        .horizontal_alignment(HorizontalAlignment::Right)
+        .max_width(READING_WIDTH * 0.78)
+        .padding(Thickness::new(13.0, 9.0, 13.0, 9.0))
+        .background(palette.selected)
+        .corner_radius(CornerRadius::new(12.0, 12.0, 3.0, 12.0))
+        .automation_name("You")
+        .content(
+            TextBlock::new()
+                .text(text)
+                .font_size(SECTION)
+                .line_height(21.0)
+                .foreground(palette.text)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap),
+        )
+        .into()
+}
+
+/// An inline failure notice: error-tinted row, never a red chat bubble.
+fn failure_notice(palette: Palette, message: impl AsRef<str>, actions: Vec<View>) -> View {
+    Border::new()
+        .padding(Thickness::new(12.0, 7.0, 8.0, 7.0))
+        .background(palette.err_bg)
+        .border_brush(palette.err_bg)
+        .border_thickness(1.0)
+        .corner_radius(CARD_RADIUS)
+        .content(
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(9.0)
+                .children((
+                    FontIcon::new()
+                        .glyph("\u{E7BA}")
+                        .font_size(14.0)
+                        .foreground(palette.err)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .text(message)
+                        .font_size(BODY)
+                        .foreground(palette.err)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    StackPanel::new()
+                        .grid_column(2)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children(actions),
+                )),
+        )
+        .into()
+}
+
+/// A bordered decision card (Full Scan request, cloud fallback consent).
+fn decision_card(
+    palette: Palette,
+    title: String,
+    details: Vec<String>,
+    caption: &'static str,
+    actions: Vec<View>,
+) -> View {
+    let mut text: Vec<View> = vec![
+        TextBlock::new()
+            .text(title)
+            .font_size(BODY)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+    ];
+    for detail in details {
+        text.push(
+            TextBlock::new()
+                .text(detail)
+                .font_size(CAPTION)
+                .foreground(palette.secondary)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    text.push(
+        TextBlock::new()
+            .text(caption)
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+    );
+    Border::new()
+        .padding(Thickness::new(14.0, 10.0, 10.0, 10.0))
+        .background(palette.card)
+        .border_brush(palette.border_strong)
+        .border_thickness(1.0)
+        .corner_radius(CARD_RADIUS)
+        .content(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(12.0)
+                .children((
+                    StackPanel::new().spacing(3.0).children(text),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children(actions),
+                )),
+        )
+        .into()
+}
+
+/// A centred empty / status state inside a workspace.
+fn workspace_empty_state(
+    palette: Palette,
+    icon: FaIcon,
+    title: &'static str,
+    detail: &'static str,
+    actions: Vec<View>,
+) -> View {
+    StackPanel::new()
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .vertical_alignment(VerticalAlignment::Center)
+        .max_width(480.0)
+        .spacing(10.0)
+        .children((
+            icons::path(icon)
+                .width(24.0)
+                .height(24.0)
+                .horizontal_alignment(HorizontalAlignment::Center),
+            TextBlock::new()
+                .text(title)
+                .font_size(TITLE)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text_wrapping(TextWrapping::Wrap)
+                .text_alignment(TextAlignment::Center)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .automation_heading_level(AutomationHeadingLevel::Level2),
+            TextBlock::new()
+                .text(detail)
+                .font_size(BODY)
+                .line_height(20.0)
+                .foreground(palette.secondary)
+                .text_wrapping(TextWrapping::Wrap)
+                .text_alignment(TextAlignment::Center)
+                .horizontal_alignment(HorizontalAlignment::Center),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .children(actions),
+        ))
+        .into()
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn ai_assistant_workspace(
     palette: Palette,
     narrow: bool,
-    workspace_height: f64,
     visual_state: VisualState,
     input: &str,
     composer_reference: &ElementRef<TextBox>,
@@ -965,20 +1160,20 @@ pub(crate) fn ai_assistant_workspace(
     chat_messages: &[ChatDisplayMessage],
     full_scan_consent: Option<&FullScanConsent>,
     cloud_fallback_consent: Option<&CloudFallbackConsent>,
-    prompt_buttons: Vec<KeyedView>,
-    input_changed: Callback<String>,
+    prompt_buttons: Vec<(View, f64)>,
+    input_changed: Callback<std::rc::Rc<str>>,
     deterministic_visual: bool,
     ai_enabled: bool,
     provider_loading: bool,
     provider_ready: bool,
     open_settings: Callback<()>,
     send: Callback<()>,
-    new_conversation: Callback<()>,
     allow_cloud_fallback: Callback<()>,
     never_cloud_fallback: Callback<()>,
     approve_full_scan: Callback<()>,
     dismiss_full_scan: Callback<()>,
     preparation: AiPreparationUi<'_>,
+    stream_ui: AiStreamUi<'_>,
     cancel_preparation: Callback<()>,
     retry_preparation: Callback<()>,
     chat_pending: bool,
@@ -986,101 +1181,72 @@ pub(crate) fn ai_assistant_workspace(
     onboarding: &[OnboardingCandidate],
     onboarding_action: Callback<OnboardingAction>,
     dismiss_onboarding: Callback<()>,
+    provider_chip: View,
 ) -> View {
     let conversation_active = visual_state.is_conversation() || !chat_messages.is_empty();
     let strip_open_settings = open_settings.clone();
     let interaction_blocked = preparation.intent.is_some()
         || full_scan_consent.is_some()
         || cloud_fallback_consent.is_some();
-    let body: View = if let Some(consent) = cloud_fallback_consent {
-        StackPanel::new()
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .vertical_alignment(VerticalAlignment::Center)
-            .spacing(11.0)
-            .children((
-                icons::path(FaIcon::Globe).width(30.0).height(30.0),
-                TextBlock::new()
-                    .text(format!(
-                        "Continue with {}?",
-                        provider_display_name(consent.candidate)
-                    ))
-                    .font_size(17.0)
-                    .font_weight(FontWeight::BOLD),
-                TextBlock::new()
-                    .text(format!(
-                        "{} could not answer before producing any output. {}",
-                        provider_display_name(consent.local_provider),
-                        consent.reason
-                    ))
-                    .font_size(12.5)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .max_width(540.0)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                TextBlock::new()
-                    .text("Continuing may send this question and its bounded diagnostic evidence to the configured cloud provider. Your choice is saved in Settings.")
-                    .font_size(11.5)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .max_width(540.0)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .children((
-                        Button::new()
-                            .on_click(allow_cloud_fallback)
-                            .automation_name("Allow cloud fallback")
-                            .content("Allow cloud fallback"),
-                        Button::new()
-                            .on_click(never_cloud_fallback)
-                            .automation_name("Never use cloud fallback")
-                            .content("Never use cloud"),
-                    )),
-            )).into()
-    } else if let Some(consent) = full_scan_consent {
-        StackPanel::new()
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .vertical_alignment(VerticalAlignment::Center)
-            .spacing(11.0)
-            .children((
-                icons::path(FaIcon::MagnifyingGlass).width(30.0).height(30.0),
-                TextBlock::new()
-                    .text("Run a Full Scan for more evidence?")
-                    .font_size(17.0)
-                    .font_weight(FontWeight::BOLD),
-                TextBlock::new()
-                    .text(consent.reason.clone())
-                    .font_size(12.5)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .max_width(520.0)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                TextBlock::new()
-                    .text("The scan will start only after you approve. Your original question will be asked again with the completed Full Scan evidence.")
-                    .font_size(11.5)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .max_width(520.0)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .children((
-                        Button::new()
-                            .is_enabled(!chat_pending && !preparation.scan_busy)
-                            .on_click(approve_full_scan)
-                            .automation_name("Approve Full Scan")
-                            .content("Run Full Scan"),
-                        Button::new()
-                            .on_click(dismiss_full_scan)
-                            .automation_name("Dismiss Full Scan request")
-                            .content("Not now"),
-                    )),
-            )).into()
-    } else if preparation.is_chat() {
+    let prose_max = if narrow { 620.0 } else { READING_WIDTH };
+
+    // A decision the assistant is waiting on sits above the composer as a
+    // card, so the conversation that led to it stays readable.
+    let decision: Option<View> = if let Some(consent) = cloud_fallback_consent {
+        Some(decision_card(
+            palette,
+            format!(
+                "Continue with {}?",
+                provider_display_name(consent.candidate)
+            ),
+            vec![format!(
+                "{} could not answer before producing any output. {}",
+                provider_display_name(consent.local_provider),
+                consent.reason
+            )],
+            "Continuing may send this question and its bounded diagnostic evidence to the configured cloud provider. Your choice is saved in Settings.",
+            vec![
+                Button::new()
+                    .tone(palette, Tone::Ghost)
+                    .on_click(never_cloud_fallback)
+                    .automation_name("Never use cloud fallback")
+                    .content("Never use cloud")
+                    .into(),
+                Button::new()
+                    .tone(palette, Tone::Primary)
+                    .on_click(allow_cloud_fallback)
+                    .automation_name("Allow cloud fallback")
+                    .content("Allow cloud fallback")
+                    .into(),
+            ],
+        ))
+    } else {
+        full_scan_consent.map(|consent| {
+            decision_card(
+                palette,
+                "Run a Full Scan for more evidence?".to_string(),
+                vec![consent.reason.clone()],
+                "The assistant can only ask. Nothing runs until you approve.",
+                vec![
+                    Button::new()
+                        .tone(palette, Tone::Ghost)
+                        .on_click(dismiss_full_scan)
+                        .automation_name("Dismiss Full Scan request")
+                        .content("Not now")
+                        .into(),
+                    Button::new()
+                        .tone(palette, Tone::Primary)
+                        .is_enabled(!chat_pending && !preparation.scan_busy)
+                        .on_click(approve_full_scan)
+                        .automation_name("Approve Full Scan")
+                        .content("Approve Full Scan")
+                        .into(),
+                ],
+            )
+        })
+    };
+
+    let body: View = if preparation.is_chat() {
         ai_preparation_panel(
             palette,
             "Preparing diagnostic context",
@@ -1104,186 +1270,264 @@ pub(crate) fn ai_assistant_workspace(
             .enumerate()
             .map(|(index, message)| {
                 let is_user = message.role == ChatDisplayRole::User;
-                let speaker = if is_user {
-                    "You".to_string()
-                } else {
-                    message.provider_use.as_ref().map_or_else(
-                        || "WindowsForum Assistant".to_string(),
-                        |provider| {
-                            let model = provider
-                                .actual_models
-                                .first()
-                                .or(provider.requested_model.as_ref())
-                                .map(|model| format!(" · {model}"))
-                                .unwrap_or_default();
-                            let fallback = provider
-                                .fallback_from
-                                .as_deref()
-                                .map(|source| format!(" · fallback from {source}"))
-                                .unwrap_or_default();
-                            format!("{}{}{}", provider.provider_id, model, fallback)
-                        },
-                    )
-                };
-                // The last assistant turn streams while a request is pending:
-                // a spinner before the first token, then a caret after the
-                // text, as the Store shell's blinking caret does.
+                let is_last = index + 1 == chat_messages.len();
+                if is_user {
+                    return KeyedView::new(
+                        format!("{}-{:?}", message.turn, message.role),
+                        user_bubble(palette, &message.text),
+                    );
+                }
+                let provider = message.provider_use.as_ref().map_or_else(
+                    || "Assistant".to_string(),
+                    |provider| {
+                        let model = provider
+                            .actual_models
+                            .first()
+                            .or(provider.requested_model.as_ref())
+                            .map(|model| format!(" · {model}"))
+                            .unwrap_or_default();
+                        let fallback = provider
+                            .fallback_from
+                            .as_deref()
+                            .map(|source| format!(" · fallback from {source}"))
+                            .unwrap_or_default();
+                        format!("{}{}{}", provider.provider_id, model, fallback)
+                    },
+                );
+                // Active assistant turn: show inline preparing/tool status
+                // before the first token, stream smoothly as a live plain-text
+                // `TextBlock` with a `▍` cursor (zero 60 Hz Markdown rebuild
+                // flicker), then promote to memoized rich Markdown on `Done`.
+                let failed = message.finish_reason.as_deref() == Some("error");
                 let awaiting_first_token =
-                    !is_user && message.text.is_empty() && message.finish_reason.is_none();
-                let streaming = !is_user
-                    && chat_pending
-                    && message.finish_reason.is_none()
-                    && index + 1 == chat_messages.len();
-                let text = if streaming && !message.text.is_empty() {
-                    format!("{}▍", message.text)
+                    message.text.is_empty() && message.finish_reason.is_none();
+                let streaming = chat_pending && message.finish_reason.is_none() && is_last;
+                let active_tool_label = if streaming {
+                    message
+                        .tools
+                        .activities()
+                        .iter()
+                        .rev()
+                        .find(|activity| {
+                            matches!(
+                                activity.state,
+                                wfdiag_native_ai_chat::ChatToolActivityState::Running
+                            )
+                        })
+                        .map(wfdiag_native_ai_chat::ChatToolActivity::compatibility_summary)
                 } else {
-                    message.text.clone()
+                    None
                 };
-                let message_content: View = if is_user {
-                    TextBlock::new()
-                        .text(text)
-                        .font_size(12.5)
-                        .is_text_selection_enabled(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                } else if awaiting_first_token {
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
+                let message_content: View = if awaiting_first_token {
+                    let wait_label = active_tool_label
+                        .as_deref()
+                        .or(stream_ui.preparing_label)
+                        .unwrap_or("Thinking…");
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::Star(1.0)])
+                        .column_spacing(8.0)
                         .children((
-                            ProgressRing::new().is_active(true).width(14.0).height(14.0),
+                            crate::widgets::feedback::spinner(palette, 14.0),
                             TextBlock::new()
-                                .text("Thinking…")
-                                .font_size(12.5)
+                                .grid_column(1)
+                                .text(wait_label)
+                                .font_size(BODY)
                                 .foreground(palette.muted)
+                                .text_wrapping(TextWrapping::Wrap)
                                 .vertical_alignment(VerticalAlignment::Center),
                         ))
                         .into()
+                } else if streaming {
+                    let live_text = format!("{}▍", message.text);
+                    let mut live_items: Vec<View> = Vec::with_capacity(2);
+                    if let Some(tool_status) = active_tool_label {
+                        live_items.push(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    crate::widgets::feedback::spinner(palette, 12.0),
+                                    TextBlock::new()
+                                        .text(tool_status)
+                                        .font_size(CAPTION)
+                                        .foreground(palette.muted)
+                                        .vertical_alignment(VerticalAlignment::Center),
+                                ))
+                                .into(),
+                        );
+                    }
+                    live_items.push(
+                        TextBlock::new()
+                            .text(live_text)
+                            .font_size(SECTION)
+                            .line_height(23.0)
+                            .foreground(palette.text)
+                            .is_text_selection_enabled(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                    StackPanel::new().spacing(6.0).children(live_items).into()
+                } else if message.text.trim().is_empty() {
+                    empty_view()
+                } else if let Some(cached) = message.cached_text.as_ref() {
+                    render_markdown_lite_arc(std::sync::Arc::clone(cached), prose_style(palette))
                 } else {
-                    render_markdown_lite(
-                        &text,
-                        MarkdownStyle::with_palette(
-                            palette.text,
-                            palette.card_strong,
-                            palette.border,
-                        ),
-                    )
+                    render_markdown_lite(&message.text, prose_style(palette))
                 };
-                let mut bubble_children: Vec<View> = vec![
-                    TextBlock::new()
-                        .text(speaker)
-                        .font_size(10.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .foreground(palette.muted)
-                        .into(),
-                    Border::new()
-                        .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
-                        .background(if is_user {
-                            palette.card_strong
-                        } else {
-                            palette.active
-                        })
-                        .corner_radius(10.0)
-                        .content(message_content)
-                        .into(),
-                ];
+
+                let mut reply_children: Vec<View> =
+                    vec![assistant_attribution(palette, &provider), message_content];
                 if !message.tools.activities().is_empty() {
-                    bubble_children.push(chat_tool_history_view(palette, &message.tools));
+                    reply_children.push(chat_tool_history_view(palette, &message.tools));
                 }
                 if !message.proposals.is_empty() {
-                    bubble_children.push(
+                    reply_children.push(
                         TextBlock::new()
                             .text(format!(
                                 "Review requested: {}",
                                 message.proposals.join(", ")
                             ))
-                            .font_size(10.5)
+                            .font_size(CAPTION)
                             .foreground(palette.warn)
                             .text_wrapping(TextWrapping::Wrap)
                             .into(),
                     );
                 }
+                let can_retry = is_last && !chat_pending && stream_ui.has_last_prompt;
                 if let Some(terminal) = message.terminal_message.as_ref() {
-                    bubble_children.push(
-                        TextBlock::new()
-                            .text(terminal.clone())
-                            .font_size(10.5)
-                            .foreground(palette.muted)
-                            .into(),
-                    );
+                    if failed {
+                        let mut actions: Vec<View> = Vec::new();
+                        if can_retry {
+                            actions.push(
+                                Button::new()
+                                    .tone(palette, Tone::Secondary)
+                                    .min_height(28.0)
+                                    .on_click(stream_ui.retry_last_prompt.clone())
+                                    .automation_name("Retry last prompt")
+                                    .content("Retry")
+                                    .into(),
+                            );
+                        }
+                        reply_children.push(failure_notice(palette, terminal, actions));
+                    } else {
+                        reply_children.push(
+                            TextBlock::new()
+                                .text(terminal.clone())
+                                .font_size(CAPTION)
+                                .foreground(palette.muted)
+                                .into(),
+                        );
+                    }
+                }
+                if !streaming && message.finish_reason.is_some() {
+                    let mut action_row: Vec<View> = Vec::with_capacity(2);
+                    if !message.text.trim().is_empty() {
+                        let copy_cb = stream_ui.copy_message.clone();
+                        let turn_id = message.turn;
+                        action_row.push(
+                            View::from(
+                                Button::new()
+                                    .width(30.0)
+                                    .tone_sized(palette, Tone::Icon, 28.0)
+                                    .on_click(move || copy_cb.call(turn_id))
+                                    .automation_name("Copy response")
+                                    .content(icons::path(FaIcon::Copy).width(13.0).height(13.0)),
+                            )
+                            .tooltip("Copy"),
+                        );
+                    }
+                    if can_retry && !failed {
+                        action_row.push(
+                            View::from(
+                                Button::new()
+                                    .width(30.0)
+                                    .tone_sized(palette, Tone::Icon, 28.0)
+                                    .on_click(stream_ui.retry_last_prompt.clone())
+                                    .automation_name("Retry last prompt")
+                                    .content(icons::path(FaIcon::Refresh).width(13.0).height(13.0)),
+                            )
+                            .tooltip("Regenerate"),
+                        );
+                    }
+                    if !action_row.is_empty() {
+                        reply_children.push(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(2.0)
+                                .margin(Thickness::new(-6.0, 0.0, 0.0, 0.0))
+                                .children(action_row)
+                                .into(),
+                        );
+                    }
                 }
                 KeyedView::new(
                     format!("{}-{:?}", message.turn, message.role),
                     StackPanel::new()
-                        .max_width(if narrow { 620.0 } else { 760.0 })
-                        .horizontal_alignment(if is_user {
-                            HorizontalAlignment::Right
-                        } else {
-                            HorizontalAlignment::Left
-                        })
-                        .spacing(4.0)
-                        .children(bubble_children),
+                        .max_width(prose_max)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .spacing(8.0)
+                        .children(reply_children),
                 )
             })
             .collect::<Vec<_>>();
-        ScrollViewer::new()
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(
-                Border::new()
-                    .padding(Thickness::new(24.0, 18.0, 24.0, 18.0))
-                    .content(StackPanel::new().spacing(13.0).keyed_children(rows)),
-            )
-            .into()
+        let mut transcript_layers: Vec<View> = vec![
+            ScrollView::new()
+                .element_ref(stream_ui.transcript_reference)
+                .content(
+                    Border::new()
+                        .padding(Thickness::new(4.0, 24.0, 4.0, 16.0))
+                        .content(reading_column(
+                            StackPanel::new()
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .spacing(22.0)
+                                .keyed_children(rows),
+                        )),
+                )
+                .into(),
+        ];
+        if !stream_ui.pinned_to_bottom {
+            transcript_layers.push(
+                Button::new()
+                    .tone(palette, Tone::Secondary)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 10.0))
+                    .min_height(28.0)
+                    .on_click(stream_ui.jump_to_latest.clone())
+                    .automation_name("Jump to latest message")
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                TextBlock::new().text("Jump to latest").font_size(CAPTION),
+                                FontIcon::new().glyph("\u{E74B}").font_size(11.0),
+                            )),
+                    )
+                    .into(),
+            );
+        }
+        Grid::new().children(transcript_layers).into()
     } else if let Some(answer) = answer {
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(
                 Border::new()
-                    .padding(Thickness::new(24.0, 22.0, 24.0, 22.0))
-                    .content(
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(11.0)
-                            .children((
-                                bot_avatar(30.0),
-                                StackPanel::new().spacing(4.0).children((
-                                    TextBlock::new()
-                                        .text("WindowsForum Assistant")
-                                        .font_size(11.0)
-                                        .font_weight(FontWeight::SEMI_BOLD)
-                                        .foreground(palette.muted),
-                                    Border::new()
-                                        .max_width(if narrow { 620.0 } else { 760.0 })
-                                        .padding(Thickness::new(14.0, 11.0, 14.0, 11.0))
-                                        .background(palette.active)
-                                        .corner_radius(10.0)
-                                        .horizontal_alignment(HorizontalAlignment::Left)
-                                        .content(render_markdown_lite(
-                                            answer,
-                                            MarkdownStyle::with_palette(
-                                                palette.text,
-                                                palette.card_strong,
-                                                palette.border,
-                                            ),
-                                        )),
-                                )),
-                            )),
-                    ),
+                    .padding(Thickness::new(4.0, 24.0, 4.0, 16.0))
+                    .content(reading_column(StackPanel::new().spacing(8.0).children((
+                        assistant_attribution(palette, "Assistant"),
+                        render_markdown_lite(answer, prose_style(palette)),
+                    )))),
             )
             .into()
     } else if !deterministic_visual && (provider_loading && !provider_ready) {
-        StackPanel::new()
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .vertical_alignment(VerticalAlignment::Center)
-            .spacing(10.0)
-            .children((
-                icons::path(FaIcon::Refresh).width(28.0).height(28.0),
-                TextBlock::new()
-                    .text("Checking AI availability…")
-                    .font_size(18.0)
-                    .font_weight(FontWeight::BOLD),
-            ))
-            .into()
+        workspace_empty_state(
+            palette,
+            FaIcon::Refresh,
+            "Checking AI availability…",
+            "The assistant will be ready as soon as the provider check finishes.",
+            Vec::new(),
+        )
     } else if !deterministic_visual && (!ai_enabled || !provider_ready) {
         let configure_label = if ai_enabled {
             "Configure AI"
@@ -1296,8 +1540,9 @@ pub(crate) fn ai_assistant_workspace(
             } else {
                 FaIcon::Gear
             })
-            .width(30.0)
-            .height(30.0)
+            .width(24.0)
+            .height(24.0)
+            .horizontal_alignment(HorizontalAlignment::Center)
             .into(),
             TextBlock::new()
                 .text(if ai_enabled {
@@ -1305,8 +1550,9 @@ pub(crate) fn ai_assistant_workspace(
                 } else {
                     "AI insights are turned off"
                 })
-                .font_size(18.0)
-                .font_weight(FontWeight::BOLD)
+                .font_size(TITLE)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .horizontal_alignment(HorizontalAlignment::Center)
                 .into(),
             TextBlock::new()
                 .text(if ai_enabled {
@@ -1314,11 +1560,13 @@ pub(crate) fn ai_assistant_workspace(
                 } else {
                     "Enable them in Settings to use the assistant or create scan reports."
                 })
-                .font_size(12.5)
-                .foreground(palette.muted)
+                .font_size(BODY)
+                .line_height(20.0)
+                .foreground(palette.secondary)
                 .text_wrapping(TextWrapping::Wrap)
+                .text_alignment(TextAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Center)
-                .max_width(520.0)
+                .max_width(480.0)
                 .into(),
         ];
         rows.extend(onboarding_rows(
@@ -1332,7 +1580,7 @@ pub(crate) fn ai_assistant_workspace(
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
-            .spacing(9.0)
+            .spacing(10.0)
             .keyed_children(
                 rows.into_iter()
                     .enumerate()
@@ -1343,66 +1591,72 @@ pub(crate) fn ai_assistant_workspace(
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
-            .spacing(0.0)
+            .spacing(6.0)
             .children((
                 Border::new()
-                    .margin(Thickness::new(0.0, 0.0, 0.0, 10.0))
-                    .content(bot_avatar(46.0)),
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .content(bot_avatar(36.0)),
                 TextBlock::new()
                     .text("What would you like to understand?")
-                    .font_size(16.0)
-                    .font_weight(FontWeight::BOLD)
+                    .font_size(TITLE)
+                    .font_weight(FontWeight::SEMI_BOLD)
                     .horizontal_alignment(HorizontalAlignment::Center)
                     .automation_heading_level(AutomationHeadingLevel::Level2),
                 TextBlock::new()
                     .text("Ask about the latest diagnostics, failures, risks, or next steps.")
-                    .font_size(12.5)
-                    .foreground(palette.muted)
-                    .margin(Thickness::new(0.0, 5.0, 0.0, 0.0))
+                    .font_size(BODY)
+                    .foreground(palette.secondary)
                     .horizontal_alignment(HorizontalAlignment::Center),
             ))
             .into()
     };
 
-    let header_trailing: View = if conversation_active {
-        Button::new()
-            .grid_column(1)
-            .is_enabled(!chat_pending && !interaction_blocked)
-            .on_click(new_conversation)
-            .automation_name("New conversation")
-            .content(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(7.0)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .children((
-                        SymbolIcon::new()
-                            .symbol(Symbol::Add)
-                            .width(11.0)
-                            .height(11.0),
-                        TextBlock::new()
-                            .text("New conversation")
-                            .font_size(11.5)
-                            .foreground(palette.muted),
+    let prompts: View =
+        if !deterministic_visual && (provider_loading || !ai_enabled || !provider_ready) {
+            empty_view()
+        } else if !conversation_active {
+            reading_column(
+                Border::new()
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                    .content(flow_rows(
+                        prompt_buttons,
+                        if narrow { 560.0 } else { 740.0 },
+                        6.0,
+                        HorizontalAlignment::Left,
                     )),
             )
             .into()
-    } else {
-        crate::widgets::chrome::empty_view()
-    };
-    let prompts: View = if conversation_active
-        || (!deterministic_visual && (provider_loading || !ai_enabled || !provider_ready))
-    {
-        crate::widgets::chrome::empty_view()
-    } else {
-        VariableSizedWrapGrid::new()
-            .grid_row(2)
-            .margin(Thickness::new(13.0, 0.0, 13.0, 6.0))
-            .orientation(Orientation::Horizontal)
-            .item_height(27.0)
-            .keyed_children(prompt_buttons)
+        } else if !chat_pending && !interaction_blocked && !deterministic_visual {
+            const FOLLOWUPS: [&str; 3] = [
+                "What should I fix first?",
+                "Explain the root cause",
+                "Give me step-by-step steps",
+            ];
+            let followup_chips: Vec<View> = FOLLOWUPS
+                .iter()
+                .map(|prompt| {
+                    let cb = stream_ui.use_followup.clone();
+                    let text = (*prompt).to_string();
+                    Button::new()
+                        .tone(palette, Tone::Secondary)
+                        .min_height(26.0)
+                        .on_click(move || cb.call(text.clone()))
+                        .content(TextBlock::new().text(*prompt).font_size(CAPTION))
+                        .into()
+                })
+                .collect();
+            reading_column(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children(followup_chips),
+            )
+            .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
             .into()
-    };
+        } else {
+            empty_view()
+        };
 
     // A conversation whose provider has since dropped keeps its transcript
     // but says why the composer is disabled, as the Store shell's
@@ -1412,37 +1666,49 @@ pub(crate) fn ai_assistant_workspace(
         && !provider_loading
         && (!ai_enabled || !provider_ready)
     {
-        Border::new()
-            .grid_row(2)
-            .padding(Thickness::new(14.0, 7.0, 14.0, 7.0))
-            .border_brush(palette.border)
-            .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
-            .content(
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(12.0)
-                    .children((
-                        TextBlock::new()
-                            .text(if ai_enabled {
-                                "The AI provider is unavailable · connect a provider to continue this conversation"
-                            } else {
-                                "AI insights are turned off · enable them to continue this conversation"
-                            })
-                            .font_size(11.5)
-                            .foreground(palette.muted)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        Button::new()
-                            .grid_column(1)
-                            .height(27.0)
-                            .on_click(strip_open_settings)
-                            .automation_name("Open Settings")
-                            .content("Open Settings"),
-                    )),
-            ).into()
+        reading_column(
+            Border::new()
+                .padding(Thickness::new(12.0, 6.0, 8.0, 6.0))
+                .background(palette.card)
+                .border_brush(palette.border)
+                .border_thickness(1.0)
+                .corner_radius(CARD_RADIUS)
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(12.0)
+                        .children((
+                            TextBlock::new()
+                                .text(if ai_enabled {
+                                    "The AI provider is unavailable · connect a provider to continue this conversation"
+                                } else {
+                                    "AI insights are turned off · enable them to continue this conversation"
+                                })
+                                .font_size(CAPTION)
+                                .foreground(palette.secondary)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            Button::new()
+                                .grid_column(1)
+                                .tone(palette, Tone::Secondary)
+                                .min_height(28.0)
+                                .on_click(strip_open_settings)
+                                .automation_name("Open Settings")
+                                .content("Open Settings"),
+                        )),
+                ),
+        )
+        .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+        .into()
     } else {
-        crate::widgets::chrome::empty_view()
+        empty_view()
     };
+
+    let decision_row: View = decision.map_or_else(empty_view, |card| {
+        reading_column(card)
+            .margin(Thickness::new(0.0, 0.0, 0.0, 10.0))
+            .into()
+    });
 
     let composer_placeholder = if preparation.intent.is_some() {
         "Preparing scan evidence…"
@@ -1454,187 +1720,147 @@ pub(crate) fn ai_assistant_workspace(
         "Ask about a diagnostic, error, or trend…"
     };
 
+    // Stop replaces Send while a reply streams. Send is the page's one
+    // primary action, so it steps down while a decision card owns that role.
+    let send_button: View = if chat_pending {
+        View::from(
+            Button::new()
+                .grid_column(1)
+                .width(32.0)
+                .tone_sized(palette, Tone::Secondary, 28.0)
+                .padding(Thickness::uniform(0.0))
+                .on_click(cancel_chat)
+                .automation_name("Stop generating")
+                .content(FontIcon::new().glyph("\u{E71A}").font_size(12.0)),
+        )
+        .tooltip("Stop")
+    } else {
+        View::from(
+            Button::new()
+                .grid_column(1)
+                .width(32.0)
+                .tone_sized(
+                    palette,
+                    // Fixture captures can show a decision card, which owns
+                    // the one primary there too.
+                    if interaction_blocked || deterministic_visual {
+                        Tone::Secondary
+                    } else {
+                        Tone::Primary
+                    },
+                    28.0,
+                )
+                // Icon-only: the Primary/Secondary tones pad 11 px a side,
+                // which leaves 8 px for a 16 px glyph in this 30 px button.
+                .padding(Thickness::uniform(0.0))
+                .is_enabled(provider_ready && !interaction_blocked && !input.trim().is_empty())
+                .on_click(send)
+                .automation_name("Send chat message")
+                .content(icons::path(FaIcon::PaperPlane)),
+        )
+        .tooltip("Send")
+    };
+
+    let hint = if chat_pending {
+        if chat_messages.last().is_some_and(|m| m.text.is_empty()) {
+            "Waiting for response… · click Stop to cancel"
+        } else {
+            "Streaming response · click Stop to cancel"
+        }
+    } else {
+        "Enter to send · Shift+Enter for new line"
+    };
+
+    let composer = reading_column(
+        StackPanel::new().spacing(6.0).children((
+            Border::new()
+                .background(palette.subtle_hover)
+                .border_brush(palette.border_strong)
+                .border_thickness(1.0)
+                .corner_radius(DIALOG_RADIUS)
+                .padding(Thickness::new(6.0, 6.0, 8.0, 8.0))
+                .content(
+                    StackPanel::new().spacing(6.0).children((
+                        TextBox::new()
+                            // Grows with the draft (36 → 108 px); Enter
+                            // sends, Shift+Enter adds a line.
+                            .min_height(36.0)
+                            .max_height(108.0)
+                            .accepts_return(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text(input)
+                            .placeholder_text(composer_placeholder)
+                            // An outlined field of its own: WinUI's hover
+                            // and focus visuals cannot be restyled through
+                            // Reactor, so a borderless transparent box would
+                            // flash a system-coloured square inside the
+                            // composer.
+                            .background(palette.card_strong)
+                            .border_brush(palette.border)
+                            .border_thickness(1.0)
+                            .corner_radius(CONTROL_RADIUS)
+                            .padding(Thickness::new(10.0, 7.0, 10.0, 6.0))
+                            .is_enabled(
+                                deterministic_visual
+                                    || (ai_enabled
+                                        && provider_ready
+                                        && !provider_loading
+                                        && !interaction_blocked),
+                            )
+                            .on_text_changed(input_changed)
+                            .element_ref(composer_reference)
+                            .automation_name("Chat message"),
+                        Grid::new()
+                            .columns([GridLength::Star(1.0), GridLength::Auto])
+                            .column_spacing(10.0)
+                            .margin(Thickness::new(2.0, 0.0, 0.0, 0.0))
+                            .children((
+                                Border::new()
+                                    .horizontal_alignment(HorizontalAlignment::Left)
+                                    .content(provider_chip),
+                                send_button,
+                            )),
+                    )),
+                ),
+            TextBlock::new()
+                .text(hint)
+                .font_size(LABEL)
+                .foreground(palette.muted)
+                .horizontal_alignment(HorizontalAlignment::Center),
+        )),
+    );
+
     Border::new()
-        .height(workspace_height)
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
         .content(
             Grid::new()
                 .rows([
-                    GridLength::Pixel(62.0),
                     GridLength::Star(1.0),
+                    GridLength::Auto,
+                    GridLength::Auto,
                     GridLength::Auto,
                     GridLength::Auto,
                 ])
                 .children((
-                    Border::new()
-                        .padding(Thickness::xy(18.0, 0.0))
-                        .border_brush(palette.border)
-                        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                        .content(
-                            Grid::new()
-                                .columns([GridLength::Star(1.0), GridLength::Auto])
-                                .children((
-                                    StackPanel::new()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(10.0)
-                                        .vertical_alignment(VerticalAlignment::Center)
-                                        .children((
-                                            bot_avatar(25.0),
-                                            StackPanel::new().spacing(2.0).children((
-                                                TextBlock::new()
-                                                    .text("WindowsForum Assistant")
-                                                    .font_size(13.0)
-                                                    .font_weight(FontWeight::SEMI_BOLD),
-                                                TextBlock::new()
-                                                    .text("Explains the current diagnostic results")
-                                                    .font_size(10.5)
-                                                    .foreground(palette.muted),
-                                            )),
-                                        )),
-                                    header_trailing,
-                                )),
-                        ),
-                    Border::new().grid_row(1).content(body),
-                    prompts,
-                    unavailable_strip,
-                    Border::new()
-                        .grid_row(3)
-                        .padding(Thickness::new(13.0, 10.0, 13.0, 10.0))
-                        .border_brush(palette.border)
-                        .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                        .content(
-                            Grid::new()
-                                .columns([GridLength::Star(1.0), GridLength::Auto])
-                                .column_spacing(8.0)
-                                .children((
-                                    TextBox::new()
-                                        // Grows with the draft like the Store
-                                        // shell's textarea (36 → 92 px); Enter
-                                        // sends, Shift+Enter adds a line.
-                                        .min_height(36.0)
-                                        .max_height(92.0)
-                                        .accepts_return(true)
-                                        .text_wrapping(TextWrapping::Wrap)
-                                        .text(input)
-                                        .placeholder_text(composer_placeholder)
-                                        .is_enabled(
-                                            deterministic_visual
-                                                || (ai_enabled
-                                                    && provider_ready
-                                                    && !provider_loading
-                                                    && !interaction_blocked),
-                                        )
-                                        .on_text_changed(move |value: std::rc::Rc<str>| {
-                                            input_changed.call(value.to_string());
-                                        })
-                                        .element_ref(composer_reference)
-                                        .automation_name("Chat message"),
-                                    if chat_pending {
-                                        Button::new()
-                                            .grid_column(1)
-                                            .width(83.0)
-                                            .height(32.0)
-                                            .resource_overrides(primary_button_resources())
-                                            .on_click(cancel_chat)
-                                            .automation_name("Stop generating")
-                                            .content(fa_icon_label(FaIcon::Xmark, "Stop"))
-                                    } else {
-                                        Button::new()
-                                            .grid_column(1)
-                                            .width(83.0)
-                                            .height(32.0)
-                                            .resource_overrides(primary_button_resources())
-                                            .is_enabled(
-                                                provider_ready
-                                                    && !interaction_blocked
-                                                    && !input.trim().is_empty(),
-                                            )
-                                            .on_click(send)
-                                            .automation_name("Send chat message")
-                                            .content(fa_icon_label(FaIcon::PaperPlane, "Send"))
-                                    },
-                                )),
-                        ),
+                    Border::new().content(body),
+                    Border::new().grid_row(1).content(prompts),
+                    Border::new().grid_row(2).content(unavailable_strip),
+                    Border::new().grid_row(3).content(decision_row),
+                    Border::new().grid_row(4).content(composer),
                 )),
         )
         .into()
 }
 
-pub(crate) fn ai_user_message(_palette: Palette, text: &'static str) -> View {
-    Grid::new()
-        .columns([
-            GridLength::Star(1.0),
-            GridLength::Auto,
-            GridLength::Pixel(42.0),
-        ])
-        .column_spacing(10.0)
-        .children((
-            StackPanel::new()
-                .grid_column(1)
-                .spacing(4.0)
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .children((
-                    TextBlock::new()
-                        .text("You")
-                        .font_size(10.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .horizontal_alignment(HorizontalAlignment::Left),
-                    Border::new()
-                        .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
-                        .background(Color::rgb(77, 166, 229))
-                        .corner_radius(10.0)
-                        .content(
-                            TextBlock::new()
-                                .text(text)
-                                .font_size(12.5)
-                                .foreground(Color::rgb(255, 255, 255)),
-                        ),
-                )),
-            Border::new()
-                .grid_column(2)
-                .width(29.0)
-                .height(29.0)
-                .background(Color::rgb(77, 166, 229))
-                .corner_radius(999.0)
-                .vertical_alignment(VerticalAlignment::Top)
-                .content(
-                    TextBlock::new()
-                        .text("ME")
-                        .font_size(10.0)
-                        .font_weight(FontWeight::BOLD)
-                        .foreground(Color::rgb(255, 255, 255))
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .vertical_alignment(VerticalAlignment::Center),
-                ),
-        ))
-        .into()
+pub(crate) fn ai_user_message(palette: Palette, text: &'static str) -> View {
+    user_bubble(palette, text)
 }
 
 pub(crate) fn ai_assistant_message(palette: Palette, content: impl Into<View>) -> View {
-    Grid::new()
-        .columns([GridLength::Pixel(38.0), GridLength::Star(1.0)])
-        .column_spacing(2.0)
+    StackPanel::new()
+        .spacing(8.0)
         .children((
-            bot_avatar(29.0),
-            StackPanel::new().grid_column(1).spacing(5.0).children((
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(7.0)
-                    .children((
-                        TextBlock::new()
-                            .text("WF Assistant")
-                            .font_size(10.5)
-                            .font_weight(FontWeight::SEMI_BOLD),
-                        TextBlock::new()
-                            .text("·  Phi Silica · On Device")
-                            .font_size(10.5)
-                            .foreground(palette.muted),
-                    )),
-                content.into(),
-            )),
+            assistant_attribution(palette, "Phi Silica · on device"),
+            content.into(),
         ))
         .into()
 }
@@ -1642,112 +1868,81 @@ pub(crate) fn ai_assistant_message(palette: Palette, content: impl Into<View>) -
 pub(crate) fn ai_error_message(palette: Palette) -> View {
     ai_assistant_message(
         palette,
-        Border::new()
-            .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
-            .background(palette.active)
-            .corner_radius(9.0)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .content(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(7.0)
-                    .children((
-                        icons::path(FaIcon::TriangleExclamation)
-                            .width(12.0)
-                            .height(12.0),
-                        TextBlock::new()
-                            .text("The local provider failed, and cloud fallback was declined.")
-                            .font_size(12.5)
-                            .foreground(palette.err),
-                    )),
-            ),
+        failure_notice(
+            palette,
+            "The local provider failed, and cloud fallback was declined.",
+            vec![
+                Button::new()
+                    .tone(palette, Tone::Ghost)
+                    .min_height(28.0)
+                    .content("Allow cloud fallback")
+                    .into(),
+                Button::new()
+                    .tone(palette, Tone::Secondary)
+                    .min_height(28.0)
+                    .content("Retry")
+                    .into(),
+            ],
+        ),
     )
 }
 
 pub(crate) fn ai_response_message(palette: Palette) -> View {
-    let response_line = |text: &'static str| {
+    let paragraph = |text: &'static str| {
         TextBlock::new()
             .text(text)
-            .font_size(14.0)
-            .vertical_alignment(VerticalAlignment::Top)
+            .font_size(SECTION)
+            .line_height(23.0)
+            .text_wrapping(TextWrapping::Wrap)
     };
 
     ai_assistant_message(
         palette,
-        Border::new()
-            .width(522.0)
-            .height(209.0)
-            .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
-            .padding(Thickness::new(13.0, 27.0, 13.0, 14.0))
-            .background(Color::argb(16, 255, 255, 255))
-            .corner_radius(9.0)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .content(
-                StackPanel::new().spacing(6.0).children((
-                    response_line(
-                        "CPU usage refers to the amount of processing power being used by the",
-                    ),
-                    response_line(
-                        "computer's processor at any given time. It's a measure of how much work",
-                    ),
-                    response_line(
-                        "the CPU is doing, which can be influenced by the number of tasks it's",
-                    ),
-                    response_line(
-                        "handling, the type of tasks, and the efficiency of the system's software and",
-                    ),
-                    response_line("hardware."),
-                    response_line("Would you like me to run the Full Scan?")
-                        .margin(Thickness::new(0.0, 16.0, 0.0, 0.0)),
-                )),
+        StackPanel::new().spacing(12.0).children((
+            paragraph(
+                "CPU usage refers to the amount of processing power being used by the computer's processor at any given time. It's a measure of how much work the CPU is doing, which can be influenced by the number of tasks it's handling, the type of tasks, and the efficiency of the system's software and hardware.",
             ),
+            paragraph("Would you like me to run the Full Scan?"),
+            decision_card(
+                palette,
+                "Run a Full Scan for more evidence?".to_string(),
+                Vec::new(),
+                "The assistant can only ask. Nothing runs until you approve.",
+                vec![
+                    Button::new()
+                        .tone(palette, Tone::Ghost)
+                        .min_height(28.0)
+                        .content("Not now")
+                        .into(),
+                    Button::new()
+                        .tone(palette, Tone::Primary)
+                        .min_height(28.0)
+                        .content("Approve Full Scan")
+                        .into(),
+                ],
+            ),
+        )),
     )
 }
 
-pub(crate) fn ai_conversation_body(palette: Palette, state: VisualState) -> View {
-    let content: View =
-        if state == VisualState::AiConversationBottomCompact {
-            StackPanel::new().spacing(13.0).children((
-            Border::new()
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .margin(Thickness::new(0.0, -17.0, 10.0, 0.0))
-                .content(
-                    Border::new()
-                        .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
-                        .background(Color::rgb(77, 166, 229))
-                        .corner_radius(10.0)
-                        .content(
-                            TextBlock::new()
-                                .text("Help me understand and fix “Excessive Temporary Files”.")
-                                .font_size(12.5)
-                                .foreground(Color::rgb(255, 255, 255)),
-                        ),
-                ),
-            ai_error_message(palette),
-            ai_user_message(palette, "What does CPU usage mean?"),
-            ai_response_message(palette),
-        )).into()
-        } else {
-            StackPanel::new()
-                .spacing(13.0)
-                .children((
-                    ai_user_message(
-                        palette,
-                        "Help me understand and fix “Excessive Temporary Files”.",
-                    ),
-                    ai_error_message(palette),
-                    ai_user_message(palette, "What does CPU usage mean?"),
-                    ai_response_message(palette),
-                ))
-                .into()
-        };
-
+pub(crate) fn ai_conversation_body(palette: Palette, _state: VisualState) -> View {
     ScrollViewer::new()
-        .vertical_scroll_bar_visibility(ScrollBarVisibility::Visible)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
         .content(
             Border::new()
-                .padding(Thickness::new(18.0, 14.0, 12.0, 14.0))
-                .content(content),
+                .padding(Thickness::new(4.0, 24.0, 4.0, 16.0))
+                .content(
+                    reading_column(StackPanel::new().spacing(22.0).children((
+                        ai_user_message(
+                            palette,
+                            "Help me understand and fix “Excessive Temporary Files”.",
+                        ),
+                        ai_error_message(palette),
+                        ai_user_message(palette, "What does CPU usage mean?"),
+                        ai_response_message(palette),
+                    )))
+                    .horizontal_alignment(HorizontalAlignment::Center),
+                ),
         )
         .into()
 }
@@ -1756,90 +1951,52 @@ pub(crate) fn ai_issue_to_chat_body(palette: Palette) -> View {
     ScrollViewer::new()
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Hidden)
         .content(
-            Border::new()
-                .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                .content(StackPanel::new().spacing(13.0).children((
+            Border::new().padding(Thickness::new(4.0, 24.0, 4.0, 16.0)).content(
+                reading_column(StackPanel::new().spacing(22.0).children((
                     ai_user_message(
                         palette,
                         "Help me understand and fix “Excessive Temporary Files”.",
                     ),
                     ai_assistant_message(
                         palette,
-                        StackPanel::new().spacing(7.0).children((
-                            Border::new()
-                                .height(25.0)
-                                .padding(Thickness::xy(11.0, 0.0))
-                                .background(palette.active)
-                                .corner_radius(999.0)
-                                .horizontal_alignment(HorizontalAlignment::Left)
-                                .content(
-                                    TextBlock::new()
-                                        .text("◯  Reasoning")
-                                        .font_size(11.5)
-                                        .foreground(palette.muted)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                ),
-                            Border::new()
-                                .width(176.0)
-                                .height(42.0)
-                                .padding(Thickness::xy(12.0, 0.0))
-                                .background(palette.active)
-                                .corner_radius(9.0)
-                                .horizontal_alignment(HorizontalAlignment::Left)
-                                .content(
-                                    TextBlock::new()
-                                        .text("◯▮")
-                                        .font_size(15.0)
-                                        .foreground(palette.accent)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                ),
-                        )),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                crate::widgets::feedback::spinner(palette, 14.0),
+                                TextBlock::new()
+                                    .text("Reasoning…")
+                                    .font_size(BODY)
+                                    .foreground(palette.muted)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
                     ),
-                    Border::new()
-                        .width(560.0)
-                        .height(198.0)
-                        .padding(Thickness::new(14.0, 13.0, 14.0, 13.0))
-                        .background(Color::argb(195, 65, 58, 31))
-                        .border_brush(palette.warn)
-                        .border_thickness(1.0)
-                        .corner_radius(9.0)
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .content(StackPanel::new().spacing(9.0).children((
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(9.0)
-                                .children((
-                                    Image::new()
-                                        .source_data(EncodedImage::from_static(ISSUE_WARN_DARK))
-                                        .width(14.0)
-                                        .height(14.0),
-                                    TextBlock::new()
-                                        .text("Continue with ChatGPT via Codex?")
-                                        .font_size(15.0)
-                                        .font_weight(FontWeight::BOLD),
-                                )),
-                            TextBlock::new()
-                                .text("The private provider could not finish. Continuing sends this question and its selected diagnostic context to a subscription cloud provider. This choice is remembered and can be changed in Settings.")
-                                .font_size(11.5)
-                                .text_wrapping(TextWrapping::Wrap),
-                            TextBlock::new()
-                                .text("This provider cannot fit a reliable evidence packet: evidence budget is too small; at least 561 characters are required, but only 343 are available")
-                                .font_size(11.5)
-                                .foreground(palette.muted)
-                                .text_wrapping(TextWrapping::Wrap),
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(8.0)
-                                .children((
-                                    Button::new()
-                                        .height(32.0)
-                                        .resource_overrides(primary_button_resources())
-                                        .content("Allow cloud fallback"),
-                                    Button::new().height(32.0).content("Keep data local"),
-                                )),
-                        ))),
-                ))),
-        ).into()
+                    decision_card(
+                        palette,
+                        "Continue with ChatGPT via Codex?".to_string(),
+                        vec![
+                            "The private provider could not finish. Continuing sends this question and its selected diagnostic context to a subscription cloud provider.".to_string(),
+                            "This provider cannot fit a reliable evidence packet: evidence budget is too small; at least 561 characters are required, but only 343 are available".to_string(),
+                        ],
+                        "This choice is remembered and can be changed in Settings.",
+                        vec![
+                            Button::new()
+                                .tone(palette, Tone::Ghost)
+                                .min_height(28.0)
+                                .content("Keep data local")
+                                .into(),
+                            Button::new()
+                                .tone(palette, Tone::Primary)
+                                .min_height(28.0)
+                                .content("Allow cloud fallback")
+                                .into(),
+                        ],
+                    ),
+                )))
+                .horizontal_alignment(HorizontalAlignment::Center),
+            ),
+        )
+        .into()
 }
 
 pub(crate) fn bot_avatar(size: f64) -> View {
@@ -1855,19 +2012,6 @@ pub(crate) fn bot_avatar(size: f64) -> View {
                 .stretch(Stretch::UniformToFill),
         )
         .into()
-}
-
-pub(crate) fn primary_button_resources() -> ResourceOverrides {
-    ResourceOverrides::new()
-        .set("ButtonBackground", Color::rgb(15, 108, 189))
-        .set("ButtonBackgroundPointerOver", Color::rgb(12, 90, 160))
-        .set("ButtonBackgroundPressed", Color::rgb(7, 66, 111))
-        .set("ButtonBackgroundDisabled", Color::argb(115, 15, 108, 189))
-        .set("ButtonForeground", Color::rgb(254, 254, 254))
-        .set("ButtonForegroundDisabled", Color::argb(150, 254, 254, 254))
-        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-        .set("ButtonPadding", Thickness::xy(15.0, 0.0))
-        .set("ControlCornerRadius", CornerRadius::uniform(7.0))
 }
 
 pub(crate) fn report_provider_attribution(
@@ -1924,7 +2068,6 @@ pub(crate) fn report_provider_attribution(
 #[allow(clippy::too_many_arguments)] // mirror ai_page's explicit view-parameter style
 pub(crate) fn ai_scan_report_workspace(
     palette: Palette,
-    workspace_height: f64,
     report_text: Option<&str>,
     report_provider: Option<&str>,
     report_provider_use: Option<&ProviderUse>,
@@ -1949,33 +2092,15 @@ pub(crate) fn ai_scan_report_workspace(
     // the invitation to generate one.
     let has_report = report_text.is_some();
     let can_generate = deterministic_visual || (ai_enabled && provider_ready && !provider_loading);
-    let empty_state = |icon: FaIcon, title: &'static str, detail: &'static str, action: View| {
-        StackPanel::new()
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .vertical_alignment(VerticalAlignment::Center)
-            .spacing(9.0)
-            .children((
-                Border::new()
-                    .width(48.0)
-                    .height(48.0)
-                    .background(palette.active)
-                    .corner_radius(10.0)
-                    .content(icons::path(icon).width(23.0).height(23.0)),
-                TextBlock::new()
-                    .text(title)
-                    .font_size(18.0)
-                    .font_weight(FontWeight::BOLD)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                TextBlock::new()
-                    .text(detail)
-                    .font_size(12.5)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .max_width(470.0)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                action,
-            ))
+    let primary = |label: &'static str, name: &'static str, action: Callback<()>| -> Vec<View> {
+        vec![
+            Button::new()
+                .tone(palette, Tone::Primary)
+                .on_click(action)
+                .automation_name(name)
+                .content(label)
+                .into(),
+        ]
     };
     let body: View = if preparation.is_report() {
         ai_preparation_panel(
@@ -1987,87 +2112,74 @@ pub(crate) fn ai_scan_report_workspace(
             retry_preparation,
         )
     } else if !has_scan && !has_report && !report_generating {
-        empty_state(
+        workspace_empty_state(
+            palette,
             FaIcon::FileExport,
             "Run a scan to create a report",
             "A Quick Scan will run first, then the AI report will generate automatically.",
-            Button::new()
-                .height(32.0)
-                .resource_overrides(primary_button_resources())
-                .on_click(generate)
-                .automation_name("Run Quick Scan and generate report")
-                .content("Run Quick Scan & Generate")
-                .into(),
+            primary(
+                "Run Quick Scan & Generate",
+                "Run Quick Scan and generate report",
+                generate,
+            ),
         )
-        .into()
     } else if !deterministic_visual && !ai_enabled && !has_report {
-        empty_state(
+        workspace_empty_state(
+            palette,
             FaIcon::Gear,
             "AI insights are turned off",
             "Enable AI insights in Settings to create a report.",
-            Button::new()
-                .height(32.0)
-                .resource_overrides(primary_button_resources())
-                .on_click(open_settings)
-                .automation_name("Open Settings")
-                .content("Open Settings")
-                .into(),
+            primary("Open Settings", "Open Settings", open_settings),
         )
-        .into()
     } else if !deterministic_visual && provider_loading && !provider_ready && !has_report {
-        empty_state(
+        workspace_empty_state(
+            palette,
             FaIcon::Refresh,
             "Checking AI provider…",
             "Report actions will be available when the provider check finishes.",
-            crate::widgets::chrome::empty_view(),
+            Vec::new(),
         )
-        .into()
     } else if !deterministic_visual && !provider_ready && !has_report {
-        empty_state(
+        workspace_empty_state(
+            palette,
             FaIcon::CircleInfo,
             "Connect an AI provider",
             "Configure a local, subscription, or API provider before generating a report.",
-            Button::new()
-                .height(32.0)
-                .resource_overrides(primary_button_resources())
-                .on_click(open_settings)
-                .automation_name("Configure AI")
-                .content("Configure AI")
-                .into(),
+            primary("Configure AI", "Configure AI", open_settings),
         )
-        .into()
     } else if let Some(error) = report_error {
         StackPanel::new()
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
-            .spacing(9.0)
+            .max_width(READING_WIDTH)
+            .spacing(12.0)
             .children((
-                icons::path(FaIcon::TriangleExclamation)
-                    .width(30.0)
-                    .height(30.0),
                 TextBlock::new()
                     .text("Report could not be generated")
-                    .font_size(18.0)
-                    .font_weight(FontWeight::BOLD)
+                    .font_size(TITLE)
+                    .font_weight(FontWeight::SEMI_BOLD)
                     .horizontal_alignment(HorizontalAlignment::Center),
-                TextBlock::new()
-                    .text(error)
-                    .font_size(12.5)
-                    .foreground(palette.err)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .max_width(470.0)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-                Button::new()
-                    .is_enabled(can_generate)
-                    .on_click(regenerate)
-                    .automation_name("Try again")
-                    .content("Try again"),
+                failure_notice(
+                    palette,
+                    error,
+                    vec![
+                        Button::new()
+                            .tone(palette, Tone::Secondary)
+                            .min_height(28.0)
+                            .is_enabled(can_generate)
+                            .on_click(regenerate)
+                            .automation_name("Try again")
+                            .content("Try again")
+                            .into(),
+                    ],
+                ),
             ))
             .into()
     } else if has_report || report_generating {
         let text = report_text.unwrap_or_default();
         let header_actions: View = if report_generating {
             Button::new()
+                .tone(palette, Tone::Secondary)
                 .on_click(cancel)
                 .automation_name("Stop report generation")
                 .content("Stop")
@@ -2075,17 +2187,19 @@ pub(crate) fn ai_scan_report_workspace(
         } else {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
-                .spacing(8.0)
+                .spacing(6.0)
                 .children((
                     Button::new()
+                        .tone(palette, Tone::Ghost)
                         .on_click(copy)
                         .automation_name("Copy report")
-                        .content("Copy"),
+                        .content(fa_icon_label(FaIcon::Copy, "Copy")),
                     Button::new()
+                        .tone(palette, Tone::Secondary)
                         .is_enabled(can_generate)
                         .on_click(regenerate)
                         .automation_name("Regenerate report")
-                        .content("Regenerate"),
+                        .content(fa_icon_label(FaIcon::Refresh, "Regenerate")),
                 ))
                 .into()
         };
@@ -2094,71 +2208,66 @@ pub(crate) fn ai_scan_report_workspace(
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
-                    icons::path(FaIcon::Refresh).width(14.0).height(14.0),
+                    crate::widgets::feedback::spinner(palette, 14.0),
                     TextBlock::new()
                         .text("Reading the latest scan…")
-                        .font_size(12.5)
-                        .foreground(palette.muted),
+                        .font_size(BODY)
+                        .foreground(palette.muted)
+                        .vertical_alignment(VerticalAlignment::Center),
                 ))
                 .into()
         } else {
-            render_markdown_lite(
-                text,
-                MarkdownStyle::with_palette(palette.text, palette.card_strong, palette.border),
-            )
+            render_markdown_lite(text, prose_style(palette))
         };
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(
                 Border::new()
-                    .padding(Thickness::new(24.0, 20.0, 24.0, 20.0))
-                    .content(
-                        StackPanel::new().spacing(12.0).children((
+                    .padding(Thickness::new(4.0, 20.0, 4.0, 20.0))
+                    .content(reading_column(
+                        StackPanel::new().spacing(14.0).children((
                             Grid::new()
                                 .columns([GridLength::Star(1.0), GridLength::Auto])
                                 .column_spacing(12.0)
                                 .children((
-                                    TextBlock::new()
-                                        .text("Scan health report")
-                                        .font_size(17.0)
-                                        .font_weight(FontWeight::BOLD)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                    Border::new().grid_column(1).content(header_actions),
+                                    StackPanel::new().spacing(2.0).children((
+                                        TextBlock::new()
+                                            .text("Scan health report")
+                                            .font_size(TITLE)
+                                            .font_weight(FontWeight::SEMI_BOLD)
+                                            .automation_heading_level(
+                                                AutomationHeadingLevel::Level2,
+                                            ),
+                                        TextBlock::new()
+                                            .text(report_provider_attribution(
+                                                report_provider,
+                                                report_provider_use,
+                                            ))
+                                            .font_size(CAPTION)
+                                            .foreground(palette.muted)
+                                            .text_wrapping(TextWrapping::Wrap),
+                                    )),
+                                    Border::new()
+                                        .grid_column(1)
+                                        .vertical_alignment(VerticalAlignment::Center)
+                                        .content(header_actions),
                                 )),
-                            TextBlock::new()
-                                .text(report_provider_attribution(
-                                    report_provider,
-                                    report_provider_use,
-                                ))
-                                .font_size(11.5)
-                                .foreground(palette.muted)
-                                .text_wrapping(TextWrapping::Wrap),
+                            Border::new().height(1.0).background(palette.border),
                             content,
                         )),
-                    ),
+                    )),
             )
             .into()
     } else {
-        empty_state(
+        workspace_empty_state(
+            palette,
             FaIcon::FileExport,
             "Ready to create your report",
             "A focused health report will summarize collected diagnostics, errors, risks, and next steps.",
-            Button::new()
-                .height(32.0)
-                .resource_overrides(primary_button_resources())
-                .on_click(generate)
-                .automation_name("Generate report")
-                .content("Generate report").into(),
-        ).into()
+            primary("Generate report", "Generate report", generate),
+        )
     };
-    Border::new()
-        .height(workspace_height)
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(body)
-        .into()
+    Border::new().content(body).into()
 }
 
 #[cfg(test)]

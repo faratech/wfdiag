@@ -3,10 +3,11 @@
 #![deny(unsafe_code)]
 
 use crate::app::consts::{ABOUT_DESCRIPTION, APP_BADGE, APP_VERSION};
-use crate::screens::ai::view::primary_button_resources;
+use crate::widgets::buttons::popup_button;
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
 use crate::widgets::palette_colors::Palette;
+use crate::widgets::typography::{BODY, CAPTION, DISPLAY, MONOSPACE_FONT, ROW_RADIUS};
 use wfdiag_native_update::UpdateInfo;
 use windows_reactor::*;
 
@@ -44,8 +45,8 @@ pub(crate) fn about_dialog(
                         icons::path(FaIcon::CircleUp),
                         TextBlock::new()
                             .text(format!("Version {} is available.", update.version))
-                            .font_size(13.0)
-                            .foreground(palette.muted),
+                            .font_size(BODY)
+                            .foreground(palette.accent),
                     )),
             )
             .into()
@@ -55,7 +56,7 @@ pub(crate) fn about_dialog(
         action_error.map_or_else(crate::widgets::chrome::empty_view, |error| {
             TextBlock::new()
                 .text(error)
-                .font_size(12.0)
+                .font_size(CAPTION)
                 .foreground(palette.err)
                 .text_wrapping(TextWrapping::Wrap)
                 .horizontal_alignment(HorizontalAlignment::Center)
@@ -64,34 +65,28 @@ pub(crate) fn about_dialog(
         });
 
     let header_close = on_close.clone();
+    // The download button gets its own row: four buttons in one row are
+    // wider than the dialog and clipped Close.
+    let download_row: View = update.map_or_else(crate::widgets::chrome::empty_view, |update| {
+        popup_button(palette, true)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .margin(Thickness::new(0.0, 20.0, 0.0, 0.0))
+            .is_enabled(actions_enabled)
+            .on_click(on_download)
+            .content(format!("Download v{}", update.version))
+            .into()
+    });
     let mut action_buttons = Vec::new();
-    if let Some(update) = update {
-        action_buttons.push(KeyedView::new(
-            "download-update",
-            Button::new()
-                .resource_overrides(primary_button_resources())
-                .is_enabled(actions_enabled)
-                .on_click(on_download)
-                .content(format!("Download v{}", update.version)),
-        ));
-    }
-    let close_button = Button::new()
-        .width(60.667)
-        .height(31.333)
-        .automation_name("Close");
-    let close_button = if update.is_some() {
-        close_button.style(ButtonStyle::Default)
-    } else {
-        close_button.resource_overrides(primary_button_resources())
-    }
-    .on_click(on_close)
-    .content("Close");
+    // WindowsForum and GitHub sit beside it, so Close is never the only
+    // action: it stays neutral, and the one filled button is the download.
+    let close_button = popup_button(palette, false)
+        .automation_name("Close")
+        .on_click(on_close)
+        .content("Close");
     action_buttons.extend([
         KeyedView::new(
             "windowsforum",
-            Button::new()
-                .width(141.333)
-                .height(31.333)
+            popup_button(palette, false)
                 .automation_name("WindowsForum")
                 .is_enabled(actions_enabled)
                 .on_click(on_windowsforum)
@@ -99,9 +94,7 @@ pub(crate) fn about_dialog(
         ),
         KeyedView::new(
             "github",
-            Button::new()
-                .width(92.667)
-                .height(31.333)
+            popup_button(palette, false)
                 .automation_name("GitHub")
                 .is_enabled(actions_enabled)
                 .on_click(on_github)
@@ -110,76 +103,34 @@ pub(crate) fn about_dialog(
         KeyedView::new("close", close_button),
     ]);
 
-    // Reactor's pinned ContentDialog surface accepts only a string title. Keep
-    // that real native title for modal/UIA semantics, then cover its visual row
-    // with the Store 2.5.8 header chrome from inside the dialog content. The
-    // negative margins extend only into ContentDialog's own measured padding;
-    // focus confinement, Escape handling, and native Hide/Closed behavior stay
-    // owned by WinUI.
-    let header_overlay = Border::new()
-        .height(59.0)
-        .margin(Thickness::new(-22.0, -64.0, -22.0, 0.0))
+    let header_close_button = Button::new()
+        .width(30.0)
+        .height(30.0)
+        .element_ref(close_reference)
+        .horizontal_alignment(HorizontalAlignment::Right)
         .vertical_alignment(VerticalAlignment::Top)
-        .background(palette.card_strong)
-        .border_brush(Color::rgb(53, 54, 56))
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .padding(Thickness::new(17.0, 0.0, 22.0, 0.0))
+        .padding(Thickness::uniform(7.0))
+        .resource_overrides(
+            ResourceOverrides::new()
+                .set("ButtonBackground", Color::transparent())
+                .set("ButtonBackgroundPointerOver", palette.subtle_hover)
+                .set("ButtonBackgroundPressed", palette.active)
+                .set("ButtonForeground", palette.muted)
+                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
+                .set("ButtonPadding", Thickness::uniform(7.0))
+                .set("ControlCornerRadius", CornerRadius::uniform(ROW_RADIUS)),
+        )
+        .horizontal_content_alignment(HorizontalAlignment::Center)
+        .vertical_content_alignment(VerticalAlignment::Center)
+        .automation_name("Close")
+        .automation_id("about-close")
+        .on_click(header_close)
         .content(
-            Grid::new()
-                .columns([
-                    GridLength::Pixel(3.0),
-                    GridLength::Star(1.0),
-                    GridLength::Pixel(29.333),
-                ])
-                .column_spacing(10.0)
-                .children((
-                    Border::new()
-                        .width(3.0)
-                        .height(15.0)
-                        .background(palette.accent)
-                        .corner_radius(999.0)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new()
-                        .grid_column(1)
-                        .text("About")
-                        .font_size(13.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    Button::new()
-                        .grid_column(2)
-                        .width(29.333)
-                        .height(29.333)
-                        .element_ref(close_reference)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .resource_overrides(
-                            ResourceOverrides::new()
-                                .set("ButtonBackground", Color::transparent())
-                                .set("ButtonBackgroundPointerOver", palette.active)
-                                .set("ButtonBackgroundPressed", palette.active)
-                                .set("ButtonForeground", palette.muted)
-                                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                                .set("ButtonPadding", Thickness::uniform(7.0))
-                                .set("ControlCornerRadius", CornerRadius::uniform(6.0)),
-                        )
-                        .horizontal_content_alignment(HorizontalAlignment::Center)
-                        .vertical_content_alignment(VerticalAlignment::Center)
-                        .automation_name("Close")
-                        .automation_id("about-close")
-                        .on_click(header_close)
-                        .content(
-                            Viewbox::new()
-                                .width(12.0)
-                                .height(12.0)
-                                .stretch(Stretch::Uniform)
-                                .content(
-                                    FontIcon::new()
-                                        // Segoe Fluent Icons: Cancel. The
-                                        // Viewbox prevents the font baseline
-                                        // from clipping this glyph to one half.
-                                        .glyph("\u{E711}"),
-                                ),
-                        ),
-                )),
+            Viewbox::new()
+                .width(12.0)
+                .height(12.0)
+                .stretch(Stretch::Uniform)
+                .content(FontIcon::new().glyph("\u{E711}")),
         );
 
     crate::widgets::chrome::dialog_host(
@@ -188,59 +139,60 @@ pub(crate) fn about_dialog(
             .is_open(open)
             .on_closed(on_closed)
             .content(
-                Grid::new()
-                    // Store 2.5.8's card is ~457 DIPs wide while its description
-                    // line box is ~385 DIPs. ContentDialog contributes ~45 DIPs of
-                    // native padding, so a 412-DIP content slot reproduces the card
-                    // width and the body remains centered at its measured width.
-                    .width(412.0)
-                    .background(palette.card_strong)
-                    .children((
-                        StackPanel::new()
-                            .width(385.0)
-                            .horizontal_alignment(HorizontalAlignment::Center)
-                            .spacing(0.0)
-                            .children((
-                                Border::new()
-                                    .width(56.0)
-                                    .height(56.0)
-                                    .margin(Thickness::new(0.0, 8.0, 0.0, 31.5))
-                                    .horizontal_alignment(HorizontalAlignment::Center)
-                                    .content(
-                                        Image::new()
-                                            .source_data(EncodedImage::from_static(APP_BADGE))
-                                            .width(36.0)
-                                            .height(36.0),
-                                    ),
-                                TextBlock::new()
-                                    .text("WindowsForum Diagnostics")
-                                    .font_size(20.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .horizontal_alignment(HorizontalAlignment::Center),
-                                TextBlock::new()
-                                    .text(format!("Version {APP_VERSION}"))
-                                    .font_size(13.0)
-                                    .foreground(palette.muted)
-                                    .horizontal_alignment(HorizontalAlignment::Center)
-                                    .margin(Thickness::new(0.0, 4.0, 0.0, 16.0)),
-                                TextBlock::new()
-                                    .text(ABOUT_DESCRIPTION)
-                                    .automation_name(ABOUT_DESCRIPTION)
-                                    .font_size(13.0)
-                                    .foreground(palette.muted)
-                                    .text_wrapping(TextWrapping::Wrap)
-                                    .margin(Thickness::new(0.0, 4.0, 0.0, 0.0)),
-                                update_status,
-                                action_error,
-                                StackPanel::new()
-                                    .orientation(Orientation::Horizontal)
-                                    .horizontal_alignment(HorizontalAlignment::Center)
-                                    .spacing(7.0)
-                                    .margin(Thickness::new(0.0, 23.5, 0.0, 2.0))
-                                    .keyed_children(action_buttons),
-                            )),
-                        header_overlay,
-                    )),
+                Grid::new().width(412.0).children((
+                    StackPanel::new()
+                        .width(385.0)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .spacing(0.0)
+                        .children((
+                            Border::new()
+                                .width(56.0)
+                                .height(56.0)
+                                .margin(Thickness::new(0.0, 8.0, 0.0, 20.0))
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .content(
+                                    Image::new()
+                                        .source_data(EncodedImage::from_static(APP_BADGE))
+                                        .width(36.0)
+                                        .height(36.0),
+                                ),
+                            TextBlock::new()
+                                .text("WindowsForum Diagnostics")
+                                .font_size(DISPLAY)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                            TextBlock::new()
+                                .text(format!("Version {APP_VERSION}"))
+                                .font_family(MONOSPACE_FONT)
+                                .font_size(CAPTION)
+                                .foreground(palette.muted)
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .margin(Thickness::new(0.0, 4.0, 0.0, 16.0)),
+                            TextBlock::new()
+                                .text(ABOUT_DESCRIPTION)
+                                .automation_name(ABOUT_DESCRIPTION)
+                                .font_size(BODY)
+                                .foreground(palette.secondary)
+                                .text_alignment(TextAlignment::Center)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .margin(Thickness::new(0.0, 4.0, 0.0, 0.0)),
+                            update_status,
+                            action_error,
+                            download_row,
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .spacing(7.0)
+                                .margin(Thickness::new(
+                                    0.0,
+                                    if update.is_some() { 8.0 } else { 20.0 },
+                                    0.0,
+                                    2.0,
+                                ))
+                                .keyed_children(action_buttons),
+                        )),
+                    header_close_button,
+                )),
             ),
     )
 }

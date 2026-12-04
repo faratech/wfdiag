@@ -109,6 +109,9 @@ pub(crate) struct ChatDisplayMessage {
     pub(crate) turn: u64,
     pub(crate) role: ChatDisplayRole,
     pub(crate) text: String,
+    /// Memoized `Arc<str>` populated once a bubble stops streaming so
+    /// `MarkdownComponent` takes the `Arc::ptr_eq` fast path on every frame.
+    pub(crate) cached_text: Option<std::sync::Arc<str>>,
     pub(crate) provider_use: Option<ProviderUse>,
     pub(crate) finish_reason: Option<String>,
     pub(crate) terminal_message: Option<String>,
@@ -167,7 +170,7 @@ impl Page {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Diagnostics => "System Analysis",
+            Self::Diagnostics => "Diagnostics",
             Self::Monitor => "Live Monitor",
             Self::Processes => "Processes",
             Self::Ai => "AI Analysis",
@@ -189,12 +192,12 @@ impl Page {
 
     pub(crate) fn subtitle(self) -> &'static str {
         match self {
-            Self::Diagnostics => "Read-only diagnostics across hardware, storage, network and logs",
-            Self::Monitor => "Real-time CPU, memory, disk, network and NPU telemetry",
+            Self::Diagnostics => "Read-only checks across hardware, storage, network and logs",
+            Self::Monitor => "Real-time CPU, memory, storage, network, GPU and NPU",
             Self::Processes => "Running processes with live resource usage",
-            Self::Ai => "Ask about this PC or turn the latest scan into a focused health report",
-            Self::Issues => "Problems detected in the latest scan, with one-click fixes",
-            Self::History => "Past scans — spot drift and regressions over time",
+            Self::Ai => "Ask about this PC or turn the latest scan into a report",
+            Self::Issues => "Problems found by the latest scan",
+            Self::History => "Select a scan to compare it with the latest",
         }
     }
 

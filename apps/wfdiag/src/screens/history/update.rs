@@ -216,7 +216,12 @@ impl HistoryScreen {
                 self.clear_confirm = false;
                 cx.status("Clearing scan history…".to_string());
             }
-            outcome => cx.report_rejection(&outcome),
+            outcome => {
+                // Close the confirmation: a dialog still declared open would
+                // be re-shown by Reactor with nothing left to answer.
+                self.clear_confirm = false;
+                cx.report_rejection(&outcome);
+            }
         }
     }
 

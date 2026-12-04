@@ -11,8 +11,10 @@ use crate::dialogs::palette::view::{
     PaletteCommandSpec, command_palette_footer, command_palette_highlighted_label,
     command_palette_key_chip, palette_visible_matches,
 };
+use crate::widgets::chrome::section_label;
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
+use crate::widgets::typography::{BODY, ROW_RADIUS};
 use windows_reactor::*;
 
 impl PaletteDialog {
@@ -42,12 +44,8 @@ impl PaletteDialog {
                     previous_section = Some(command.section);
                     palette_rows.push(KeyedView::new(
                         format!("palette-section:{}", command.section),
-                        TextBlock::new()
-                            .text(command.section.to_ascii_uppercase())
-                            .margin(Thickness::new(12.0, 10.0, 12.0, 4.0))
-                            .font_size(10.0)
-                            .font_weight(FontWeight::BOLD)
-                            .foreground(env.palette.muted)
+                        section_label(env.palette, command.section)
+                            .margin(Thickness::new(10.0, 12.0, 10.0, 4.0))
                             .automation_heading_level(AutomationHeadingLevel::Level3),
                     ));
                 }
@@ -72,15 +70,15 @@ impl PaletteDialog {
                     tag,
                     Border::new()
                         .background(if active {
-                            env.palette.active
+                            env.palette.selected
                         } else {
                             Color::transparent()
                         })
-                        .corner_radius(6.0)
+                        .corner_radius(ROW_RADIUS)
                         .on_pointer_entered(activate)
                         .content(
                             Button::new()
-                                .height(36.0)
+                                .height(32.0)
                                 .style(ButtonStyle::Subtle)
                                 .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .horizontal_content_alignment(HorizontalAlignment::Stretch)
@@ -92,16 +90,17 @@ impl PaletteDialog {
                                 .resource_overrides(
                                     ResourceOverrides::new()
                                         .set("ButtonBackground", Color::transparent())
-                                        .set("ButtonBackgroundPointerOver", env.palette.active)
+                                        .set("ButtonBackgroundPointerOver", env.palette.selected)
                                         .set("ButtonBackgroundPressed", env.palette.active)
                                         .set(
                                             "ButtonForeground",
                                             if active {
-                                                env.palette.accent
+                                                env.palette.text
                                             } else {
-                                                env.palette.muted
+                                                env.palette.secondary
                                             },
                                         )
+                                        .set("ButtonForegroundPointerOver", env.palette.text)
                                         .set("ButtonForegroundDisabled", env.palette.muted),
                                 )
                                 .is_enabled(enabled)
@@ -138,7 +137,7 @@ impl PaletteDialog {
                     TextBlock::new()
                         .text("No matching commands")
                         .margin(Thickness::new(16.0, 30.0, 16.0, 30.0))
-                        .font_size(13.0)
+                        .font_size(BODY)
                         .foreground(env.palette.muted)
                         .horizontal_alignment(HorizontalAlignment::Center),
                 ));
@@ -164,7 +163,10 @@ impl PaletteDialog {
         // dialog lifecycle is designed for live open/close transitions; a
         // conditional Grid subtree can fail a native Children insertion.
         // Expensive result rows are still created only while it is open.
-        let palette_width = (env.window_size.width - 48.0).clamp(360.0, 560.0);
+        // ContentDialog caps itself at 548 px including its 24 px side
+        // padding, so content wider than 500 px is clipped on the right
+        // (the Esc chip and the row shortcuts).
+        let palette_width = (env.window_size.width - 48.0).clamp(360.0, 500.0);
         let palette_list_height = (env.window_size.height * 0.60 - 94.0).clamp(220.0, 430.0);
         let content: View = if self.open {
             Border::new()
@@ -173,21 +175,21 @@ impl PaletteDialog {
                     Grid::new()
                         .automation_name("Command palette")
                         .rows([
-                            GridLength::Pixel(54.0),
+                            GridLength::Pixel(48.0),
                             GridLength::Auto,
-                            GridLength::Pixel(39.0),
+                            GridLength::Pixel(36.0),
                         ])
                         .children((
                             Border::new()
-                                .padding(Thickness::new(16.0, 7.0, 13.0, 7.0))
+                                .padding(Thickness::new(14.0, 4.0, 12.0, 4.0))
                                 .border_brush(env.palette.border)
                                 .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
                                 .content(
                                     Grid::new()
                                         .columns([
-                                            GridLength::Pixel(19.0),
+                                            GridLength::Pixel(16.0),
                                             GridLength::Star(1.0),
-                                            GridLength::Pixel(42.0),
+                                            GridLength::Auto,
                                         ])
                                         .column_spacing(9.0)
                                         .children((
@@ -197,7 +199,7 @@ impl PaletteDialog {
                                                 .vertical_alignment(VerticalAlignment::Center),
                                             TextBox::new()
                                                 .grid_column(1)
-                                                .height(40.0)
+                                                .height(38.0)
                                                 .text(self.query.clone())
                                                 .automation_name("Search commands")
                                                 .placeholder_text(
@@ -226,7 +228,7 @@ impl PaletteDialog {
                             ScrollViewer::new()
                                 .grid_row(1)
                                 .max_height(palette_list_height)
-                                .margin(Thickness::uniform(6.0))
+                                .margin(Thickness::new(6.0, 2.0, 6.0, 6.0))
                                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                                 .content(

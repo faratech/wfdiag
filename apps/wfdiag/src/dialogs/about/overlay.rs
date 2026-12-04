@@ -32,19 +32,10 @@ impl AboutDialog {
                 None
             },
         );
-        let about_scrim: View = if self.open {
-            // ContentDialog supplies the modal surface and its own light-dismiss
-            // layer. The Store 2.5.8 React modal is about 21% darker at matched
-            // wallpaper samples, so add the measured residual opacity behind
-            // the native popup. Reactor has no public per-element backdrop-blur
-            // projection at the pinned revision.
-            Border::new()
-                .grid_row_span(2)
-                .background(Color::argb(52, 0, 0, 0))
-                .into()
-        } else {
-            crate::widgets::chrome::empty_view()
-        };
+        // ContentDialog supplies the modal surface and its own smoke layer
+        // over the now-opaque shell; the extra scrim that compensated for the
+        // old wallpaper backdrop would only double-dim it.
+        let about_scrim: View = crate::widgets::chrome::empty_view();
         let dialog = about_dialog(
             env.palette,
             self.open,

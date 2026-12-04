@@ -1,4 +1,10 @@
 //! The History page: scan list, comparison, and per-task diffs.
+//!
+//! Graphite layout: a compact toolbar header, then a full-bleed split — the
+//! session table on the left and the comparison pane on the right behind a
+//! hairline (stacked at narrow widths). Colour marks only what changed: rows
+//! carry no status dots, collected counts are plain figures, and an error
+//! count turns red only when it is non-zero.
 
 #![deny(unsafe_code)]
 
@@ -12,23 +18,60 @@ use crate::app::state::{HistoryTaskDiffProjection, HistoryTrendBadge, Page};
 use crate::fixtures::visual::VisualState;
 use crate::screens::diagnostics::view::format_diagnostic_duration;
 use crate::screens::history::state::{HistoryMsg, HistoryScreen};
-use crate::widgets::chrome::{fa_icon_label, page_header, placed};
+use crate::widgets::badges::tag;
+use crate::widgets::buttons::{Tone, Toned};
+use crate::widgets::chrome::{
+    empty_view, fa_icon_label, filter_field, page_header_with, section_label,
+};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
 use crate::widgets::palette_colors::Palette;
-use crate::widgets::table::{table_cell, table_header};
+use crate::widgets::table::{number_cell, table_cell, table_header, table_header_strip};
+use crate::widgets::typography::{
+    BADGE_RADIUS, BODY, CAPTION, CARD_RADIUS, DISPLAY, LABEL, MONOSPACE_FONT, PAGE_GUTTER,
+    ROW_RADIUS, SECTION,
+};
 use wfdiag_native_history::{ComparisonSummary, ScanSummary, TaskChangeSummary, TaskTrend};
 use wfdiag_native_projection::json_diff::{
     JsonDifference, JsonDifferenceKind, visible_differences,
 };
 use windows_reactor::*;
 
+/// Width of the comparison pane beside the session table.
+const COMPARISON_PANE_WIDTH: f64 = 420.0;
+/// The session table's fixed columns (timestamp, collected, errors, time)
+/// plus its two 10 px side margins.
+const HISTORY_FIXED_COLUMNS_WIDTH: f64 = 200.0 + 100.0 + 76.0 + 64.0 + 20.0;
+/// The least the label column may keep beside the comparison pane.
+const MIN_LABEL_COLUMN_WIDTH: f64 = 120.0;
+/// Session-table row height.
+const ROW_HEIGHT: f64 = 34.0;
+/// Stat-box figure size.
+const STAT_VALUE: f64 = 18.0;
+/// Padding the page host puts under the page; the split bleeds through it.
+const PAGE_BOTTOM_PADDING: f64 = 18.0;
+/// Space the page header leaves under its hairline; the split sits flush.
+const HEADER_GAP: f64 = 16.0;
+
 impl HistoryScreen {
     /// Paint the page from the screen's own state plus the chrome's env.
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
         history_page(
             env.palette,
-            env.narrow,
+            // The split fills the panel below the page header so the divider
+            // between table and comparison runs to the bottom edge: window
+            // height minus title bar (40), status bar (28), panel border (2)
+            // and page header (53).
+            (env.window_size.height - 123.0).max(0.0),
+            // Stack the comparison under the table until the label column
+            // would keep real room beside it.
+            crate::app::policy::history_stacks_comparison(
+                env.window_size.width,
+                env.pane_expanded,
+                COMPARISON_PANE_WIDTH,
+                HISTORY_FIXED_COLUMNS_WIDTH,
+                MIN_LABEL_COLUMN_WIDTH,
+            ),
             env.deterministic_visual,
             env.visual_state == VisualState::HistoryEmpty,
             &self.summaries,
@@ -72,6 +115,7 @@ impl HistoryScreen {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn history_page(
     palette: Palette,
+    fill_height: f64,
     narrow: bool,
     deterministic_visual: bool,
     fixture_empty: bool,
@@ -112,7 +156,7 @@ pub(crate) fn history_page(
 ) -> View {
     #[cfg(feature = "validation")]
     if deterministic_visual {
-        return history_fixture_page(palette, narrow, fixture_empty);
+        return history_fixture_page(palette, fill_height, narrow, fixture_empty);
     }
     // A shipping build's knobs are compile-time `Live`/`None`/`false`, so the
     // fixture page could never be reached.
@@ -120,6 +164,7 @@ pub(crate) fn history_page(
     let _ = (deterministic_visual, fixture_empty, palette, narrow);
     history_live_page(
         palette,
+        fill_height,
         narrow,
         summaries,
         filter,
@@ -158,9 +203,146 @@ pub(crate) fn history_page(
     )
 }
 
+/// The page toolbar's actions: the filter (wide only — narrow gives it its
+/// own row), Refresh, and Clear history as a quiet destructive text button.
+fn history_actions(
+    palette: Palette,
+    narrow: bool,
+    filter: Option<TextBox>,
+    refresh: Option<Callback<()>>,
+    refresh_enabled: bool,
+    clear_request: Option<Callback<()>>,
+    clear_enabled: bool,
+) -> View {
+    let mut children: Vec<View> = Vec::new();
+    if !narrow && let Some(filter) = filter {
+        children.push(filter.width(260.0).into());
+    }
+    let mut refresh_button = Button::new()
+        .tone(palette, Tone::Secondary)
+        .is_enabled(refresh_enabled)
+        .automation_name("Refresh")
+        .content(fa_icon_label(FaIcon::Refresh, "Refresh"));
+    if let Some(refresh) = refresh {
+        refresh_button = refresh_button.on_click(refresh);
+    }
+    children.push(refresh_button.into());
+    let mut clear_button = Button::new()
+        .tone(palette, Tone::Danger)
+        .is_enabled(clear_enabled)
+        .automation_name("Clear history")
+        .content(
+            TextBlock::new()
+                .text("Clear history")
+                .font_size(BODY)
+                .font_weight(FontWeight::MEDIUM),
+        );
+    if let Some(clear_request) = clear_request {
+        clear_button = clear_button.on_click(clear_request);
+    }
+    children.push(clear_button.into());
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .children(children)
+        .into()
+}
+
+fn history_meta(palette: Palette, text: impl AsRef<str>) -> View {
+    TextBlock::new()
+        .text(text)
+        .font_size(CAPTION)
+        .foreground(palette.muted)
+        .text_wrapping(TextWrapping::NoWrap)
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .vertical_alignment(VerticalAlignment::Center)
+        .into()
+}
+
+/// The full-bleed split under the header: sessions left, comparison right
+/// behind a hairline; stacked (comparison below) at narrow widths.
+fn history_split(
+    palette: Palette,
+    fill_height: f64,
+    narrow: bool,
+    flush_top: bool,
+    sessions: View,
+    pane: View,
+) -> View {
+    let margin = Thickness::new(
+        -PAGE_GUTTER,
+        if flush_top { -HEADER_GAP } else { 0.0 },
+        -PAGE_GUTTER,
+        -PAGE_BOTTOM_PADDING,
+    );
+    let top_rule = if flush_top { 0.0 } else { 1.0 };
+    if narrow {
+        StackPanel::new()
+            .margin(margin)
+            .children((
+                Border::new()
+                    .border_brush(palette.border)
+                    .border_thickness(Thickness::new(0.0, top_rule, 0.0, 0.0))
+                    .content(sessions),
+                Border::new()
+                    .border_brush(palette.border)
+                    .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                    .content(pane),
+            ))
+            .into()
+    } else {
+        Border::new()
+            .margin(margin)
+            .border_brush(palette.border)
+            .border_thickness(Thickness::new(0.0, top_rule, 0.0, 0.0))
+            .content(
+                Grid::new()
+                    .min_height(fill_height)
+                    .columns([
+                        GridLength::Star(1.0),
+                        GridLength::Pixel(COMPARISON_PANE_WIDTH),
+                    ])
+                    .children((
+                        Border::new().content(sessions),
+                        Border::new()
+                            .grid_column(1)
+                            .border_brush(palette.border)
+                            .border_thickness(Thickness::new(1.0, 0.0, 0.0, 0.0))
+                            .content(pane),
+                    )),
+            )
+            .into()
+    }
+}
+
+/// Wraps the comparison pane's sections with the pane padding.
+fn history_pane(sections: Vec<View>) -> View {
+    Border::new()
+        .padding(Thickness::new(PAGE_GUTTER, 16.0, 16.0, 20.0))
+        .content(StackPanel::new().spacing(16.0).children(sections))
+        .into()
+}
+
+fn history_notice(palette: Palette, message: String) -> View {
+    Border::new()
+        .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+        .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
+        .background(palette.err_bg)
+        .corner_radius(CARD_RADIUS)
+        .content(
+            TextBlock::new()
+                .text(message)
+                .font_size(CAPTION)
+                .foreground(palette.err)
+                .text_wrapping(TextWrapping::Wrap),
+        )
+        .into()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn history_live_page(
     palette: Palette,
+    fill_height: f64,
     narrow: bool,
     summaries: &[ScanSummary],
     filter: &str,
@@ -202,52 +384,37 @@ pub(crate) fn history_live_page(
         .iter()
         .filter(|scan| history_scan_matches_filter(scan, &needle))
         .collect::<Vec<_>>();
+    let latest_id = summaries.first().map(|scan| scan.id.as_str());
 
     let session_rows = filtered
         .iter()
         .map(|scan| {
             let scan_id = scan.id.clone();
             let select = select_history.clone();
-            let failure_count = if scan.failure_count == 0 {
-                "—".to_string()
-            } else {
-                scan.failure_count.to_string()
-            };
+            let selected = selected_id == Some(scan.id.as_str());
             KeyedView::new(
                 scan.id.clone(),
-                Button::new()
-                    .height(46.0)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                    .resource_overrides(
-                        ResourceOverrides::new()
-                            .set("ButtonBackground", Color::transparent())
-                            .set("ButtonBackgroundPointerOver", palette.active)
-                            .set("ButtonBackgroundPressed", palette.active)
-                            .set("ButtonForeground", palette.text)
-                            .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                            .set("ButtonPadding", Thickness::uniform(0.0))
-                            .set("ControlCornerRadius", CornerRadius::uniform(0.0)),
-                    )
-                    .automation_name(format!(
+                history_row_button(
+                    palette,
+                    selected,
+                    format!(
                         "Compare scan {} from {}",
                         history_display_label(scan),
                         scan.timestamp.to_iso_string()
-                    ))
-                    .on_click(move || {
-                        select.call(scan_id.clone());
-                    })
-                    .content(history_row(
+                    ),
+                    Some(Callback::new(move |()| select.call(scan_id.clone()))),
+                    history_row(
                         palette,
                         &history_timestamp(scan),
                         history_display_label(scan),
                         &scan.success_count.to_string(),
-                        &failure_count,
+                        scan.failure_count,
                         &format_diagnostic_duration(scan.duration_ms),
-                        selected_id == Some(scan.id.as_str()),
-                        summaries.first().is_some_and(|latest| latest.id == scan.id),
+                        selected,
+                        latest_id == Some(scan.id.as_str()),
                         narrow,
-                    )),
+                    ),
+                ),
             )
         })
         .collect::<Vec<_>>();
@@ -259,10 +426,7 @@ pub(crate) fn history_live_page(
     {
         history_list_message(palette, &format!("Could not load saved scans: {error}"))
     } else if summaries.is_empty() {
-        history_list_message(
-            palette,
-            "No saved scans yet. Run and save a scan to start tracking drift.",
-        )
+        history_empty_state(palette)
     } else if session_rows.is_empty() {
         history_list_message(
             palette,
@@ -271,21 +435,12 @@ pub(crate) fn history_live_page(
     } else {
         StackPanel::new().keyed_children(session_rows).into()
     };
+    let sessions: View = StackPanel::new()
+        .children((history_header(palette, narrow), list_body))
+        .into();
 
-    let sessions = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(StackPanel::new().children((
-            history_section_header(palette, "Scan Sessions", Some("Click to compare vs latest")),
-            history_header(palette, narrow),
-            list_body,
-        )));
-
-    let latest_id = summaries.first().map(|scan| scan.id.as_str());
     let selected_scan = selected_id.and_then(|id| summaries.iter().find(|scan| scan.id == id));
-    let diff = history_live_comparison(
+    let mut pane_sections = vec![history_live_comparison(
         palette,
         selected_id,
         latest_id,
@@ -306,239 +461,93 @@ pub(crate) fn history_live_page(
         label_changed,
         save_label,
         toggle_task_detail,
-    );
-    let body: View = if narrow {
-        StackPanel::new()
-            .spacing(14.0)
-            .children((sessions, diff))
-            .into()
-    } else {
-        Grid::new()
-            .columns([GridLength::Star(1.4), GridLength::Star(1.0)])
-            .column_spacing(14.0)
-            .children((sessions, placed(diff, 1, 0)))
-            .into()
-    };
-    let visible_count = filtered.len();
+    )];
+    if selected_scan.is_some() {
+        pane_sections.push(history_tags_section(
+            palette,
+            selected_tags,
+            ack_busy,
+            tag_changed,
+            save_tags,
+        ));
+    }
+    pane_sections.push(history_trends_section(
+        palette,
+        trends,
+        trends_loading,
+        trends_error,
+        Some(load_trends),
+    ));
+    let pane = history_pane(pane_sections);
+
     let count = if needle.is_empty() {
-        format!("{} scans", summaries.len())
+        format!(
+            "{} scan{} · select one to compare with the latest",
+            summaries.len(),
+            if summaries.len() == 1 { "" } else { "s" }
+        )
     } else {
-        format!("{} of {} scans", visible_count, summaries.len())
+        format!("{} of {} scans", filtered.len(), summaries.len())
     };
     let count_label = if loading && !summaries.is_empty() {
         format!("{count} · refreshing…")
     } else {
         count
     };
-    let list_error_notice: Option<View> = if let Some(error) = error
-        && !summaries.is_empty()
-    {
-        Some(
-            Border::new()
-                .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
-                .background(palette.err_bg)
-                .border_brush(palette.err)
-                .border_thickness(1.0)
-                .corner_radius(7.0)
-                .content(
-                    TextBlock::new()
-                        .text(format!(
-                            "History refresh failed · {error} · showing the last successful list"
-                        ))
-                        .font_size(11.5)
-                        .foreground(palette.err)
-                        .text_wrapping(TextWrapping::Wrap),
-                )
-                .into(),
-        )
-    } else {
-        None
-    };
 
-    let mut page_children: Vec<View> = vec![
-        page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
-        {
-            let actions = StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(12.0)
-                .children((
-                    Button::new()
-                        .width(110.0)
-                        .is_enabled(!loading)
-                        .on_click(refresh)
-                        .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
-                    Button::new()
-                        .width(147.0)
-                        .is_enabled(!loading && !ack_busy && !summaries.is_empty())
-                        .on_click(clear_request)
-                        .automation_name("Clear history")
-                        .content(fa_icon_label(FaIcon::Trash, "Clear history")),
-                ));
-            let count = TextBlock::new()
-                .text(count_label)
-                .font_size(12.0)
-                .vertical_alignment(VerticalAlignment::Center);
-            // Narrow: the filter takes the full row (as the Store shell's
-            // `flex-basis: 100%` toolbar does) and the count shares a row
-            // with the actions; wide: one row, as before.
-            let toolbar: View = if narrow {
-                StackPanel::new()
-                    .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                    .spacing(8.0)
-                    .children((
-                        TextBox::new()
-                            .height(32.0)
-                            .text(filter)
-                            .placeholder_text("Filter by label, date, machine…")
-                            .on_text_changed(move |value: std::rc::Rc<str>| {
-                                filter_changed.call(value.to_string());
-                            }),
-                        Grid::new()
-                            .columns([GridLength::Star(1.0), GridLength::Auto])
-                            .children((count, Border::new().grid_column(1).content(actions))),
-                    ))
-                    .into()
-            } else {
-                Grid::new()
-                    .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .children((
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(12.0)
-                            .children((
-                                count,
-                                TextBox::new()
-                                    .width(260.0)
-                                    .height(32.0)
-                                    .text(filter)
-                                    .placeholder_text("Filter by label, date, machine…")
-                                    .on_text_changed(move |value: std::rc::Rc<str>| {
-                                        filter_changed.call(value.to_string());
-                                    }),
-                            )),
-                        Border::new().grid_column(1).content(actions),
-                    ))
-                    .into()
-            };
-            toolbar
-        },
-    ];
-    if let Some(notice) = list_error_notice {
-        page_children.push(notice);
-    }
-    page_children.push(body);
-    page_children.push({
-        let load_trends_button = Button::new()
-            .height(32.0)
-            .is_enabled(!trends_loading)
-            .on_click(load_trends)
-            .content(if trends_loading {
-                fa_icon_label(FaIcon::Refresh, "Loading…")
-            } else {
-                fa_icon_label(FaIcon::ChartLine, "Failure trends")
-            });
-        let trends_panel: View = if let Some(error) = trends_error {
-            TextBlock::new()
-                .text(format!("Failure trends unavailable · {error}"))
-                .font_size(12.0)
-                .foreground(palette.muted)
-                .text_wrapping(TextWrapping::Wrap)
-                .into()
-        } else {
-            match trends {
-                None => View::from(
-                    TextBlock::new()
-                        .text(if trends_loading {
-                            "Loading failure trends across recent scans…"
-                        } else {
-                            "Load failure trends across recent scans."
-                        })
-                        .font_size(12.0)
-                        .foreground(palette.muted),
-                ),
-                Some(items) => {
-                    let mut sorted: Vec<&TaskTrend> = items.iter().collect();
-                    sorted.sort_by(|a, b| b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id)));
-                    let rows: Vec<KeyedView> = sorted
-                        .iter()
-                        .take(8)
-                        .filter(|trend| trend.failed > 0)
-                        .enumerate()
-                        .map(|(index, trend)| {
-                            KeyedView::new(
-                                index,
-                                Grid::new()
-                                    .columns([GridLength::Star(1.0), GridLength::Pixel(120.0)])
-                                    .children((
-                                        TextBlock::new()
-                                            .text(trend.task_id.clone())
-                                            .font_size(11.5)
-                                            .text_trimming(TextTrimming::CharacterEllipsis),
-                                        TextBlock::new()
-                                            .text(format!(
-                                                "{} failed / {} scans",
-                                                trend.failed, trend.scans_considered
-                                            ))
-                                            .grid_column(1)
-                                            .font_size(11.5)
-                                            .foreground(palette.err),
-                                    )),
-                            )
-                        })
-                        .collect();
-                    if rows.is_empty() {
-                        View::from(
-                            TextBlock::new()
-                                .text("No recurring failures in recent scans.")
-                                .font_size(12.0)
-                                .foreground(palette.muted),
-                        )
-                    } else {
-                        StackPanel::new().spacing(3.0).keyed_children(rows).into()
-                    }
-                }
-            }
-        };
-        StackPanel::new()
-            .spacing(6.0)
-            .children((load_trends_button, trends_panel))
-            .into()
-    });
-    if selected_id
-        .and_then(|id| summaries.iter().find(|scan| scan.id == id))
-        .is_some()
-    {
+    let filter_box = {
+        let filter_changed = filter_changed.clone();
+        filter_field(palette, "Filter by label, date, machine…")
+            .text(filter)
+            .on_text_changed(move |value: std::rc::Rc<str>| {
+                filter_changed.call(value.to_string());
+            })
+    };
+    let mut page_children: Vec<View> = vec![page_header_with(
+        palette,
+        Page::History,
+        history_meta(palette, count_label),
+        history_actions(
+            palette,
+            narrow,
+            (!narrow).then(|| filter_box.clone()),
+            Some(refresh),
+            !loading,
+            Some(clear_request),
+            !loading && !ack_busy && !summaries.is_empty(),
+        ),
+    )];
+    let mut flush_top = true;
+    if narrow {
+        // Narrow: the filter takes the full row (as the Store shell's
+        // `flex-basis: 100%` toolbar does).
         page_children.push(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    TextBlock::new()
-                        .text("Tags")
-                        .font_size(12.0)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBox::new()
-                        .width(320.0)
-                        .height(32.0)
-                        .text(selected_tags)
-                        .placeholder_text("comma-separated tags")
-                        .is_enabled(!ack_busy)
-                        .on_text_changed(move |value: std::rc::Rc<str>| {
-                            tag_changed.call(value.to_string());
-                        })
-                        .automation_name("Scan tags"),
-                    Button::new()
-                        .height(32.0)
-                        .is_enabled(!ack_busy)
-                        .on_click(save_tags)
-                        .content("Save tags"),
-                ))
+            Border::new()
+                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                .content(filter_box)
                 .into(),
         );
+        flush_top = false;
     }
+    if let Some(error) = error
+        && !summaries.is_empty()
+    {
+        page_children.push(history_notice(
+            palette,
+            format!("History refresh failed · {error} · showing the last successful list"),
+        ));
+        flush_top = false;
+    }
+    page_children.push(history_split(
+        palette,
+        fill_height,
+        narrow,
+        flush_top,
+        sessions,
+        pane,
+    ));
 
-    let page = StackPanel::new().spacing(16.0).children(page_children);
+    let page = StackPanel::new().children(page_children);
     if clear_confirm_open {
         let confirm = clear_confirmed.clone();
         let cancel = clear_cancelled.clone();
@@ -548,6 +557,9 @@ pub(crate) fn history_live_page(
                 .is_open(true)
                 .primary_button_text("Clear everything")
                 .secondary_button_text("Cancel")
+                // Enter and initial focus must not land on the destructive
+                // action.
+                .default_button(ContentDialogButton::Secondary)
                 .on_closed(move |result| {
                     if result == ContentDialogResult::Primary {
                         confirm.call(());
@@ -556,16 +568,13 @@ pub(crate) fn history_live_page(
                     }
                 })
                 .content(
-                    Border::new()
-                        .width(412.0)
-                        .background(palette.card_strong)
-                        .padding(Thickness::new(18.0, 14.0, 18.0, 14.0))
-                        .content(
-                            TextBlock::new()
-                                .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
-                                .font_size(12.5)
-                                .text_wrapping(TextWrapping::Wrap),
-                        ),
+                    Border::new().width(412.0).content(
+                        TextBlock::new()
+                            .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
+                            .font_size(BODY)
+                            .foreground(palette.secondary)
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
                 ),
         )
     } else {
@@ -573,64 +582,305 @@ pub(crate) fn history_live_page(
     }
 }
 
+/// One line, sortable, monospace-friendly: `2026-07-12 20:25:35 UTC`. (The
+/// old two-line `MM/DD/YYYY` + time stamp wrapped every row.)
 pub(crate) fn history_timestamp(scan: &ScanSummary) -> String {
-    scan.timestamp.format("%m/%d/%Y\n%H:%M:%S UTC")
+    scan.timestamp.format("%Y-%m-%d %H:%M:%S UTC")
 }
 
 pub(crate) fn history_list_message(palette: Palette, message: &str) -> View {
     Border::new()
-        .height(246.0)
+        .min_height(200.0)
+        .padding(Thickness::xy(PAGE_GUTTER, 24.0))
         .content(
             TextBlock::new()
                 .text(message)
-                .font_size(12.5)
+                .font_size(BODY)
                 .foreground(palette.muted)
                 .text_wrapping(TextWrapping::Wrap)
+                .text_alignment(TextAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .vertical_alignment(VerticalAlignment::Center),
         )
         .into()
 }
 
-pub(crate) fn history_section_header(palette: Palette, title: &str, hint: Option<&str>) -> View {
-    let hint: View = hint.map_or_else(crate::widgets::chrome::empty_view, |hint| {
-        TextBlock::new()
-            .text(hint)
-            .grid_column(2)
-            .font_size(11.0)
-            .foreground(palette.muted)
-            .vertical_alignment(VerticalAlignment::Center)
-            .into()
-    });
+/// No saved scans at all: a quiet centred empty state under the table header.
+fn history_empty_state(palette: Palette) -> View {
     Border::new()
-        .height(45.0)
-        .padding(Thickness::xy(18.0, 0.0))
+        .min_height(260.0)
+        .padding(Thickness::xy(PAGE_GUTTER, 32.0))
+        .content(
+            StackPanel::new()
+                .spacing(10.0)
+                .max_width(380.0)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center)
+                .children((
+                    Border::new()
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .content(icons::path(FaIcon::History).width(24.0).height(24.0)),
+                    TextBlock::new()
+                        .text("No saved scans yet")
+                        .font_size(DISPLAY)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                    TextBlock::new()
+                        .text("Run and save a scan to start tracking drift between sessions.")
+                        .font_size(BODY)
+                        .foreground(palette.muted)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text_alignment(TextAlignment::Center)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                )),
+        )
+        .into()
+}
+
+/// A full-width, flat, hairline-separated row button for the session table.
+fn history_row_button(
+    palette: Palette,
+    selected: bool,
+    automation_name: String,
+    action: Option<Callback<()>>,
+    content: View,
+) -> View {
+    let background = if selected {
+        palette.selected
+    } else {
+        Color::transparent()
+    };
+    let mut button = Button::new()
+        .height(ROW_HEIGHT)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .vertical_content_alignment(VerticalAlignment::Stretch)
+        .padding(Thickness::uniform(0.0))
+        .resource_overrides(
+            ResourceOverrides::new()
+                .set("ButtonBackground", background)
+                .set(
+                    "ButtonBackgroundPointerOver",
+                    if selected {
+                        palette.selected
+                    } else {
+                        palette.subtle_hover
+                    },
+                )
+                .set("ButtonBackgroundPressed", palette.active)
+                .set("ButtonForeground", palette.text)
+                .set("ButtonForegroundPointerOver", palette.text)
+                .set("ButtonForegroundPressed", palette.text)
+                .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
+                .set("ButtonPadding", Thickness::uniform(0.0))
+                .set("ControlCornerRadius", CornerRadius::uniform(0.0)),
+        )
+        .automation_name(automation_name)
+        .content(content);
+    if let Some(action) = action {
+        button = button.on_click(action);
+    }
+    button.into()
+}
+
+/// Session-table columns: timestamp, label, collected, errors and — only in
+/// the wide arrangement — duration. The narrow set mirrors the Store shell's
+/// `@container block (max-width: 560px)` rule, which drops duration so the
+/// label column keeps its room. The timestamp column is fixed wide enough
+/// for the one-line monospace stamp so it never wraps.
+pub(crate) fn history_columns(narrow: bool) -> Vec<GridLength> {
+    if narrow {
+        vec![
+            GridLength::Pixel(200.0),
+            GridLength::Star(1.0),
+            GridLength::Pixel(100.0),
+            GridLength::Pixel(76.0),
+        ]
+    } else {
+        vec![
+            GridLength::Pixel(200.0),
+            GridLength::Star(1.0),
+            // Wide enough for the "COLLECTED" and "ERRORS" header labels.
+            GridLength::Pixel(100.0),
+            GridLength::Pixel(76.0),
+            GridLength::Pixel(64.0),
+        ]
+    }
+}
+
+pub(crate) fn history_header(palette: Palette, narrow: bool) -> View {
+    let right = |label: &str, column: i32| {
+        View::from(table_header(label, column).horizontal_alignment(HorizontalAlignment::Right))
+    };
+    table_header_strip(
+        palette,
+        Grid::new()
+            .height(32.0)
+            .margin(Thickness::xy(10.0, 0.0))
+            .columns(history_columns(narrow))
+            .children((
+                table_header("Timestamp", 0).foreground(palette.muted),
+                table_header("Label", 1).foreground(palette.muted),
+                right("Collected", 2),
+                right("Errors", 3),
+                if narrow {
+                    empty_view()
+                } else {
+                    right("Time", 4)
+                },
+            )),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn history_row(
+    palette: Palette,
+    timestamp: &str,
+    label: &str,
+    collected: &str,
+    failures: usize,
+    time: &str,
+    selected: bool,
+    latest: bool,
+    narrow: bool,
+) -> View {
+    let label_text = TextBlock::new()
+        .text(label)
+        .font_size(BODY)
+        .text_wrapping(TextWrapping::NoWrap)
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .vertical_alignment(VerticalAlignment::Center);
+    let label_content: View = if latest {
+        // A Grid so the label ellipsises and the tag keeps its place; a
+        // horizontal StackPanel would let a long label push the tag out.
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::Star(1.0)])
+            .column_spacing(8.0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((
+                label_text,
+                Border::new()
+                    .grid_column(1)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .content(tag(palette, "Latest")),
+            ))
+            .into()
+    } else {
+        label_text.into()
+    };
+
+    Border::new()
+        .height(ROW_HEIGHT)
+        .padding(Thickness::xy(10.0, 0.0))
         .border_brush(palette.border)
         .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
         .content(
-            Grid::new()
-                .columns([
-                    GridLength::Pixel(3.0),
-                    GridLength::Star(1.0),
-                    GridLength::Auto,
-                ])
-                .column_spacing(10.0)
-                .children((
-                    Border::new()
-                        .width(3.0)
-                        .height(15.0)
-                        .background(palette.accent)
-                        .corner_radius(999.0)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new()
-                        .text(title)
-                        .grid_column(1)
-                        .font_size(12.0)
-                        .font_weight(FontWeight::BOLD)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    hint,
-                )),
+            Grid::new().columns(history_columns(narrow)).children((
+                table_cell(timestamp, 0)
+                    .font_family(MONOSPACE_FONT)
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .foreground(palette.text),
+                Border::new()
+                    .grid_column(1)
+                    .margin(Thickness::xy(10.0, 0.0))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(label_content),
+                number_cell(collected, 2).foreground(palette.text),
+                number_cell(failures.to_string(), 3).foreground(if failures == 0 {
+                    palette.muted
+                } else {
+                    palette.err
+                }),
+                if narrow {
+                    empty_view()
+                } else {
+                    number_cell(time, 4).foreground(palette.text).into()
+                },
+            )),
         )
+        .into()
+}
+
+/// The comparison heading: title over the selected scan's stamp.
+fn history_compare_heading(palette: Palette, stamp: Option<&str>) -> View {
+    let caption: View = match stamp {
+        Some(stamp) => StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(5.0)
+            .children((
+                TextBlock::new()
+                    .text(stamp)
+                    .font_family(MONOSPACE_FONT)
+                    .font_size(CAPTION)
+                    .foreground(palette.secondary),
+                TextBlock::new()
+                    .text("against the latest scan")
+                    .font_size(CAPTION)
+                    .foreground(palette.muted)
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+            ))
+            .into(),
+        None => empty_view(),
+    };
+    StackPanel::new()
+        .spacing(3.0)
+        .children((
+            TextBlock::new()
+                .text("Compare with latest")
+                .font_size(SECTION)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .automation_heading_level(AutomationHeadingLevel::Level2),
+            caption,
+        ))
+        .into()
+}
+
+/// One of the three comparison figures. Zero reads muted; only a non-zero
+/// figure takes its colour.
+fn history_stat(palette: Palette, label: &str, value: usize, column: i32, hot: Color) -> View {
+    Border::new()
+        .grid_column(column)
+        .padding(Thickness::new(12.0, 9.0, 12.0, 10.0))
+        .border_brush(palette.border)
+        .border_thickness(1.0)
+        .corner_radius(CARD_RADIUS)
+        .automation_name(format!("{label}: {value}"))
+        .content(
+            StackPanel::new().spacing(3.0).children((
+                TextBlock::new()
+                    .text(label)
+                    .font_size(LABEL)
+                    .foreground(palette.muted)
+                    .text_wrapping(TextWrapping::NoWrap)
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+                TextBlock::new()
+                    .text(value.to_string())
+                    .font_family(MONOSPACE_FONT)
+                    .font_size(STAT_VALUE)
+                    .font_weight(FontWeight::MEDIUM)
+                    .foreground(if value == 0 { palette.muted } else { hot }),
+            )),
+        )
+        .into()
+}
+
+fn history_stats(palette: Palette, output_changed: usize, new_errors: usize, newly: usize) -> View {
+    Grid::new()
+        .columns([
+            GridLength::Star(1.0),
+            GridLength::Star(1.0),
+            GridLength::Star(1.0),
+        ])
+        .column_spacing(8.0)
+        .children((
+            history_stat(palette, "Output changed", output_changed, 0, palette.text),
+            history_stat(palette, "New errors", new_errors, 1, palette.err),
+            history_stat(palette, "Newly collected", newly, 2, palette.ok),
+        ))
         .into()
 }
 
@@ -657,6 +907,7 @@ pub(crate) fn history_live_comparison(
     save_label: Callback<()>,
     toggle_task_detail: Callback<String>,
 ) -> View {
+    let stamp = selected_scan.map(history_timestamp);
     let label_editor = history_label_editor(
         palette,
         selected_scan,
@@ -674,118 +925,80 @@ pub(crate) fn history_live_comparison(
             .iter()
             .filter(|change| change.output_changed)
             .count();
-        let mut rows = vec![
-            KeyedView::new(
-                "metric-failures",
-                history_metric(
-                    palette,
-                    "New collection errors",
-                    comparison.new_failures.len().to_string(),
-                    palette.err,
-                ),
-            ),
-            KeyedView::new(
-                "metric-successes",
-                history_metric(
-                    palette,
-                    "Newly collected",
-                    comparison.new_successes.len().to_string(),
-                    palette.ok,
-                ),
-            ),
-            KeyedView::new(
-                "metric-changed",
-                history_metric(
-                    palette,
-                    "Output changed",
-                    output_changed.to_string(),
-                    palette.text,
-                ),
-            ),
-        ];
-        rows.extend(
-            history_change_rows(comparison)
-                .into_iter()
-                .map(|(kind, change)| {
-                    let is_expanded = expanded_task_id == Some(change.task_id.as_str());
-                    KeyedView::new(
-                        format!("{}-{}", kind.label(), change.task_id),
-                        history_change_toggle(
-                            palette,
-                            kind,
-                            change,
-                            trends,
-                            is_expanded,
-                            is_expanded.then_some(task_diff).flatten(),
-                            is_expanded && task_diff_loading,
-                            is_expanded.then_some(task_diff_error).flatten(),
-                            toggle_task_detail.clone(),
-                        ),
-                    )
-                }),
-        );
-        let no_drift: View = if comparison.total_changes == 0 {
-            Border::new()
-                .margin(Thickness::new(0.0, 3.0, 0.0, 0.0))
-                .padding(Thickness::new(10.0, 8.0, 10.0, 8.0))
-                .background(palette.ok_bg)
-                .corner_radius(6.0)
-                .content(
-                    TextBlock::new()
-                        .text("No drift — both scans produced identical results.")
-                        .font_size(12.0)
-                        .foreground(palette.ok)
-                        .text_wrapping(TextWrapping::Wrap),
+        let rows = history_change_rows(comparison)
+            .into_iter()
+            .map(|(kind, change)| {
+                let is_expanded = expanded_task_id == Some(change.task_id.as_str());
+                KeyedView::new(
+                    format!("{}-{}", kind.label(), change.task_id),
+                    history_change_toggle(
+                        palette,
+                        kind,
+                        change,
+                        trends,
+                        is_expanded,
+                        is_expanded.then_some(task_diff).flatten(),
+                        is_expanded && task_diff_loading,
+                        is_expanded.then_some(task_diff_error).flatten(),
+                        toggle_task_detail.clone(),
+                    ),
                 )
+            })
+            .collect::<Vec<_>>();
+        let changes: View = if comparison.total_changes == 0 {
+            TextBlock::new()
+                .text("No drift — both scans produced identical results.")
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::Wrap)
                 .into()
         } else {
-            crate::widgets::chrome::empty_view()
+            StackPanel::new().spacing(2.0).keyed_children(rows).into()
         };
-        Border::new()
-            .padding(Thickness::new(14.0, 13.0, 14.0, 14.0))
-            .content(
-                StackPanel::new().spacing(9.0).children((
-                    TextBlock::new()
-                        .text(format!(
-                            "Comparing {} against the latest scan — {} changes.",
-                            comparison.previous_scan.timestamp.to_iso_string(),
-                            comparison.total_changes
-                        ))
-                        .text_wrapping(TextWrapping::Wrap)
-                        .font_size(12.0),
-                    StackPanel::new().keyed_children(rows),
-                    no_drift,
-                )),
-            )
+        StackPanel::new()
+            .spacing(14.0)
+            .children((
+                history_stats(
+                    palette,
+                    output_changed,
+                    comparison.new_failures.len(),
+                    comparison.new_successes.len(),
+                ),
+                changes,
+            ))
+            .automation_name(format!(
+                "Comparing {} against the latest scan — {} changes.",
+                comparison.previous_scan.timestamp.to_iso_string(),
+                comparison.total_changes
+            ))
             .into()
     } else {
-        let message =
-            history_comparison_placeholder(selected_id, latest_id, comparison_loading, error);
-        Border::new()
-            .height(72.0)
-            .padding(Thickness::xy(14.0, 0.0))
-            .content(
-                TextBlock::new()
-                    .text(message)
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .vertical_alignment(VerticalAlignment::Center),
+        TextBlock::new()
+            .text(history_comparison_placeholder(
+                selected_id,
+                latest_id,
+                comparison_loading,
+                error,
+            ))
+            .font_size(CAPTION)
+            .foreground(
+                if error.is_some() && comparison.is_none() && !comparison_loading {
+                    palette.err
+                } else {
+                    palette.muted
+                },
             )
+            .text_wrapping(TextWrapping::Wrap)
             .into()
     };
 
-    Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .vertical_alignment(VerticalAlignment::Top)
-        .content(StackPanel::new().children((
-            history_section_header(palette, "Diff vs latest", None),
+    StackPanel::new()
+        .spacing(14.0)
+        .children((
+            history_compare_heading(palette, stamp.as_deref()),
             label_editor,
             body,
-        )))
+        ))
         .into()
 }
 
@@ -802,21 +1015,28 @@ pub(crate) fn history_label_editor(
     save_label: Callback<()>,
 ) -> View {
     let Some(scan) = selected_scan else {
-        return crate::widgets::chrome::empty_view();
+        return empty_view();
     };
-    let content: View = if editing {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(7.0)
+    let caption = || {
+        TextBlock::new()
+            .text("Label")
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .vertical_alignment(VerticalAlignment::Center)
+    };
+    if editing {
+        Grid::new()
+            .columns([
+                GridLength::Auto,
+                GridLength::Star(1.0),
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
+            .column_spacing(8.0)
             .children((
-                TextBlock::new()
-                    .text("Label:")
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .vertical_alignment(VerticalAlignment::Center),
-                TextBox::new()
-                    .width(190.0)
-                    .height(30.0)
+                caption(),
+                filter_field(palette, "Scan label")
+                    .grid_column(1)
                     .text(label_draft)
                     .is_enabled(!busy)
                     .automation_name("Scan label")
@@ -824,13 +1044,15 @@ pub(crate) fn history_label_editor(
                         label_changed.call(value.to_string());
                     }),
                 Button::new()
-                    .height(30.0)
+                    .grid_column(2)
+                    .tone(palette, Tone::Secondary)
                     .is_enabled(!busy)
                     .automation_name("Save scan label")
                     .on_click(save_label)
                     .content("Save"),
                 Button::new()
-                    .height(30.0)
+                    .grid_column(3)
+                    .tone(palette, Tone::Ghost)
                     .is_enabled(!busy)
                     .automation_name("Cancel scan label edit")
                     .on_click(cancel_edit)
@@ -840,32 +1062,57 @@ pub(crate) fn history_label_editor(
     } else {
         StackPanel::new()
             .orientation(Orientation::Horizontal)
-            .spacing(7.0)
+            .spacing(8.0)
             .children((
-                TextBlock::new()
-                    .text("Label:")
-                    .font_size(12.0)
-                    .foreground(palette.muted)
-                    .vertical_alignment(VerticalAlignment::Center),
+                caption(),
                 TextBlock::new()
                     .text(history_display_label(scan))
-                    .font_size(12.0)
-                    .font_weight(FontWeight::BOLD)
+                    .font_size(CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
                     .vertical_alignment(VerticalAlignment::Center),
-                Button::new()
-                    .width(30.0)
-                    .height(30.0)
-                    .is_enabled(!busy)
-                    .automation_name("Edit scan label")
-                    .on_click(begin_edit)
-                    .content(icons::path(FaIcon::Pen).width(12.0).height(12.0)),
+                View::from(
+                    Button::new()
+                        .width(24.0)
+                        .height(24.0)
+                        .tone(palette, Tone::Icon)
+                        .min_height(24.0)
+                        .is_enabled(!busy)
+                        .automation_name("Edit scan label")
+                        .on_click(begin_edit)
+                        .content(icons::path(FaIcon::Pen).width(12.0).height(12.0)),
+                )
+                .tooltip("Edit scan label"),
             ))
             .into()
-    };
-    Border::new()
-        .padding(Thickness::new(14.0, 10.0, 14.0, 0.0))
-        .content(content)
-        .into()
+    }
+}
+
+/// The trailing figure of a change row: a regression or recovery names
+/// itself in its colour; a plain output change shows how many fields moved —
+/// from the comparison summary, or from the loaded diff — and otherwise stays
+/// a muted word. Six identical blue "changed" chips said nothing.
+fn history_change_trailing(
+    palette: Palette,
+    kind: HistoryChangeKind,
+    summary_fields: Option<usize>,
+    detail: Option<&HistoryTaskDiffProjection>,
+) -> (String, Color) {
+    match kind {
+        HistoryChangeKind::Regressed => ("now failing".to_string(), palette.err),
+        HistoryChangeKind::Recovered => ("now collected".to_string(), palette.ok),
+        HistoryChangeKind::Changed => {
+            let loaded = detail
+                .and_then(|projection| projection.differences.as_deref())
+                .map(<[_]>::len);
+            match loaded.or(summary_fields) {
+                Some(count) if count > 0 => (
+                    format!("{count} field{}", if count == 1 { "" } else { "s" }),
+                    palette.muted,
+                ),
+                _ => ("changed".to_string(), palette.muted),
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -880,29 +1127,42 @@ pub(crate) fn history_change_toggle(
     detail_error: Option<&str>,
     toggle: Callback<String>,
 ) -> View {
-    let (color, background) = match kind {
-        HistoryChangeKind::Regressed => (palette.err, palette.err_bg),
-        HistoryChangeKind::Recovered => (palette.ok, palette.ok_bg),
-        HistoryChangeKind::Changed => (palette.accent, palette.active),
-    };
     let trend_badge = history_trend_badge(trends, &change.task_id);
     let trend_announcement = trend_badge
         .as_ref()
         .map(|badge| format!(", {}", badge.description))
         .unwrap_or_default();
+    let (trailing, trailing_color) =
+        history_change_trailing(palette, kind, change.changed_fields, detail);
     let task_id = change.task_id.clone();
     let button = Button::new()
-        .height(36.0)
+        .height(ROW_HEIGHT)
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .padding(Thickness::xy(8.0, 0.0))
+        .background(if expanded {
+            palette.subtle_hover
+        } else {
+            Color::transparent()
+        })
         .resource_overrides(
             ResourceOverrides::new()
-                .set("ButtonBackground", Color::transparent())
-                .set("ButtonBackgroundPointerOver", palette.active)
+                .set(
+                    "ButtonBackground",
+                    if expanded {
+                        palette.subtle_hover
+                    } else {
+                        Color::transparent()
+                    },
+                )
+                .set("ButtonBackgroundPointerOver", palette.subtle_hover)
                 .set("ButtonBackgroundPressed", palette.active)
                 .set("ButtonForeground", palette.text)
+                .set("ButtonForegroundPointerOver", palette.text)
+                .set("ButtonForegroundPressed", palette.text)
                 .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                .set("ButtonPadding", Thickness::uniform(0.0)),
+                .set("ButtonPadding", Thickness::xy(8.0, 0.0))
+                .set("ControlCornerRadius", CornerRadius::uniform(ROW_RADIUS)),
         )
         .automation_name(format!(
             "{} {} {} details{}",
@@ -916,19 +1176,89 @@ pub(crate) fn history_change_toggle(
         })
         .content(history_change(
             palette,
-            kind.label(),
             change.task_name.clone(),
             trend_badge.as_ref(),
-            color,
-            background,
+            &trailing,
+            trailing_color,
             expanded,
         ));
     let detail: View = if expanded {
         history_task_diff_panel(palette, detail, detail_loading, detail_error)
     } else {
-        crate::widgets::chrome::empty_view()
+        empty_view()
     };
     StackPanel::new().children((button, detail)).into()
+}
+
+/// A change row's content: chevron, task name, optional recurring-failure
+/// tag, and the trailing figure.
+pub(crate) fn history_change(
+    palette: Palette,
+    label: impl Into<String>,
+    trend_badge: Option<&HistoryTrendBadge>,
+    trailing: &str,
+    trailing_color: Color,
+    expanded: bool,
+) -> View {
+    let trend_badge = trend_badge.map_or_else(empty_view, |badge| {
+        View::from(
+            Border::new()
+                .height(20.0)
+                .padding(Thickness::xy(7.0, 0.0))
+                .background(palette.warn_bg)
+                .corner_radius(BADGE_RADIUS)
+                .vertical_alignment(VerticalAlignment::Center)
+                .automation_name(badge.description.clone())
+                .content(
+                    TextBlock::new()
+                        .text(badge.label.clone())
+                        .font_size(LABEL)
+                        .font_weight(FontWeight::MEDIUM)
+                        .foreground(palette.warn)
+                        .vertical_alignment(VerticalAlignment::Center),
+                ),
+        )
+        .tooltip(badge.description.clone())
+    });
+    Grid::new()
+        .columns([
+            GridLength::Pixel(13.0),
+            GridLength::Star(1.0),
+            GridLength::Auto,
+            GridLength::Auto,
+        ])
+        .column_spacing(8.0)
+        .children((
+            icons::path(if expanded {
+                FaIcon::ChevronDown
+            } else {
+                FaIcon::ChevronRight
+            })
+            .width(11.0)
+            .height(11.0)
+            .vertical_alignment(VerticalAlignment::Center),
+            TextBlock::new()
+                .text(label.into())
+                .grid_column(1)
+                .font_size(BODY)
+                .font_weight(if expanded {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_wrapping(TextWrapping::NoWrap)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .vertical_alignment(VerticalAlignment::Center),
+            Border::new().grid_column(2).content(trend_badge),
+            TextBlock::new()
+                .text(trailing)
+                .grid_column(3)
+                .font_family(MONOSPACE_FONT)
+                .font_size(LABEL)
+                .foreground(trailing_color)
+                .vertical_alignment(VerticalAlignment::Center),
+        ))
+        .into()
 }
 
 pub(crate) fn history_task_diff_panel(
@@ -937,60 +1267,57 @@ pub(crate) fn history_task_diff_panel(
     loading: bool,
     error: Option<&str>,
 ) -> View {
-    let body: View = if loading {
-        TextBlock::new()
-            .text("Loading task details…")
-            .font_size(11.5)
-            .foreground(palette.muted)
-            .into()
-    } else if let Some(error) = error {
-        TextBlock::new()
-            .text(format!("Could not load task details: {error}"))
-            .font_size(11.5)
-            .foreground(palette.err)
-            .text_wrapping(TextWrapping::Wrap)
-            .into()
-    } else if let Some(projection) = detail {
-        let raw_outputs: View = Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
-            .column_spacing(8.0)
-            .children((
-                history_task_output(palette, "Previous", &projection.detail.previous_output),
-                placed(
-                    history_task_output(palette, "Current", &projection.detail.current_output),
-                    1,
-                    0,
-                ),
-            ))
-            .into();
-        if let Some((differences, hidden_count)) =
-            history_visible_json_differences(projection.differences.as_deref())
-        {
-            StackPanel::new()
-                .spacing(8.0)
-                .children((
-                    history_json_difference_rows(palette, differences, hidden_count),
-                    raw_outputs,
-                ))
-                .into()
-        } else {
-            raw_outputs
-        }
-    } else {
-        TextBlock::new()
-            .text("Task details are unavailable. Collapse and expand the row to retry.")
-            .font_size(11.5)
-            .foreground(palette.muted)
-            .text_wrapping(TextWrapping::Wrap)
+    let message = |text: String, color: Color| -> View {
+        Border::new()
+            .margin(Thickness::new(0.0, 4.0, 0.0, 8.0))
+            .padding(Thickness::new(10.0, 8.0, 10.0, 8.0))
+            .background(palette.card_strong)
+            .border_brush(palette.border)
+            .border_thickness(1.0)
+            .corner_radius(CARD_RADIUS - 1.0)
+            .content(
+                TextBlock::new()
+                    .text(text)
+                    .font_size(CAPTION)
+                    .foreground(color)
+                    .text_wrapping(TextWrapping::Wrap),
+            )
             .into()
     };
+    if loading {
+        return message("Loading task details…".to_string(), palette.muted);
+    }
+    if let Some(error) = error {
+        return message(format!("Could not load task details: {error}"), palette.err);
+    }
+    let Some(projection) = detail else {
+        return message(
+            "Task details are unavailable. Collapse and expand the row to retry.".to_string(),
+            palette.muted,
+        );
+    };
+    let raw_outputs: View = StackPanel::new()
+        .spacing(8.0)
+        .children((
+            history_task_output(palette, "Previous", &projection.detail.previous_output),
+            history_task_output(palette, "Current", &projection.detail.current_output),
+        ))
+        .into();
+    let body: View = if let Some((differences, hidden_count)) =
+        history_visible_json_differences(projection.differences.as_deref())
+    {
+        StackPanel::new()
+            .spacing(10.0)
+            .children((
+                history_json_difference_rows(palette, differences, hidden_count),
+                raw_outputs,
+            ))
+            .into()
+    } else {
+        raw_outputs
+    };
     Border::new()
-        .margin(Thickness::new(24.0, 2.0, 0.0, 8.0))
-        .padding(Thickness::new(8.0, 7.0, 8.0, 8.0))
-        .background(palette.card_strong)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(6.0)
+        .margin(Thickness::new(0.0, 4.0, 0.0, 8.0))
         .content(body)
         .into()
 }
@@ -1002,6 +1329,43 @@ pub(crate) fn history_visible_json_differences(
     Some(visible_differences(differences))
 }
 
+/// One tinted `−` / `+` line of the diff block.
+fn diff_line(palette: Palette, sign: &str, text: String, added: bool) -> View {
+    let (foreground, background) = if added {
+        (palette.ok, palette.ok_bg)
+    } else {
+        (palette.err, palette.err_bg)
+    };
+    Border::new()
+        .padding(Thickness::xy(10.0, 2.0))
+        .background(background)
+        .content(
+            Grid::new()
+                .columns([GridLength::Pixel(12.0), GridLength::Star(1.0)])
+                .column_spacing(6.0)
+                .children((
+                    TextBlock::new()
+                        .text(sign)
+                        .font_family(MONOSPACE_FONT)
+                        .font_size(CAPTION)
+                        .foreground(foreground),
+                    TextBlock::new()
+                        .text(text)
+                        .grid_column(1)
+                        .font_family(MONOSPACE_FONT)
+                        .font_size(CAPTION)
+                        .foreground(foreground)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
+        )
+        .into()
+}
+
+fn json_value_text(value: Option<&impl ToString>) -> String {
+    value.map_or_else(|| "null".to_string(), ToString::to_string)
+}
+
 pub(crate) fn history_json_difference_rows(
     palette: Palette,
     differences: &[JsonDifference],
@@ -1011,37 +1375,53 @@ pub(crate) fn history_json_difference_rows(
         .iter()
         .enumerate()
         .map(|(index, difference)| {
-            let color = match difference.kind {
-                JsonDifferenceKind::Added => palette.ok,
-                JsonDifferenceKind::Removed => palette.err,
-                JsonDifferenceKind::Modified | JsonDifferenceKind::TypeChanged => palette.text,
-            };
             let formatted = difference.formatted();
+            let path = if difference.path.is_empty() {
+                "(root)".to_string()
+            } else {
+                difference.path.clone()
+            };
+            let old = format!("{path}: {}", json_value_text(difference.old_value.as_ref()));
+            let new = format!("{path}: {}", json_value_text(difference.new_value.as_ref()));
+            let lines: Vec<View> = match difference.kind {
+                JsonDifferenceKind::Added => vec![diff_line(palette, "+", new, true)],
+                JsonDifferenceKind::Removed => vec![diff_line(palette, "−", old, false)],
+                JsonDifferenceKind::Modified | JsonDifferenceKind::TypeChanged => vec![
+                    diff_line(palette, "−", old, false),
+                    diff_line(palette, "+", new, true),
+                ],
+            };
             KeyedView::new(
                 format!("json-difference-{index}"),
-                TextBlock::new()
-                    .text(formatted.clone())
-                    .font_size(11.0)
-                    .foreground(color)
-                    .text_wrapping(TextWrapping::Wrap)
+                StackPanel::new()
+                    .children(lines)
                     .automation_name(format!("History JSON difference: {formatted}")),
             )
         })
         .collect::<Vec<_>>();
     let overflow: View = if hidden_count == 0 {
-        crate::widgets::chrome::empty_view()
+        empty_view()
     } else {
         let label = format!("…and {hidden_count} more changes");
         TextBlock::new()
             .text(label.clone())
-            .font_size(11.0)
+            .margin(Thickness::new(10.0, 4.0, 10.0, 0.0))
+            .font_family(MONOSPACE_FONT)
+            .font_size(LABEL)
             .foreground(palette.muted)
             .automation_name(format!("History JSON differences: {label}"))
             .into()
     };
-    StackPanel::new()
-        .spacing(2.0)
-        .children((StackPanel::new().keyed_children(rows), overflow))
+    Border::new()
+        .padding(Thickness::xy(0.0, 6.0))
+        .background(palette.card_strong)
+        .border_brush(palette.border)
+        .border_thickness(1.0)
+        .corner_radius(CARD_RADIUS - 1.0)
+        .content(StackPanel::new().children((
+            StackPanel::new().spacing(1.0).keyed_children(rows),
+            overflow,
+        )))
         .into()
 }
 
@@ -1050,29 +1430,174 @@ pub(crate) fn history_task_output(palette: Palette, title: &str, output: &str) -
     StackPanel::new()
         .spacing(4.0)
         .children((
-            TextBlock::new()
-                .text(title)
-                .font_size(10.0)
-                .font_weight(FontWeight::BOLD)
-                .foreground(palette.muted),
+            section_label(palette, title),
             Border::new()
-                .min_height(70.0)
-                .padding(Thickness::new(7.0, 6.0, 7.0, 6.0))
-                .background(palette.card)
-                .corner_radius(4.0)
+                .padding(Thickness::uniform(10.0))
+                .background(palette.card_strong)
+                .border_brush(palette.border)
+                .border_thickness(1.0)
+                .corner_radius(CARD_RADIUS - 1.0)
                 .content(
                     ScrollViewer::new()
-                        .max_height(180.0)
+                        .max_height(160.0)
                         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                         .content(
                             TextBlock::new()
                                 .text(output)
-                                .font_size(10.5)
+                                .font_family(MONOSPACE_FONT)
+                                .font_size(CAPTION)
+                                .is_text_selection_enabled(true)
                                 .text_wrapping(TextWrapping::Wrap),
                         ),
                 ),
         ))
+        .into()
+}
+
+/// The selected scan's tags, under a hairline in the comparison pane.
+fn history_tags_section(
+    palette: Palette,
+    selected_tags: &str,
+    busy: bool,
+    tag_changed: Callback<String>,
+    save_tags: Callback<()>,
+) -> View {
+    Border::new()
+        .padding(Thickness::new(0.0, 14.0, 0.0, 0.0))
+        .border_brush(palette.border)
+        .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+        .content(
+            StackPanel::new().spacing(8.0).children((
+                section_label(palette, "Tags"),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        filter_field(palette, "comma-separated tags")
+                            .text(selected_tags)
+                            .is_enabled(!busy)
+                            .automation_name("Scan tags")
+                            .on_text_changed(move |value: std::rc::Rc<str>| {
+                                tag_changed.call(value.to_string());
+                            }),
+                        Button::new()
+                            .grid_column(1)
+                            .tone(palette, Tone::Secondary)
+                            .is_enabled(!busy)
+                            .automation_name("Save tags")
+                            .on_click(save_tags)
+                            .content("Save tags"),
+                    )),
+            )),
+        )
+        .into()
+}
+
+/// Recurring failures across recent scans, under a hairline.
+fn history_trends_section(
+    palette: Palette,
+    trends: Option<&[TaskTrend]>,
+    trends_loading: bool,
+    trends_error: Option<&str>,
+    load_trends: Option<Callback<()>>,
+) -> View {
+    let muted = |text: String| -> View {
+        TextBlock::new()
+            .text(text)
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    };
+    let body: View = if let Some(error) = trends_error {
+        muted(format!("Failure trends unavailable · {error}"))
+    } else {
+        match trends {
+            None => muted(if trends_loading {
+                "Loading failure trends across recent scans…".to_string()
+            } else {
+                "Load failure trends across recent scans.".to_string()
+            }),
+            Some(items) => {
+                let mut sorted: Vec<&TaskTrend> = items.iter().collect();
+                sorted.sort_by(|a, b| b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id)));
+                let rows: Vec<KeyedView> = sorted
+                    .iter()
+                    .take(8)
+                    .filter(|trend| trend.failed > 0)
+                    .enumerate()
+                    .map(|(index, trend)| {
+                        KeyedView::new(
+                            index,
+                            Grid::new()
+                                .height(26.0)
+                                .columns([GridLength::Star(1.0), GridLength::Auto])
+                                .children((
+                                    TextBlock::new()
+                                        .text(trend.task_id.clone())
+                                        .font_size(CAPTION)
+                                        .text_trimming(TextTrimming::CharacterEllipsis)
+                                        .vertical_alignment(VerticalAlignment::Center),
+                                    TextBlock::new()
+                                        .text(format!(
+                                            "{} of {} scans",
+                                            trend.failed, trend.scans_considered
+                                        ))
+                                        .grid_column(1)
+                                        .font_family(MONOSPACE_FONT)
+                                        .font_size(LABEL)
+                                        .foreground(palette.err)
+                                        .vertical_alignment(VerticalAlignment::Center),
+                                )),
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    muted("No recurring failures in recent scans.".to_string())
+                } else {
+                    StackPanel::new().keyed_children(rows).into()
+                }
+            }
+        }
+    };
+    let mut load_button = Button::new()
+        .tone(palette, Tone::Ghost)
+        .min_height(26.0)
+        .height(26.0)
+        .is_enabled(!trends_loading)
+        .automation_name("Failure trends")
+        .content(
+            TextBlock::new()
+                .text(if trends_loading {
+                    "Loading…"
+                } else if trends.is_some() {
+                    "Refresh"
+                } else {
+                    "Load"
+                })
+                .font_size(CAPTION)
+                .font_weight(FontWeight::MEDIUM),
+        );
+    if let Some(load_trends) = load_trends {
+        load_button = load_button.on_click(load_trends);
+    }
+    Border::new()
+        .padding(Thickness::new(0.0, 14.0, 0.0, 0.0))
+        .border_brush(palette.border)
+        .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+        .content(
+            StackPanel::new().spacing(6.0).children((
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .children((
+                        section_label(palette, "Failure trends")
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Border::new().grid_column(1).content(load_button),
+                    )),
+                body,
+            )),
+        )
         .into()
 }
 
@@ -1098,626 +1623,181 @@ pub(crate) fn history_comparison_placeholder(
     "Comparison is unavailable. Select the scan again to retry.".to_string()
 }
 
+/// The deterministic capture page: the live layout fed with fixed data.
 #[cfg(feature = "validation")]
-pub(crate) fn history_fixture_page(palette: Palette, narrow: bool, empty: bool) -> View {
+pub(crate) fn history_fixture_page(
+    palette: Palette,
+    fill_height: f64,
+    narrow: bool,
+    empty: bool,
+) -> View {
+    let header = |meta: &str, has_scans: bool| {
+        page_header_with(
+            palette,
+            Page::History,
+            history_meta(palette, meta),
+            history_actions(
+                palette,
+                narrow,
+                Some(filter_field(palette, "Filter by label, date, machine…")),
+                None,
+                true,
+                None,
+                has_scans,
+            ),
+        )
+    };
+    let filter_row = || -> View {
+        Border::new()
+            .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+            .content(filter_field(palette, "Filter by label, date, machine…"))
+            .into()
+    };
+    let trends = history_trends_section(palette, None, false, None, None);
+
     if empty {
-        return history_empty_page(palette, narrow);
+        let sessions: View = StackPanel::new()
+            .children((
+                history_header(palette, narrow),
+                history_empty_state(palette),
+            ))
+            .into();
+        let pane = history_pane(vec![
+            history_compare_heading(palette, None),
+            TextBlock::new()
+                .text("Select a scan to compare it against the latest.")
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .into(),
+            trends,
+        ]);
+        let mut children = vec![header("0 scans", false)];
+        if narrow {
+            children.push(filter_row());
+        }
+        children.push(history_split(
+            palette,
+            fill_height,
+            narrow,
+            !narrow,
+            sessions,
+            pane,
+        ));
+        return StackPanel::new().children(children).into();
     }
 
     let session_rows = [
-        ("7/12/2026, 8:25:35\nPM", "1.9s", false, true),
-        ("7/12/2026, 5:18:09\nPM", "2.0s", true, false),
-        ("7/12/2026, 5:15:57\nPM", "1.9s", false, false),
-        ("7/12/2026, 5:15:47\nPM", "2.0s", false, false),
-        ("7/11/2026, 7:20:04\nPM", "1.8s", false, false),
-        ("7/11/2026, 7:19:28\nPM", "1.8s", false, false),
-        ("7/11/2026, 10:15:58\nAM", "1.8s", false, false),
-        ("7/10/2026, 10:35:45\nPM", "1.8s", false, false),
-        ("7/10/2026, 10:35:08\nPM", "1.8s", false, false),
-        ("7/10/2026, 5:47:09\nPM", "1.7s", false, false),
-        ("7/10/2026, 5:45:55\nPM", "1.9s", false, false),
-        ("7/10/2026, 3:38:30\nPM", "1.9s", false, false),
-        ("7/10/2026, 3:17:32\nPM", "1.8s", false, false),
+        ("2026-07-12 20:25:35 UTC", "1.9 s", false, true),
+        ("2026-07-12 17:18:09 UTC", "2.0 s", true, false),
+        ("2026-07-12 17:15:57 UTC", "1.9 s", false, false),
+        ("2026-07-12 17:15:47 UTC", "2.0 s", false, false),
+        ("2026-07-11 19:20:04 UTC", "1.8 s", false, false),
+        ("2026-07-11 19:19:28 UTC", "1.8 s", false, false),
+        ("2026-07-11 10:15:58 UTC", "1.8 s", false, false),
+        ("2026-07-10 22:35:45 UTC", "1.8 s", false, false),
+        ("2026-07-10 22:35:08 UTC", "1.8 s", false, false),
+        ("2026-07-10 17:47:09 UTC", "1.7 s", false, false),
+        ("2026-07-10 17:45:55 UTC", "1.9 s", false, false),
+        ("2026-07-10 15:38:30 UTC", "1.9 s", false, false),
+        ("2026-07-10 15:17:32 UTC", "1.8 s", false, false),
     ]
     .into_iter()
     .enumerate()
     .map(|(index, (timestamp, time, selected, latest))| {
         KeyedView::new(
             index.to_string(),
-            history_row(
+            history_row_button(
                 palette,
-                timestamp,
-                "Quick Scan",
-                "17",
-                "—",
-                time,
                 selected,
-                latest,
-                narrow,
+                format!("Compare scan Quick Scan from {timestamp}"),
+                None,
+                history_row(
+                    palette,
+                    timestamp,
+                    "Quick Scan",
+                    "17",
+                    0,
+                    time,
+                    selected,
+                    latest,
+                    narrow,
+                ),
             ),
         )
     })
     .collect::<Vec<_>>();
-
-    let sessions = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            StackPanel::new().children((
-                Border::new()
-                    .height(45.0)
-                    .padding(Thickness::xy(18.0, 0.0))
-                    .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                    .content(
-                        Grid::new()
-                            .columns([
-                                GridLength::Pixel(3.0),
-                                GridLength::Star(1.0),
-                                GridLength::Auto,
-                            ])
-                            .column_spacing(10.0)
-                            .children((
-                                Border::new()
-                                    .width(3.0)
-                                    .height(15.0)
-                                    .background(palette.accent)
-                                    .corner_radius(999.0)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Scan Sessions")
-                                    .grid_column(1)
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Click to compare vs latest")
-                                    .grid_column(2)
-                                    .font_size(11.0)
-                                    .foreground(palette.muted)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                    ),
-                history_header(palette, narrow),
-                StackPanel::new().keyed_children(session_rows),
-            )),
-        );
-    let diff = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            StackPanel::new().children((
-                Border::new()
-                    .height(45.0)
-                    .padding(Thickness::xy(18.0, 0.0))
-                    .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Pixel(3.0), GridLength::Star(1.0)])
-                            .column_spacing(10.0)
-                            .children((
-                                Border::new()
-                                    .width(3.0)
-                                    .height(15.0)
-                                    .background(palette.accent)
-                                    .corner_radius(999.0)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Diff vs latest")
-                                    .grid_column(1)
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                    ),
-                Border::new()
-                    .padding(Thickness::new(14.0, 13.0, 14.0, 14.0))
-                    .content(StackPanel::new().spacing(9.0).children((
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(8.0)
-                            .children((
-                                TextBlock::new()
-                                    .text("Label:")
-                                    .font_size(12.0)
-                                    .foreground(palette.muted),
-                                TextBlock::new()
-                                    .text("Quick Scan")
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::BOLD),
-                                icons::path(FaIcon::Pen).width(12.0).height(12.0),
-                            )),
-                        TextBlock::new()
-                            .text("Comparing 7/12/2026, 5:18:09 PM against the latest scan — 6 changes.")
-                            .text_wrapping(TextWrapping::Wrap)
-                            .font_size(12.0),
-                        history_metric(palette, "New collection errors", "0", palette.err),
-                        history_metric(palette, "Newly collected", "0", palette.ok),
-                        history_metric(palette, "Output changed", "6", palette.text),
-                        history_change(palette, "changed", "System Services", None, palette.accent, palette.active, false),
-                        history_change(palette, "changed", "Logical Disks", None, palette.accent, palette.active, false),
-                        history_change(palette, "changed", "Operating System", None, palette.accent, palette.active, false),
-                        history_change(palette, "changed", "Processor", None, palette.accent, palette.active, false),
-                        history_change(palette, "changed", "System Information", None, palette.accent, palette.active, false),
-                        history_change(palette, "changed", "Startup Commands", None, palette.accent, palette.active, false),
-                    ))),
-            )),
-        );
-    let body: View = if narrow {
-        StackPanel::new()
-            .spacing(14.0)
-            .children((sessions, diff))
-            .into()
-    } else {
-        Grid::new()
-            .columns([GridLength::Star(1.4), GridLength::Star(1.0)])
-            .column_spacing(14.0)
-            .children((
-                sessions,
-                Border::new()
-                    .grid_column(1)
-                    .vertical_alignment(VerticalAlignment::Top)
-                    .content(diff),
-            ))
-            .into()
-    };
-    StackPanel::new()
-        .spacing(16.0)
+    let sessions: View = StackPanel::new()
         .children((
-            page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
-            Grid::new()
-                .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .children((
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(12.0)
-                        .children((
-                            TextBlock::new()
-                                .text("27 scans")
-                                .font_size(12.0)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBox::new()
-                                .width(260.0)
-                                .height(32.0)
-                                .placeholder_text("Filter by label, date, machine…"),
-                        )),
-                    StackPanel::new()
-                        .grid_column(1)
-                        .orientation(Orientation::Horizontal)
-                        .spacing(12.0)
-                        .children((
-                            Button::new()
-                                .width(110.0)
-                                .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
-                            Button::new()
-                                .width(147.0)
-                                .resource_overrides(
-                                    ResourceOverrides::new()
-                                        .set("ButtonForeground", palette.err)
-                                        .set("ButtonBackground", palette.card)
-                                        .set("ButtonBackgroundPointerOver", palette.err_bg)
-                                        .set("ButtonBackgroundPressed", palette.err_bg),
-                                )
-                                .content(fa_icon_label(FaIcon::Trash, "Clear history")),
-                        )),
-                )),
-            body,
+            history_header(palette, narrow),
+            StackPanel::new().keyed_children(session_rows),
         ))
-        .into()
-}
+        .into();
 
-// Fixture-only: the live page renders its own empty state.
-#[cfg(feature = "validation")]
-pub(crate) fn history_empty_page(palette: Palette, narrow: bool) -> View {
-    let sessions = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .content(
-            StackPanel::new().children((
-                Border::new()
-                    .height(45.0)
-                    .padding(Thickness::xy(18.0, 0.0))
-                    .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                    .content(
-                        Grid::new()
-                            .columns([
-                                GridLength::Pixel(3.0),
-                                GridLength::Star(1.0),
-                                GridLength::Auto,
-                            ])
-                            .column_spacing(10.0)
-                            .children((
-                                Border::new()
-                                    .width(3.0)
-                                    .height(15.0)
-                                    .background(palette.accent)
-                                    .corner_radius(999.0)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Scan Sessions")
-                                    .grid_column(1)
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Click to compare vs latest")
-                                    .grid_column(2)
-                                    .font_size(11.0)
-                                    .foreground(palette.muted)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                    ),
-                history_header(palette, narrow),
-                Border::new().height(246.0).content(
-                    StackPanel::new()
-                        .spacing(10.0)
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .children((
-                            Border::new()
-                                .width(68.0)
-                                .height(68.0)
-                                .background(palette.active)
-                                .corner_radius(17.0)
-                                .content(icons::path(FaIcon::History).width(30.0).height(30.0)),
-                            TextBlock::new()
-                                .text("No saved scans yet")
-                                .font_size(22.0)
-                                .font_weight(FontWeight::BOLD)
-                                .horizontal_alignment(HorizontalAlignment::Center),
-                            TextBlock::new()
-                                .text(
-                                    "Run and save a scan to start tracking drift between sessions.",
-                                )
-                                .font_size(12.5)
-                                .foreground(palette.muted)
-                                .horizontal_alignment(HorizontalAlignment::Center),
-                        )),
-                ),
-            )),
-        );
-
-    let diff = Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(9.0)
-        .vertical_alignment(VerticalAlignment::Top)
-        .content(
-            StackPanel::new().children((
-                Border::new()
-                    .height(45.0)
-                    .padding(Thickness::xy(18.0, 0.0))
-                    .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Pixel(3.0), GridLength::Star(1.0)])
-                            .column_spacing(10.0)
-                            .children((
-                                Border::new()
-                                    .width(3.0)
-                                    .height(15.0)
-                                    .background(palette.accent)
-                                    .corner_radius(999.0)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                TextBlock::new()
-                                    .text("Diff vs latest")
-                                    .grid_column(1)
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                    ),
-                Border::new()
-                    .height(47.0)
-                    .padding(Thickness::xy(14.0, 0.0))
-                    .content(
-                        TextBlock::new()
-                            .text("Select a scan to compare it against the latest.")
-                            .font_size(12.0)
-                            .vertical_alignment(VerticalAlignment::Center),
-                    ),
-            )),
-        );
-
-    let body: View = if narrow {
-        StackPanel::new()
-            .spacing(14.0)
-            .children((sessions, diff))
-            .into()
-    } else {
-        Grid::new()
-            .columns([GridLength::Star(1.4), GridLength::Star(1.0)])
-            .column_spacing(14.0)
-            .children((sessions, placed(diff, 1, 0)))
-            .into()
-    };
-
-    StackPanel::new()
-        .spacing(16.0)
-        .children((
-            page_header(palette, Page::History, crate::widgets::chrome::empty_view()),
-            Grid::new()
-                .margin(Thickness::new(0.0, 7.0, 0.0, 0.0))
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .children((
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(12.0)
-                        .children((
-                            TextBlock::new()
-                                .text("0 scans")
-                                .font_size(12.0)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            TextBox::new()
-                                .width(260.0)
-                                .height(32.0)
-                                .placeholder_text("Filter by label, date, machine…"),
-                        )),
-                    StackPanel::new()
-                        .grid_column(1)
-                        .orientation(Orientation::Horizontal)
-                        .spacing(12.0)
-                        .children((
-                            Button::new()
-                                .width(110.0)
-                                .content(fa_icon_label(FaIcon::Refresh, "Refresh")),
-                            Button::new()
-                                .width(147.0)
-                                .is_enabled(false)
-                                .content(fa_icon_label(FaIcon::Trash, "Clear history")),
-                        )),
-                )),
-            body,
-        ))
-        .into()
-}
-
-/// Session-table columns: status dot, timestamp, label, collected, errors
-/// and — only in the wide arrangement — duration. The narrow set mirrors the
-/// Store shell's `@container block (max-width: 560px)` rule, which tightens
-/// the fixed columns and drops duration so the label column keeps its room.
-pub(crate) fn history_columns(narrow: bool) -> Vec<GridLength> {
-    if narrow {
-        vec![
-            GridLength::Pixel(22.0),
-            GridLength::Pixel(110.0),
-            GridLength::Star(1.0),
-            GridLength::Pixel(52.0),
-            GridLength::Pixel(52.0),
-        ]
-    } else {
-        vec![
-            GridLength::Pixel(22.0),
-            GridLength::Pixel(132.0),
-            GridLength::Star(1.0),
-            GridLength::Pixel(72.0),
-            GridLength::Pixel(58.0),
-            GridLength::Pixel(60.0),
-        ]
-    }
-}
-
-pub(crate) fn history_header(palette: Palette, narrow: bool) -> View {
-    Border::new()
-        .height(43.0)
-        .padding(Thickness::xy(14.0, 0.0))
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(Grid::new().columns(history_columns(narrow)).children((
-            table_header("TIMESTAMP", 1),
-            table_header("LABEL", 2),
-            table_header("COLLECTED", 3),
-            table_header("ERRORS", 4),
-            if narrow {
-                crate::widgets::chrome::empty_view()
-            } else {
-                table_header("TIME", 5).into()
-            },
-        )))
-        .into()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn history_row(
-    palette: Palette,
-    timestamp: &str,
-    label: &str,
-    pass: &str,
-    fail: &str,
-    time: &str,
-    selected: bool,
-    latest: bool,
-    narrow: bool,
-) -> View {
-    let label_content: View = if latest {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(6.0)
-            .vertical_alignment(VerticalAlignment::Center)
-            .children((
-                TextBlock::new()
-                    .text(label)
-                    .font_size(11.5)
-                    .font_weight(FontWeight::BOLD)
-                    .text_trimming(TextTrimming::CharacterEllipsis),
-                Border::new()
-                    .height(18.0)
-                    .padding(Thickness::xy(6.0, 0.0))
-                    .background(palette.active)
-                    .corner_radius(999.0)
-                    .content(
-                        TextBlock::new()
-                            .text("Latest")
-                            .font_size(10.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .foreground(palette.accent)
-                            .vertical_alignment(VerticalAlignment::Center),
-                    ),
-            ))
-            .into()
-    } else {
-        TextBlock::new()
-            .text(label)
-            .font_size(11.5)
-            .font_weight(FontWeight::BOLD)
-            .text_trimming(TextTrimming::CharacterEllipsis)
-            .into()
-    };
-
-    Border::new()
-        .height(46.0)
-        .padding(Thickness::xy(14.0, 0.0))
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .background(if selected {
-            palette.active
-        } else {
-            Color::transparent()
-        })
-        .content(
-            Grid::new().columns(history_columns(narrow)).children((
-                Border::new()
-                    .width(7.0)
-                    .height(7.0)
-                    .background(if fail == "—" {
-                        palette.ok
-                    } else {
-                        palette.warn
-                    })
-                    .corner_radius(999.0)
-                    .vertical_alignment(VerticalAlignment::Center),
-                table_cell(timestamp, 1).foreground(palette.muted),
-                Border::new()
-                    .grid_column(2)
-                    .margin(Thickness::xy(8.0, 0.0))
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .content(label_content),
-                table_cell(pass, 3).foreground(palette.accent),
-                table_cell(fail, 4).foreground(palette.err),
-                if narrow {
-                    crate::widgets::chrome::empty_view()
-                } else {
-                    table_cell(time, 5).into()
-                },
-            )),
-        )
-        .into()
-}
-
-pub(crate) fn history_metric(
-    palette: Palette,
-    label: impl Into<String>,
-    value: impl Into<String>,
-    color: Color,
-) -> View {
-    let label = label.into();
-    let value = value.into();
-    Border::new()
-        .height(31.0)
-        .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .content(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .children((
-                    TextBlock::new()
-                        .text(label)
-                        .font_size(11.5)
-                        .foreground(palette.muted)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new()
-                        .text(value)
-                        .grid_column(1)
-                        .font_size(11.5)
-                        .foreground(color)
-                        .vertical_alignment(VerticalAlignment::Center),
-                )),
-        )
-        .into()
-}
-
-pub(crate) fn history_change(
-    palette: Palette,
-    kind: impl Into<String>,
-    label: impl Into<String>,
-    trend_badge: Option<&HistoryTrendBadge>,
-    color: Color,
-    background: Color,
-    expanded: bool,
-) -> View {
-    let kind = kind.into();
-    let label = label.into();
-    let trend_badge = trend_badge.map_or_else(crate::widgets::chrome::empty_view, |badge| {
+    let changes = [
+        "System Services",
+        "Logical Disks",
+        "Operating System",
+        "Processor",
+        "System Information",
+        "Startup Commands",
+    ]
+    .into_iter()
+    .map(|name| {
         Border::new()
-            .height(21.0)
-            .padding(Thickness::xy(7.0, 0.0))
-            .background(palette.warn_bg)
-            .corner_radius(999.0)
-            .vertical_alignment(VerticalAlignment::Center)
-            .automation_name(badge.description.clone())
-            .content(
-                TextBlock::new()
-                    .text(badge.label.clone())
-                    .font_size(10.0)
-                    .font_weight(FontWeight::BOLD)
-                    .foreground(palette.warn)
-                    .vertical_alignment(VerticalAlignment::Center),
-            )
-            .tooltip(badge.description.clone())
-    });
-    Grid::new()
-        .height(36.0)
-        .columns([
-            GridLength::Pixel(16.0),
-            GridLength::Auto,
-            GridLength::Star(1.0),
-            GridLength::Auto,
-        ])
-        .column_spacing(8.0)
-        .children((
-            icons::path(if expanded {
-                FaIcon::ChevronDown
-            } else {
-                FaIcon::ChevronRight
-            })
-            .width(12.0)
-            .height(12.0)
-            .vertical_alignment(VerticalAlignment::Center),
-            Border::new()
-                .grid_column(1)
-                .height(21.0)
-                .padding(Thickness::xy(10.0, 0.0))
-                .background(background)
-                .corner_radius(999.0)
-                .vertical_alignment(VerticalAlignment::Center)
-                .content(
-                    TextBlock::new()
-                        .text(kind)
-                        .font_size(10.0)
-                        .font_weight(FontWeight::BOLD)
-                        .foreground(color)
-                        .vertical_alignment(VerticalAlignment::Center),
-                ),
-            TextBlock::new()
-                .text(label)
-                .grid_column(2)
-                .font_size(11.5)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .vertical_alignment(VerticalAlignment::Center),
-            placed(trend_badge, 3, 0),
-        ))
-        .into()
+            .height(ROW_HEIGHT)
+            .padding(Thickness::xy(8.0, 0.0))
+            .content(history_change(
+                palette,
+                name,
+                None,
+                "changed",
+                palette.muted,
+                false,
+            ))
+            .into()
+    })
+    .collect::<Vec<View>>();
+    let pane = history_pane(vec![
+        StackPanel::new()
+            .spacing(14.0)
+            .children((
+                history_compare_heading(palette, Some("2026-07-12 17:18:09 UTC")),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .text("Label")
+                            .font_size(CAPTION)
+                            .foreground(palette.muted),
+                        TextBlock::new()
+                            .text("Quick Scan")
+                            .font_size(CAPTION)
+                            .font_weight(FontWeight::MEDIUM),
+                        icons::path(FaIcon::Pen).width(12.0).height(12.0),
+                    )),
+                history_stats(palette, 6, 0, 0),
+                StackPanel::new().spacing(2.0).children(changes),
+            ))
+            .into(),
+        trends,
+    ]);
+    let mut children = vec![header(
+        "27 scans · select one to compare with the latest",
+        true,
+    )];
+    if narrow {
+        children.push(filter_row());
+    }
+    children.push(history_split(
+        palette,
+        fill_height,
+        narrow,
+        !narrow,
+        sessions,
+        pane,
+    ));
+    StackPanel::new().children(children).into()
 }
 
 #[cfg(test)]

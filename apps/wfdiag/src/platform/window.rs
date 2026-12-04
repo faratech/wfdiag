@@ -962,6 +962,7 @@ unsafe extern "system" fn tray_subclass_proc(
             // shared hook, tray, wake handler, shortcut queue, and lifecycle.
             remove_tray_icon_owned_by(window);
             super::focus::clear_pre_palette_focus();
+            super::focus::clear_theme_brushes();
             if instance::is_registered_main_window(window) {
                 remove_keyboard_hook(window);
                 instance::unregister_main_window(window);
@@ -1183,6 +1184,14 @@ fn decode_lifecycle_word(word: u64) -> WindowLifecycleSnapshot {
         tray_icon_present: flags & FLAG_TRAY_PRESENT != 0,
         close_to_tray_enabled: flags & FLAG_CLOSE_TO_TRAY != 0,
     }
+}
+
+/// Colour the caption buttons to contrast with the shell's title bar.
+/// Returns `false` until the main window is registered; the caller retries.
+pub fn set_caption_button_colors(active: [u8; 4], inactive: [u8; 4]) -> bool {
+    instance::main_window_hwnd().is_some_and(|window| {
+        super::focus::set_caption_button_colors(window.0 as isize, active, inactive)
+    })
 }
 
 #[cfg(test)]

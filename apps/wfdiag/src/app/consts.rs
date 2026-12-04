@@ -27,72 +27,11 @@ pub(crate) const APP_BADGE: &[u8] = include_bytes!("../../assets/app-badge.png")
 
 pub(crate) const BOT_AVATAR: &[u8] = include_bytes!("../../assets/chatgpt-bot-avatar.webp");
 
-pub(crate) const STETHOSCOPE_LIGHT: &[u8] = include_bytes!("../../assets/stethoscope-light.png");
-
-pub(crate) const STETHOSCOPE_DARK: &[u8] = include_bytes!("../../assets/stethoscope-dark.png");
-
-pub(crate) const STATUS_INFO_LIGHT: &[u8] =
-    include_bytes!("../../assets/status-circle-info-light.png");
-
-pub(crate) const STATUS_INFO_DARK: &[u8] =
-    include_bytes!("../../assets/status-circle-info-dark.png");
-
-pub(crate) const STATUS_OK_LIGHT: &[u8] =
-    include_bytes!("../../assets/status-circle-check-light.png");
-
-pub(crate) const STATUS_OK_DARK: &[u8] =
-    include_bytes!("../../assets/status-circle-check-dark.png");
-
-pub(crate) const STATUS_WARN_LIGHT: &[u8] =
-    include_bytes!("../../assets/status-triangle-exclamation-light.png");
-
-pub(crate) const STATUS_WARN_DARK: &[u8] =
-    include_bytes!("../../assets/status-triangle-exclamation-dark.png");
-
-pub(crate) const WAND_LIGHT: &[u8] = include_bytes!("../../assets/wand-magic-sparkles-light.png");
-
-pub(crate) const WAND_DARK: &[u8] = include_bytes!("../../assets/wand-magic-sparkles-dark.png");
-
-pub(crate) const DESKTOP_LIGHT: &[u8] = include_bytes!("../../assets/desktop-light.png");
-
-pub(crate) const DESKTOP_DARK: &[u8] = include_bytes!("../../assets/desktop-dark.png");
-
-pub(crate) const ISSUE_USER_SHIELD_LIGHT: &[u8] =
-    include_bytes!("../../assets/issue-user-shield-light.png");
-
-pub(crate) const ISSUE_USER_SHIELD_DARK: &[u8] =
-    include_bytes!("../../assets/issue-user-shield-dark.png");
-
-pub(crate) const ISSUE_INFO_LIGHT: &[u8] =
-    include_bytes!("../../assets/issue-circle-info-light.png");
-
-pub(crate) const ISSUE_INFO_DARK: &[u8] = include_bytes!("../../assets/issue-circle-info-dark.png");
-
-pub(crate) const ISSUE_WARN_LIGHT: &[u8] =
-    include_bytes!("../../assets/issue-triangle-exclamation-light.png");
-
-pub(crate) const ISSUE_WARN_DARK: &[u8] =
-    include_bytes!("../../assets/issue-triangle-exclamation-dark.png");
-
 pub(crate) const ISSUE_SHIELD_LIGHT: &[u8] =
     include_bytes!("../../assets/issue-shield-halved-light.png");
 
 pub(crate) const ISSUE_SHIELD_DARK: &[u8] =
     include_bytes!("../../assets/issue-shield-halved-dark.png");
-
-pub(crate) const ISSUE_STETHOSCOPE_LIGHT: &[u8] =
-    include_bytes!("../../assets/issue-stethoscope-light.png");
-
-pub(crate) const ISSUE_STETHOSCOPE_DARK: &[u8] =
-    include_bytes!("../../assets/issue-stethoscope-dark.png");
-
-// WinUI has no per-element backdrop-blur brush at the pinned Reactor revision.
-// These are deterministic, pre-blurred derivatives of the two canonical WF assets.
-pub(crate) const WALLPAPER_LIGHT: &[u8] =
-    include_bytes!("../../assets/bg-24H4-native-blurred.webp");
-
-pub(crate) const WALLPAPER_DARK: &[u8] =
-    include_bytes!("../../assets/bg-24H4-oled-native-blurred.webp");
 
 // The default Quick Scan set is single-sourced in the facade; the Settings
 // dialog reads it to show which tasks a customised Quick Scan starts from.
@@ -131,12 +70,15 @@ pub(crate) const DIAGNOSTICS_COMPACT_BREAKPOINT: f64 = 840.0;
 /// stay pixel-identical.
 pub(crate) const AI_RUNTIME_PILL_COMPACT_BREAKPOINT: f64 = 764.0;
 
-/// The Settings dialog is the Store shell's `width: 92%; max-width: 640px;
-/// max-height: min(90vh, 100vh - 32px)` modal, fitted to the client area so
-/// the Save/Cancel footer is always on screen down to the 720×540 minimum.
-pub(crate) const SETTINGS_DIALOG_MAX_WIDTH: f64 = 640.0;
+/// The Settings dialog: a section rail (184 px) beside the section's rows, up
+/// to 880 px wide, fitted to the client area under the title bar so the
+/// Save/Cancel footer is always on screen down to the 720×540 minimum.
+pub(crate) const SETTINGS_DIALOG_MAX_WIDTH: f64 = 880.0;
 
 pub(crate) const SETTINGS_DIALOG_MAX_HEIGHT: f64 = 810.0;
+
+/// The shell's title-bar row; modal panels are centred below it.
+pub(crate) const SHELL_TITLE_BAR_HEIGHT: f64 = 40.0;
 
 pub(crate) const SETTINGS_DIALOG_MIN_WIDTH: f64 = 360.0;
 
@@ -146,11 +88,21 @@ pub(crate) const SETTINGS_DIALOG_HORIZONTAL_MARGIN: f64 = 48.0;
 
 pub(crate) const PROCESS_WIDE_CONTENT_MIN_WIDTH: f64 = 1_012.0;
 
-pub(crate) const SHELL_CONTENT_HORIZONTAL_CHROME: f64 = 72.0;
+/// Horizontal space the shell takes from the page: the content panel's right
+/// margin (8) and border (2) plus the page gutter on both sides (2 × 20).
+pub(crate) const SHELL_CONTENT_HORIZONTAL_CHROME: f64 = 50.0;
 
-pub(crate) const PROCESS_DETAILS_COLUMN_WIDTH: f64 = 312.0;
+/// The navigation rail's width, expanded and collapsed.
+pub(crate) const NAV_RAIL_EXPANDED_WIDTH: f64 = 216.0;
 
-pub(crate) const AI_WORKSPACE_VERTICAL_CHROME: f64 = 243.0;
+pub(crate) const NAV_RAIL_COLLAPSED_WIDTH: f64 = 52.0;
+
+pub(crate) const PROCESS_DETAILS_COLUMN_WIDTH: f64 = 300.0;
+
+/// Everything above and below the AI workspace: title bar 40, status bar 28,
+/// panel border 2, page header 52 + 16 gap, page bottom padding 18, plus 4
+/// of slack so rounding never shows a page scrollbar.
+pub(crate) const AI_WORKSPACE_VERTICAL_CHROME: f64 = 160.0;
 
 pub(crate) const AI_WORKSPACE_MIN_HEIGHT: f64 = 240.0;
 

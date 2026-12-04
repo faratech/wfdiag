@@ -145,6 +145,11 @@ impl Component for WfdiagShell {
     type Input = ();
 
     fn create(_input: &(), context: &ComponentContext<Self>) -> Self {
+        // Before any control exists: styles read this resource once, when
+        // they are applied. A refusal keeps WinUI's 4 px corners.
+        let _ = crate::platform::focus::apply_control_corner_radius(
+            crate::widgets::typography::CONTROL_RADIUS,
+        );
         // Producers wake the native window, whose UI-thread callback enqueues
         // one lightweight drain message. The process hook is single-assignment
         // while the local sender may be replaced if Reactor remounts a scope.
@@ -396,7 +401,7 @@ impl Component for WfdiagShell {
             },
             action_review: ActionReviewDialog {
                 review: action_review,
-                repair_confirm: None,
+                ..ActionReviewDialog::default()
             },
             monitor: MonitorScreen::new(visual_state, fixture_mode),
             processes: ProcessesScreen::default(),
@@ -498,7 +503,7 @@ impl Component for WfdiagShell {
         context.window_visuals(
             WindowVisuals::new()
                 .theme(self.shell.theme)
-                .backdrop(SystemBackdrop::Acrylic)
+                .backdrop(SystemBackdrop::MicaAlt)
                 .client_size(
                     self.shell.requested_client_width,
                     self.shell.requested_client_height,
@@ -535,6 +540,32 @@ impl Component for WfdiagShell {
         let effective_theme =
             effective_window_theme(self.shell.theme, self.shell.effective_color_scheme);
         let palette = Palette::for_theme(effective_theme);
+        // Re-point WinUI's own theme brushes (TextBox states, the dialog
+        // default button, switches, progress) at the palette. Runs once per
+        // theme: the brushes are created the first time and only recoloured
+        // afterwards. A refusal leaves the stock colours in place.
+        let dark_theme = effective_theme == WindowTheme::Dark;
+        context.use_effect("theme-brush-overrides", dark_theme, move || {
+            let _ = crate::platform::focus::apply_theme_brushes(&palette.theme_brush_overrides());
+            let _ = crate::platform::focus::apply_prose_line_height(
+                crate::widgets::typography::PROSE_LINE_HEIGHT,
+            );
+            None
+        });
+        // Keyed on the hook as well: the HWND is only known once the native
+        // window hook is installed.
+        context.use_effect(
+            "caption-theme",
+            (dark_theme, self.shell.window_hook_installed),
+            move || {
+                let rgba = |color: Color| [color.a, color.r, color.g, color.b];
+                let _ = crate::platform::window::set_caption_button_colors(
+                    rgba(palette.text),
+                    rgba(palette.muted),
+                );
+                None
+            },
+        );
         let narrow = shell_uses_narrow_layout(self.shell.window_size.width);
         let diagnostics_compact = diagnostics_uses_compact_layout(self.shell.window_size.width);
         let rail_forced_collapsed = navigation_rail_forced_collapsed(self.shell.window_size.width);
@@ -600,6 +631,39 @@ impl Component for WfdiagShell {
                 None
             },
         );
+        let transcript_observe_ref = self.ai.transcript_reference.clone();
+        let scroll_sender = context.sender();
+        let observe_transcript = self.shell.page == Page::Ai
+            && self.ai.mode == AiMode::Assistant
+            && !self.ai.messages.is_empty();
+        context.use_effect("chat-transcript-observe", observe_transcript, move || {
+            if observe_transcript {
+                let observation = transcript_observe_ref.observe_view(move |metrics| {
+                    let _ = scroll_sender.send(Message::Ai(
+                        crate::screens::ai::state::AiMsg::TranscriptScrolled(metrics),
+                    ));
+                });
+                Some(Box::new(move || drop(observation)))
+            } else {
+                None
+            }
+        });
+        let transcript_scroll_ref = self.ai.transcript_reference.clone();
+        let scroll_chat = self.shell.page == Page::Ai
+            && self.ai.mode == AiMode::Assistant
+            && self.ai.scroll_revision > 0;
+        let animate_scroll = self.ai.scroll_animate;
+        context.use_effect(
+            "chat-transcript-scroll",
+            (scroll_chat, self.ai.scroll_revision),
+            move || {
+                if scroll_chat {
+                    let _ =
+                        transcript_scroll_ref.request_scroll_to(0.0, 1.0e9, animate_scroll, |_| {});
+                }
+                None
+            },
+        );
         let page = match self.shell.page {
             Page::Diagnostics => self
                 .diagnostics
@@ -626,7 +690,12 @@ impl Component for WfdiagShell {
         // own two arms: at full width it lays itself out inside the viewport
         // and must not scroll at all.
         let page_body = Border::new()
-            .padding(Thickness::new(26.0, 14.0, 26.0, 18.0))
+            .padding(Thickness::new(
+                crate::widgets::typography::PAGE_GUTTER,
+                0.0,
+                crate::widgets::typography::PAGE_GUTTER,
+                18.0,
+            ))
             .content(page);
         let page_host: View = if page_host_scrolls(self.shell.page, diagnostics_compact) {
             ScrollViewer::new()
@@ -638,18 +707,17 @@ impl Component for WfdiagShell {
             page_body.into()
         };
 
+        // Graphite: one opaque panel on an opaque ground, separated by a
+        // hairline. The Mica wallpaper used to bleed through translucent
+        // panels and made every surface a different colour.
         let content_panel = Border::new()
             .grid_column(1)
-            .margin(Thickness::new(-2.0, 2.0, 20.0, 14.0))
+            .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
             .background(palette.panel)
             .border_brush(palette.border)
             .border_thickness(1.0)
-            .corner_radius(10.0)
-            .content(
-                Grid::new()
-                    .rows([GridLength::Star(1.0), GridLength::Auto])
-                    .children((page_host, status_bar)),
-            );
+            .corner_radius(crate::widgets::typography::PANEL_RADIUS)
+            .content(page_host);
 
         let navigation_rail = self.navigation_rail(
             &env,
@@ -670,16 +738,20 @@ impl Component for WfdiagShell {
         };
         let palette_dialog = self.palette.view(&env, palette_specs, context);
         let shortcut_dialog = self.shortcuts.view(&env, context);
-        let (title_brand, title_bar, title_actions) = self.title_bar(&env, context);
+        let title_bar = self.title_bar(&env, rail_forced_collapsed, context);
         let body = Grid::new()
             .grid_row(1)
             .columns([
-                GridLength::Pixel(if pane_expanded { 230.0 } else { 64.0 }),
+                GridLength::Pixel(if pane_expanded {
+                    crate::app::consts::NAV_RAIL_EXPANDED_WIDTH
+                } else {
+                    crate::app::consts::NAV_RAIL_COLLAPSED_WIDTH
+                }),
                 GridLength::Star(1.0),
             ])
-            .children((navigation_rail, content_panel));
+            .rows([GridLength::Star(1.0), GridLength::Auto])
+            .children((navigation_rail, content_panel, status_bar));
 
-        let (light_wallpaper, dark_wallpaper) = Self::wallpapers(&env);
         let (settings, subscription_install_dialog) = self.settings.view(
             &env,
             self.ai.provider_status.as_ref(),
@@ -688,8 +760,10 @@ impl Component for WfdiagShell {
             &self.diagnostics.catalog,
             context,
         );
-        let update_notice = self.update_notice.view(context);
-        let notice = self.notice.view(self.update_notice.visible, context);
+        let update_notice = self.update_notice.view(palette, context);
+        let notice = self
+            .notice
+            .view(palette, self.update_notice.visible, context);
         let notices = Grid::new()
             .grid_row_span(2)
             .children((update_notice, notice));
@@ -698,7 +772,8 @@ impl Component for WfdiagShell {
                 .overlay(&env, self.update_notice.info.as_ref(), context);
         let (action_review_dialog, repair_dialog) = self.action_review.overlay(&env, context);
         Grid::new()
-            .rows([GridLength::Pixel(42.0), GridLength::Star(1.0)])
+            .background(palette.ground)
+            .rows([GridLength::Pixel(40.0), GridLength::Star(1.0)])
             // Keep Reactor's native accelerators for Ctrl+R and the numpad
             // aliases. The isolated window subclass supplies the shipping
             // main-row/K/slash/Shift chords through the component watcher.
@@ -754,12 +829,7 @@ impl Component for WfdiagShell {
                 ),
             ]))
             .children((
-                light_wallpaper,
-                dark_wallpaper,
-                Border::new().grid_row_span(2).background(palette.dim),
-                title_brand,
                 title_bar,
-                title_actions,
                 body,
                 notices,
                 settings,

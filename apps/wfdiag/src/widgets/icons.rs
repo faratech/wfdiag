@@ -30,6 +30,8 @@ pub enum FaIcon {
     Microchip,
     List,
     WandMagicSparkles,
+    // Kept with the vendored geometry set; no screen draws it today.
+    #[allow(dead_code)]
     ShieldHalved,
     ClockRotateLeft,
     Bolt,
@@ -43,9 +45,13 @@ pub enum FaIcon {
     AnglesLeft,
     AnglesRight,
     Desktop,
+    // Kept with the vendored geometry set; no screen draws it today.
+    #[allow(dead_code)]
     Windows,
     UserShield,
     HardDrive,
+    // Kept with the vendored geometry set; no screen draws it today.
+    #[allow(dead_code)]
     TriangleExclamation,
     PaperPlane,
     MagnifyingGlass,
@@ -62,6 +68,8 @@ pub enum FaIcon {
     ArrowUpRightFromSquare,
     CommentDots,
     Pen,
+    // Kept with the vendored geometry set; no screen draws it today.
+    #[allow(dead_code)]
     Trash,
     Sun,
     Moon,

@@ -8,11 +8,12 @@
 use crate::app::consts::{
     AI_PROVIDER_IDS, AI_PROVIDER_LABELS, AI_RUNTIME_PILL_COMPACT_BREAKPOINT,
     AI_WORKSPACE_MIN_HEIGHT, AI_WORKSPACE_VERTICAL_CHROME, CODEX_MODEL_IDS,
-    DIAGNOSTICS_COMPACT_BREAKPOINT, PROCESS_DETAILS_COLUMN_WIDTH, PROCESS_WIDE_CONTENT_MIN_WIDTH,
-    PROVIDER_SETUP_PROVIDERS, SETTINGS_DIALOG_HORIZONTAL_MARGIN, SETTINGS_DIALOG_MAX_HEIGHT,
-    SETTINGS_DIALOG_MAX_WIDTH, SETTINGS_DIALOG_MIN_HEIGHT, SETTINGS_DIALOG_MIN_WIDTH,
-    SHELL_CONTENT_HORIZONTAL_CHROME, SHELL_NARROW_BREAKPOINT, SHELL_SHORT_BREAKPOINT,
-    WINDOW_HOOK_RETRY_MAX, WINDOW_HOOK_RETRY_MIN,
+    DIAGNOSTICS_COMPACT_BREAKPOINT, NAV_RAIL_COLLAPSED_WIDTH, NAV_RAIL_EXPANDED_WIDTH,
+    PROCESS_DETAILS_COLUMN_WIDTH, PROCESS_WIDE_CONTENT_MIN_WIDTH, PROVIDER_SETUP_PROVIDERS,
+    SETTINGS_DIALOG_HORIZONTAL_MARGIN, SETTINGS_DIALOG_MAX_HEIGHT, SETTINGS_DIALOG_MAX_WIDTH,
+    SETTINGS_DIALOG_MIN_HEIGHT, SETTINGS_DIALOG_MIN_WIDTH, SHELL_CONTENT_HORIZONTAL_CHROME,
+    SHELL_NARROW_BREAKPOINT, SHELL_SHORT_BREAKPOINT, SHELL_TITLE_BAR_HEIGHT, WINDOW_HOOK_RETRY_MAX,
+    WINDOW_HOOK_RETRY_MIN,
 };
 use crate::app::message::HistoryChangeKind;
 use crate::app::state::{HistoryTrendBadge, Page};
@@ -897,12 +898,16 @@ pub(crate) fn shell_uses_short_layout(client_height: f64) -> bool {
 }
 
 /// The Settings dialog's outer size for a client area (see
-/// `SETTINGS_DIALOG_MAX_WIDTH`).
+/// `SETTINGS_DIALOG_MAX_WIDTH`). The height is fitted to the area *under* the
+/// title bar, where the panel is centred, leaving at least 12 px above and
+/// below it.
 pub(crate) fn settings_dialog_size(client_width: f64, client_height: f64) -> (f64, f64) {
     let width = (client_width - SETTINGS_DIALOG_HORIZONTAL_MARGIN)
         .clamp(SETTINGS_DIALOG_MIN_WIDTH, SETTINGS_DIALOG_MAX_WIDTH);
-    let height = (client_height * 0.9)
-        .min(client_height - 32.0)
+    let available = client_height - SHELL_TITLE_BAR_HEIGHT;
+    let height = (available * 0.92)
+        .min(available - 24.0)
+        .floor()
         .clamp(SETTINGS_DIALOG_MIN_HEIGHT, SETTINGS_DIALOG_MAX_HEIGHT);
     (width, height)
 }
@@ -921,16 +926,50 @@ pub(crate) const fn page_host_scrolls(page: Page, diagnostics_compact: bool) -> 
     !matches!(page, Page::Diagnostics) || diagnostics_compact
 }
 
-pub(crate) fn process_layout_metrics(client_width: f64, pane_expanded: bool) -> (bool, f64) {
-    let pane_width = if pane_expanded { 230.0 } else { 64.0 };
+pub(crate) fn process_layout_metrics(
+    client_width: f64,
+    pane_expanded: bool,
+    has_detail: bool,
+) -> (bool, f64) {
+    let pane_width = if pane_expanded {
+        NAV_RAIL_EXPANDED_WIDTH
+    } else {
+        NAV_RAIL_COLLAPSED_WIDTH
+    };
     let content_width = (client_width - pane_width - SHELL_CONTENT_HORIZONTAL_CHROME).max(1.0);
     let compact = content_width < PROCESS_WIDE_CONTENT_MIN_WIDTH;
-    let details_width = if compact {
+    let details_width = if compact || !has_detail {
         0.0
     } else {
         PROCESS_DETAILS_COLUMN_WIDTH
     };
     (compact, (content_width - details_width).max(1.0))
+}
+
+/// Whether the History comparison pane must stack under the session table.
+///
+/// Side by side, the pane and the table's fixed columns leave the label
+/// column whatever is left; just above the narrow breakpoint that used to be
+/// about 25 px. The pane stays beside the table only while the label column
+/// keeps `min_label_width`.
+pub(crate) fn history_stacks_comparison(
+    client_width: f64,
+    pane_expanded: bool,
+    comparison_pane_width: f64,
+    fixed_table_width: f64,
+    min_label_width: f64,
+) -> bool {
+    let rail = if pane_expanded {
+        NAV_RAIL_EXPANDED_WIDTH
+    } else {
+        NAV_RAIL_COLLAPSED_WIDTH
+    };
+    // The split bleeds through the page gutter, so only the panel's own
+    // margin and border come off the client width.
+    let panel_chrome =
+        SHELL_CONTENT_HORIZONTAL_CHROME - 2.0 * crate::widgets::typography::PAGE_GUTTER;
+    let table = client_width - rail - panel_chrome - comparison_pane_width;
+    shell_uses_narrow_layout(client_width) || table - fixed_table_width < min_label_width
 }
 
 pub(crate) fn ai_workspace_height(client_height: f64) -> f64 {
@@ -1287,6 +1326,13 @@ pub(crate) fn history_scan_matches_filter(scan: &ScanSummary, needle: &str) -> b
             .to_iso_string()
             .to_ascii_lowercase()
             .contains(needle)
+        // The rows show `2026-07-12 20:25:35 UTC`; typing what is on screen
+        // must find the row.
+        || scan
+            .timestamp
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_ascii_lowercase()
+            .contains(needle)
 }
 
 pub(crate) fn history_change_rows(
@@ -1503,12 +1549,15 @@ pub(crate) mod tests {
 
     #[test]
     fn the_settings_dialog_keeps_its_footer_inside_every_shipping_window() {
-        // Default 1200×800: full width, 90% of the client height.
-        assert_eq!(settings_dialog_size(1200.0, 800.0), (640.0, 720.0));
-        // Wide 1440×1000: capped at the designed 640×810.
-        assert_eq!(settings_dialog_size(1440.0, 1000.0), (640.0, 810.0));
-        // Minimum 720×540: the footer stays on screen.
-        assert_eq!(settings_dialog_size(720.0, 540.0), (640.0, 486.0));
+        // Default 1200×800: full width, 92% of the area under the 40 px
+        // title bar.
+        assert_eq!(settings_dialog_size(1200.0, 800.0), (880.0, 699.0));
+        // Wide 1440×1000: capped at the designed 880×810.
+        assert_eq!(settings_dialog_size(1440.0, 1000.0), (880.0, 810.0));
+        // Minimum 720×540: the panel (460) plus the title bar (40) fits the
+        // client height with room to spare, so the footer stays on screen
+        // and nothing sits under the drag region.
+        assert_eq!(settings_dialog_size(720.0, 540.0), (672.0, 460.0));
         // Below the minimum the floors keep the dialog usable.
         assert_eq!(settings_dialog_size(400.0, 300.0), (360.0, 360.0));
     }
@@ -1533,16 +1582,24 @@ pub(crate) mod tests {
 
     #[test]
     fn process_rows_match_the_available_table_width_in_every_shell_mode() {
-        assert_eq!(process_layout_metrics(720.0, false), (true, 584.0));
-        assert_eq!(process_layout_metrics(1_200.0, true), (true, 898.0));
-        assert_eq!(process_layout_metrics(1_200.0, false), (false, 752.0));
-        assert_eq!(process_layout_metrics(1_440.0, true), (false, 826.0));
+        assert_eq!(process_layout_metrics(720.0, false, true), (true, 618.0));
+        assert_eq!(process_layout_metrics(1_200.0, true, true), (true, 934.0));
+        assert_eq!(process_layout_metrics(1_200.0, false, true), (false, 798.0));
+        assert_eq!(process_layout_metrics(1_440.0, true, true), (false, 874.0));
+        assert_eq!(
+            process_layout_metrics(1_200.0, false, false),
+            (false, 1_098.0)
+        );
+        assert_eq!(
+            process_layout_metrics(1_440.0, true, false),
+            (false, 1_174.0)
+        );
     }
 
     #[test]
     fn ai_workspace_never_pushes_the_composer_below_the_minimum_window() {
-        assert_eq!(ai_workspace_height(540.0), 297.0);
-        assert_eq!(ai_workspace_height(800.0), 557.0);
+        assert_eq!(ai_workspace_height(540.0), 380.0);
+        assert_eq!(ai_workspace_height(800.0), 640.0);
         assert_eq!(ai_workspace_height(200.0), AI_WORKSPACE_MIN_HEIGHT);
     }
 
@@ -2171,6 +2228,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn history_filter_matches_the_timestamp_as_displayed() {
+        let scan = ScanSummary {
+            id: "scan-1".to_string(),
+            timestamp: wfdiag_native_history::Timestamp {
+                secs: 86_400 + 3_661,
+            },
+            computer_name: "TEST-PC".to_string(),
+            task_count: 1,
+            success_count: 1,
+            failure_count: 0,
+            duration_ms: 1,
+            label: None,
+            tags: Vec::new(),
+        };
+        assert!(history_scan_matches_filter(&scan, "1970-01-02 01:01:01"));
+        assert!(history_scan_matches_filter(&scan, "01:01:01 utc"));
+        assert!(!history_scan_matches_filter(&scan, "1970-01-03 01:01:01"));
+    }
+
+    #[test]
+    fn history_comparison_stacks_until_the_label_column_has_room() {
+        // 420 px pane, 460 px of fixed columns, 120 px minimum label.
+        let stacks = |width: f64, expanded: bool| {
+            history_stacks_comparison(width, expanded, 420.0, 460.0, 120.0)
+        };
+        assert!(stacks(720.0, false));
+        assert!(stacks(939.0, false));
+        // Just above the narrow breakpoint the label column would be ~0 px.
+        assert!(stacks(940.0, false));
+        assert!(stacks(1_061.0, false));
+        assert!(!stacks(1_062.0, false));
+        // The expanded rail takes 164 px more.
+        assert!(stacks(1_225.0, true));
+        assert!(!stacks(1_226.0, true));
+    }
+
+    #[test]
     fn history_comparison_rows_include_regressions_recoveries_and_output_changes() {
         let summary = |id: &str| ScanSummary {
             id: id.to_string(),
@@ -2190,6 +2284,7 @@ pub(crate) mod tests {
             current_success: true,
             previous_success: true,
             output_changed,
+            changed_fields: None,
         };
         let comparison = ComparisonSummary {
             current_scan: summary("latest"),

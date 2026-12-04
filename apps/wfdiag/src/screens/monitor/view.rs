@@ -8,81 +8,135 @@ use crate::app::screen::ShellEnv;
 use crate::app::shell_msg::ShellMsg;
 use crate::app::state::{MonitorHistory, MonitorMetric, Page};
 use crate::screens::monitor::state::{MonitorMsg, MonitorScreen};
+use crate::widgets::badges::dot_status_pill;
+use crate::widgets::buttons::{Tone, Toned};
 use crate::widgets::cards::{MetricChart, metric_card};
-use crate::widgets::chrome::{fa_icon_label, page_header};
+use crate::widgets::chrome::{fa_icon_label, page_header_with, section_label};
 use crate::widgets::icons::FaIcon;
 use crate::widgets::palette_colors::Palette;
+use crate::widgets::table::{table_cell, table_header, table_header_strip};
+use crate::widgets::typography::{CAPTION, CARD_RADIUS, MONOSPACE_FONT, PAGE_GUTTER};
 use wfdiag_app::ports::monitor::NetworkConnection;
+use wfdiag_native_projection::render::short_accelerator_name;
 use wfdiag_native_projection::render::{
     MONITOR_GRAPH_HEIGHT, MONITOR_GRAPH_PATH_COUNT, MONITOR_GRAPH_WIDTH, monitor_graph_geometry,
 };
 use wfdiag_ui_core::SystemStats;
 use windows_reactor::*;
 
-pub(crate) fn monitor_graph(palette: Palette, series: &[f64], max: f64) -> View {
+/// Where the projection draws a zero value inside its 72-unit-high box, and
+/// how much of the box a full-scale value spans (`monitor_graph_points`).
+const GRAPH_BASELINE: f64 = 68.0;
+const GRAPH_SPAN: f64 = MONITOR_GRAPH_HEIGHT - 12.0;
+
+/// The chart: the projection's area + line paths stretched to the space the
+/// card gives them, gridlines at 25/50/75 % of the scale drawn *outside* the
+/// stretched box (so they stay one pixel thick), and a small value scale on
+/// the right.
+pub(crate) fn monitor_chart(
+    palette: Palette,
+    series: &[f64],
+    max: f64,
+    scale: &[String; 3],
+) -> View {
     let geometry = monitor_graph_geometry(series, max);
-    let area_opacity = if palette.accent.r == 77 {
-        36.0 / 255.0
-    } else {
-        31.0 / 255.0
-    };
     let graph_paths: [PathIcon; MONITOR_GRAPH_PATH_COUNT] = [
         PathIcon::new()
             .data(geometry.area)
             .width(MONITOR_GRAPH_WIDTH)
             .height(MONITOR_GRAPH_HEIGHT)
-            .opacity(area_opacity),
+            .opacity(0.14),
         PathIcon::new()
             .data(geometry.ribbon)
             .width(MONITOR_GRAPH_WIDTH)
             .height(MONITOR_GRAPH_HEIGHT),
     ];
-
-    Viewbox::new()
-        .height(100.0)
-        .margin(Thickness::new(0.0, 12.0, 0.0, 0.0))
-        .stretch(Stretch::Fill)
-        .content(
-            Button::new()
-                .width(MONITOR_GRAPH_WIDTH)
-                .height(MONITOR_GRAPH_HEIGHT)
-                .is_enabled(false)
-                .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                .vertical_content_alignment(VerticalAlignment::Stretch)
-                .resource_overrides(
-                    ResourceOverrides::new()
-                        .set("ButtonBackground", Color::transparent())
-                        .set("ButtonBackgroundDisabled", Color::transparent())
-                        .set("ButtonForeground", palette.accent)
-                        .set("ButtonForegroundDisabled", palette.accent)
-                        .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
-                        .set("ButtonPadding", Thickness::uniform(0.0))
-                        .set("ControlCornerRadius", CornerRadius::uniform(0.0)),
-                )
-                .content(
-                    Canvas::new()
-                        .width(MONITOR_GRAPH_WIDTH)
-                        .height(MONITOR_GRAPH_HEIGHT)
-                        .children((
-                            Canvas::new().children(
-                                [8.0, 38.0, 68.0]
-                                    .into_iter()
-                                    .map(|y| {
-                                        Line::new()
-                                            .x1(0.0)
-                                            .x2(MONITOR_GRAPH_WIDTH)
-                                            .y1(y)
-                                            .y2(y)
-                                            .stroke(palette.border)
-                                            .stroke_thickness(0.6)
-                                            .into()
-                                    })
-                                    .collect::<Vec<View>>(),
-                            ),
-                            Canvas::new().children(graph_paths.map(View::from)),
-                        )),
-                ),
-        )
+    let plot = Viewbox::new().stretch(Stretch::Fill).content(
+        // A disabled, transparent Button is the one host whose foreground
+        // the PathIcons inherit, which is how the series colour reaches them.
+        Button::new()
+            .width(MONITOR_GRAPH_WIDTH)
+            .height(MONITOR_GRAPH_HEIGHT)
+            .is_enabled(false)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .vertical_content_alignment(VerticalAlignment::Stretch)
+            .padding(Thickness::uniform(0.0))
+            .resource_overrides(
+                ResourceOverrides::new()
+                    .set("ButtonBackground", Color::transparent())
+                    .set("ButtonBackgroundDisabled", Color::transparent())
+                    .set("ButtonForeground", palette.series)
+                    .set("ButtonForegroundDisabled", palette.series)
+                    .set("ButtonBorderThemeThickness", Thickness::uniform(0.0))
+                    .set("ButtonPadding", Thickness::uniform(0.0))
+                    .set("ControlCornerRadius", CornerRadius::uniform(0.0)),
+            )
+            .content(
+                Canvas::new()
+                    .width(MONITOR_GRAPH_WIDTH)
+                    .height(MONITOR_GRAPH_HEIGHT)
+                    .children(graph_paths.map(View::from)),
+            ),
+    );
+    // Rows share the graph's vertical proportions: headroom above full
+    // scale, four quarter bands, and the strip below zero.
+    let quarter = GRAPH_SPAN / 4.0;
+    let rows = [
+        GridLength::Star(GRAPH_BASELINE - GRAPH_SPAN),
+        GridLength::Star(quarter),
+        GridLength::Star(quarter),
+        GridLength::Star(quarter),
+        GridLength::Star(quarter),
+        GridLength::Star(MONITOR_GRAPH_HEIGHT - GRAPH_BASELINE),
+    ];
+    let gridlines = Grid::new().rows(rows).children(
+        [2, 3, 4]
+            .into_iter()
+            .map(|row| {
+                Border::new()
+                    .grid_row(row)
+                    .border_brush(palette.grid_line)
+                    .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                    .into()
+            })
+            .collect::<Vec<View>>(),
+    );
+    let scale_label = |text: &str, row: i32, alignment: VerticalAlignment, margin: Thickness| {
+        TextBlock::new()
+            .grid_row(row)
+            .text(text)
+            .font_family(MONOSPACE_FONT)
+            .font_size(10.0)
+            .foreground(palette.muted)
+            .margin(margin)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(alignment)
+    };
+    let scale_view = Grid::new().grid_column(1).rows(rows).children((
+        scale_label(
+            &scale[0],
+            1,
+            VerticalAlignment::Top,
+            Thickness::new(0.0, -7.0, 0.0, 0.0),
+        ),
+        scale_label(
+            &scale[1],
+            3,
+            VerticalAlignment::Top,
+            Thickness::new(0.0, -7.0, 0.0, 0.0),
+        ),
+        scale_label(
+            &scale[2],
+            4,
+            VerticalAlignment::Bottom,
+            Thickness::new(0.0, 0.0, 0.0, -7.0),
+        ),
+    ));
+    Grid::new()
+        .min_height(64.0)
+        .columns([GridLength::Star(1.0), GridLength::Pixel(30.0)])
+        .column_spacing(8.0)
+        .children((Grid::new().children((gridlines, plot)), scale_view))
         .into()
 }
 
@@ -95,16 +149,17 @@ pub(crate) fn monitor_axis_label(
     TextBlock::new()
         .text(label)
         .grid_column(column)
-        .font_size(9.5)
+        .font_family(MONOSPACE_FONT)
+        .font_size(10.0)
         .foreground(palette.muted)
-        .opacity(0.7)
         .horizontal_alignment(alignment)
         .into()
 }
 
+/// The `-60s … now` time axis under a chart, inset to clear the value scale.
 pub(crate) fn monitor_axis(palette: Palette, labels: &[String; 5]) -> View {
     Grid::new()
-        .margin(Thickness::new(0.0, 5.0, 0.0, 0.0))
+        .margin(Thickness::new(0.0, 0.0, 38.0, 0.0))
         .columns([
             GridLength::Auto,
             GridLength::Star(1.0),
@@ -127,52 +182,175 @@ pub(crate) fn monitor_axis(palette: Palette, labels: &[String; 5]) -> View {
 }
 
 pub(crate) fn monitor_action_button(
+    palette: Palette,
     icon: FaIcon,
     label: &'static str,
-    width: f64,
     action: Callback<()>,
 ) -> View {
     Button::new()
-        .width(width)
-        .height(32.0)
+        .tone(palette, Tone::Secondary)
         .on_click(action)
         .automation_name(label)
         .content(fa_icon_label(icon, label))
         .into()
 }
 
-pub(crate) fn monitor_status_pill(palette: Palette, paused: bool) -> View {
-    let foreground = if paused { palette.warn } else { palette.ok };
-    Border::new()
-        .height(22.0)
-        .background(if paused {
-            palette.warn_bg
-        } else {
-            palette.ok_bg
-        })
-        .corner_radius(999.0)
-        .padding(Thickness::new(12.0, 0.0, 8.0, 0.0))
-        .vertical_alignment(VerticalAlignment::Center)
-        .content(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(7.0)
-                .vertical_alignment(VerticalAlignment::Center)
-                .children((
-                    Ellipse::new()
-                        .width(7.0)
-                        .height(7.0)
-                        .fill(foreground)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new()
-                        .text(if paused { "Paused" } else { "Live · sampling" })
-                        .foreground(foreground)
-                        .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .vertical_alignment(VerticalAlignment::Center),
-                )),
+/// The header's live-state pill.
+///
+/// `failed` wins over everything: a green "Live" pill beside a "telemetry
+/// stopped" callout would contradict it. `had_sample` tells a feed that
+/// stopped mid-session from one that never produced a sample.
+pub(crate) fn monitor_status_pill(
+    palette: Palette,
+    paused: bool,
+    failed: bool,
+    had_sample: bool,
+) -> View {
+    if failed {
+        dot_status_pill(
+            if had_sample { "Stopped" } else { "Unavailable" },
+            palette.err,
+            palette.err,
+            palette.err_bg,
         )
+    } else if paused {
+        dot_status_pill("Paused", palette.warn, palette.warn, palette.warn_bg)
+    } else {
+        dot_status_pill("Live · sampling", palette.ok, palette.ok, palette.ok_bg)
+    }
+}
+
+/// One `Label value` fact in the strip under the header.
+fn fact(
+    palette: Palette,
+    label: &'static str,
+    value: String,
+    column: i32,
+    row: i32,
+    mono: bool,
+) -> View {
+    let value_block = TextBlock::new()
+        .text(value.clone())
+        .font_size(CAPTION)
+        .text_wrapping(TextWrapping::NoWrap)
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .vertical_alignment(VerticalAlignment::Center);
+    let value_block = if mono {
+        value_block.font_family(MONOSPACE_FONT)
+    } else {
+        value_block
+    };
+    View::from(
+        StackPanel::new()
+            .grid_column(column)
+            .grid_row(row)
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .text(label)
+                    .font_size(CAPTION)
+                    .foreground(palette.muted)
+                    .vertical_alignment(VerticalAlignment::Center),
+                value_block,
+            )),
+    )
+    .tooltip(format!("{label}: {value}"))
+}
+
+/// The hardware facts strip that replaced the run-on summary sentence.
+fn facts_strip(palette: Palette, narrow: bool, stats: Option<&SystemStats>) -> View {
+    let content: View = match stats {
+        None => TextBlock::new()
+            .text("Waiting for the first native telemetry sample…")
+            .font_size(CAPTION)
+            .foreground(palette.muted)
+            .into(),
+        Some(stats) => {
+            let mut facts: Vec<(&'static str, String, bool)> = vec![
+                ("Threads", stats.per_cpu_utilization.len().to_string(), true),
+                ("Memory", format!("{:.1} GB", stats.memory_total_gb), true),
+            ];
+            if stats.gpu_available {
+                facts.push((
+                    "GPU",
+                    stats
+                        .gpu_name
+                        .as_deref()
+                        .map_or_else(|| "Present".to_string(), short_accelerator_name),
+                    false,
+                ));
+            }
+            if stats.npu_available {
+                facts.push((
+                    "NPU",
+                    stats
+                        .npu_name
+                        .as_deref()
+                        .map_or_else(|| "Present".to_string(), short_accelerator_name),
+                    false,
+                ));
+            }
+            let per_row = if narrow { 2 } else { facts.len().max(1) };
+            let row_count = facts.len().div_ceil(per_row).max(1);
+            Grid::new()
+                .columns(vec![GridLength::Auto; per_row])
+                .rows(vec![GridLength::Auto; row_count])
+                .column_spacing(28.0)
+                .row_spacing(6.0)
+                .children(
+                    facts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (label, value, mono))| {
+                            fact(
+                                palette,
+                                label,
+                                value,
+                                (index % per_row) as i32,
+                                (index / per_row) as i32,
+                                mono,
+                            )
+                        })
+                        .collect::<Vec<View>>(),
+                )
+                .into()
+        }
+    };
+    Border::new()
+        .margin(Thickness::new(-PAGE_GUTTER, -16.0, -PAGE_GUTTER, 16.0))
+        .padding(Thickness::xy(PAGE_GUTTER, 9.0))
+        .border_brush(palette.border)
+        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+        .content(content)
         .into()
+}
+
+/// How many card columns fit the content area, and how tall each card is so
+/// the grid fills the window's height (never below a readable minimum).
+fn metric_grid_metrics(
+    window: WindowSize,
+    pane_expanded: bool,
+    narrow: bool,
+    card_count: usize,
+) -> (usize, f64) {
+    let rail = if pane_expanded { 216.0 } else { 52.0 };
+    let content_width = window.width - rail - 8.0 - 2.0 * PAGE_GUTTER - 2.0;
+    let columns = if content_width >= 900.0 {
+        3
+    } else if content_width >= 560.0 {
+        2
+    } else {
+        1
+    };
+    let rows = card_count.div_ceil(columns).max(1);
+    // Title bar 40, status bar 28, panel border 2, header 53 + 16, facts
+    // strip (one line wide, two narrow) + 16, connections card + 12,
+    // bottom padding 18: about 264 px wide and 286 px narrow.
+    let chrome = if narrow { 288.0 } else { 266.0 };
+    let available = (window.height - chrome - 12.0 * (rows as f64 - 1.0)).max(0.0);
+    let height = (available / rows as f64).clamp(200.0, 420.0);
+    (columns, height)
 }
 
 impl MonitorScreen {
@@ -181,6 +359,8 @@ impl MonitorScreen {
         monitor_page(
             env.palette,
             env.narrow,
+            env.window_size,
+            env.pane_expanded,
             self.paused,
             self.error.as_deref(),
             self.stats.as_ref(),
@@ -198,6 +378,8 @@ impl MonitorScreen {
 pub(crate) fn monitor_page(
     palette: Palette,
     narrow: bool,
+    window: WindowSize,
+    pane_expanded: bool,
     paused: bool,
     error: Option<&str>,
     stats: Option<&SystemStats>,
@@ -210,75 +392,29 @@ pub(crate) fn monitor_page(
 ) -> View {
     let actions = StackPanel::new()
         .orientation(Orientation::Horizontal)
-        .spacing(14.0)
-        .margin(Thickness::new(0.0, 1.0, 0.0, -1.0))
+        .spacing(8.0)
         .children((
             monitor_action_button(
+                palette,
                 if paused { FaIcon::Play } else { FaIcon::Pause },
                 if paused { "Resume" } else { "Pause" },
-                88.0,
                 toggle,
             ),
-            monitor_action_button(FaIcon::Refresh, "Refresh", 96.0, refresh.clone()),
+            monitor_action_button(palette, FaIcon::Refresh, "Refresh", refresh.clone()),
         ));
+    // (label, hint, hint tooltip, value, unit, series, max, shown)
+    let unavailable = || "—".to_string();
+    let waiting = || "Waiting for sample".to_string();
     let (
         cpu_hint,
         cpu_value,
         memory_hint,
         memory_value,
-        storage_hint,
         storage_value,
         network_hint,
         network_value,
-        gpu_hint,
-        gpu_value,
-        npu_hint,
-        npu_value,
-        hardware_summary,
-        show_gpu,
-        show_npu,
-    ) = if let Some(stats) = stats {
-        let network_mb = (stats.network_upload_kb + stats.network_download_kb) / 1024.0;
-        let gpu_percent = f64::from(stats.gpu_utilization.unwrap_or_default());
-        let npu_percent = f64::from(stats.npu_utilization.unwrap_or_default());
-        let gpu_hint = if stats.gpu_available && stats.gpu_memory_total_mb > 0.0 {
-            format!(
-                "{:.2} GB / {:.2} GB",
-                stats.gpu_memory_used_mb / 1024.0,
-                stats.gpu_memory_total_mb / 1024.0
-            )
-        } else {
-            stats
-                .gpu_name
-                .clone()
-                .unwrap_or_else(|| "Graphics adapter".to_string())
-        };
-        let npu_hint = if stats.npu_available && stats.npu_memory_total_mb > 0.0 {
-            format!(
-                "{:.2} GB / {:.2} GB",
-                stats.npu_memory_used_mb / 1024.0,
-                stats.npu_memory_total_mb / 1024.0
-            )
-        } else {
-            stats
-                .npu_name
-                .clone()
-                .unwrap_or_else(|| "Neural processing unit".to_string())
-        };
-        let mut hardware_summary = format!(
-            "{} threads · {:.1} GB RAM",
-            stats.per_cpu_utilization.len(),
-            stats.memory_total_gb
-        );
-        if stats.gpu_available {
-            hardware_summary.push_str(" · GPU: ");
-            hardware_summary.push_str(stats.gpu_name.as_deref().unwrap_or("present"));
-        }
-        if stats.npu_available {
-            hardware_summary.push_str(" · NPU: ");
-            hardware_summary.push_str(stats.npu_name.as_deref().unwrap_or("present"));
-        }
-        (
+    ) = match stats {
+        Some(stats) => (
             format!("{:.2} GHz", stats.cpu_frequency as f64 / 1000.0),
             format!("{:.1}", stats.cpu_utilization),
             format!(
@@ -286,48 +422,76 @@ pub(crate) fn monitor_page(
                 stats.memory_used_gb, stats.memory_total_gb
             ),
             format!("{:.1}", stats.memory_utilization),
-            "Provisioned storage capacity used".to_string(),
             format!("{:.1}", stats.storage_used_percent),
             format!(
                 "↑ {:.2} · ↓ {:.2} MB/s",
                 stats.network_upload_kb / 1024.0,
                 stats.network_download_kb / 1024.0
             ),
-            format!("{network_mb:.2}"),
-            gpu_hint,
-            if stats.gpu_available {
-                format!("{gpu_percent:.1}")
-            } else {
-                "—".to_string()
-            },
-            npu_hint,
-            if stats.npu_available {
-                format!("{npu_percent:.1}")
-            } else {
-                "—".to_string()
-            },
-            hardware_summary,
-            stats.gpu_available,
-            stats.npu_available,
-        )
-    } else {
-        (
-            "Waiting for sample".to_string(),
-            "—".to_string(),
-            "Waiting for sample".to_string(),
-            "—".to_string(),
-            "Provisioned storage capacity used".to_string(),
-            "—".to_string(),
+            format!(
+                "{:.2}",
+                (stats.network_upload_kb + stats.network_download_kb) / 1024.0
+            ),
+        ),
+        None => (
+            waiting(),
+            unavailable(),
+            waiting(),
+            unavailable(),
+            unavailable(),
             "Up + down throughput".to_string(),
-            "—".to_string(),
-            "Waiting for sample".to_string(),
-            "—".to_string(),
-            "Waiting for sample".to_string(),
-            "—".to_string(),
-            "Waiting for the first native telemetry sample…".to_string(),
-            true,
-            true,
+            unavailable(),
+        ),
+    };
+    let accelerator = |available: bool,
+                       name: Option<&String>,
+                       used_mb: f64,
+                       total_mb: f64,
+                       utilization: Option<f32>,
+                       fallback: &str|
+     -> (String, Option<String>, String) {
+        if !available {
+            return (waiting(), None, unavailable());
+        }
+        let full = name.cloned().unwrap_or_else(|| fallback.to_string());
+        let hint = if total_mb > 0.0 {
+            format!("{:.2} / {:.2} GB", used_mb / 1024.0, total_mb / 1024.0)
+        } else {
+            short_accelerator_name(&full)
+        };
+        (
+            hint,
+            Some(full),
+            format!("{:.1}", f64::from(utilization.unwrap_or_default())),
         )
+    };
+    let (gpu_hint, gpu_full, gpu_value, show_gpu) = match stats {
+        Some(stats) => {
+            let (hint, full, value) = accelerator(
+                stats.gpu_available,
+                stats.gpu_name.as_ref(),
+                stats.gpu_memory_used_mb,
+                stats.gpu_memory_total_mb,
+                stats.gpu_utilization,
+                "Graphics adapter",
+            );
+            (hint, full, value, stats.gpu_available)
+        }
+        None => (waiting(), None, unavailable(), true),
+    };
+    let (npu_hint, npu_full, npu_value, show_npu) = match stats {
+        Some(stats) => {
+            let (hint, full, value) = accelerator(
+                stats.npu_available,
+                stats.npu_name.as_ref(),
+                stats.npu_memory_used_mb,
+                stats.npu_memory_total_mb,
+                stats.npu_utilization,
+                "Neural processing unit",
+            );
+            (hint, full, value, stats.npu_available)
+        }
+        None => (waiting(), None, unavailable(), true),
     };
 
     let cpu_series = history.series(MonitorMetric::Cpu);
@@ -343,6 +507,16 @@ pub(crate) fn monitor_page(
         .filter(|value| value.is_finite())
         .fold(2.0_f64, f64::max)
         * 1.2;
+    let percent_scale = || ["100".to_string(), "50".to_string(), "0".to_string()];
+    let network_scale = [
+        format!("{network_max:.1}"),
+        format!("{:.1}", network_max / 2.0),
+        "0".to_string(),
+    ];
+
+    let card_count = 4 + usize::from(show_gpu) + usize::from(show_npu);
+    let (column_count, card_height) =
+        metric_grid_metrics(window, pane_expanded, narrow, card_count);
 
     let mut cards = vec![
         (
@@ -351,58 +525,70 @@ pub(crate) fn monitor_page(
                 palette,
                 "CPU",
                 &cpu_hint,
+                None,
                 &cpu_value,
                 "%",
                 MetricChart {
                     series: &cpu_series,
                     max: 100.0,
                     time_labels: &time_labels,
+                    scale: percent_scale(),
                 },
+                card_height,
             ),
         ),
         (
             "memory",
             metric_card(
                 palette,
-                "MEMORY",
+                "Memory",
                 &memory_hint,
+                None,
                 &memory_value,
                 "%",
                 MetricChart {
                     series: &memory_series,
                     max: 100.0,
                     time_labels: &time_labels,
+                    scale: percent_scale(),
                 },
+                card_height,
             ),
         ),
         (
             "storage",
             metric_card(
                 palette,
-                "STORAGE",
-                &storage_hint,
+                "Storage",
+                "Provisioned storage capacity used",
+                None,
                 &storage_value,
                 "%",
                 MetricChart {
                     series: &storage_series,
                     max: 100.0,
                     time_labels: &time_labels,
+                    scale: percent_scale(),
                 },
+                card_height,
             ),
         ),
         (
             "network",
             metric_card(
                 palette,
-                "NETWORK",
+                "Network",
                 &network_hint,
+                None,
                 &network_value,
                 "MB/s",
                 MetricChart {
                     series: &network_series,
                     max: network_max,
                     time_labels: &time_labels,
+                    scale: network_scale,
                 },
+                card_height,
             ),
         ),
     ];
@@ -413,13 +599,16 @@ pub(crate) fn monitor_page(
                 palette,
                 "GPU",
                 &gpu_hint,
+                gpu_full.as_deref(),
                 &gpu_value,
                 "%",
                 MetricChart {
                     series: &gpu_series,
                     max: 100.0,
                     time_labels: &time_labels,
+                    scale: percent_scale(),
                 },
+                card_height,
             ),
         ));
     }
@@ -430,27 +619,26 @@ pub(crate) fn monitor_page(
                 palette,
                 "NPU",
                 &npu_hint,
+                npu_full.as_deref(),
                 &npu_value,
                 "%",
                 MetricChart {
                     series: &npu_series,
                     max: 100.0,
                     time_labels: &time_labels,
+                    scale: percent_scale(),
                 },
+                card_height,
             ),
         ));
     }
-    // The Store shell's `repeat(auto-fill, minmax(290px, 1fr))` metric grid
-    // still fits two columns at the 720 px minimum window, so the narrow
-    // arrangement keeps two columns rather than stacking every card.
     let metrics: View = {
-        let column_count = if narrow { 2 } else { 3 };
         let row_count = cards.len().div_ceil(column_count).max(1);
         Grid::new()
             .columns(vec![GridLength::Star(1.0); column_count])
             .rows(vec![GridLength::Auto; row_count])
-            .column_spacing(14.0)
-            .row_spacing(14.0)
+            .column_spacing(12.0)
+            .row_spacing(12.0)
             .keyed_children(cards.into_iter().enumerate().map(|(index, (key, card))| {
                 KeyedView::new(
                     key,
@@ -462,229 +650,192 @@ pub(crate) fn monitor_page(
             }))
             .into()
     };
+
     let connections_card: View = {
         let header = Grid::new()
-            .columns([GridLength::Auto, GridLength::Star(1.0)])
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(12.0)
             .children((
-                TextBlock::new()
-                    .text("NETWORK CONNECTIONS")
-                    .font_size(11.0)
-                    .font_weight(FontWeight::BOLD)
-                    .foreground(palette.muted),
+                StackPanel::new().spacing(3.0).children((
+                    section_label(palette, "Network connections").foreground(palette.secondary),
+                    TextBlock::new()
+                        .text(match connections {
+                            None => "Press Load to capture the current TCP connection table."
+                                .to_string(),
+                            Some([]) => "No TCP connections found.".to_string(),
+                            Some(list) if list.len() > 10 => {
+                                format!("Showing 10 of {} TCP connections", list.len())
+                            }
+                            Some(list) => format!("{} TCP connections", list.len()),
+                        })
+                        .font_size(CAPTION)
+                        .foreground(palette.muted)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                )),
                 Button::new()
                     .grid_column(1)
-                    .width(86.0)
-                    .height(30.0)
-                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .tone(palette, Tone::Secondary)
                     .is_enabled(!connections_loading)
                     .on_click(load_connections)
+                    // The UIA suite invokes this button by the name "Load".
+                    .automation_name(if connections_loading {
+                        "Loading"
+                    } else if connections.is_some() {
+                        "Reload"
+                    } else {
+                        "Load"
+                    })
                     .content(if connections_loading {
-                        fa_icon_label(FaIcon::Refresh, "…")
+                        fa_icon_label(FaIcon::Refresh, "Loading…")
+                    } else if connections.is_some() {
+                        fa_icon_label(FaIcon::Refresh, "Reload")
                     } else {
                         fa_icon_label(FaIcon::Refresh, "Load")
                     }),
             ));
-        let rows: View = match connections {
-            None => View::from(
-                TextBlock::new()
-                    .text("Press Load to capture the current TCP connection table.")
-                    .font_size(12.0)
-                    .foreground(palette.muted),
-            ),
-            Some([]) => View::from(
-                TextBlock::new()
-                    .text("No TCP connections found.")
-                    .font_size(12.0),
-            ),
-            Some(list) => {
-                let items: Vec<KeyedView> = list
-                    .iter()
-                    .take(10)
-                    .enumerate()
-                    .map(|(index, connection)| {
-                        KeyedView::new(
-                            format!(
-                                "{index}:{}:{}:{}:{}",
-                                connection.protocol,
-                                connection.local_addr,
-                                connection.remote_addr,
-                                connection.status
-                            ),
-                            Border::new()
-                                .min_height(32.0)
-                                .border_brush(palette.border)
-                                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                                .content(
-                                    Grid::new()
-                                        .columns(network_connection_columns(narrow))
-                                        .column_spacing(8.0)
-                                        .children((
-                                            TextBlock::new()
-                                                .text(connection.protocol.clone())
-                                                .font_size(11.5)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                            TextBlock::new()
-                                                .grid_column(1)
-                                                .text(connection.local_addr.clone())
-                                                .font_size(11.5)
-                                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                            TextBlock::new()
-                                                .grid_column(2)
-                                                .text(connection.remote_addr.clone())
-                                                .font_size(11.5)
-                                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                            TextBlock::new()
-                                                .grid_column(3)
-                                                .text(connection.status.clone())
-                                                .font_size(11.5)
-                                                .foreground(palette.muted)
-                                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                        )),
-                                ),
-                        )
-                    })
-                    .collect();
-                StackPanel::new().spacing(2.0).keyed_children(items).into()
-            }
-        };
-        let mut conn_children: Vec<View> = vec![header.into()];
-        if connections.is_some_and(|list| !list.is_empty()) {
-            conn_children.push(
+        let mut children: Vec<View> = vec![
+            Border::new()
+                .padding(Thickness::new(16.0, 12.0, 12.0, 12.0))
+                .content(header)
+                .into(),
+        ];
+        if let Some(list) = connections.filter(|list| !list.is_empty()) {
+            children.push(table_header_strip(
+                palette,
                 Grid::new()
-                    .min_height(28.0)
+                    .min_height(30.0)
+                    .margin(Thickness::xy(6.0, 0.0))
                     .columns(network_connection_columns(narrow))
-                    .column_spacing(8.0)
-                    .background(palette.card_strong)
                     .children((
-                        network_connection_header("PROTOCOL", 0, palette),
-                        network_connection_header("LOCAL ADDRESS", 1, palette),
-                        network_connection_header("REMOTE ADDRESS", 2, palette),
-                        network_connection_header("STATE", 3, palette),
-                    ))
-                    .into(),
-            );
+                        table_header("Protocol", 0).foreground(palette.muted),
+                        table_header("Local address", 1).foreground(palette.muted),
+                        table_header("Remote address", 2).foreground(palette.muted),
+                        table_header("State", 3).foreground(palette.muted),
+                    )),
+            ));
+            let rows: Vec<KeyedView> = list
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(index, connection)| {
+                    KeyedView::new(
+                        format!(
+                            "{index}:{}:{}:{}:{}",
+                            connection.protocol,
+                            connection.local_addr,
+                            connection.remote_addr,
+                            connection.status
+                        ),
+                        Border::new()
+                            .height(30.0)
+                            .padding(Thickness::xy(6.0, 0.0))
+                            .border_brush(palette.border)
+                            .border_thickness(Thickness::new(
+                                0.0,
+                                0.0,
+                                0.0,
+                                if index + 1 == list.len().min(10) {
+                                    0.0
+                                } else {
+                                    1.0
+                                },
+                            ))
+                            .content(
+                                Grid::new()
+                                    .columns(network_connection_columns(narrow))
+                                    .children((
+                                        table_cell(connection.protocol.clone(), 0),
+                                        table_cell(connection.local_addr.clone(), 1)
+                                            .font_family(MONOSPACE_FONT),
+                                        table_cell(connection.remote_addr.clone(), 2)
+                                            .font_family(MONOSPACE_FONT),
+                                        table_cell(connection.status.clone(), 3)
+                                            .foreground(palette.muted),
+                                    )),
+                            ),
+                    )
+                })
+                .collect();
+            children.push(StackPanel::new().keyed_children(rows).into());
         }
-        conn_children.push(rows);
         Border::new()
             .background(palette.card)
             .border_brush(palette.border)
             .border_thickness(1.0)
-            .corner_radius(9.0)
-            .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
-            .content(StackPanel::new().spacing(8.0).children(conn_children))
+            .corner_radius(CARD_RADIUS)
+            .content(StackPanel::new().children(children))
             .into()
     };
     let error_notice: Option<View> = error.map(|error| {
-        Border::new()
-            .padding(Thickness::new(12.0, 9.0, 12.0, 9.0))
-            .background(palette.err_bg)
-            .border_brush(palette.err)
-            .border_thickness(1.0)
-            .corner_radius(7.0)
-            .content(
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(10.0)
-                    .children((
-                        TextBlock::new()
-                            .text(if stats.is_some() {
-                                format!(
-                                    "Live telemetry stopped · {error} · showing the last successful sample"
-                                )
-                            } else {
-                                format!("Live telemetry unavailable · {error}")
-                            })
-                            .font_size(11.5)
-                            .foreground(palette.err)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        Button::new()
-                            .grid_column(1)
-                            .height(30.0)
-                            .on_click(refresh)
-                            .automation_name("Retry live monitoring")
-                            .content("Retry"),
-                    )),
-            )
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(10.0)
+            .children((
+                crate::widgets::feedback::callout(
+                    palette,
+                    crate::widgets::feedback::Severity::Error,
+                    if stats.is_some() {
+                        "Live telemetry stopped"
+                    } else {
+                        "Live telemetry unavailable"
+                    },
+                    if stats.is_some() {
+                        format!("{error} · showing the last successful sample")
+                    } else {
+                        error.to_string()
+                    },
+                ),
+                Button::new()
+                    .grid_column(1)
+                    .tone(palette, Tone::Secondary)
+                    .on_click(refresh)
+                    .automation_name("Retry live monitoring")
+                    .content("Retry"),
+            ))
             .into()
     });
     let mut page_children: Vec<View> = vec![
-        page_header(palette, Page::Monitor, crate::widgets::chrome::empty_view()),
-        Border::new()
-            .height(32.0)
-            .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
-            .content(
-                Grid::new()
-                    .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(14.0)
-                    .children((
-                        monitor_status_pill(palette, paused),
-                        TextBlock::new()
-                            .text(hardware_summary)
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .font_size(12.0)
-                            .foreground(palette.muted)
-                            .text_wrapping(TextWrapping::NoWrap)
-                            .text_trimming(TextTrimming::CharacterEllipsis),
-                        Border::new().grid_column(2).content(actions),
-                    )),
-            )
-            .into(),
+        page_header_with(
+            palette,
+            Page::Monitor,
+            monitor_status_pill(palette, paused, error.is_some(), stats.is_some()),
+            actions,
+        ),
+        facts_strip(palette, narrow, stats),
     ];
     if let Some(notice) = error_notice {
-        page_children.push(notice);
+        page_children.push(
+            Border::new()
+                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                .content(notice)
+                .into(),
+        );
     }
+    page_children.push(metrics);
     page_children.push(
         Border::new()
-            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
-            .content(metrics)
-            .into(),
-    );
-    page_children.push(
-        Border::new()
-            .margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+            .margin(Thickness::new(0.0, 12.0, 0.0, 0.0))
             .content(connections_card)
             .into(),
     );
-    StackPanel::new()
-        .spacing(16.0)
-        .children(page_children)
-        .into()
+    StackPanel::new().children(page_children).into()
 }
 
 pub(crate) fn network_connection_columns(narrow: bool) -> [GridLength; 4] {
     if narrow {
         [
-            GridLength::Pixel(48.0),
+            // Wide enough for the "PROTOCOL" header label and its margins.
+            GridLength::Pixel(92.0),
             GridLength::Star(1.0),
             GridLength::Star(1.0),
-            GridLength::Pixel(82.0),
+            GridLength::Pixel(96.0),
         ]
     } else {
         [
-            GridLength::Pixel(60.0),
+            GridLength::Pixel(92.0),
             GridLength::Star(1.0),
             GridLength::Star(1.0),
-            GridLength::Pixel(104.0),
+            GridLength::Pixel(120.0),
         ]
     }
-}
-
-pub(crate) fn network_connection_header(
-    label: &'static str,
-    column: i32,
-    palette: Palette,
-) -> TextBlock {
-    TextBlock::new()
-        .grid_column(column)
-        .text(label)
-        .font_size(9.5)
-        .font_weight(FontWeight::SEMI_BOLD)
-        .foreground(palette.muted)
-        .vertical_alignment(VerticalAlignment::Center)
-        .text_trimming(TextTrimming::CharacterEllipsis)
 }
