@@ -33,7 +33,9 @@ pub fn monitor_time_labels(first_timestamp: i64, last_timestamp: i64) -> [String
 }
 
 const MONITOR_GRAPH_BASELINE: f64 = 68.0;
-const MONITOR_GRAPH_LINE_HALF_WIDTH: f64 = 0.8;
+// The graph is drawn in a 300×72 box and stretched to the card, which is
+// now ~2.5× taller than the box: 0.35 lands near a 2 px line on screen.
+const MONITOR_GRAPH_LINE_HALF_WIDTH: f64 = 0.35;
 const MONITOR_GRAPH_SAMPLES: usize = 60;
 
 #[derive(Debug, PartialEq)]
@@ -218,5 +220,53 @@ mod tests {
         );
         assert_eq!(monitor_time_labels(100, 100), ["", "", "", "", "now"]);
         assert_eq!(monitor_time_labels(120, 100), ["", "", "", "", "now"]);
+    }
+}
+
+/// A short, readable accelerator name from the vendor's run-on product string:
+/// `"Snapdragon(R) X Elite - X1E80100 - Qualcomm(R) Hexagon(TM) NPU"` becomes
+/// `"Qualcomm Hexagon"`.
+#[must_use]
+pub fn short_accelerator_name(name: &str) -> String {
+    let cleaned = name
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "")
+        .replace(['®', '™'], "");
+    let last = cleaned
+        .rsplit(" - ")
+        .map(str::trim)
+        .find(|segment| !segment.is_empty())
+        .unwrap_or_default();
+    let last = last
+        .strip_suffix(" NPU")
+        .or_else(|| last.strip_suffix(" GPU"))
+        .unwrap_or(last);
+    let short = last.split_whitespace().collect::<Vec<_>>().join(" ");
+    if short.is_empty() {
+        name.trim().to_string()
+    } else {
+        short
+    }
+}
+
+#[cfg(test)]
+mod accelerator_name_tests {
+    use super::short_accelerator_name;
+
+    #[test]
+    fn accelerator_names_lose_vendor_noise() {
+        assert_eq!(
+            short_accelerator_name(
+                "Snapdragon(R) X Elite - X1E80100 - Qualcomm(R) Hexagon(TM) NPU"
+            ),
+            "Qualcomm Hexagon"
+        );
+        assert_eq!(
+            short_accelerator_name("Qualcomm(R) Adreno(TM) X1-85 GPU"),
+            "Qualcomm Adreno X1-85"
+        );
+        assert_eq!(short_accelerator_name("Adreno 741"), "Adreno 741");
+        assert_eq!(short_accelerator_name("NPU"), "NPU");
     }
 }

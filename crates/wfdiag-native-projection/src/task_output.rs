@@ -431,3 +431,103 @@ mod tests {
         assert!(!raw_output.contains("RAW_TAIL_SENTINEL"));
     }
 }
+
+/// One row of the structured output table, after instance grouping.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PropertyRow {
+    /// "Item 2": the start of the second element of a top-level array.
+    Group(String),
+    Field {
+        key: String,
+        value: String,
+    },
+}
+
+/// Drop the array-index prefix the key/value projection puts on every row of
+/// a list-shaped output (`0 · HypervisorPresent`).
+///
+/// A single-element list — the usual WMI shape — loses the prefix outright;
+/// a list of several elements gets one "Item N" group label where each
+/// element starts instead of the index repeated on every row.
+#[must_use]
+pub fn property_rows(rows: Vec<(String, String)>) -> Vec<PropertyRow> {
+    fn split_index(key: &str) -> Option<(&str, &str)> {
+        let (head, rest) = key.split_once(" · ")?;
+        head.parse::<usize>().ok()?;
+        Some((head, rest))
+    }
+    let instances: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|(key, _)| split_index(key).map(|(head, _)| head))
+        .collect();
+    let several = instances.len() > 1;
+    drop(instances);
+
+    let mut projected = Vec::with_capacity(rows.len());
+    let mut current_instance: Option<String> = None;
+    for (key, value) in rows {
+        let parsed = split_index(&key).map(|(head, rest)| (head.to_string(), rest.to_string()));
+        if let Some((head, rest)) = parsed {
+            if several && current_instance.as_deref() != Some(head.as_str()) {
+                let ordinal = head.parse::<usize>().unwrap_or(0) + 1;
+                projected.push(PropertyRow::Group(format!("Item {ordinal}")));
+                current_instance = Some(head);
+            }
+            projected.push(PropertyRow::Field { key: rest, value });
+        } else {
+            current_instance = None;
+            projected.push(PropertyRow::Field { key, value });
+        }
+    }
+    projected
+}
+
+#[cfg(test)]
+mod property_row_tests {
+    use super::{PropertyRow, property_rows};
+
+    fn field(key: &str, value: &str) -> PropertyRow {
+        PropertyRow::Field {
+            key: key.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    #[test]
+    fn single_instance_rows_drop_the_index_prefix() {
+        let rows = vec![
+            ("0 · HypervisorPresent".to_string(), "true".to_string()),
+            ("0 · Domain".to_string(), "WORKGROUP".to_string()),
+        ];
+        assert_eq!(
+            property_rows(rows),
+            vec![
+                field("HypervisorPresent", "true"),
+                field("Domain", "WORKGROUP")
+            ]
+        );
+    }
+
+    #[test]
+    fn several_instances_get_one_group_label_each() {
+        let rows = vec![
+            ("0 · Name".to_string(), "C:".to_string()),
+            ("0 · Free".to_string(), "10".to_string()),
+            ("1 · Name".to_string(), "D:".to_string()),
+            ("count".to_string(), "2".to_string()),
+            ("Edition · 0".to_string(), "x".to_string()),
+        ];
+        assert_eq!(
+            property_rows(rows),
+            vec![
+                PropertyRow::Group("Item 1".to_string()),
+                field("Name", "C:"),
+                field("Free", "10"),
+                PropertyRow::Group("Item 2".to_string()),
+                field("Name", "D:"),
+                field("count", "2"),
+                field("Edition · 0", "x"),
+            ]
+        );
+    }
+}

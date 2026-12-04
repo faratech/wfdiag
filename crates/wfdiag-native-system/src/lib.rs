@@ -22,7 +22,7 @@ pub use runtime::{
     NativeSystemProvider, SystemCompleted, SystemPayload, SystemProvider, SystemRequest,
     SystemRequestKind, SystemRuntime,
 };
-pub use system_info::{SystemInfo, get_system_info};
+pub use system_info::{SystemInfo, get_system_info, short_os_name};
 
 /// Collection/runtime error independent of Tauri, Reactor, or another UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

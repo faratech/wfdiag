@@ -234,3 +234,41 @@ mod tests {
         );
     }
 }
+
+/// A compact OS label for narrow chrome: `"Windows 11 Professional (26100)"`
+/// becomes `"Windows 11 Pro"`. The full string stays available for
+/// accessibility names and tooltips.
+#[must_use]
+pub fn short_os_name(os_version: &str) -> String {
+    let base = os_version
+        .split_once(" (")
+        .map_or(os_version, |(head, _)| head)
+        .trim();
+    let base = base.strip_prefix("Microsoft ").unwrap_or(base);
+    base.replace("Professional", "Pro")
+        .replace(" Edition", "")
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod short_os_name_tests {
+    use super::short_os_name;
+
+    #[test]
+    fn trims_build_suffix_and_shortens_edition() {
+        assert_eq!(
+            short_os_name("Windows 11 Professional (26100)"),
+            "Windows 11 Pro"
+        );
+        assert_eq!(
+            short_os_name("Microsoft Windows 11 Home"),
+            "Windows 11 Home"
+        );
+        assert_eq!(
+            short_os_name("Windows 10 Enterprise"),
+            "Windows 10 Enterprise"
+        );
+        assert_eq!(short_os_name(""), "");
+    }
+}

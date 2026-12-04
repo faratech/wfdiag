@@ -84,6 +84,11 @@ pub struct TaskChangeSummary {
     pub current_success: bool,
     pub previous_success: bool,
     pub output_changed: bool,
+    /// How many JSON leaf values differ between the two outputs, when both
+    /// are JSON and the output changed; `None` when the outputs are not
+    /// comparable field by field (plain text, or one side failed).
+    #[serde(default)]
+    pub changed_fields: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,7 +100,13 @@ pub struct TaskDiffDetail {
 
 impl From<TaskChange> for TaskChangeSummary {
     fn from(change: TaskChange) -> Self {
+        let changed_fields = changed_field_count(
+            change.output_changed,
+            &change.previous_output,
+            &change.current_output,
+        );
         Self {
+            changed_fields,
             task_id: change.task_id,
             task_name: change.task_name,
             category: change.category,
@@ -104,6 +115,18 @@ impl From<TaskChange> for TaskChangeSummary {
             output_changed: change.output_changed,
         }
     }
+}
+
+/// The number of differing JSON leaf values between two outputs, so the
+/// History list can say "3 fields" without loading the full diff.
+#[must_use]
+pub fn changed_field_count(output_changed: bool, previous: &str, current: &str) -> Option<usize> {
+    if !output_changed {
+        return Some(0);
+    }
+    wfdiag_native_projection::json_diff::find_json_differences(previous, current)
+        .map(|differences| differences.len())
+        .filter(|count| *count > 0)
 }
 
 // Failure trend for one task across recent scans
@@ -591,7 +614,13 @@ impl ScanStorage {
                 current_result.output != previous_result.output
             };
 
+            let changed_fields = changed_field_count(
+                output_changed,
+                &previous_result.output,
+                &current_result.output,
+            );
             let summary = TaskChangeSummary {
+                changed_fields,
                 task_id: task_id.clone(),
                 task_name,
                 category,
@@ -1195,5 +1224,19 @@ mod tests {
         assert_eq!(restored.results.len(), original.results.len());
         assert!(!restored.results["disk"].success);
         assert_eq!(restored.results["os_info"].output, "ok");
+    }
+}
+
+#[cfg(test)]
+mod changed_field_count_tests {
+    use super::changed_field_count;
+
+    #[test]
+    fn counts_json_leaf_differences_only_when_output_changed() {
+        let previous = r#"{"FreeSpace":"412.6 GB","PercentFree":43.4,"Name":"C:"}"#;
+        let current = r#"{"FreeSpace":"409.8 GB","PercentFree":43.1,"Name":"C:"}"#;
+        assert_eq!(changed_field_count(true, previous, current), Some(2));
+        assert_eq!(changed_field_count(false, previous, current), Some(0));
+        assert_eq!(changed_field_count(true, "plain", "text"), None);
     }
 }
