@@ -214,6 +214,8 @@ fn shared_chatgpt_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .read_timeout(std::time::Duration::from_secs(45))
             .build()
             .expect("static ChatGPT HTTP client configuration is valid")
     })
