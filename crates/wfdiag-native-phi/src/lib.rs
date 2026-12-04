@@ -48,8 +48,9 @@ mod runtime;
 
 pub use runtime::{
     OnDeviceAiStatus, OnDeviceModelEngine, PhiPromptFit, PhiSilicaAnalysisResponse,
-    PhiSilicaStatus, ensure_phi_silica_ready, generate_response, is_phi_silica_available,
-    measure_prompt_fit,
+    PhiSilicaStatus, context_budget_from_usable_units, ensure_phi_silica_ready, generate_response,
+    is_phi_silica_available, measure_prompt_fit, retail_context_budget_chars,
+    retail_usable_prompt_units,
 };
 
 use wfdiag_native_ai_chat::{
@@ -59,10 +60,11 @@ use wfdiag_native_ai_provider::{BackendFuture, PhiStatusSnapshot, PhiStatusSourc
 
 /// Chat adapter for an explicitly selected on-device backend.
 ///
-/// Preparation runs before the shared inference deadline. Aion forwards preview
-/// progress deltas; retail Phi emits its completed response. Both use flattened
-/// retained prompts, keeping conversation state isolated by the shared engine.
-/// The cancellation callback stops native work; dropping a preview future also
+/// Preparation runs before the shared inference deadline. Both Aion Preview and
+/// retail Windows AI (`Microsoft.Windows.AI.Text.LanguageModel`) forward
+/// progress deltas through `StreamReconciler` and use flattened retained
+/// prompts, keeping conversation state isolated by the shared engine.
+/// The cancellation callback stops native work; dropping the future also
 /// cancels it, including when a report's outer cancellation fires.
 #[derive(Clone)]
 pub struct PhiChatProvider {
@@ -329,6 +331,18 @@ mod tests {
             status.message.as_deref(),
             Some("Phi Silica is only available on Windows")
         );
+    }
+
+    #[test]
+    fn retail_context_budget_scales_only_for_expanded_context_models() {
+        assert_eq!(context_budget_from_usable_units(None), 2_500);
+        assert_eq!(context_budget_from_usable_units(Some(0)), 2_500);
+        // Legacy Phi Silica (~3.5K-4K tokens) stays at the conservative 2,500-char budget.
+        assert_eq!(context_budget_from_usable_units(Some(12_000)), 2_500);
+        assert_eq!(context_budget_from_usable_units(Some(23_999)), 2_500);
+        // Expanded-context retail models (e.g. Aion 1.0 Instruct's 32K window) unlock 12,000 chars.
+        assert_eq!(context_budget_from_usable_units(Some(24_000)), 12_000);
+        assert_eq!(context_budget_from_usable_units(Some(65_536)), 12_000);
     }
 
     #[cfg(windows)]

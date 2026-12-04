@@ -328,7 +328,8 @@ transports live in `crates/wfdiag-native-ai-chat/src/providers/` (plus the share
 
 | Provider (wire id) | Runs | Auth | Tools | Streaming | Budget (chars) |
 | --- | --- | --- | --- | --- | --- |
-| `phi_silica` | on-device NPU (Store build only) | package identity | no | no | 2,500 |
+| `aion_instruct` | on-device NPU preview (ARM64 Snapdragon Store build) | package identity | no | yes | 12,000 |
+| `phi_silica` | on-device Windows AI (Store build; Phi Silica / retail Aion 1.0) | package identity | no | yes | 2,500 |
 | `foundry_local` | local server | none | no | yes | 12,000 |
 | `ollama` | local server | none | yes | yes | 12,000 |
 | `custom_openai` | any `/v1/chat/completions` server | optional key | yes | yes | 24,000 |

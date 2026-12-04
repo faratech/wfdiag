@@ -1035,19 +1035,89 @@ fn create_language_model(
     }
 }
 
+/// Cached usable prompt capacity (in UTF-16 code units) measured on the active
+/// retail `Microsoft.Windows.AI.Text.LanguageModel`. Zero means unmeasured.
+static RETAIL_USABLE_PROMPT_UNITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Probe length used with `GetUsablePromptLength` to detect expanded-context
+/// retail models (e.g. retail Aion 1.0's 32K-token window) without allocating
+/// an excessive temporary string.
+#[cfg(windows)]
+const RETAIL_CAPACITY_PROBE_LEN: usize = 65_536;
+
+/// Minimum usable UTF-16 units required before treating the retail
+/// `LanguageModel` as an expanded-context model (12,000-char budget) instead
+/// of legacy Phi Silica (2,500-char budget).
+const RETAIL_EXPANDED_CONTEXT_MIN_UNITS: u64 = 24_000;
+
+/// Conservative prompt character budget derived from a retail model's measured
+/// `GetUsablePromptLength` value. Legacy Phi Silica (~3.5K tokens) stays at
+/// 2,500 chars; expanded-context retail models (e.g. Aion 1.0 Instruct at 32K
+/// tokens) unlock the 12,000-char budget.
+#[must_use]
+pub const fn context_budget_from_usable_units(usable_units: Option<u64>) -> usize {
+    match usable_units {
+        Some(units) if units >= RETAIL_EXPANDED_CONTEXT_MIN_UNITS => 12_000,
+        _ => 2_500,
+    }
+}
+
+/// Returns the last measured usable UTF-16 prompt length for the cached retail
+/// `Microsoft.Windows.AI.Text.LanguageModel`, or `None` if not yet loaded.
+#[must_use]
+pub fn retail_usable_prompt_units() -> Option<u64> {
+    let units = RETAIL_USABLE_PROMPT_UNITS.load(std::sync::atomic::Ordering::Relaxed);
+    (units > 0).then_some(units)
+}
+
+/// Returns the prompt character budget for the retail `LanguageModel` based on
+/// its measured runtime capacity (falling back to 2,500 chars before load).
+#[must_use]
+pub fn retail_context_budget_chars() -> usize {
+    context_budget_from_usable_units(retail_usable_prompt_units())
+}
+
+#[cfg(windows)]
+fn record_retail_capacity(model: &crate::windows_ai_bindings::LanguageModel) {
+    use windows_core::HSTRING;
+
+    let probe = HSTRING::from("a".repeat(RETAIL_CAPACITY_PROBE_LEN));
+    match model.GetUsablePromptLength(&probe) {
+        Ok(units) if units > 0 => {
+            RETAIL_USABLE_PROMPT_UNITS.store(units, std::sync::atomic::Ordering::Relaxed);
+            log_phi_silica(&format!(
+                "Measured retail LanguageModel usable prompt capacity: {units} UTF-16 units (budget={} chars)",
+                context_budget_from_usable_units(Some(units))
+            ));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            log_phi_silica(&format!(
+                "Could not probe retail LanguageModel capacity: 0x{:08X}: {}",
+                error.code().0.cast_unsigned(),
+                error.message()
+            ));
+        }
+    }
+}
+
 #[cfg(windows)]
 fn ensure_cached_model_locked(
     cached: &mut Option<crate::windows_ai_bindings::LanguageModel>,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     if cached.is_none() {
-        *cached = Some(create_language_model(is_cancelled)?);
+        let model = create_language_model(is_cancelled)?;
+        record_retail_capacity(&model);
+        *cached = Some(model);
     }
     Ok(())
 }
 
 #[cfg(windows)]
 fn invalidate_cached_model_locked(cached: &mut Option<crate::windows_ai_bindings::LanguageModel>) {
+    RETAIL_USABLE_PROMPT_UNITS.store(0, std::sync::atomic::Ordering::Relaxed);
     if let Some(model) = cached.take() {
         let _ = model.Close();
         log_phi_silica("Invalidated cached LanguageModel after a runtime failure");
@@ -2033,13 +2103,28 @@ impl GenerationFailure {
 }
 
 #[cfg(windows)]
+fn send_retail_delta(tx: &tokio::sync::mpsc::Sender<String>, text: String) -> Result<bool, String> {
+    match tx.try_send(text) {
+        Ok(()) => Ok(true),
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => Ok(false),
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            Err("On-device AI response consumer closed".into())
+        }
+    }
+}
+
+#[cfg(windows)]
 fn generate_with_model(
     model: &crate::windows_ai_bindings::LanguageModel,
     prompt: &str,
     is_cancelled: &dyn Fn() -> bool,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<String, GenerationFailure> {
     use crate::windows_ai_bindings::LanguageModelOptions;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
     use windows_core::HSTRING;
+    use windows_future::AsyncOperationProgressHandler;
 
     // Failure to query the model is a runtime/object health failure, not an
     // oversized user request. Invalidate the cached COM object so the next
@@ -2089,9 +2174,55 @@ fn generate_with_model(
             error.message()
         ))
     })?;
-    let response = wait_for_async_with_progress_blocking(operation, is_cancelled)
-        .map_err(GenerationFailure::runtime)?;
-    complete_generation_response(&response)
+
+    let emitted = Arc::new(Mutex::new(crate::stream::StreamReconciler::default()));
+    if let Some(progress_tx) = tx.clone() {
+        let progress = Arc::clone(&emitted);
+        if let Err(error) = operation.SetProgress(&AsyncOperationProgressHandler::new(
+            move |_, delta: windows_core::InRef<'_, HSTRING>| {
+                let mut state = progress.lock().map_err(|_| windows_core::Error::empty())?;
+                // Never block a WinRT progress callback on a full consumer queue.
+                state.forward(&delta.to_string_lossy(), |text| {
+                    send_retail_delta(&progress_tx, text)
+                });
+                Ok(())
+            },
+        )) {
+            log_phi_silica(&format!(
+                "Retail LanguageModel progress handler unavailable; completing without streaming: 0x{:08X}: {}",
+                error.code().0.cast_unsigned(),
+                error.message()
+            ));
+        }
+    }
+
+    let response = wait_for_async_with_progress_blocking(operation, &|| {
+        is_cancelled() || emitted.lock().map_or(true, |state| state.failed())
+    })
+    .map_err(GenerationFailure::runtime)?;
+    let text = complete_generation_response(&response)?;
+
+    if let Some(tx) = tx {
+        let mut state = emitted
+            .lock()
+            .map_err(|_| GenerationFailure::runtime("On-device stream state poisoned"))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        state
+            .finish(&text, |chunk| {
+                loop {
+                    if is_cancelled() || Instant::now() >= deadline {
+                        return Err("On-device AI stream cancelled or stalled".into());
+                    }
+                    if send_retail_delta(&tx, chunk.clone())? {
+                        return Ok(true);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+            .map_err(GenerationFailure::request)?;
+    }
+
+    Ok(text)
 }
 
 #[cfg(windows)]
@@ -2171,9 +2302,10 @@ fn complete_generation_response(
 /// `move || token.is_cancelled()` without this crate taking on that
 /// dependency itself.
 #[cfg(windows)]
-pub async fn generate_response(
+pub(crate) async fn generate_response_streaming(
     prompt: &str,
     is_cancelled: impl Fn() -> bool + Send + 'static,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<String, String> {
     let prompt_owned = prompt.to_string();
     tokio::task::spawn_blocking(move || {
@@ -2186,7 +2318,7 @@ pub async fn generate_response(
         let Some(model) = cached.as_ref() else {
             return Err("Phi Silica model was unavailable after preparation".to_string());
         };
-        let result = generate_with_model(model, &prompt_owned, &is_cancelled);
+        let result = generate_with_model(model, &prompt_owned, &is_cancelled, tx);
         if result
             .as_ref()
             .err()
@@ -2198,6 +2330,14 @@ pub async fn generate_response(
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[cfg(windows)]
+pub async fn generate_response(
+    prompt: &str,
+    is_cancelled: impl Fn() -> bool + Send + 'static,
+) -> Result<String, String> {
+    generate_response_streaming(prompt, is_cancelled, None).await
 }
 
 #[cfg(not(windows))]

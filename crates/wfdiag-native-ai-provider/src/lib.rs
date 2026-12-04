@@ -247,7 +247,7 @@ pub const fn capabilities(provider: AIProvider) -> ProviderCaps {
         },
         AIProvider::PhiSilica => ProviderCaps {
             supports_tools: false,
-            supports_streaming: false,
+            supports_streaming: true,
             context_budget_chars: 2_500,
         },
         AIProvider::Ollama => ProviderCaps {

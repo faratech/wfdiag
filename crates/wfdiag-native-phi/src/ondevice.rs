@@ -48,10 +48,10 @@ pub(crate) async fn generate_prepared(
 ) -> Result<String, String> {
     #[cfg(windows)]
     {
+        let abandoned = Abandoned::default();
+        let dropped = abandoned.0.clone();
         if engine == OnDeviceModelEngine::AionInstruct {
             let prompt = prompt.to_string();
-            let abandoned = Abandoned::default();
-            let dropped = abandoned.0.clone();
             return tokio::task::spawn_blocking(move || {
                 crate::aion::generate(
                     &prompt,
@@ -62,13 +62,12 @@ pub(crate) async fn generate_prepared(
             .await
             .map_err(|e| format!("Aion generation failed: {e}"))?;
         }
-        let text = crate::generate_response(prompt, cancel).await?;
-        if let Some(tx) = tx {
-            tx.send(text.clone())
-                .await
-                .map_err(|_| "Response consumer closed")?;
-        }
-        Ok(text)
+        crate::runtime::generate_response_streaming(
+            prompt,
+            move || cancel() || dropped.load(std::sync::atomic::Ordering::Relaxed),
+            tx,
+        )
+        .await
     }
     #[cfg(not(windows))]
     {

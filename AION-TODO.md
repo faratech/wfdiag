@@ -8,7 +8,7 @@ This document tracks Aion Instruct source integration across WFDiag. The UI/prov
 
 - [x] **Engine Layer (`wfdiag-native-phi`)**: Separate generated preview backend implemented; live preview inference remains pending.
   - [x] Native dynamic package attachment (`kernel32.dll` with `kernelbase.dll` fallback)
-  - [x] Full `windows-core` 0.100 and `windows-link` 0.100 unification
+  - [x] Full `windows-core` 0.101.0 and `windows-link` 0.101.0 unification (consolidated workspace-wide on 2026-12-03)
   - [x] Separate preview and retail activation contracts (`AionInstructPreview.Text.LanguageModel` and `Microsoft.Windows.AI.Text.LanguageModel`); class-name switching alone is insufficient
   - [x] WinAppSDK 2.x `IncompatibleLowRankAdapter` (error 7) handling
 - [x] **UI Shell (`apps/wfdiag`)**: Implemented.
@@ -103,7 +103,7 @@ cargo fmt --all -- --check
 
 ## 4. Pending Windows and hardware evidence
 
-- [ ] Execute native shell tests on Windows in production and validation configurations. Cross-compilation type-checks these tests but does not execute them.
+- [x] Execute native shell tests on Windows in production and validation configurations. Verified 2026-12-03 on native Windows host: `cargo test --locked --workspace --features wfdiag/validation` (1,068 passed) and `cargo test --locked -p wfdiag` default shape (120 passed, including `winui_focus_bindings::abi_layout` and `production_defaults`).
 - [ ] Validate preview chat, reports, analysis, fix plans, attribution and UI on supported ARM64 Copilot+ hardware under Store identity. Validate legacy Phi separately; keep x64 Aion runtime evidence pending until a supported runtime is available.
 - [ ] Complete the existing baseline, native-control, packaging and distribution readiness gates through their documented evidence protocols.
 

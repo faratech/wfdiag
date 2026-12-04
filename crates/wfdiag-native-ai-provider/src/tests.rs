@@ -358,7 +358,7 @@ fn status_projection_matches_legacy_shape_order_and_defaults() {
                     "available": false,
                     "configured": false,
                     "supports_tools": false,
-                    "supports_streaming": false
+                    "supports_streaming": true
                 },
                 {
                     "id": "foundry_local",
