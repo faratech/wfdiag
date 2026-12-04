@@ -106,9 +106,21 @@ fn boot_with_failing_identity(label: &str, mocks: MockPorts) -> support::Harness
             })
             .is_accepted()
     );
-    harness.startup_events = harness.pump_for("the identity failure", |event| {
-        matches!(event, AppEvent::System(SystemEvent::Failed { .. }))
-    });
+    // The identity failure and the architecture answer come from separate
+    // worker events with no ordering between them; wait for both so a test
+    // that checks the architecture right after boot cannot race it.
+    harness.startup_events = harness.pump_until(
+        |_, events| {
+            let has = |wanted: fn(&SystemEvent) -> bool| {
+                events
+                    .iter()
+                    .any(|event| matches!(event, AppEvent::System(system) if wanted(system)))
+            };
+            has(|system| matches!(system, SystemEvent::Failed { .. }))
+                && has(|system| matches!(system, SystemEvent::Architecture(_)))
+        },
+        "the identity failure and the architecture answer",
+    );
     harness
 }
 
