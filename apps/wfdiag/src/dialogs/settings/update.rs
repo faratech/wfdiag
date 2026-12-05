@@ -58,16 +58,16 @@ impl WfdiagShell {
     /// Adopt a document the engine persisted or reloaded.
     pub(crate) fn adopt_persisted_settings(&mut self, settings: &AppSettings, adopt_draft: bool) {
         self.shell.settings = settings.clone();
-        self.settings.provider_setup_index = configured_provider_setup_index(settings);
         self.shell.pane_open = !settings.nav_rail_collapsed;
         window::set_close_to_tray(settings.close_to_tray);
         if adopt_draft {
             self.settings.draft = settings.clone();
+            self.settings.provider_setup_index = configured_provider_setup_index(settings);
             self.shell.theme = window_theme_from_setting(&settings.theme);
+            self.settings.provider_key_drafts = Default::default();
+            self.settings.credential_transaction.discard();
+            self.settings.provider_key_busy = false;
         }
-        self.settings.provider_key_drafts = Default::default();
-        self.settings.credential_transaction.discard();
-        self.settings.provider_key_busy = false;
         self.settings.error = None;
     }
 
@@ -101,15 +101,28 @@ impl WfdiagShell {
     }
 
     pub(crate) fn open_settings(&mut self) {
+        // Always open on General: the UIA suites look up its "Export format"
+        // combo straight after opening, and a remembered section would hide it.
+        self.open_settings_at(
+            crate::dialogs::settings::state::SettingsSection::General,
+            None,
+        );
+    }
+
+    pub(crate) fn open_settings_at(
+        &mut self,
+        section: crate::dialogs::settings::state::SettingsSection,
+        provider_setup_index: Option<usize>,
+    ) {
         if self.settings.open || self.settings.saving || self.about.open {
             return;
         }
         self.next_settings_dialog_epoch();
-        // Always open on General: the UIA suites look up its "Export format"
-        // combo straight after opening, and a remembered section would hide it.
-        self.settings.section = crate::dialogs::settings::state::SettingsSection::General;
+        self.settings.section = section;
         self.settings.draft = self.shell.settings.clone();
-        self.settings.provider_setup_index = configured_provider_setup_index(&self.shell.settings);
+        self.settings.provider_setup_index = provider_setup_index
+            .filter(|index| *index < PROVIDER_SETUP_LABELS.len())
+            .unwrap_or_else(|| configured_provider_setup_index(&self.shell.settings));
         self.settings.provider_key_drafts = Default::default();
         self.settings.credential_transaction.discard();
         self.settings.provider_key_busy = false;
@@ -120,6 +133,45 @@ impl WfdiagShell {
         let _ = self.dispatch(AppCommand::RequestProviderStatus);
         self.probe_selected_subscription_account();
         self.request_provider_model_refresh(false);
+    }
+
+    /// Make the provider currently selected in `Settings → Providers` the
+    /// draft's preferred AI provider.
+    pub(crate) fn activate_setup_provider(&mut self) {
+        if !self.settings.open || self.settings.loading || self.settings.saving {
+            return;
+        }
+        let Some(mut provider) = provider_setup_provider(self.settings.provider_setup_index) else {
+            return;
+        };
+        // Setup index 0 covers both on-device runtimes; prefer Aion Instruct on
+        // Copilot+ devices where Aion is ready and legacy Phi Silica is not.
+        if provider == AIProvider::PhiSilica
+            && self
+                .ai
+                .provider_status
+                .as_ref()
+                .is_some_and(|status| status.aion_ready && !status.phi_silica_ready)
+        {
+            provider = AIProvider::AionInstruct;
+        }
+        let wire = provider.to_string();
+        let gate = ondevice_preference_gate(
+            &wire,
+            self.ai.provider_status.as_ref(),
+            self.ai.status_loading,
+        );
+        if let Err(reason) = gate.validate() {
+            self.settings.save_error = Some(reason);
+            self.shell.status = "AI provider preference was not changed".to_string();
+            return;
+        }
+        self.settings.draft.preferred_ai_provider = wire;
+        self.settings.save_error = None;
+        self.shell.status = format!(
+            "{} selected as active provider · press Save to apply",
+            provider_display_name(provider)
+        );
     }
 
     pub(crate) fn cancel_settings(&mut self, epoch: u64) {
@@ -363,6 +415,25 @@ impl WfdiagShell {
             return;
         }
 
+        // Auto-stage any API key the user typed into a PasswordBox without
+        // pressing the separate "Stage" button: the footer already marks the
+        // dialog as having unsaved changes, so Save must not silently drop it.
+        for (index, provider) in ProviderKeyId::ALL.into_iter().enumerate() {
+            if self
+                .settings
+                .credential_transaction
+                .staged_action(provider)
+                .is_none()
+                && let Some(draft) = self.settings.provider_key_drafts.get(index)
+                && !draft.trim().is_empty()
+            {
+                self.settings
+                    .credential_transaction
+                    .stage_store(provider, draft.trim().to_string());
+                set_provider_key_configured(&mut self.settings.draft, provider, true);
+            }
+        }
+
         // The staged credential transaction is committed as one compensating
         // unit by the engine; the document itself carries only the
         // `*_configured` flags the staged actions imply.
@@ -518,6 +589,55 @@ impl WfdiagShell {
         if self.dispatch(AppCommand::CancelModelCatalog).is_accepted() && self.settings.open {
             self.shell.status = "Cancelling model discovery…".to_string();
         }
+    }
+
+    /// Ask the engine for the active AI provider's model list so the chat
+    /// composer dropdown can offer live model selection without requiring
+    /// Settings to be opened first.
+    pub(crate) fn request_active_provider_model_refresh(&mut self, forced: bool) {
+        if self.shell.deterministic_visual {
+            return;
+        }
+        let Some(status) = self.ai.provider_status.as_ref() else {
+            return;
+        };
+        let preferred = parse_provider_preference(&self.shell.settings.preferred_ai_provider);
+        let active = wfdiag_native_ai_provider::route_provider(preferred, status.availability());
+        if matches!(
+            active,
+            AIProvider::None
+                | AIProvider::PhiSilica
+                | AIProvider::AionInstruct
+                | AIProvider::ChatGPT
+        ) {
+            return;
+        }
+        let wire = active.to_string();
+        if !forced
+            && self
+                .ai
+                .provider_catalogs
+                .get(&wire)
+                .is_some_and(|state| state.loading || state.catalog.is_some())
+        {
+            return;
+        }
+        let Some(setup_index) = provider_setup_index_for_provider(active) else {
+            return;
+        };
+        let empty_keys: [String; ProviderKeyId::ALL.len()] = Default::default();
+        let Ok(Some(draft)) =
+            provider_catalog_draft(setup_index, &self.shell.settings, &empty_keys)
+        else {
+            return;
+        };
+        let _ = self.dispatch(AppCommand::RefreshModelCatalog {
+            provider: wire,
+            draft_api_key: draft.api_key,
+            draft_endpoint: draft.endpoint,
+            draft_cli_path: draft.cli_path,
+            forced,
+        });
     }
 
     // ---- subscription CLIs ----------------------------------------------------------------
@@ -812,16 +932,24 @@ impl WfdiagShell {
                 let _ = self.dispatch(AppCommand::SetProviderPreference {
                     preference: settings.preferred_ai_provider.clone(),
                 });
-                self.shell.status = "Settings saved".to_string();
-                self.show_notice(NoticeRequest::new(
-                    NoticeKind::Success,
-                    "Settings saved",
-                    "Your preferences were stored",
-                ));
+                if closes_dialog {
+                    self.shell.status = "Settings saved".to_string();
+                    self.show_notice(NoticeRequest::new(
+                        NoticeKind::Success,
+                        "Settings saved",
+                        "Your preferences were stored",
+                    ));
+                }
             }
             SettingsEvent::Updated { settings } => {
-                self.shell.settings.cloud_fallback_policy = settings.cloud_fallback_policy;
-                self.settings.draft.cloud_fallback_policy = settings.cloud_fallback_policy;
+                self.shell.settings = (*settings).clone();
+                if !self.settings.open {
+                    self.settings.draft = (*settings).clone();
+                    self.settings.provider_setup_index = configured_provider_setup_index(&settings);
+                } else {
+                    self.settings.draft.cloud_fallback_policy = settings.cloud_fallback_policy;
+                    self.settings.draft.ai_onboarding_seen = settings.ai_onboarding_seen;
+                }
             }
             SettingsEvent::CredentialsCommitted => {
                 // A stored or cleared API key changes which providers are

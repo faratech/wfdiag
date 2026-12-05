@@ -213,7 +213,9 @@ impl ProcessesScreen {
                     self.detail = Some((**detail).clone());
                 }
             }
-            MonitorEvent::ProcessPageSuperseded => self.loading = false,
+            // A superseded reply belongs to an older query; keep `loading`
+            // armed until the newer user query resolves.
+            MonitorEvent::ProcessPageSuperseded => {}
             MonitorEvent::Unavailable { reason } => {
                 self.loading = false;
                 self.error = Some(reason.clone());

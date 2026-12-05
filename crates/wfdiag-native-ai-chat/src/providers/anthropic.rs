@@ -22,7 +22,7 @@ use tokio::sync::{RwLock, mpsc};
 pub const ANTHROPIC_DEFAULT_MODEL: &str = wfdiag_native_ai_provider::ANTHROPIC_DEFAULT_MODEL;
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
-const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models/";
+const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 
 /// Thinking tokens count against `max_tokens`, so the old 1,024/4,096 caps
 /// could consume the whole allowance before a visible answer was produced.
@@ -76,12 +76,17 @@ fn parse_model_runtime_caps(v: &Value) -> Option<ModelRuntimeCaps> {
     })
 }
 
+fn anthropic_model_caps_url(model: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(ANTHROPIC_MODELS_URL).ok()?;
+    url.path_segments_mut().ok()?.pop_if_empty().push(model);
+    Some(url)
+}
+
 async fn fetch_model_runtime_caps(
     cfg: &ResolvedProviderConfig,
     model: &str,
 ) -> Option<ModelRuntimeCaps> {
-    let mut url = reqwest::Url::parse(ANTHROPIC_MODELS_URL).ok()?;
-    url.path_segments_mut().ok()?.push(model);
+    let url = anthropic_model_caps_url(model)?;
     let mut response = wfdiag_native_ai_provider::shared_http_client()
         .get(url)
         .header("x-api-key", cfg.key())
@@ -1106,5 +1111,14 @@ mod tests {
         assert!(status_hint(529).contains("overloaded"));
         assert_eq!(status_hint(500), "");
         assert_eq!(status_hint(200), "");
+    }
+
+    #[test]
+    fn model_caps_url_has_no_double_slash() {
+        let url = anthropic_model_caps_url("claude-sonnet-5").expect("valid URL");
+        assert_eq!(
+            url.as_str(),
+            "https://api.anthropic.com/v1/models/claude-sonnet-5"
+        );
     }
 }

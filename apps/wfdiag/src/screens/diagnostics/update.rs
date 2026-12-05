@@ -26,9 +26,14 @@ impl DiagnosticsScreen {
             DiagnosticsMsg::FilterChanged(value) => self.apply_filter(value),
             DiagnosticsMsg::SetRawOutput(raw) => self.raw_output = raw,
             DiagnosticsMsg::SelectResult(task_id) => {
-                self.selected_task_id = Some(task_id.clone());
+                let name = self
+                    .catalog
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .map_or_else(|| task_id.clone(), |task| task.name.clone());
+                self.selected_task_id = Some(task_id);
                 self.raw_output = false;
-                cx.status(format!("Selected diagnostic: {task_id}"));
+                cx.status(format!("Selected diagnostic: {name}"));
             }
             DiagnosticsMsg::AnalyzeSelected => self.begin_analysis(false, cx),
             DiagnosticsMsg::RetrySelectedAnalysis => self.begin_analysis(true, cx),
@@ -60,16 +65,33 @@ impl DiagnosticsScreen {
         }
     }
 
+    /// The task currently visible in the detail pane, reconciled against the
+    /// latest scan results and active text filter.
+    pub(crate) fn effective_selected_task_id(&self) -> Option<&str> {
+        let matches = |result: &&wfdiag_ui_core::DiagnosticTaskResult| {
+            diagnostic_matches_filter(result, &self.catalog, &self.filter)
+        };
+        if let Some(selected) = self.selected_task_id.as_deref()
+            && self
+                .results
+                .iter()
+                .filter(matches)
+                .any(|result| result.task_id == selected)
+        {
+            return Some(selected);
+        }
+        self.results
+            .iter()
+            .find(matches)
+            .map(|result| result.task_id.as_str())
+    }
+
     pub(crate) fn begin_analysis(&mut self, force_refresh: bool, cx: &mut ScreenCx<'_>) {
         if cx.shell.deterministic_visual {
             cx.status("Visual fixture mode · diagnostic AI is disabled");
             return;
         }
-        let Some(task_id) = self
-            .selected_task_id
-            .clone()
-            .or_else(|| self.results.first().map(|result| result.task_id.clone()))
-        else {
+        let Some(task_id) = self.effective_selected_task_id().map(str::to_string) else {
             cx.status("Run a diagnostic scan before asking for an interpretation");
             return;
         };

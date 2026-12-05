@@ -481,14 +481,29 @@ impl IssuesScreen {
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                if !resolved.is_empty() {
+                if !resolved.is_empty() && !unresolved.is_empty() {
+                    let next_step = unresolved
+                        .first()
+                        .and_then(|id| self.issues.iter().find(|issue| &issue.id == id))
+                        .map(|issue| issue.recommendation.clone())
+                        .filter(|text| !text.is_empty())
+                        .map_or_else(String::new, |text| format!(" · Next: {text}"));
+                    cx.notice(
+                        NoticeKind::Warning,
+                        "Partially verified",
+                        format!(
+                            "Cleared: {} · Still detected: {}{next_step}",
+                            titles(resolved),
+                            titles(unresolved)
+                        ),
+                    );
+                } else if !resolved.is_empty() {
                     cx.notice(
                         NoticeKind::Success,
                         "Verified",
                         format!("Fresh evidence no longer shows: {}", titles(resolved)),
                     );
-                }
-                if !unresolved.is_empty() {
+                } else if !unresolved.is_empty() {
                     let next_step = unresolved
                         .first()
                         .and_then(|id| self.issues.iter().find(|issue| &issue.id == id))

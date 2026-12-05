@@ -34,7 +34,9 @@ impl HistoryScreen {
             return;
         }
         let outcome = cx.dispatch(AppCommand::ListHistory);
-        if let Some(reason) = outcome.rejection() {
+        if outcome.is_accepted() {
+            self.error = None;
+        } else if let Some(reason) = outcome.rejection() {
             self.error = Some(rejection_text(reason));
         }
     }
@@ -51,6 +53,7 @@ impl HistoryScreen {
 
     pub(crate) fn request_comparison(&mut self, selected_id: String, cx: &mut ScreenCx<'_>) {
         self.clear_task_diff();
+        self.comparing = false;
         self.comparison = None;
         self.comparison_error = None;
         let Some(latest_id) = self.summaries.first().map(|scan| scan.id.clone()) else {
@@ -231,6 +234,7 @@ impl HistoryScreen {
         };
         match event.clone() {
             HistoryEvent::Listed { scans } => {
+                self.error = None;
                 let latest_id = scans.first().map(|scan| scan.id.clone());
                 let baseline_changed = crate::app::policy::history_trends_baseline_changed(
                     self.trends_baseline_id.as_deref(),
@@ -252,7 +256,9 @@ impl HistoryScreen {
                     .is_some_and(|selected| !scans.iter().any(|scan| &scan.id == selected))
                 {
                     self.selected_id = None;
+                    self.comparing = false;
                     self.comparison = None;
+                    self.comparison_error = None;
                     self.clear_task_diff();
                     self.label_draft.clear();
                     self.label_editing = false;
@@ -317,8 +323,11 @@ impl HistoryScreen {
             }
             HistoryEvent::Cleared => {
                 self.ack_busy = false;
+                self.error = None;
                 self.selected_id = None;
+                self.comparing = false;
                 self.comparison = None;
+                self.comparison_error = None;
                 self.clear_task_diff();
                 self.invalidate_trends();
                 self.label_draft.clear();

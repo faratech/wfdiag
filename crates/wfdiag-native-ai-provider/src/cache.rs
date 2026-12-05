@@ -62,7 +62,10 @@ impl AiResponseCache {
         // entry for this key is still valid — keep it instead of evicting a
         // perfectly good response. The two oversized checks used to behave
         // oppositely at the total-budget boundary (2026-09-03 audit #320).
-        if self.max_entries == 0 || entry_bytes > self.max_entry_bytes {
+        if self.max_entries == 0
+            || entry_bytes > self.max_entry_bytes
+            || entry_bytes > self.max_bytes
+        {
             return;
         }
         self.remove(&key);
@@ -302,5 +305,15 @@ mod tests {
         // not evict the good cached response.
         cache.insert("key".to_string(), "1234567890123456".to_string());
         assert_eq!(cache.get("key").as_deref(), Some("123456"));
+    }
+
+    #[test]
+    fn entry_exceeding_total_max_bytes_does_not_evict_existing_cache() {
+        let cache = SharedAiCache::with_limits(10, Duration::from_secs(60), 10, 64);
+        cache.insert("a".to_string(), "1234".to_string());
+        cache.insert("big".to_string(), "123456789012345".to_string());
+        assert_eq!(cache.get("a").as_deref(), Some("1234"));
+        assert_eq!(cache.get("big"), None);
+        assert!(cache.retained_bytes() <= 10);
     }
 }

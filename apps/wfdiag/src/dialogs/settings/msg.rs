@@ -15,6 +15,10 @@ pub(crate) enum SettingsMsg {
     ChatGptUsage,
     OpenChatGpt,
     Open,
+    /// Open Settings directly on a specific section (e.g. from the AI screen).
+    OpenSection(SettingsSection),
+    /// Make the provider currently shown under Providers the preferred AI provider.
+    ActivateSetupProvider,
     /// The section rail selected another section.
     SelectSection(SettingsSection),
     /// One control changed, or the dialog was committed or cancelled.

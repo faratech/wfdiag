@@ -72,6 +72,7 @@ pub(crate) fn settings_dialog(
     codex_cli_path_changed: Callback<String>,
     codex_model_changed: Callback<Option<usize>>,
     provider_setup_changed: Callback<Option<usize>>,
+    activate_setup_provider: Callback<()>,
     provider_model_changed: Callback<Option<usize>>,
     refresh_provider_models: Callback<()>,
     cancel_provider_models: Callback<()>,
@@ -200,6 +201,7 @@ pub(crate) fn settings_dialog(
         codex_cli_path_changed,
         codex_model_changed,
         provider_setup_changed,
+        activate_setup_provider,
         provider_model_changed,
         refresh_provider_models,
         cancel_provider_models,
@@ -1281,6 +1283,7 @@ pub(crate) fn settings_content(
     codex_cli_path_changed: Callback<String>,
     codex_model_changed: Callback<Option<usize>>,
     provider_setup_changed: Callback<Option<usize>>,
+    activate_setup_provider: Callback<()>,
     provider_model_changed: Callback<Option<usize>>,
     refresh_provider_models: Callback<()>,
     cancel_provider_models: Callback<()>,
@@ -1451,7 +1454,72 @@ pub(crate) fn settings_content(
                 ))
                 .into()
         }
-        SettingsSection::Providers => StackPanel::new()
+        SettingsSection::Providers => {
+            let viewed_provider = provider_setup_provider(provider_setup_index);
+            let is_preferred = viewed_provider.is_some_and(|provider| {
+                let pref = wfdiag_native_ai_provider::parse_provider_preference(
+                    &settings.preferred_ai_provider,
+                );
+                matches!(
+                    (provider, pref),
+                    (
+                        AIProvider::PhiSilica,
+                        wfdiag_native_ai_provider::AIProviderPreference::PhiSilica
+                            | wfdiag_native_ai_provider::AIProviderPreference::AionInstruct,
+                    ) | (
+                        AIProvider::FoundryLocal,
+                        wfdiag_native_ai_provider::AIProviderPreference::FoundryLocal,
+                    ) | (
+                        AIProvider::Ollama,
+                        wfdiag_native_ai_provider::AIProviderPreference::Ollama,
+                    ) | (
+                        AIProvider::ChatGPT,
+                        wfdiag_native_ai_provider::AIProviderPreference::ChatGPT,
+                    ) | (
+                        AIProvider::CustomOpenAI,
+                        wfdiag_native_ai_provider::AIProviderPreference::CustomOpenAI,
+                    ) | (
+                        AIProvider::CodexCli,
+                        wfdiag_native_ai_provider::AIProviderPreference::CodexCli,
+                    ) | (
+                        AIProvider::ClaudeCode,
+                        wfdiag_native_ai_provider::AIProviderPreference::ClaudeCode,
+                    ) | (
+                        AIProvider::OpenAI,
+                        wfdiag_native_ai_provider::AIProviderPreference::OpenAI,
+                    ) | (
+                        AIProvider::Anthropic,
+                        wfdiag_native_ai_provider::AIProviderPreference::Anthropic,
+                    ) | (
+                        AIProvider::Gemini,
+                        wfdiag_native_ai_provider::AIProviderPreference::Gemini,
+                    ) | (
+                        AIProvider::DeepSeek,
+                        wfdiag_native_ai_provider::AIProviderPreference::DeepSeek,
+                    )
+                )
+            });
+            let active_row: View = if is_preferred {
+                settings_row(
+                    palette,
+                    "Active provider",
+                    Some("This provider is currently selected as your preferred AI provider"),
+                    status_pill("Active preference", palette.ok, palette.ok_bg),
+                )
+            } else {
+                settings_row(
+                    palette,
+                    "Active provider",
+                    Some("Configuring a provider here does not switch away from Auto or Phi Silica until you activate it"),
+                    Button::new()
+                        .tone(palette, Tone::Secondary)
+                        .is_enabled(editable)
+                        .on_click(activate_setup_provider)
+                        .automation_name("Use as active provider")
+                        .content("Use as active provider"),
+                )
+            };
+            StackPanel::new()
             .children((
                 settings_intro(
                     palette,
@@ -1467,6 +1535,7 @@ pub(crate) fn settings_content(
                         .is_enabled(editable)
                         .on_selection_changed(provider_setup_changed),
                 ),
+                active_row,
                 StackPanel::new().children((
                     chatgpt_accounts,
                     provider_setup_fields(
@@ -1518,7 +1587,8 @@ pub(crate) fn settings_content(
                     cancel_provider_models,
                 ),
             ))
-            .into(),
+            .into()
+        },
         SettingsSection::Automation => StackPanel::new()
             .children((
                 settings_intro(

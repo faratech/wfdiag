@@ -340,12 +340,23 @@ Install the native executable (for example via the official installer) and retry
             drain_bounded(stdout, stdout_limit),
             drain_bounded(stderr, stderr_limit),
         );
-        write_result.map_err(|error| format!("Could not send input to {what}: {error}"))?;
+        let status = status.map_err(|error| format!("{what} failed to run: {error}"))?;
         let read_failed = |error: std::io::Error| format!("{what} failed to run: {error}");
+        let stdout = stdout.map_err(read_failed)?;
+        let stderr = stderr.map_err(read_failed)?;
+        if let Err(error) = write_result {
+            // If the child already exited non-zero before draining stdin (e.g.
+            // auth failure or invalid CLI flag), return its Output so the caller
+            // can surface the child's actual stderr/JSONL error instead of
+            // "Broken pipe".
+            if error.kind() != std::io::ErrorKind::BrokenPipe || status.success() {
+                return Err(format!("Could not send input to {what}: {error}"));
+            }
+        }
         Ok(std::process::Output {
-            status: status.map_err(|error| format!("{what} failed to run: {error}"))?,
-            stdout: stdout.map_err(read_failed)?,
-            stderr: stderr.map_err(read_failed)?,
+            status,
+            stdout,
+            stderr,
         })
     })
     .await

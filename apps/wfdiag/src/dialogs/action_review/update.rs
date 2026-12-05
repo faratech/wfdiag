@@ -49,13 +49,13 @@ impl ActionReviewDialog {
             return;
         }
         if result == ContentDialogResult::Primary {
-            // The Repair gate lives in the broker. Passing the review's
-            // confirmation here is not the second approval: a Repair-tier
-            // preview still comes back as `RepairConfirmationRequired`.
-            let confirm_repair = crate::app::policy::action_proposal_contains_repair(&proposal);
+            // The first dialog is only the initial review; Repair-tier
+            // proposals MUST come back as `RepairConfirmationRequired` so the
+            // second explicit confirmation dialog (`close_repair`) authorizes
+            // `confirm_repair: true`.
             let outcome = cx.dispatch(AppCommand::ApproveAction {
                 proposal_id: proposal.proposal_id,
-                confirm_repair,
+                confirm_repair: false,
             });
             if outcome.is_accepted() {
                 cx.status("Revalidating the reviewed remediation…");

@@ -770,14 +770,14 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
                 }
             }
             Ok(TurnStatus::Cancelled) => {
-                self.truncate_failed_turn();
+                self.truncate_failed_turn(turn_message_start);
             }
             Ok(TurnStatus::Error) => {
-                self.truncate_failed_turn();
+                self.truncate_failed_turn(turn_message_start);
                 emitter.fail_once("The AI request did not complete".to_string(), "error");
             }
             Err(message) => {
-                self.truncate_failed_turn();
+                self.truncate_failed_turn(turn_message_start);
                 emitter.retryable_failure_once(message, provider_use);
             }
         }
@@ -828,15 +828,23 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         crate::engine::trim_completed_messages(&mut self.messages);
     }
 
-    /// Drop the trailing user message when no assistant reply was recorded,
-    /// so a retried question does not duplicate context.
-    fn truncate_failed_turn(&mut self) {
-        if self
-            .messages
-            .last()
-            .is_some_and(|message| message.role == ChatRole::User)
-        {
-            self.messages.pop();
+    /// Roll back an incomplete failed/cancelled turn (including multi-round
+    /// tool calls) when no final assistant text reply was recorded, so a
+    /// retried question does not duplicate context or strand unanswered tool
+    /// results.
+    fn truncate_failed_turn(&mut self, turn_message_start: usize) {
+        let has_final_assistant_text =
+            self.messages
+                .get(turn_message_start..)
+                .is_some_and(|slice| {
+                    slice.iter().any(|message| {
+                        message.role == ChatRole::Assistant
+                            && message.tool_calls.is_empty()
+                            && !message.content.trim().is_empty()
+                    })
+                });
+        if !has_final_assistant_text && turn_message_start <= self.messages.len() {
+            self.messages.truncate(turn_message_start);
         }
     }
 }

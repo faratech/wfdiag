@@ -584,6 +584,10 @@ pub enum SettingsUpdate {
     AssistantMayRunSafeFixes(bool),
     CloudFallbackPolicy(CloudFallbackPolicy),
     AiOnboardingSeen(bool),
+    ProviderModel {
+        provider: String,
+        model: Option<String>,
+    },
 }
 
 impl SettingsUpdate {
@@ -603,6 +607,24 @@ impl SettingsUpdate {
             Self::AssistantMayRunSafeFixes(value) => settings.assistant_may_run_safe_fixes = value,
             Self::AiOnboardingSeen(value) => settings.ai_onboarding_seen = value,
             Self::CloudFallbackPolicy(value) => settings.cloud_fallback_policy = value,
+            Self::ProviderModel { provider, model } => {
+                let model = model.and_then(|value| {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                });
+                match provider.trim().to_ascii_lowercase().as_str() {
+                    "foundry_local" => settings.local_ai_model = model,
+                    "ollama" => settings.ollama_model = model,
+                    "codex_cli" => settings.codex_model = model,
+                    "claude_code" => settings.claude_model = model,
+                    "openai" => settings.open_ai_model = model,
+                    "anthropic" => settings.anthropic_model = model,
+                    "gemini" => settings.gemini_model = model,
+                    "deepseek" => settings.deepseek_model = model,
+                    "custom_openai" => settings.custom_model = model,
+                    _ => {}
+                }
+            }
         }
     }
 }
@@ -1826,6 +1848,34 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
         drop(runtime);
+    }
+
+    #[test]
+    fn provider_model_update_persists_and_clears_per_provider() {
+        let (service, _, _) = service();
+        let updated = service
+            .update(SettingsUpdate::ProviderModel {
+                provider: "openai".to_string(),
+                model: Some("  gpt-5.4  ".to_string()),
+            })
+            .unwrap();
+        assert_eq!(updated.open_ai_model.as_deref(), Some("gpt-5.4"));
+
+        let cleared = service
+            .update(SettingsUpdate::ProviderModel {
+                provider: "openai".to_string(),
+                model: Some("   ".to_string()),
+            })
+            .unwrap();
+        assert_eq!(cleared.open_ai_model, None);
+
+        let ollama = service
+            .update(SettingsUpdate::ProviderModel {
+                provider: "ollama".to_string(),
+                model: Some("llama3.2".to_string()),
+            })
+            .unwrap();
+        assert_eq!(ollama.ollama_model.as_deref(), Some("llama3.2"));
     }
 
     #[test]

@@ -241,3 +241,89 @@ fn only_the_ready_ondevice_model_can_be_selected() {
         harness.shutdown(Duration::from_secs(2));
     }
 }
+
+#[test]
+fn set_provider_preference_updates_and_persists_settings_snapshot() {
+    let mocks = MockPorts::new();
+    mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        ollama_endpoint: Some("http://127.0.0.1:11434".to_string()),
+        ..ProviderProbeSnapshot::default()
+    });
+    let mut harness = boot_with("provider_pref_persists", mocks);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::SetProviderPreference {
+                preference: "ollama".to_string(),
+            })
+            .is_accepted()
+    );
+    harness.pump_for("the applied preference", |event| {
+        matches!(
+            event,
+            AppEvent::Provider(ProviderEvent::PreferenceApplied { .. })
+        )
+    });
+    assert_eq!(
+        harness.service.snapshot().settings.preferred_ai_provider,
+        "ollama"
+    );
+    harness.pump_for("the persisted settings update", |event| {
+        matches!(
+            event,
+            AppEvent::Settings(wfdiag_app::SettingsEvent::Updated { settings })
+                if settings.preferred_ai_provider == "ollama"
+        )
+    });
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn update_setting_provider_and_model_syncs_provider_runtime() {
+    let mocks = MockPorts::new();
+    mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        openai_available: true,
+        ollama_endpoint: Some("http://127.0.0.1:11434".to_string()),
+        ..ProviderProbeSnapshot::default()
+    });
+    let mut harness = boot_with("provider_setting_sync", mocks);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::UpdateSetting(
+                wfdiag_native_settings::SettingsUpdate::PreferredAiProvider("openai".to_string())
+            ))
+            .is_accepted()
+    );
+    harness.pump_for("provider preference applied from setting update", |event| {
+        matches!(
+            event,
+            AppEvent::Provider(ProviderEvent::PreferenceApplied { preference, status })
+                if preference == "openai" && status.active_provider == AIProvider::OpenAI
+        )
+    });
+    assert_eq!(
+        harness.mocks.provider_backend.preference(),
+        AIProviderPreference::OpenAI
+    );
+
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::UpdateSetting(
+                wfdiag_native_settings::SettingsUpdate::ProviderModel {
+                    provider: "openai".to_string(),
+                    model: Some("gpt-5.4".to_string()),
+                }
+            ))
+            .is_accepted()
+    );
+    harness.pump_for("provider status refreshed after model update", |event| {
+        matches!(event, AppEvent::Provider(ProviderEvent::Status(_)))
+    });
+    assert_eq!(
+        harness.service.snapshot().settings.open_ai_model.as_deref(),
+        Some("gpt-5.4")
+    );
+    harness.shutdown(Duration::from_secs(2));
+}

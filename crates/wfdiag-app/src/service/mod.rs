@@ -233,7 +233,7 @@ fn failure_text(failure: ReplyFailure) -> String {
 enum SettingsRequestKind {
     Load,
     Save(Box<AppSettings>),
-    Update,
+    Update { sync_provider: bool },
     Credential,
 }
 
@@ -683,6 +683,7 @@ impl AppService {
         if self.scan.phase() != scan_phase_before_resume {
             self.snapshot.scan_phase = self.scan.phase();
             self.snapshot.scan = self.scan.snapshot().clone();
+            self.queue.mark_changes(crate::SnapshotChanges::SCAN);
         }
         self.publish_pending_work();
         self.queue.take()
@@ -859,6 +860,7 @@ impl AppService {
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
+        self.queue.mark_changes(crate::SnapshotChanges::SCAN);
         let invalidation = Invalidation::on_scan_start(!invalidates);
         self.snapshot.derived_invalidated = invalidation;
         // A replacement scan invalidates every derived projection the moment
@@ -973,10 +975,10 @@ impl AppService {
             self.abandon_verification_scan();
             return;
         }
-        self.enqueue_issue_detection();
+        let _ = self.enqueue_issue_detection();
     }
 
-    fn enqueue_issue_detection(&mut self) {
+    fn enqueue_issue_detection(&mut self) -> Result<(), RejectReason> {
         let Some(runtime) = self.workers.issues.as_ref() else {
             let detail = self
                 .snapshot
@@ -984,28 +986,38 @@ impl AppService {
                 .unwrap_or("native issue detection is unavailable")
                 .to_string();
             self.snapshot.issue_error = Some(detail.clone());
-            self.queue
-                .push(AppEvent::Issues(IssuesEvent::Failed { error: detail }));
+            self.queue.push(AppEvent::Issues(IssuesEvent::Failed {
+                error: detail.clone(),
+            }));
             self.abandon_verification_scan();
-            return;
+            return Err(RejectReason::WorkerUnavailable {
+                worker: WorkerKind::Issues,
+                detail,
+            });
         };
         let now = self.ports.environment.now();
         let temp_file_count = self.ports.environment.temp_file_count();
         let request = match self.issues.prepare(now, temp_file_count) {
             Ok(request) => request,
             Err(refusal) => {
-                self.snapshot.issue_error = Some(format!("{refusal:?}"));
+                let detail = format!("{refusal:?}");
+                self.snapshot.issue_error = Some(detail.clone());
                 self.abandon_verification_scan();
-                return;
+                return Err(RejectReason::NotReady { detail });
             }
         };
         if let Err(error) = runtime.enqueue(request) {
-            self.stop_issue_delivery(format!("native issue detection stopped · {error}"));
+            let detail = format!("native issue detection stopped · {error}");
+            self.stop_issue_delivery(detail.clone());
             self.abandon_verification_scan();
-            return;
+            return Err(RejectReason::WorkerUnavailable {
+                worker: WorkerKind::Issues,
+                detail,
+            });
         }
         self.issue_outstanding = true;
         self.snapshot.issue_error = None;
+        Ok(())
     }
 
     fn stop_issue_delivery(&mut self, reason: impl Into<String>) {
@@ -1033,8 +1045,10 @@ impl AppService {
                 detail: "native issue detection is unavailable".to_string(),
             });
         }
-        self.enqueue_issue_detection();
-        DispatchOutcome::accepted()
+        match self.enqueue_issue_detection() {
+            Ok(()) => DispatchOutcome::accepted(),
+            Err(reason) => DispatchOutcome::Rejected(reason),
+        }
     }
 
     fn begin_history_auto_save(&mut self, session_id: String) {
@@ -1812,9 +1826,18 @@ impl AppService {
     }
 
     fn settings_update(&mut self, update: SettingsUpdate) -> DispatchOutcome {
-        self.send_settings(SettingsRequestKind::Update, move |request_id| {
-            SettingsCommand::Update { request_id, update }
-        })
+        self.settings_update_with_sync(update, true)
+    }
+
+    fn settings_update_with_sync(
+        &mut self,
+        update: SettingsUpdate,
+        sync_provider: bool,
+    ) -> DispatchOutcome {
+        self.send_settings(
+            SettingsRequestKind::Update { sync_provider },
+            move |request_id| SettingsCommand::Update { request_id, update },
+        )
     }
 
     fn settings_credential(&mut self, action: ProviderCredentialCommand) -> DispatchOutcome {
@@ -2210,8 +2233,19 @@ impl AppService {
                 match status {
                     Ok(status) => {
                         self.snapshot.provider_status = Some((*status).clone());
-                        // The applied preference is the truth here even before
-                        // the settings document catches up.
+                        // Keep the snapshot's settings in sync with the applied
+                        // preference and persist it when the preference was
+                        // changed outside a full SaveSettings round-trip.
+                        if self.snapshot.settings.preferred_ai_provider != preference {
+                            self.snapshot
+                                .settings
+                                .preferred_ai_provider
+                                .clone_from(&preference);
+                            let _ = self.settings_update_with_sync(
+                                SettingsUpdate::PreferredAiProvider(preference.clone()),
+                                false,
+                            );
+                        }
                         let applied = parse_provider_preference(&preference);
                         self.queue
                             .push(AppEvent::Provider(ProviderEvent::PreferenceApplied {
@@ -2618,47 +2652,98 @@ impl AppService {
             let clean_stop = self.workers.settings_events.is_none();
             self.workers.settings_events = None;
             self.workers.settings = None;
-            // Outstanding settings requests can never be answered now:
-            // clear the loading flag and surface a failure per request so
-            // no domain stays Busy/loading until restart.
-            if self.snapshot.settings_loading || !self.settings_requests.is_empty() {
-                self.snapshot.settings_loading = false;
-                let error = "the settings worker stopped before replying".to_string();
-                self.snapshot.settings_error = Some(error.clone());
-                let outstanding = std::mem::take(&mut self.settings_requests);
-                let mut kinds: Vec<(u64, SettingsRequestKind)> = outstanding.into_iter().collect();
-                kinds.sort_by_key(|(request_id, _)| *request_id);
-                for (_, kind) in kinds {
-                    let failure_kind = match kind {
-                        SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
-                        SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
-                        SettingsRequestKind::Update => crate::event::SettingsFailureKind::Update,
-                        SettingsRequestKind::Credential => {
-                            crate::event::SettingsFailureKind::Credentials
-                        }
-                    };
-                    self.queue.push(AppEvent::Settings(SettingsFact::Failed {
-                        kind: failure_kind,
-                        error: error.clone(),
-                    }));
-                }
-            }
-            // A pending consent answer dies with the worker: resolve it as a
-            // chat failure so the domain does not stay Busy on a prompt that
-            // can never be answered (ChatReset remains the manual escape
-            // hatch).
-            if self.chat_policy_write.take().is_some() || self.chat_consent.take().is_some() {
-                self.finish_chat_failure(
-                    "Settings storage stopped before your choice could be saved — send the message again."
-                        .to_string(),
-                );
-            }
+            self.fail_outstanding_settings_requests();
             if !clean_stop {
                 self.queue.push(AppEvent::WorkerStopped {
                     worker: WorkerKind::Settings,
                     unexpected: true,
                 });
             }
+        }
+    }
+
+    fn fail_outstanding_settings_requests(&mut self) {
+        // Outstanding settings requests can never be answered once the worker
+        // has stopped: clear loading and surface a failure per request so no
+        // domain stays Busy/loading until restart.
+        if self.snapshot.settings_loading || !self.settings_requests.is_empty() {
+            self.snapshot.settings_loading = false;
+            let error = "the settings worker stopped before replying".to_string();
+            self.snapshot.settings_error = Some(error.clone());
+            let outstanding = std::mem::take(&mut self.settings_requests);
+            let mut kinds: Vec<(u64, SettingsRequestKind)> = outstanding.into_iter().collect();
+            kinds.sort_by_key(|(request_id, _)| *request_id);
+            for (_, kind) in kinds {
+                let failure_kind = match kind {
+                    SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
+                    SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
+                    SettingsRequestKind::Update { .. } => crate::event::SettingsFailureKind::Update,
+                    SettingsRequestKind::Credential => {
+                        crate::event::SettingsFailureKind::Credentials
+                    }
+                };
+                self.queue.push(AppEvent::Settings(SettingsFact::Failed {
+                    kind: failure_kind,
+                    error: error.clone(),
+                }));
+            }
+        }
+        // A pending consent answer dies with the worker: resolve it as a chat
+        // failure so the domain does not stay Busy on a prompt that can never
+        // be answered (ChatReset remains the manual escape hatch).
+        if self.chat_policy_write.take().is_some() || self.chat_consent.take().is_some() {
+            self.finish_chat_failure(
+                "Settings storage stopped before your choice could be saved — send the message again."
+                    .to_string(),
+            );
+        }
+    }
+
+    fn provider_models_changed(previous: &AppSettings, next: &AppSettings) -> bool {
+        previous.local_ai_model != next.local_ai_model
+            || previous.ollama_model != next.ollama_model
+            || previous.codex_model != next.codex_model
+            || previous.claude_model != next.claude_model
+            || previous.open_ai_model != next.open_ai_model
+            || previous.anthropic_model != next.anthropic_model
+            || previous.gemini_model != next.gemini_model
+            || previous.deepseek_model != next.deepseek_model
+            || previous.custom_model != next.custom_model
+    }
+
+    fn apply_settings_updated(
+        &mut self,
+        request_id: u64,
+        mut settings: Box<AppSettings>,
+        sync_provider: bool,
+    ) {
+        let has_newer_write = self.settings_requests.values().any(|pending| {
+            matches!(
+                pending,
+                SettingsRequestKind::Save(_) | SettingsRequestKind::Update { .. }
+            )
+        });
+        let policy = settings.cloud_fallback_policy;
+        let preference_changed = sync_provider
+            && self.snapshot.settings.preferred_ai_provider != settings.preferred_ai_provider;
+        let model_changed =
+            sync_provider && Self::provider_models_changed(&self.snapshot.settings, &settings);
+        let next_preference = settings.preferred_ai_provider.clone();
+        if !sync_provider && has_newer_write {
+            // Preserve a newer optimistic provider preference while an older
+            // internal preference persistence finishes.
+            settings
+                .preferred_ai_provider
+                .clone_from(&self.snapshot.settings.preferred_ai_provider);
+        }
+        self.apply_loaded_settings((*settings).clone());
+        self.queue
+            .push(AppEvent::Settings(SettingsFact::Updated { settings }));
+        self.resolve_cloud_fallback_write(RequestId::from_raw(request_id), Ok(policy));
+        if preference_changed {
+            let _ = self.set_provider_preference(next_preference);
+        } else if model_changed {
+            let _ = self.request_provider_status();
         }
     }
 
@@ -2691,6 +2776,7 @@ impl AppService {
                 self.workers.settings_events = None;
                 self.workers.settings = None;
                 if !self.terminating {
+                    self.fail_outstanding_settings_requests();
                     self.queue.push(AppEvent::WorkerStopped {
                         worker: WorkerKind::Settings,
                         unexpected: false,
@@ -2724,11 +2810,13 @@ impl AppService {
                 }
             }
             Ok(SettingsOutcome::Updated(settings)) => {
-                let policy = settings.cloud_fallback_policy;
-                self.apply_loaded_settings((*settings).clone());
-                self.queue
-                    .push(AppEvent::Settings(SettingsFact::Updated { settings }));
-                self.resolve_cloud_fallback_write(RequestId::from_raw(request_id), Ok(policy));
+                let sync_provider = matches!(
+                    kind,
+                    SettingsRequestKind::Update {
+                        sync_provider: true
+                    }
+                );
+                self.apply_settings_updated(request_id, settings, sync_provider);
             }
             Ok(SettingsOutcome::Credential) => {
                 self.queue
@@ -2739,7 +2827,7 @@ impl AppService {
                 let failure_kind = match kind {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
                     SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
-                    SettingsRequestKind::Update => crate::event::SettingsFailureKind::Update,
+                    SettingsRequestKind::Update { .. } => crate::event::SettingsFailureKind::Update,
                     SettingsRequestKind::Credential => {
                         crate::event::SettingsFailureKind::Credentials
                     }

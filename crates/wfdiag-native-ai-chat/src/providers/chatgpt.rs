@@ -221,11 +221,18 @@ fn shared_chatgpt_http_client() -> &'static reqwest::Client {
     })
 }
 
+enum ChatGptCallError {
+    /// Local conversation/request error that must not poison persisted account health.
+    Local(String),
+    /// Account/transport failure that should be recorded against the leased account.
+    Account(Failure),
+}
+
 async fn call(
     session: &SessionBinding,
     request: &ChatRequest,
     tx: mpsc::Sender<String>,
-) -> Result<ChatTurn, Failure> {
+) -> Result<ChatTurn, ChatGptCallError> {
     let fingerprint = session.lease.fingerprint();
     for message in &request.messages {
         if let Some(ProviderReplay::ChatGPT {
@@ -234,8 +241,8 @@ async fn call(
         }) = &message.provider_replay
             && session_fingerprint != &fingerprint
         {
-            return Err(Failure::local(
-                "ChatGPT account or model changed. Start a new conversation.",
+            return Err(ChatGptCallError::Local(
+                "ChatGPT account or model changed. Start a new conversation.".to_string(),
             ));
         }
     }
@@ -243,10 +250,10 @@ async fn call(
         .service
         .access_token(&session.lease)
         .await
-        .map_err(|e| Failure::local(&e))?;
+        .map_err(ChatGptCallError::Local)?;
     if session.lease.cancel.is_cancelled() {
-        return Err(Failure::local(
-            "ChatGPT account changed; start a new request",
+        return Err(ChatGptCallError::Local(
+            "ChatGPT account changed; start a new request".to_string(),
         ));
     }
     let client = shared_chatgpt_http_client();
@@ -257,7 +264,7 @@ async fn call(
         .timeout(std::time::Duration::from_secs(180))
         .send()
         .await
-        .map_err(|_| Failure::network())?;
+        .map_err(|_| ChatGptCallError::Account(Failure::network()))?;
     let request_id = response
         .headers()
         .get("x-request-id")
@@ -267,11 +274,17 @@ async fn call(
         let status = response.status().as_u16();
         let text = read_text_capped(&mut response, sse::MAX_RESPONSE_BYTES)
             .await
-            .map_err(|_| Failure::local("ChatGPT error response was invalid"))?;
+            .map_err(|_| {
+                ChatGptCallError::Account(Failure::local("ChatGPT error response was invalid"))
+            })?;
         let body = serde_json::from_str(&text).unwrap_or(Value::Null);
-        return Err(Failure::from_response(status, &body, request_id));
+        return Err(ChatGptCallError::Account(Failure::from_response(
+            status, &body, request_id,
+        )));
     }
-    let mut turn = consume(response, &session.lease.model, request, tx, request_id).await?;
+    let mut turn = consume(response, &session.lease.model, request, tx, request_id)
+        .await
+        .map_err(ChatGptCallError::Account)?;
     if let Some(ProviderReplay::ChatGPT {
         session_fingerprint,
         ..
@@ -297,9 +310,11 @@ pub async fn chat_stream(
     match result {
         Ok(turn) => {
             session.service.validate_lease(&session.lease).await?;
+            session.service.record_success(&session.lease).await;
             Ok(turn)
         }
-        Err(failure) => {
+        Err(ChatGptCallError::Local(message)) => Err(message),
+        Err(ChatGptCallError::Account(failure)) => {
             session
                 .service
                 .record_failure(&session.lease, failure.clone())

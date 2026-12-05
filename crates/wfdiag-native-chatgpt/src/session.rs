@@ -838,6 +838,27 @@ impl ChatGptService {
             }
         }
     }
+    /// Clear a transient `Unavailable` failure after a completed inference so
+    /// the account returns to `Ready` without waiting for token expiry.
+    pub async fn record_success(&self, lease: &SessionLease) {
+        let _serial = self.serial.lock().await;
+        if let Ok(guard) = self.locked(&lease.cancel).await
+            && let Ok(mut document) = read(guard.as_ref())
+            && let Some(account) = document
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == lease.account_id && a.revision == lease.revision)
+            && account
+                .failure
+                .as_ref()
+                .is_some_and(|f| f.state == AccountState::Unavailable)
+        {
+            account.failure = None;
+            let _ = save(guard.as_ref(), &document);
+            self.publish(&document);
+        }
+    }
+
     pub async fn record_failure(&self, lease: &SessionLease, failure: Failure) {
         let _serial = self.serial.lock().await;
         if let Ok(guard) = self.locked(&lease.cancel).await

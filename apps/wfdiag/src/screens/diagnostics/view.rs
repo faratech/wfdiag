@@ -1496,9 +1496,7 @@ impl DiagnosticsScreen {
         vc: &mut ViewContext<WfdiagShell>,
     ) -> View {
         let selected_analysis = self
-            .selected_task_id
-            .as_deref()
-            .or_else(|| self.results.first().map(|result| result.task_id.as_str()))
+            .effective_selected_task_id()
             .and_then(|task_id| self.analyses.get(task_id));
         diagnostics_page(
             env.palette,

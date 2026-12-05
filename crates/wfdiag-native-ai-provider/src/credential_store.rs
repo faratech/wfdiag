@@ -109,6 +109,7 @@ pub fn codex_config_uses_keyring(config_toml: &str) -> bool {
         let Some((key, value)) = line.split_once('=') else {
             return false;
         };
+        let value = value.split('#').next().unwrap_or(value);
         key.trim() == "cli_auth_credentials_store"
             && matches!(
                 value.trim().trim_matches(|c| c == '"' || c == '\''),
@@ -408,5 +409,18 @@ mod tests {
             assert!(VENDOR_CONFIG_ENV_VARS.contains(name));
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn codex_config_uses_keyring_handles_inline_toml_comments() {
+        assert!(codex_config_uses_keyring(
+            "cli_auth_credentials_store = \"keyring\" # OS keyring\n"
+        ));
+        assert!(codex_config_uses_keyring(
+            "cli_auth_credentials_store = 'auto' # default"
+        ));
+        assert!(!codex_config_uses_keyring(
+            "cli_auth_credentials_store = \"file\" # keyring"
+        ));
     }
 }

@@ -247,6 +247,7 @@ impl SettingsDialog {
                         action: SettingsDialogAction::ProviderSetupSelectionChanged(value),
                     })
                 }),
+                vc.message(Message::Settings(SettingsMsg::ActivateSetupProvider)),
                 vc.callback(move |value| {
                     Message::Settings(SettingsMsg::Dialog {
                         epoch,
@@ -285,11 +286,11 @@ impl SettingsDialog {
                 })),
                 &self.provider_key_drafts,
                 [
-                    env.settings.open_ai_api_key_set,
-                    env.settings.anthropic_api_key_set,
-                    env.settings.gemini_api_key_set,
-                    env.settings.deepseek_api_key_set,
-                    env.settings.custom_api_key_set,
+                    self.draft.open_ai_api_key_set,
+                    self.draft.anthropic_api_key_set,
+                    self.draft.gemini_api_key_set,
+                    self.draft.deepseek_api_key_set,
+                    self.draft.custom_api_key_set,
                 ],
                 self.provider_key_busy,
                 vc.callback(move |(index, value)| {

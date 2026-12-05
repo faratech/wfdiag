@@ -4,7 +4,9 @@
 
 use crate::app::policy::SignInBannerAction;
 use crate::app::policy::{
-    OnboardingAction, provider_display_name, provider_from_wire, rejection_text,
+    OnboardingAction, ondevice_preference_gate, provider_catalog_draft, provider_display_name,
+    provider_display_name_from_wire, provider_from_wire, provider_setup_index_for_provider,
+    rejection_text,
 };
 use crate::app::screen::{Effect, ScreenCx};
 use crate::app::state::{AiMode, ChatDisplayMessage, ChatDisplayRole, FullScanConsent, Page};
@@ -14,9 +16,9 @@ use wfdiag_app::{
     AppCommand, AppEvent, ChatEvent, DispatchOutcome, ProviderEvent, ReportEvent,
     SubscriptionOperation,
 };
-use wfdiag_native_ai_provider::AIProvider;
+use wfdiag_native_ai_provider::{AIProvider, parse_provider_preference, route_provider};
 use wfdiag_native_diagnostics::ScanKind;
-use wfdiag_native_settings::SettingsUpdate;
+use wfdiag_native_settings::{ProviderKeyId, SettingsUpdate};
 
 /// How many rendered chat bubbles are kept.
 const MAX_CHAT_DISPLAY_MESSAGES: usize = 200;
@@ -126,6 +128,121 @@ impl AiScreen {
                     _ => cx.status("You can connect a provider anytime in Settings"),
                 }
             }
+            AiMsg::SelectProvider(preference) => self.select_provider(preference, cx),
+            AiMsg::SelectModel { provider, model } => self.select_model(provider, model, cx),
+            AiMsg::RefreshActiveModels => self.refresh_active_models(cx),
+        }
+    }
+
+    fn select_provider(&mut self, preference: String, cx: &mut ScreenCx<'_>) {
+        if cx.shell.deterministic_visual {
+            return;
+        }
+        let gate = ondevice_preference_gate(
+            &preference,
+            self.provider_status.as_ref(),
+            self.status_loading,
+        );
+        if let Err(reason) = gate.validate() {
+            cx.status(reason);
+            return;
+        }
+        match cx.dispatch(AppCommand::SetProviderPreference {
+            preference: preference.clone(),
+        }) {
+            DispatchOutcome::Accepted { .. } => {
+                let label = if preference == "auto" {
+                    "Auto".to_string()
+                } else {
+                    provider_display_name_from_wire(&preference)
+                };
+                cx.status(format!("Switching AI provider to {label}…"));
+            }
+            outcome => cx.report_rejection(&outcome),
+        }
+    }
+
+    fn select_model(&mut self, provider: String, model: Option<String>, cx: &mut ScreenCx<'_>) {
+        if cx.shell.deterministic_visual {
+            return;
+        }
+        if provider == "chatgpt" {
+            let Some(slug) = model else {
+                return;
+            };
+            match cx.dispatch(AppCommand::ChatGptAccount(
+                wfdiag_native_chatgpt::AccountCommand::SelectModel(slug.clone()),
+            )) {
+                DispatchOutcome::Accepted { .. } => {
+                    cx.status(format!("Switched ChatGPT model to {slug}"));
+                }
+                outcome => cx.report_rejection(&outcome),
+            }
+            return;
+        }
+        let display_model = model
+            .as_deref()
+            .map_or("provider default".to_string(), ToString::to_string);
+        match cx.dispatch(AppCommand::UpdateSetting(SettingsUpdate::ProviderModel {
+            provider: provider.clone(),
+            model,
+        })) {
+            DispatchOutcome::Accepted { .. } => {
+                cx.status(format!(
+                    "{} model set to {display_model}",
+                    provider_display_name_from_wire(&provider)
+                ));
+            }
+            outcome => cx.report_rejection(&outcome),
+        }
+    }
+
+    fn refresh_active_models(&mut self, cx: &mut ScreenCx<'_>) {
+        if cx.shell.deterministic_visual {
+            return;
+        }
+        let Some(status) = self.provider_status.as_ref() else {
+            return;
+        };
+        let preferred = parse_provider_preference(&cx.shell.settings.preferred_ai_provider);
+        let active = route_provider(preferred, status.availability());
+        if active == AIProvider::ChatGPT {
+            let _ = cx.dispatch(AppCommand::ChatGptAccount(
+                wfdiag_native_chatgpt::AccountCommand::Refresh,
+            ));
+            cx.status("Refreshing ChatGPT models…");
+            return;
+        }
+        if matches!(
+            active,
+            AIProvider::None | AIProvider::PhiSilica | AIProvider::AionInstruct
+        ) {
+            return;
+        }
+        let Some(setup_index) = provider_setup_index_for_provider(active) else {
+            return;
+        };
+        let empty_keys: [String; ProviderKeyId::ALL.len()] = Default::default();
+        match provider_catalog_draft(setup_index, &cx.shell.settings, &empty_keys) {
+            Ok(Some(draft)) => {
+                let outcome = cx.dispatch(AppCommand::RefreshModelCatalog {
+                    provider: active.to_string(),
+                    draft_api_key: draft.api_key,
+                    draft_endpoint: draft.endpoint,
+                    draft_cli_path: draft.cli_path,
+                    forced: true,
+                });
+                if outcome.is_accepted() {
+                    cx.status(format!(
+                        "Refreshing {} models…",
+                        provider_display_name(active)
+                    ));
+                } else {
+                    cx.report_rejection(&outcome);
+                }
+            }
+            Ok(None) => {}
+            Err(blocked) => cx.status(blocked),
         }
     }
 
@@ -485,9 +602,10 @@ impl AiScreen {
                 if self.pinned_to_bottom {
                     self.request_scroll_to_bottom(false);
                 }
+                let provider_name = provider_display_name_from_wire(&provider);
                 cx.status(notice.map_or_else(
-                    || format!("AI response complete · {provider}"),
-                    |notice| format!("AI response complete · {provider} · {notice}"),
+                    || format!("AI response complete · {provider_name}"),
+                    |notice| format!("AI response complete · {provider_name} · {notice}"),
                 ));
             }
             ChatEvent::Failed { message } => {
@@ -700,12 +818,14 @@ impl AiScreen {
                 self.report_text = Some(report.clone());
                 self.report_generating = false;
                 self.report_error = None;
-                cx.status(format!("AI report ready · {provider} · cached"));
+                let provider_name = provider_display_name_from_wire(provider);
+                cx.status(format!("AI report ready · {provider_name} · cached"));
             }
             ReportEvent::Done { provider, .. } => {
                 self.report_generating = false;
                 self.report_error = None;
-                cx.status(format!("AI report ready · {provider}"));
+                let provider_name = provider_display_name_from_wire(provider);
+                cx.status(format!("AI report ready · {provider_name}"));
             }
             ReportEvent::Failed { message } => {
                 self.report_generating = false;
@@ -728,7 +848,10 @@ impl AiScreen {
                     cx.status(if status.active_provider == AIProvider::None {
                         "AI provider check complete · no provider is ready".to_string()
                     } else {
-                        format!("AI provider ready · {}", status.active_provider)
+                        format!(
+                            "AI provider ready · {}",
+                            provider_display_name(status.active_provider)
+                        )
                     });
                 }
             }

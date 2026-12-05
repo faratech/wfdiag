@@ -5,8 +5,10 @@
 use crate::app::policy::OnboardingAction;
 use crate::app::policy::SignInBannerAction;
 use crate::app::state::{AiMode, ChatDisplayMessage, CloudFallbackConsent, FullScanConsent};
+use std::collections::BTreeMap;
 use wfdiag_app::SignInRequirement;
 use wfdiag_app::domain::ai_intent::PendingAiIntent;
+use wfdiag_app::domain::catalog::CatalogState;
 use wfdiag_native_ai_chat::ProviderUse;
 use wfdiag_native_ai_provider::AIProviderStatus;
 use windows_reactor::*;
@@ -54,6 +56,7 @@ pub(crate) struct AiScreen {
     pub(crate) pending_intent: Option<PendingAiIntent>,
     pub(crate) preparation_error: Option<String>,
     pub(crate) provider_status: Option<AIProviderStatus>,
+    pub(crate) provider_catalogs: BTreeMap<String, CatalogState>,
     pub(crate) status_loading: bool,
     pub(crate) status_error: Option<String>,
     /// An installed subscription CLI that is the reason nothing routes.
@@ -93,6 +96,7 @@ impl Default for AiScreen {
             pending_intent: None,
             preparation_error: None,
             provider_status: None,
+            provider_catalogs: BTreeMap::new(),
             status_loading: false,
             status_error: None,
             sign_in_required: None,
@@ -150,6 +154,15 @@ pub(crate) enum AiMsg {
     SignInBannerAction(SignInBannerAction),
     /// Hide the banner for this exact requirement.
     DismissSignInBanner,
+    /// Switch the preferred AI provider directly from the chat composer menu.
+    SelectProvider(String),
+    /// Switch the active provider's model directly from the chat composer menu.
+    SelectModel {
+        provider: String,
+        model: Option<String>,
+    },
+    /// Refresh the active provider's model catalog from the chat composer menu.
+    RefreshActiveModels,
 }
 
 #[cfg(test)]

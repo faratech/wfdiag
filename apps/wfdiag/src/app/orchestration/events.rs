@@ -51,7 +51,17 @@ impl WfdiagShell {
                 AppEvent::ChatGptAccount(wfdiag_native_chatgpt::AccountEvent::Notice(message)) => {
                     self.shell.status = message;
                 }
-                AppEvent::Provider(event) => self.apply_provider_event(event),
+                AppEvent::Provider(event) => {
+                    let refresh_models = matches!(
+                        event,
+                        wfdiag_app::ProviderEvent::Status(_)
+                            | wfdiag_app::ProviderEvent::PreferenceApplied { .. }
+                    );
+                    self.apply_provider_event(event);
+                    if refresh_models && self.shell.page == Page::Ai {
+                        self.request_active_provider_model_refresh(false);
+                    }
+                }
                 AppEvent::Settings(event) => self.apply_settings_event(event),
                 AppEvent::Export(event) => self.apply_export_event(event, context),
                 AppEvent::Update(event) => self.apply_update_event(event, context),
@@ -146,8 +156,13 @@ impl WfdiagShell {
                     .clone_from(&snapshot.history.summaries);
                 self.history.loading = snapshot.history.loading;
                 self.history.comparison = snapshot.history.comparison_summary.clone();
-                self.history.trends =
-                    (!snapshot.history.trends.is_empty()).then(|| snapshot.history.trends.clone());
+                self.history.trends = if !snapshot.history.trends.is_empty() {
+                    Some(snapshot.history.trends.clone())
+                } else if self.history.trends.is_some() {
+                    Some(Vec::new())
+                } else {
+                    None
+                };
             }
 
             // ---- monitoring ---------------------------------------------
@@ -171,6 +186,9 @@ impl WfdiagShell {
                     .clone_from(&snapshot.provider_setup.chatgpt);
                 self.ai.chatgpt.clone_from(&snapshot.provider_setup.chatgpt);
                 self.ai.provider_status = snapshot.provider_status.clone();
+                self.ai
+                    .provider_catalogs
+                    .clone_from(&snapshot.provider_setup.catalogs);
                 self.ai.status_loading = snapshot.provider_loading;
                 self.ai.sign_in_required = snapshot.provider_setup.sign_in_required;
                 for (index, state) in self.settings.provider_catalogs.iter_mut().enumerate() {
@@ -328,6 +346,7 @@ impl WfdiagShell {
             }
             WorkerKind::Issues => self.issues.refreshing = false,
             WorkerKind::Settings => self.settings.saving = false,
+            WorkerKind::Export => self.export.pending = None,
             _ => {}
         }
     }

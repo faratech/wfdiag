@@ -766,28 +766,42 @@ pub async fn run_chat_turn(
         emitter.preparing("Generating response…");
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(TURN_TIMEOUT_SECS);
+    let mut forced_final_nudge: Option<&'static str> = None;
 
     for round in 0..=MAX_TOOL_ITERATIONS {
         let final_round = !use_tools
             || forced_final
             || round == MAX_TOOL_ITERATIONS
             || tool_call_count >= MAX_TOOL_CALLS_PER_TURN;
-        let request = match prepare_chat_request(caps, &plan, system, messages, tools, final_round)
-        {
-            Ok(request) => request,
-            Err(message) if allow_fallback && round == 0 && tool_call_count == 0 => {
-                return Err(message);
-            }
-            Err(message) => {
-                emitter.error(&ErrorPayload {
-                    session_id: session_id.to_string(),
-                    message_id: message_id.to_string(),
-                    message,
-                });
-                emitter.done(&done(provider_use, "error", tool_call_count));
-                return Ok(TurnStatus::Error);
-            }
-        };
+        let mut request =
+            match prepare_chat_request(caps, &plan, system, messages, tools, final_round) {
+                Ok(request) => request,
+                Err(message) if allow_fallback && round == 0 && tool_call_count == 0 => {
+                    return Err(message);
+                }
+                Err(message) => {
+                    emitter.error(&ErrorPayload {
+                        session_id: session_id.to_string(),
+                        message_id: message_id.to_string(),
+                        message,
+                    });
+                    emitter.done(&done(provider_use, "error", tool_call_count));
+                    return Ok(TurnStatus::Error);
+                }
+            };
+        if let Some(nudge) = forced_final_nudge.take() {
+            // Keep budget-exhaustion nudges transient to this final round so
+            // they never leak into subsequent turns' persistent history.
+            request.messages.push(ChatMessage {
+                role: ChatRole::System,
+                content: nudge.to_string(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_result_is_error: false,
+                provider_replay: None,
+            });
+        }
 
         let emitted_any = std::sync::atomic::AtomicBool::new(false);
         let stream = tokio::time::timeout_at(
@@ -920,16 +934,8 @@ pub async fn run_chat_turn(
         let dropped_calls = !rejected_calls.is_empty();
         if calls.is_empty() && !preserve_all_calls {
             forced_final = true;
-            messages.push(ChatMessage {
-                role: ChatRole::System,
-                content: "Tool budget exhausted — answer now from the evidence already gathered."
-                    .to_string(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                tool_name: None,
-                tool_result_is_error: false,
-                provider_replay: None,
-            });
+            forced_final_nudge =
+                Some("Tool budget exhausted — answer now from the evidence already gathered.");
             continue;
         }
         tool_call_count += calls.len();
@@ -1011,17 +1017,8 @@ pub async fn run_chat_turn(
             || dropped_calls
         {
             forced_final = true;
-            messages.push(ChatMessage {
-                role: ChatRole::System,
-                content:
-                    "Tool budget exhausted — answer the user now from the data already gathered."
-                        .to_string(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                tool_name: None,
-                tool_result_is_error: false,
-                provider_replay: None,
-            });
+            forced_final_nudge =
+                Some("Tool budget exhausted — answer the user now from the data already gathered.");
         }
     }
     Ok(TurnStatus::Error)

@@ -35,7 +35,7 @@ use wfdiag_native_ai_provider::{
     PackageIdentitySource, ProcessSubscriptionCliStatusSource, ProviderInfo,
     ProviderManagementBackend, ProviderManagementService, ProviderModelDefaults,
     ProviderProbeBundle, ProviderSelectionState, SettingsServiceProviderConfigurationSource,
-    SharedAiCache, parse_provider_preference,
+    SharedAiCache, parse_provider_preference, route_provider,
 };
 use wfdiag_native_diagnostics::ScanKind;
 use wfdiag_native_export::ReportFormat;
@@ -145,7 +145,15 @@ pub(crate) fn provider_selector_labels(
     for (label, id) in labels.iter_mut().zip(AI_PROVIDER_IDS) {
         let suffix = match id {
             "auto" => match provider_status {
-                Some(status) => format!(" — uses {}", status.active_provider),
+                Some(status) => {
+                    let resolved =
+                        route_provider(AIProviderPreference::Auto, status.availability());
+                    if resolved == AIProvider::None {
+                        " — none ready".to_string()
+                    } else {
+                        format!(" — uses {}", provider_display_name(resolved))
+                    }
+                }
                 None if provider_loading => " — checking…".to_string(),
                 None => String::new(),
             },
@@ -176,7 +184,8 @@ pub(crate) fn provider_selector_caption(
         return None;
     }
     let status = provider_status?;
-    let active = status.active_provider.to_string();
+    let resolved = route_provider(AIProviderPreference::Auto, status.availability());
+    let active = resolved.to_string();
     let index = AI_PROVIDER_IDS.iter().position(|id| *id == active)?;
     Some(format!(
         "Auto currently resolves to {}.",
@@ -1033,6 +1042,22 @@ pub(crate) fn provider_display_name(provider: AIProvider) -> &'static str {
     }
 }
 
+/// Human-readable provider name for a wire id, falling back to the raw string
+/// when it is not a known provider wire id.
+pub(crate) fn provider_display_name_from_wire(wire: &str) -> String {
+    match provider_from_wire(wire) {
+        AIProvider::None => {
+            let trimmed = wire.trim();
+            if trimmed.is_empty() {
+                "No provider".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        provider => provider_display_name(provider).to_string(),
+    }
+}
+
 pub(crate) fn reactor_settings_service(validator: Arc<dyn SettingsValidator>) -> SettingsService {
     #[cfg(feature = "settings-test-path")]
     if let Some(path) = crate::fixtures::knobs::settings_test_path() {
@@ -1821,7 +1846,9 @@ pub(crate) mod tests {
             label("aion_instruct"),
             "Aion Instruct (on-device) — unavailable"
         );
-        assert_eq!(label("auto"), "Auto — uses ollama");
+        // Even though `status.active_provider` is Ollama (an explicit preference),
+        // Auto resolves local-first to Phi Silica.
+        assert_eq!(label("auto"), "Auto — uses Phi Silica");
         assert_eq!(label("phi_silica"), "Phi Silica (on-device) ✓");
         assert_eq!(label("ollama"), "Ollama (local server) ✓");
         assert_eq!(
@@ -1857,13 +1884,23 @@ pub(crate) mod tests {
 
     #[test]
     fn provider_selector_caption_names_the_auto_resolution_only_for_auto() {
-        let phi_status = provider_status(AIProvider::PhiSilica);
+        let mut phi_status = provider_status(AIProvider::OpenAI);
+        phi_status.phi_silica_available = true;
+        phi_status.phi_silica_ready = true;
+        phi_status.providers = vec![
+            selector_row(AIProvider::PhiSilica, true, true),
+            selector_row(AIProvider::OpenAI, true, true),
+        ];
+        // Even when OpenAI is currently active, Auto resolves to Phi Silica.
         assert_eq!(
             provider_selector_caption("auto", Some(&phi_status)),
             Some("Auto currently resolves to Phi Silica (on-device).".to_string())
         );
 
-        let aion_status = provider_status(AIProvider::AionInstruct);
+        let mut aion_status = provider_status(AIProvider::AionInstruct);
+        aion_status.aion_available = true;
+        aion_status.aion_ready = true;
+        aion_status.providers = vec![selector_row(AIProvider::AionInstruct, true, true)];
         assert_eq!(
             provider_selector_caption("auto", Some(&aion_status)),
             Some("Auto currently resolves to Aion Instruct (on-device).".to_string())

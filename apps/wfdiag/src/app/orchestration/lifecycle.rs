@@ -246,6 +246,7 @@ impl WfdiagShell {
             || self.action_review.open()
             || self.settings.subscription_install_prompt.is_some()
             || self.history.clear_confirm
+            || self.update_notice.visible
     }
 
     pub(crate) fn set_palette_visibility(&mut self, open: bool, context: &ComponentContext<Self>) {
@@ -315,7 +316,11 @@ impl WfdiagShell {
             window::GlobalShortcutCommand::PaletteExecute => {
                 let matches =
                     palette_visible_matches(self.palette_command_specs(), &self.palette.query);
-                if let Some(matched) = matches.get(self.palette.active_index) {
+                let index = self
+                    .palette
+                    .active_index
+                    .min(matches.len().saturating_sub(1));
+                if let Some(matched) = matches.get(index) {
                     let tag = matched.command.tag.to_string();
                     if matched.command.enabled {
                         self.set_palette_visibility(false, context);
@@ -487,10 +492,11 @@ impl WfdiagShell {
     }
 
     pub(crate) fn toggle_navigation_rail(&mut self) {
-        self.shell.pane_open = !self.shell.pane_open;
+        let next_open = !self.shell.pane_open;
         let mut submitted = self.shell.settings.clone();
-        submitted.nav_rail_collapsed = !self.shell.pane_open;
+        submitted.nav_rail_collapsed = !next_open;
         if self.persist_shell_settings(submitted) {
+            self.shell.pane_open = next_open;
             self.shell.status = if self.shell.pane_open {
                 "Navigation expanded"
             } else {
@@ -536,6 +542,7 @@ impl WfdiagShell {
             Page::History => self.request_history_list(context),
             Page::Ai => {
                 let _ = self.dispatch(AppCommand::RequestProviderStatus);
+                self.request_active_provider_model_refresh(false);
             }
             Page::Diagnostics | Page::Issues => {}
         }
@@ -564,15 +571,29 @@ impl WfdiagShell {
             return;
         }
         if let Some(task_id) = tag.strip_prefix("view:") {
-            if self
+            if let Some(result) = self
                 .diagnostics
                 .results
                 .iter()
-                .any(|result| result.task_id == task_id)
+                .find(|result| result.task_id == task_id)
             {
+                if !crate::screens::diagnostics::view::diagnostic_matches_filter(
+                    result,
+                    &self.diagnostics.catalog,
+                    &self.diagnostics.filter,
+                ) {
+                    self.diagnostics.filter.clear();
+                }
+                self.diagnostics.raw_output = false;
                 self.diagnostics.selected_task_id = Some(task_id.to_string());
                 self.transition_to_page(Page::Diagnostics);
-                self.shell.status = format!("Selected diagnostic: {task_id}");
+                let name = self
+                    .diagnostics
+                    .catalog
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .map_or(task_id, |task| task.name.as_str());
+                self.shell.status = format!("Selected diagnostic: {name}");
             }
             return;
         }
@@ -632,18 +653,17 @@ impl WfdiagShell {
     pub(crate) fn refresh_current_page(&mut self, context: &ComponentContext<Self>) {
         match self.shell.page {
             Page::Ai => {
-                if self.ai.provider_status.is_none() {
-                    let accepted = self
-                        .dispatch(AppCommand::RequestProviderStatus)
-                        .is_accepted();
-                    self.shell.status = if accepted {
-                        "Checking AI providers…".to_string()
-                    } else {
-                        self.ai.status_error.clone().unwrap_or_else(|| {
-                            "Native AI provider discovery is unavailable".to_string()
-                        })
-                    };
-                }
+                let accepted = self
+                    .dispatch(AppCommand::RequestProviderStatus)
+                    .is_accepted();
+                self.request_active_provider_model_refresh(true);
+                self.shell.status = if accepted {
+                    "Checking AI providers…".to_string()
+                } else {
+                    self.ai.status_error.clone().unwrap_or_else(|| {
+                        "Native AI provider discovery is unavailable".to_string()
+                    })
+                };
             }
             Page::Issues => {
                 self.shell.status = if self.shell.deterministic_visual {
@@ -659,7 +679,17 @@ impl WfdiagShell {
                         .unwrap_or_else(|| "Native issue detection is unavailable".to_string())
                 };
             }
-            _ => {
+            Page::History => {
+                self.request_history_list(context);
+            }
+            Page::Diagnostics => {
+                self.shell.status = if self.diagnostics.busy() {
+                    "A diagnostic scan is already running".to_string()
+                } else {
+                    "Run Quick Scan or Full Scan to refresh diagnostic results".to_string()
+                };
+            }
+            Page::Monitor | Page::Processes => {
                 let accepted = self.dispatch(AppCommand::MonitorRefresh).is_accepted();
                 if self.shell.page == Page::Processes && accepted {
                     self.request_process_page(context, false);

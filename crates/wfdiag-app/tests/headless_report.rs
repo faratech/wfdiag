@@ -262,3 +262,82 @@ fn auto_aion_report_stays_ondevice_with_foundry_available() {
     assert_eq!(report_deltas(&events), BODY);
     harness.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn report_parked_before_provider_probe_runs_prerequisite_scan_and_completes() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks
+        .provider_backend
+        .set_probes(wfdiag_native_ai_provider::ProviderProbeSnapshot {
+            ollama_endpoint: Some("http://127.0.0.1:11434".to_string()),
+            ..wfdiag_native_ai_provider::ProviderProbeSnapshot::default()
+        });
+    let mut harness = support::boot_with("report_parked_probe_and_scan", mocks);
+    script(&harness, 1);
+
+    // Neither provider status nor a scan exists yet: GenerateReport must park
+    // on provider discovery, then launch a prerequisite Quick Scan, initialize
+    // the lazy report worker, and finish with ReportEvent::Done.
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::GenerateReport {
+                force_refresh: false,
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("parked report to complete after scan", |event| {
+        matches!(event, AppEvent::Report(ReportEvent::Done { .. }))
+    });
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AppEvent::Report(ReportEvent::Deferred { .. }))),
+        "expected the report to defer while waiting for prerequisites"
+    );
+    assert_eq!(report_deltas(&events), BODY);
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn cancel_report_cancels_a_parked_report_intent() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks
+        .provider_backend
+        .set_probes(wfdiag_native_ai_provider::ProviderProbeSnapshot {
+            ollama_endpoint: Some("http://127.0.0.1:11434".to_string()),
+            ..wfdiag_native_ai_provider::ProviderProbeSnapshot::default()
+        });
+    let mut harness = support::boot_with("report_cancel_parked", mocks);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::GenerateReport {
+                force_refresh: false,
+            })
+            .is_accepted()
+    );
+    assert!(
+        harness
+            .service
+            .snapshot()
+            .ai
+            .pending_intent
+            .as_ref()
+            .is_some_and(wfdiag_app::domain::ai_intent::PendingAiIntent::is_report)
+    );
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::CancelReport)
+            .is_accepted()
+    );
+    assert!(harness.service.snapshot().ai.pending_intent.is_none());
+    let events = harness.pump_briefly();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AppEvent::Report(ReportEvent::Cancelled)))
+    );
+    harness.shutdown(Duration::from_secs(2));
+}

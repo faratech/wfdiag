@@ -1522,12 +1522,17 @@ fn history_trends_section(
             Some(items) => {
                 let mut sorted: Vec<&TaskTrend> = items.iter().collect();
                 sorted.sort_by(|a, b| b.failed.cmp(&a.failed).then(a.task_id.cmp(&b.task_id)));
+                let catalog = wfdiag_native_diagnostics::catalog::get_all_tasks();
                 let rows: Vec<KeyedView> = sorted
                     .iter()
                     .take(8)
                     .filter(|trend| trend.failed > 0)
                     .enumerate()
                     .map(|(index, trend)| {
+                        let task_label = catalog
+                            .iter()
+                            .find(|task| task.id == trend.task_id)
+                            .map_or_else(|| trend.task_id.clone(), |task| task.name.clone());
                         KeyedView::new(
                             index,
                             Grid::new()
@@ -1535,7 +1540,7 @@ fn history_trends_section(
                                 .columns([GridLength::Star(1.0), GridLength::Auto])
                                 .children((
                                     TextBlock::new()
-                                        .text(trend.task_id.clone())
+                                        .text(task_label)
                                         .font_size(CAPTION)
                                         .text_trimming(TextTrimming::CharacterEllipsis)
                                         .vertical_alignment(VerticalAlignment::Center),

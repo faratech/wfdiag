@@ -17,9 +17,10 @@ impl WfdiagShell {
     ) {
         match message {
             SettingsMsg::OpenChatGpt => {
-                self.open_settings();
-                self.settings.provider_setup_index = 10;
-                self.settings.section = crate::dialogs::settings::state::SettingsSection::Providers;
+                self.open_settings_at(
+                    crate::dialogs::settings::state::SettingsSection::Providers,
+                    Some(10),
+                );
             }
             SettingsMsg::ChatGpt(command) => {
                 let outcome = self.dispatch(wfdiag_app::AppCommand::ChatGptAccount(command));
@@ -78,6 +79,8 @@ impl WfdiagShell {
                 );
             }
             SettingsMsg::Open => self.open_settings(),
+            SettingsMsg::OpenSection(section) => self.open_settings_at(section, None),
+            SettingsMsg::ActivateSetupProvider => self.activate_setup_provider(),
             SettingsMsg::SelectSection(section) => self.settings.section = section,
             SettingsMsg::Dialog { epoch, action } => {
                 self.apply_settings_dialog_action(epoch, action);

@@ -328,10 +328,73 @@ impl AppService {
             ai_enabled: self.snapshot.settings.ai_enabled,
             provider_loading: self.snapshot.provider_loading,
             provider_status: self.snapshot.provider_status.as_ref(),
-            scan_busy: self.snapshot.scan_busy(),
+            scan_busy: self.scan.is_busy(),
             chat_busy: self.chat_pending.is_some(),
             report_busy: self.report_pending.is_some(),
         }
+    }
+
+    /// Launch or wait for a prerequisite Quick Scan when a parked AI intent
+    /// still lacks scan evidence. Returns `true` if the intent remains parked
+    /// (or failed) and should not run yet.
+    fn ensure_pending_intent_scan(&mut self, intent: &PendingAiIntent) -> bool {
+        let needs_scan = self.scan.snapshot().results.is_empty()
+            && match intent {
+                PendingAiIntent::Chat { prompt } => requires_scan_data(prompt),
+                PendingAiIntent::Report { .. } => true,
+            };
+        if !needs_scan {
+            return false;
+        }
+        let scan_busy = self.scan.is_busy();
+        if !scan_busy {
+            let outcome = self.start_scan(wfdiag_native_diagnostics::ScanKind::Quick, None);
+            if let Some(message) = dropped_request_text(&outcome) {
+                self.pending_intent = None;
+                self.snapshot.ai.pending_intent = None;
+                self.snapshot.ai.preparation_error = Some(message.clone());
+                match intent {
+                    PendingAiIntent::Chat { .. } => {
+                        self.queue
+                            .push(AppEvent::Chat(ChatEvent::Failed { message }));
+                    }
+                    PendingAiIntent::Report { .. } => {
+                        self.queue
+                            .push(AppEvent::Report(ReportEvent::Failed { message }));
+                    }
+                }
+                return true;
+            }
+        }
+        let reason = match intent {
+            PendingAiIntent::Chat { .. } => {
+                if scan_busy {
+                    "Waiting for the active scan before asking the AI assistant…"
+                } else {
+                    "Running a Quick Scan before asking the AI assistant…"
+                }
+            }
+            PendingAiIntent::Report { .. } => {
+                if scan_busy {
+                    "Waiting for the active scan before generating the AI report…"
+                } else {
+                    "Running a Quick Scan before generating the AI report…"
+                }
+            }
+        };
+        match intent {
+            PendingAiIntent::Chat { .. } => {
+                self.queue.push(AppEvent::Chat(ChatEvent::Deferred {
+                    reason: reason.to_string(),
+                }));
+            }
+            PendingAiIntent::Report { .. } => {
+                self.queue.push(AppEvent::Report(ReportEvent::Deferred {
+                    reason: reason.to_string(),
+                }));
+            }
+        }
+        true
     }
 
     /// Re-evaluate the parked AI request after every prerequisite settles.
@@ -345,6 +408,9 @@ impl AppService {
         }
         match crate::domain::ai_intent::evaluate(&intent, self.readiness()) {
             IntentAction::Run => {
+                if self.ensure_pending_intent_scan(&intent) {
+                    return;
+                }
                 self.pending_intent = None;
                 self.snapshot.ai.pending_intent = None;
                 self.snapshot.ai.preparation_error = None;
@@ -416,9 +482,20 @@ impl AppService {
     }
 
     fn park_intent(&mut self, intent: &PendingAiIntent, reason: &str) -> DispatchOutcome {
+        if let Some(previous) = self.pending_intent.replace(intent.clone())
+            && std::mem::discriminant(&previous) != std::mem::discriminant(intent)
+        {
+            match previous {
+                PendingAiIntent::Chat { .. } => {
+                    self.queue.push(AppEvent::Chat(ChatEvent::Cancelled));
+                }
+                PendingAiIntent::Report { .. } => {
+                    self.queue.push(AppEvent::Report(ReportEvent::Cancelled));
+                }
+            }
+        }
         self.snapshot.ai.pending_intent = Some(intent.clone());
         self.snapshot.ai.preparation_error = None;
-        self.pending_intent = Some(intent.clone());
         match *intent {
             PendingAiIntent::Chat { .. } => self.queue.push(AppEvent::Chat(ChatEvent::Deferred {
                 reason: reason.to_string(),
@@ -586,6 +663,7 @@ impl AppService {
             }
             account.status = Some(status);
         }
+        self.queue.mark_changes(crate::SnapshotChanges::PROVIDERS);
     }
 
     fn provider_status(&self) -> Option<&AIProviderStatus> {
@@ -650,7 +728,7 @@ impl AppService {
         // A question about *this* PC needs evidence. A general Windows
         // question does not justify running diagnostics on the user's machine.
         if requires_scan_data(&prompt) && self.scan.snapshot().results.is_empty() {
-            let scan_busy = self.snapshot.scan_busy();
+            let scan_busy = self.scan.is_busy();
             let outcome = self.park_intent(
                 &PendingAiIntent::Chat {
                     prompt: prompt.clone(),
@@ -757,6 +835,17 @@ impl AppService {
             self.finish_chat_cancelled();
             return DispatchOutcome::accepted();
         }
+        if self
+            .pending_intent
+            .as_ref()
+            .is_some_and(PendingAiIntent::is_chat)
+        {
+            self.pending_intent = None;
+            self.snapshot.ai.pending_intent = None;
+            self.snapshot.ai.preparation_error = None;
+            self.queue.push(AppEvent::Chat(ChatEvent::Cancelled));
+            return DispatchOutcome::accepted();
+        }
         if self.chat_pending.is_none() {
             return DispatchOutcome::Ignored {
                 detail: "no chat turn is streaming",
@@ -786,6 +875,15 @@ impl AppService {
         self.chat_attempt = None;
         self.chat_consent = None;
         self.chat_policy_write = None;
+        if self
+            .pending_intent
+            .as_ref()
+            .is_some_and(PendingAiIntent::is_chat)
+        {
+            self.pending_intent = None;
+            self.snapshot.ai.pending_intent = None;
+            self.snapshot.ai.preparation_error = None;
+        }
         self.snapshot.ai.chat = crate::snapshot_ai::ChatSnapshot::default();
         self.queue.push(AppEvent::Chat(ChatEvent::SessionReset));
         DispatchOutcome::accepted()
@@ -1014,7 +1112,7 @@ impl AppService {
             ));
         }
         if self.scan.snapshot().results.is_empty() {
-            let scan_busy = self.snapshot.scan_busy();
+            let scan_busy = self.scan.is_busy();
             let outcome = self.park_intent(
                 &PendingAiIntent::Report { force_refresh },
                 if scan_busy {
@@ -1055,6 +1153,14 @@ impl AppService {
             let reason = self.provider_not_ready("generating");
             return DispatchOutcome::Rejected(reason);
         };
+        self.workers
+            .ensure_optional("report", &self.ports, &self.settings_service, &self.queue);
+        if self.workers.report.is_none() {
+            return DispatchOutcome::Rejected(unavailable(
+                "report",
+                self.workers.ai_error("report"),
+            ));
+        }
         let Some(session_id) = self.scan.snapshot().effective_session_id() else {
             return DispatchOutcome::Rejected(RejectReason::NotReady {
                 detail: "Run a scan before generating a report".to_string(),
@@ -1160,6 +1266,17 @@ impl AppService {
     }
 
     pub(super) fn cancel_report(&mut self) -> DispatchOutcome {
+        if self
+            .pending_intent
+            .as_ref()
+            .is_some_and(PendingAiIntent::is_report)
+        {
+            self.pending_intent = None;
+            self.snapshot.ai.pending_intent = None;
+            self.snapshot.ai.preparation_error = None;
+            self.queue.push(AppEvent::Report(ReportEvent::Cancelled));
+            return DispatchOutcome::accepted();
+        }
         let Some(request) = self.report_pending else {
             return DispatchOutcome::Ignored {
                 detail: "no report is being generated",
@@ -1286,24 +1403,38 @@ impl AppService {
     }
 
     pub(super) fn cancel_analysis(&mut self) -> DispatchOutcome {
-        let Some(pending) = self.analysis_pending.as_ref() else {
-            return DispatchOutcome::Ignored {
-                detail: "no analysis is running",
-            };
-        };
-        let request = pending.request;
-        let cancelled = self
-            .workers
-            .analysis
-            .as_ref()
-            .is_some_and(|runtime| runtime.cancel(request.get()));
-        if !cancelled
-            && let Some(pending) = self.analysis_pending.take()
-            && let Some(entry) = self.snapshot.ai.analyses.get_mut(&pending.task_id)
-        {
-            entry.busy = false;
+        if let Some(pending) = self.analysis_pending.as_ref() {
+            let request = pending.request;
+            let cancelled = self
+                .workers
+                .analysis
+                .as_ref()
+                .is_some_and(|runtime| runtime.cancel(request.get()));
+            if !cancelled
+                && let Some(pending) = self.analysis_pending.take()
+                && let Some(entry) = self.snapshot.ai.analyses.get_mut(&pending.task_id)
+            {
+                entry.busy = false;
+            }
+            return DispatchOutcome::accepted();
         }
-        DispatchOutcome::accepted()
+        if let Some((request, _)) = self.prioritization_pending {
+            let cancelled = self
+                .workers
+                .analysis
+                .as_ref()
+                .is_some_and(|runtime| runtime.cancel(request.get()));
+            if !cancelled {
+                self.prioritization_pending = None;
+                self.snapshot.ai.prioritization.busy = false;
+                self.queue
+                    .push(AppEvent::Prioritization(PrioritizationEvent::Cancelled));
+            }
+            return DispatchOutcome::accepted();
+        }
+        DispatchOutcome::Ignored {
+            detail: "no analysis is running",
+        }
     }
 
     pub(super) fn prioritize_issues(&mut self, force_refresh: bool) -> DispatchOutcome {
@@ -3585,6 +3716,8 @@ impl AppService {
                                 SubscriptionEvent::SignInOffered { provider },
                             ))));
                     }
+                    wfdiag_native_ai_provider::ProcessSubscriptionCliStatusSource::new()
+                        .invalidate(subscription_cli(provider));
                     let _ = self.request_provider_status();
                 } else {
                     let error =

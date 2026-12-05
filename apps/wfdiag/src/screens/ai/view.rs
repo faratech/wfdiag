@@ -3,11 +3,12 @@
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
-use crate::app::consts::BOT_AVATAR;
+use crate::app::consts::{AI_PROVIDER_IDS, BOT_AVATAR, CODEX_MODEL_IDS};
 use crate::app::message::Message;
 use crate::app::policy::{
     OnboardingAction, OnboardingCandidate, SignInBanner, SignInBannerAction,
-    ai_runtime_pill_compact, ai_workspace_height, onboarding_candidates, provider_display_name,
+    ai_runtime_pill_compact, ai_workspace_height, onboarding_candidates, ondevice_preference_gate,
+    provider_display_name, provider_display_name_from_wire, provider_selector_labels,
     shell_uses_short_layout, sign_in_banner,
 };
 use crate::app::screen::ShellEnv;
@@ -16,6 +17,7 @@ use crate::app::state::{
     FullScanConsent, Page,
 };
 use crate::dialogs::settings::msg::SettingsMsg;
+use crate::dialogs::settings::state::SettingsSection;
 use crate::fixtures::visual::VisualState;
 use crate::screens::ai::state::{AiMsg, AiScreen};
 use crate::widgets::badges::status_dot;
@@ -34,12 +36,15 @@ use crate::widgets::typography::{
     BODY, CAPTION, CARD_RADIUS, CONTROL_RADIUS, DIALOG_RADIUS, LABEL, MONOSPACE_FONT, ROW_RADIUS,
     SECTION, TITLE,
 };
+use std::collections::BTreeMap;
+use wfdiag_app::domain::catalog::CatalogState;
 use wfdiag_native_ai_chat::{
     ChatToolActivity, ChatToolActivityState, ChatToolHistory, ProviderUse,
 };
 use wfdiag_native_ai_provider::{
-    AIProvider, AIProviderStatus, parse_provider_preference, route_provider,
+    AIProvider, AIProviderPreference, AIProviderStatus, parse_provider_preference, route_provider,
 };
+use wfdiag_native_settings::AppSettings;
 use windows_reactor::*;
 
 pub(crate) fn ai_provider_pill_content(
@@ -155,6 +160,21 @@ impl AiScreen {
                 ))
                 .into()
         };
+        let provider_menu_items = build_provider_chip_menu_items(
+            env.settings,
+            self.provider_status.as_ref(),
+            self.status_loading,
+            &self.provider_catalogs,
+            &self.chatgpt,
+        );
+        let provider_menu = Menu::new(
+            provider_menu_items,
+            vc.callback(|key: Key| {
+                provider_chip_menu_message(&key).unwrap_or(Message::Settings(
+                    SettingsMsg::OpenSection(SettingsSection::AiAssistant),
+                ))
+            }),
+        );
         ai_page(
             &env.settings.preferred_ai_provider,
             env.palette,
@@ -205,7 +225,10 @@ impl AiScreen {
             vc.message(Message::Ai(AiMsg::NeverCloudFallback)),
             vc.message(Message::Ai(AiMsg::ApproveFullScan)),
             vc.message(Message::Ai(AiMsg::DismissFullScan)),
-            vc.message(Message::Settings(SettingsMsg::Open)),
+            vc.message(Message::Settings(SettingsMsg::OpenSection(
+                SettingsSection::AiAssistant,
+            ))),
+            provider_menu,
             vc.message(Message::Ai(AiMsg::CancelPendingIntent)),
             vc.message(Message::Ai(AiMsg::RetryPendingIntent)),
             self.report_text.as_deref(),
@@ -278,6 +301,7 @@ pub(crate) fn ai_page(
     approve_full_scan: Callback<()>,
     dismiss_full_scan: Callback<()>,
     open_settings: Callback<()>,
+    provider_menu: Menu,
     cancel_preparation: Callback<()>,
     retry_preparation: Callback<()>,
     report_text: Option<&str>,
@@ -366,7 +390,7 @@ pub(crate) fn ai_page(
             palette.muted
         },
         pill_compact,
-        open_settings.clone(),
+        provider_menu,
     );
 
     // The composer is part of the workspace's fixed bottom row. Matching the
@@ -508,8 +532,226 @@ pub(crate) fn ai_page(
         .into()
 }
 
-/// The provider chip in the composer: status dot, provider, locality and a
-/// chevron. It is the one route to AI settings on this page.
+fn configured_model_for_provider(provider: AIProvider, settings: &AppSettings) -> Option<&str> {
+    match provider {
+        AIProvider::FoundryLocal => settings.local_ai_model.as_deref(),
+        AIProvider::Ollama => settings.ollama_model.as_deref(),
+        AIProvider::CodexCli => settings.codex_model.as_deref(),
+        AIProvider::ClaudeCode => settings.claude_model.as_deref(),
+        AIProvider::OpenAI => settings.open_ai_model.as_deref(),
+        AIProvider::Anthropic => settings.anthropic_model.as_deref(),
+        AIProvider::Gemini => settings.gemini_model.as_deref(),
+        AIProvider::DeepSeek => settings.deepseek_model.as_deref(),
+        AIProvider::CustomOpenAI => settings.custom_model.as_deref(),
+        AIProvider::AionInstruct
+        | AIProvider::PhiSilica
+        | AIProvider::ChatGPT
+        | AIProvider::None => None,
+    }
+    .map(str::trim)
+    .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn build_provider_chip_menu_items(
+    settings: &AppSettings,
+    provider_status: Option<&AIProviderStatus>,
+    provider_loading: bool,
+    provider_catalogs: &BTreeMap<String, CatalogState>,
+    chatgpt: &wfdiag_native_chatgpt::AccountSnapshot,
+) -> Vec<MenuItem> {
+    if !settings.ai_enabled {
+        return vec![
+            MenuItem::disabled("header:disabled", "AI insights are turned off"),
+            MenuItem::separator("sep:settings"),
+            MenuItem::item("settings:ai", "AI settings…"),
+            MenuItem::item("settings:providers", "Configure providers…"),
+        ];
+    }
+
+    const INLINE_MODEL_LIMIT: usize = 8;
+    let mut items = Vec::new();
+    let preferred = parse_provider_preference(&settings.preferred_ai_provider);
+    let active = provider_status.map_or(AIProvider::None, |status| {
+        route_provider(preferred, status.availability())
+    });
+
+    // ---- Active provider's model switcher ---------------------------------
+    if active == AIProvider::ChatGPT {
+        if let Some(account) = chatgpt.selected()
+            && !account.models.is_empty()
+        {
+            let mut model_items: Vec<MenuItem> = account
+                .models
+                .iter()
+                .map(|model| {
+                    let checked = account.model.as_deref() == Some(model.slug.as_str());
+                    let label = if checked {
+                        format!("✓ {}", model.display_name)
+                    } else {
+                        model.display_name.clone()
+                    };
+                    MenuItem::item(format!("model:chatgpt:{}", model.slug), label)
+                })
+                .collect();
+            model_items.push(MenuItem::item("refresh_models", "Refresh models"));
+            if account.models.len() > INLINE_MODEL_LIMIT {
+                let current = account
+                    .model
+                    .as_deref()
+                    .map_or_else(|| "Model".to_string(), |slug| format!("Model ({slug})"));
+                items.push(MenuItem::submenu("submenu:models", current, model_items));
+            } else {
+                items.push(MenuItem::disabled("header:models", "Model (ChatGPT plan)"));
+                items.extend(model_items);
+            }
+            items.push(MenuItem::separator("sep:models"));
+        }
+    } else if !matches!(
+        active,
+        AIProvider::None | AIProvider::PhiSilica | AIProvider::AionInstruct
+    ) {
+        let wire = active.to_string();
+        let current_model = configured_model_for_provider(active, settings);
+        let catalog_state = provider_catalogs.get(&wire);
+        let default_label = catalog_state
+            .and_then(|state| state.catalog.as_ref())
+            .and_then(|catalog| catalog.default_model.as_deref())
+            .map_or_else(
+                || "Use provider default".to_string(),
+                |model| format!("Default ({model})"),
+            );
+        let default_text = if current_model.is_none() {
+            format!("✓ {default_label}")
+        } else {
+            default_label
+        };
+        let mut model_items = vec![MenuItem::item(format!("model:{wire}:"), default_text)];
+        let model_count =
+            if let Some(catalog) = catalog_state.and_then(|state| state.catalog.as_ref()) {
+                for model in &catalog.models {
+                    let checked = current_model == Some(model.id.as_str());
+                    let base = model
+                        .label
+                        .as_deref()
+                        .filter(|label| *label != model.id.as_str())
+                        .map_or_else(
+                            || model.id.clone(),
+                            |label| format!("{label} · {}", model.id),
+                        );
+                    let label = if checked { format!("✓ {base}") } else { base };
+                    model_items.push(MenuItem::item(format!("model:{wire}:{}", model.id), label));
+                }
+                catalog.models.len()
+            } else if active == AIProvider::CodexCli {
+                for model_id in CODEX_MODEL_IDS {
+                    let checked = current_model == Some(model_id);
+                    let label = if checked {
+                        format!("✓ {model_id}")
+                    } else {
+                        model_id.to_string()
+                    };
+                    model_items.push(MenuItem::item(format!("model:{wire}:{model_id}"), label));
+                }
+                CODEX_MODEL_IDS.len()
+            } else {
+                if catalog_state.is_some_and(|state| state.loading) {
+                    model_items.push(MenuItem::disabled("models:loading", "Loading models…"));
+                }
+                0
+            };
+        model_items.push(MenuItem::item("refresh_models", "Refresh models"));
+        if model_count > INLINE_MODEL_LIMIT {
+            let current_summary = current_model.unwrap_or("Default");
+            items.push(MenuItem::submenu(
+                "submenu:models",
+                format!("Model ({current_summary})"),
+                model_items,
+            ));
+        } else {
+            items.push(MenuItem::disabled(
+                "header:models",
+                format!("Model ({})", provider_display_name(active)),
+            ));
+            items.extend(model_items);
+        }
+        items.push(MenuItem::separator("sep:models"));
+    }
+
+    // ---- Provider switcher ------------------------------------------------
+    items.push(MenuItem::disabled("header:providers", "AI provider"));
+    let labels = provider_selector_labels(provider_status, provider_loading);
+    let selected_wire = match preferred {
+        AIProviderPreference::Auto => "auto",
+        AIProviderPreference::AionInstruct => "aion_instruct",
+        AIProviderPreference::PhiSilica => "phi_silica",
+        AIProviderPreference::FoundryLocal => "foundry_local",
+        AIProviderPreference::Ollama => "ollama",
+        AIProviderPreference::ChatGPT => "chatgpt",
+        AIProviderPreference::CustomOpenAI => "custom_openai",
+        AIProviderPreference::CodexCli => "codex_cli",
+        AIProviderPreference::ClaudeCode => "claude_code",
+        AIProviderPreference::OpenAI => "openai",
+        AIProviderPreference::Anthropic => "anthropic",
+        AIProviderPreference::Gemini => "gemini",
+        AIProviderPreference::DeepSeek => "deepseek",
+    };
+    for (id, label) in AI_PROVIDER_IDS.into_iter().zip(labels) {
+        let checked = id == selected_wire;
+        let display = if checked {
+            format!("✓ {label}")
+        } else {
+            label
+        };
+        let blocked = matches!(id, "phi_silica" | "aion_instruct")
+            && ondevice_preference_gate(id, provider_status, provider_loading)
+                .validate()
+                .is_err();
+        if blocked {
+            items.push(MenuItem::disabled(format!("provider:{id}"), display));
+        } else {
+            items.push(MenuItem::item(format!("provider:{id}"), display));
+        }
+    }
+
+    // ---- Settings shortcuts -----------------------------------------------
+    items.push(MenuItem::separator("sep:settings"));
+    items.push(MenuItem::item("settings:ai", "AI settings…"));
+    items.push(MenuItem::item("settings:providers", "Configure providers…"));
+    items
+}
+
+pub(crate) fn provider_chip_menu_message(key: &Key) -> Option<Message> {
+    let raw = key.as_str()?;
+    if raw == "settings:ai" {
+        return Some(Message::Settings(SettingsMsg::OpenSection(
+            SettingsSection::AiAssistant,
+        )));
+    }
+    if raw == "settings:providers" {
+        return Some(Message::Settings(SettingsMsg::OpenSection(
+            SettingsSection::Providers,
+        )));
+    }
+    if raw == "refresh_models" {
+        return Some(Message::Ai(AiMsg::RefreshActiveModels));
+    }
+    if let Some(wire) = raw.strip_prefix("provider:") {
+        return Some(Message::Ai(AiMsg::SelectProvider(wire.to_string())));
+    }
+    if let Some(rest) = raw.strip_prefix("model:")
+        && let Some((provider, model)) = rest.split_once(':')
+    {
+        return Some(Message::Ai(AiMsg::SelectModel {
+            provider: provider.to_string(),
+            model: (!model.is_empty()).then(|| model.to_string()),
+        }));
+    }
+    None
+}
+
+/// The provider chip in the composer: status dot, provider, active model or
+/// locality, and a chevron. Clicking opens a native WinUI dropdown menu to
+/// switch models, switch providers, or jump to AI settings.
 fn provider_chip(
     palette: Palette,
     provider: &str,
@@ -517,23 +759,29 @@ fn provider_chip(
     model: Option<&str>,
     dot: Color,
     compact: bool,
-    open_settings: Callback<()>,
+    menu: Menu,
 ) -> View {
     let mut children: Vec<View> = vec![
         status_dot(dot),
         TextBlock::new()
             .text(provider)
             .font_size(CAPTION)
-            .max_width(if compact { 150.0 } else { 220.0 })
+            .max_width(if compact { 150.0 } else { 200.0 })
             .text_trimming(TextTrimming::CharacterEllipsis)
             .vertical_alignment(VerticalAlignment::Center)
             .into(),
     ];
-    if !compact && !locality.is_empty() {
+    let secondary_detail = model
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(provider))
+        .or_else(|| (!locality.is_empty()).then_some(locality));
+    if !compact && let Some(detail) = secondary_detail {
         children.push(
             TextBlock::new()
-                .text(locality)
+                .text(detail)
                 .font_size(CAPTION)
+                .max_width(170.0)
+                .text_trimming(TextTrimming::CharacterEllipsis)
                 .foreground(palette.muted)
                 .vertical_alignment(VerticalAlignment::Center)
                 .into(),
@@ -558,10 +806,9 @@ fn provider_chip(
         name.push_str(", ");
         name.push_str(model);
     }
-    name.push_str(". Open AI settings");
+    name.push_str(". Choose provider or model");
     let chip = Button::new()
         .height(26.0)
-        .on_click(open_settings)
         .automation_name(name)
         .padding(Thickness::xy(8.0, 0.0))
         .resource_overrides(
@@ -584,10 +831,11 @@ fn provider_chip(
                 .orientation(Orientation::Horizontal)
                 .spacing(7.0)
                 .children(children),
-        );
+        )
+        .menu(menu);
     match model {
-        Some(model) => View::from(chip).tooltip(model),
-        None => chip.into(),
+        Some(model) => chip.tooltip(model),
+        None => chip,
     }
 }
 
@@ -1280,6 +1528,7 @@ pub(crate) fn ai_assistant_workspace(
                 let provider = message.provider_use.as_ref().map_or_else(
                     || "Assistant".to_string(),
                     |provider| {
+                        let name = provider_display_name_from_wire(&provider.provider_id);
                         let model = provider
                             .actual_models
                             .first()
@@ -1289,9 +1538,14 @@ pub(crate) fn ai_assistant_workspace(
                         let fallback = provider
                             .fallback_from
                             .as_deref()
-                            .map(|source| format!(" · fallback from {source}"))
+                            .map(|source| {
+                                format!(
+                                    " · fallback from {}",
+                                    provider_display_name_from_wire(source)
+                                )
+                            })
                             .unwrap_or_default();
-                        format!("{}{}{}", provider.provider_id, model, fallback)
+                        format!("{name}{model}{fallback}")
                     },
                 );
                 // Active assistant turn: show inline preparing/tool status
@@ -2021,14 +2275,16 @@ pub(crate) fn report_provider_attribution(
     let Some(provider_use) = provider_use else {
         return fallback_provider.map_or_else(
             || "Generated by the local AI assistant".to_string(),
-            |provider| format!("Generated by {provider}"),
+            |provider| format!("Generated by {}", provider_display_name_from_wire(provider)),
         );
     };
 
     let provider = if provider_use.provider_id.trim().is_empty() {
-        fallback_provider.unwrap_or("the AI assistant")
+        fallback_provider
+            .map(provider_display_name_from_wire)
+            .unwrap_or_else(|| "the AI assistant".to_string())
     } else {
-        provider_use.provider_id.as_str()
+        provider_display_name_from_wire(&provider_use.provider_id)
     };
     let actual_models = provider_use.actual_models.join(", ");
     let requested_model = provider_use
@@ -2060,7 +2316,7 @@ pub(crate) fn report_provider_attribution(
         .filter(|source| !source.trim().is_empty())
     {
         attribution.push_str(" · fallback from ");
-        attribution.push_str(source);
+        attribution.push_str(&provider_display_name_from_wire(source));
     }
     attribution
 }
@@ -2390,5 +2646,69 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn provider_chip_menu_lists_models_providers_and_settings() {
+        let settings = AppSettings {
+            preferred_ai_provider: "openai".to_string(),
+            open_ai_model: Some("gpt-5.4".to_string()),
+            ..AppSettings::default()
+        };
+        let status = provider_status(AIProvider::OpenAI);
+        let mut catalogs = BTreeMap::new();
+        catalogs.insert(
+            "openai".to_string(),
+            CatalogState {
+                catalog: Some(wfdiag_native_ai_provider::ModelCatalog {
+                    default_model: Some("gpt-5.4-mini".to_string()),
+                    models: vec![wfdiag_native_ai_provider::ModelCatalogEntry {
+                        id: "gpt-5.4".to_string(),
+                        label: Some("GPT-5.4".to_string()),
+                        description: None,
+                        metadata: None,
+                    }],
+                }),
+                loading: false,
+                stale: false,
+                error: None,
+                blocked: None,
+            },
+        );
+        let items = build_provider_chip_menu_items(
+            &settings,
+            Some(&status),
+            false,
+            &catalogs,
+            &wfdiag_native_chatgpt::AccountSnapshot::default(),
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Item { key, label, .. }
+                if key.as_str() == Some("model:openai:gpt-5.4") && label.starts_with("✓ ")
+        )));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Item { key, label, .. }
+                if key.as_str() == Some("provider:openai") && label.starts_with("✓ ")
+        )));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Item { key, .. } if key.as_str() == Some("settings:ai")
+        )));
+        assert!(matches!(
+            provider_chip_menu_message(&Key::from("provider:ollama")),
+            Some(Message::Ai(AiMsg::SelectProvider(p))) if p == "ollama"
+        ));
+        assert!(matches!(
+            provider_chip_menu_message(&Key::from("model:openai:gpt-5.4")),
+            Some(Message::Ai(AiMsg::SelectModel { provider, model }))
+                if provider == "openai" && model.as_deref() == Some("gpt-5.4")
+        ));
+        assert!(matches!(
+            provider_chip_menu_message(&Key::from("model:openai:")),
+            Some(Message::Ai(AiMsg::SelectModel { provider, model }))
+                if provider == "openai" && model.is_none()
+        ));
     }
 }
