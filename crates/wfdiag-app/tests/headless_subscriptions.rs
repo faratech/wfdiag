@@ -491,8 +491,8 @@ fn an_explicit_signed_out_cli_preference_raises_sign_in_required_instead_of_a_ba
         sign_in_required(&events).is_empty(),
         "Auto routes to OpenAI, so nothing is required yet"
     );
-    // The shell persists the preference and applies it to the backend; both
-    // halves happen here so the refusal below reads the persisted choice.
+    // UpdateSetting already applies the persisted preference to the backend.
+    // A fast reply can arrive in the same drain as Settings::Updated (#522).
     assert!(
         harness
             .service
@@ -501,32 +501,25 @@ fn an_explicit_signed_out_cli_preference_raises_sign_in_required_instead_of_a_ba
             ))
             .is_accepted()
     );
-    harness.pump_for("the setting", |event| {
+    let events = harness.pump_for("the applied Codex preference", |event| {
         matches!(
             event,
-            AppEvent::Settings(wfdiag_app::SettingsEvent::Updated { .. })
+            AppEvent::Provider(ProviderEvent::PreferenceApplied { preference, .. })
+                if preference == CODEX
         )
     });
-    assert!(
-        harness
-            .service
-            .dispatch(AppCommand::SetProviderPreference {
-                preference: CODEX.to_string(),
-            })
-            .is_accepted()
-    );
-    let events = harness.pump_for("the preference", |event| {
-        matches!(
-            event,
-            AppEvent::Provider(ProviderEvent::PreferenceApplied { .. })
-        )
-    });
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::Settings(wfdiag_app::SettingsEvent::Updated { settings })
+            if settings.preferred_ai_provider == CODEX
+    )));
     assert_eq!(
-        sign_in_required(&events)
-            .iter()
-            .map(|(_, _, reason)| *reason)
-            .collect::<Vec<_>>(),
-        [SignInRequiredReason::ExplicitPreference]
+        sign_in_required(&events),
+        [(
+            SubscriptionAuthProvider::Codex,
+            CliObstacle::NoStoredLogin,
+            SignInRequiredReason::ExplicitPreference
+        )]
     );
 
     let outcome = harness.service.dispatch(AppCommand::ChatSend {
