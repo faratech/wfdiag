@@ -28,6 +28,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the hosted desktop fits the required viewports
+        shell: powershell
+        run: .\scripts\prepare-hosted-desktop.ps1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

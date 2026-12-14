@@ -52,6 +52,9 @@ jobs:
       EXE: target\${{ matrix.triple }}\release\wfdiag.exe
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the hosted desktop fits the required viewports
+        shell: powershell
+        run: .\scripts\prepare-hosted-desktop.ps1
 
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
