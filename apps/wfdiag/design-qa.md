@@ -2,25 +2,25 @@
 
 ## Authority and method
 
-The visual authority is the Microsoft Store-signed WFDiag 2.5.8 package installed on this host,
-not the earlier 2.5.4 development captures. The 18 immutable source states, their exact logical
-viewports, source version, and SHA-256 hashes are recorded in
-`reactor-baselines/manifest.json` and stored under
-`reactor-baselines/captures/store-2.5.8`.
+For release approval, use the Store-signed package matching `version.json`.
+The 18 historical references from 2.5.8 have their original provenance and
+checksums in [the manifest](../../reactor-baselines/manifest.json).
+[Fixture comparisons](../../reactor-baselines/README.md) are useful for
+reproducing a UI change. They cannot establish a Store or live-device result.
 
 `apps/wfdiag` is a manually composed native WinUI 3 shell through Windows Reactor at the pinned
 `windows-rs` revision. It does not host WebView2, HTML, CSS, JavaScript, the React bundle, or a
 web/native UI bridge.
 
-The ARM64 self-contained build is launched on Windows through WSL interop and captured with
+For each architecture, capture the self-contained validation build with
 `scripts/capture-window.ps1`. That helper enters a per-monitor-v2 DPI context, sizes the DWM-visible
 frame to the requested logical viewport, captures the native window, and density-normalizes only
 when necessary. Every review puts the Store image on the left and the native image on the right in
 one combined input; screenshots viewed independently are not treated as QA.
 
-## Current paired evidence
+## Historical paired evidence
 
-The final ARM64 candidate has matching-viewport native captures and source-left/native-right pairs
+The original ARM64 validation host held matching-viewport native captures and source-left/native-right pairs
 for all 18 Store 2.5.8 states under `captures-2.5.8/final`. The complete contact sheet is
 `captures-2.5.8/final/all-18-comparisons-contact.png`. The primary-state paths retained below are:
 
@@ -103,9 +103,9 @@ cancellation interactions still require the matrices below.
 - Validate UI Automation roles, names, keyboard traversal, text scaling, high contrast, and screen
   reader output on the candidate runtime.
 - Finish clean-machine framework-dependent Store/MSIX and self-contained direct-installer matrices.
-- Resolve the pinned Reactor revision's upstream window lifecycle and accelerator gaps. The current
-  reviewed Win32 isolation preserves behavior, but cannot substitute for the official-Reactor-API
-  release gate.
+- Exercise window lifecycle and keyboard shortcuts on each architecture. The
+  [cutover decision](../../docs/REACTOR_MIGRATION.md#cutover-decision-2026-09-01)
+  accepted the current native integration. Device behavior still requires review.
 
 Native WinUI and the CSS implementation do not use the same font rasterizer, focus visuals, input
 chrome, or backdrop pipeline. Small raster-level differences can remain even after all measured
@@ -113,9 +113,6 @@ layout, content, color, and behavior requirements match. They must be recorded e
 information, changed behavior, incorrect state, or lost brand hierarchy are not acceptable as
 native-fidelity exceptions.
 
-**Current result: native direction implemented and current-version parity work active; production
-cutover remains blocked.**
-
-Do not replace the shipping Tauri UI until every manifest state has a same-version combined review,
-the backend and desktop-service adapters are complete, and the runtime/packaging/device gates pass.
-WebView2 is not part of the selected UI architecture.
+Follow the [clean-machine protocol](../../docs/validation/clean-machine-protocol.md)
+and attach the current comparisons, accessibility findings and service results
+to the relevant manifest entries. Sign off only after reviewing both architectures.

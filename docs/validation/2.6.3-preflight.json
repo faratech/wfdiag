@@ -91,7 +91,6 @@
         "crashCount": 0
       }
     ],
-    "fixtureImagesMatchingReviewedHashes": 8,
     "loopbackAI": {
       "startedAtUtc": "2026-12-14T04:29:33.6552969Z",
       "completedAtUtc": "2026-12-14T04:30:21.1754712Z",
@@ -103,6 +102,17 @@
       "regenerateCheck": "passed",
       "gracefulClose": true,
       "failures": []
+    },
+    "supplementalVariants": {
+      "states": 6,
+      "themes": [
+        "dark",
+        "light",
+        "system"
+      ],
+      "dpi": 144,
+      "reducedMotion": true,
+      "images": 18
     }
   },
   "store": {
@@ -145,6 +155,25 @@
           "WFDiag-2.6.3-arm64-unsigned-setup.exe": "96ba19fcbd8c836658fdcf251fdbd8ca69994cdf35262361e5e9229548fe7888",
           "WFDiag-2.6.3-arm64-unsigned-portable.zip": "c2901cb254c29a3d1f8644a3365167b56746fe2541f72844e4ea69bfb95e4608"
         }
+      }
+    }
+  },
+  "hostedFixtureValidation": {
+    "revision": "fc0e57e2df08670daca94606b14687f3100296f3",
+    "workflow": "https://github.com/faratech/wfdiag/actions/runs/49217746116",
+    "checks": "Each image matched its state, PNG dimensions, DPI, contrast, animation setting and recorded SHA-256. These are validation builds.",
+    "results": {
+      "x64": {
+        "frameCount": 36,
+        "dpi": 96,
+        "executableSha256": "80d7b643d2b816e5e7ed6d69c871ca1af00f871a827c1963b9e1d3e562474bef",
+        "artifactSha256": "5d98c119cf8d74b32a7950937b198d18217c5eb80567798b55411b3941b6411e"
+      },
+      "arm64": {
+        "frameCount": 36,
+        "dpi": 96,
+        "executableSha256": "84b68bc7d5d81cb6da14dccc5d96b25709086e31ffecfa1a6d3ef41ae7c82a0a",
+        "artifactSha256": "737f9d5e7014b760c4c95ceb7ead98c898fc630960694b91cb695aa08b545a7e"
       }
     }
   }

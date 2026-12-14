@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import struct
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,21 @@ class CheckVariantsTest(unittest.TestCase):
             any(f["code"] == "variants.defects" and
                 "processes-refresh-rendering" in f["message"] for f in findings))
 
+    def test_physical_frame_must_match_logical_dpi_even_with_a_fresh_hash(self):
+        header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", 2160, 1500)
+        record = _write_capture(self.directory, "monitor-empty-dark-reduced", header)
+        record.update(dpi=144, scale=1.5, logicalWidth=1440, logicalHeight=1000, reducedMotion=True)
+        path = self.directory / record["png"]
+        self.assertTrue(self.module.matches_viewport(record, path))
+        path.write_bytes(header[:16] + struct.pack(">II", 1030, 781))
+        record["sha256"] = self.module.sha256_of(path)
+        document = {"schema": 1, "variants": [record],
+                    "defects": [{"id": "processes-refresh-rendering"}]}
+        findings = self.module.evaluate(document, self.directory)
+        self.assertEqual([f["code"] for f in findings if f["severity"] == "error"],
+                         ["variants.viewport"])
+        self.assertTrue(any("monitor-empty-dark-normal" in f["message"] for f in findings))
+
     def test_reviewed_checkout_and_regressions(self):
         repo = Path(__file__).resolve().parents[1]
         document = json.loads((repo / "reactor-baselines" / "variants.json").read_text(
@@ -97,6 +113,9 @@ class CheckVariantsTest(unittest.TestCase):
             ("state", "wrong-state", "variants.identity"),
             ("highContrast", True, "variants.identity"),
             ("reducedMotion", True, "variants.identity"),
+            ("logicalWidth", 1, "variants.viewport"),
+            ("dpi", 0, "variants.viewport"),
+            ("scale", 0, "variants.viewport"),
             ("executableSha256", "missing", "variants.provenance"),
             ("observedText", "", "variants.provenance"),
             ("applicationVersion", "0.0.0", "variants.provenance"),

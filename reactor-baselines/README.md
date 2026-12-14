@@ -16,6 +16,19 @@ revision, build and review, use repository-relative paths, and retain the
 existing defect history. Check `python3 scripts/check-variants.py` on a clean
 checkout. CI runs the same check. These images do not establish Store provenance.
 
+[Capture Windows fixture variants](../.github/workflows/visual-variants.yml)
+runs on disposable x64 and ARM64 desktops. It collects all six states in dark,
+light and system themes with normal and reduced motion. Download and review the
+original files before promoting a set. Preserve the capture revision and the
+SHA-256 of the measured executable on each record.
+
+With no motion switch the script observes the Windows animation preference.
+`-NormalMotion` and `-IncludeReducedMotion` temporarily change that preference
+if necessary, then restore and verify the original value. Use these overrides
+on a disposable test desktop. High contrast is detected and receives a separate
+image ID. `-ExpectedDpi 144` checks for 150% scaling, without changing it.
+Use a new output and report directory per architecture, DPI and executable.
+
 ## Store reference set
 
 `manifest.json` is the machine-readable visual oracle for the browserless

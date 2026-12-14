@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -38,6 +39,22 @@ def sha256_of(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest().upper()
+
+
+def matches_viewport(record: dict, path: Path) -> bool:
+    """Compare the raw, window-only PNG to the actual per-monitor DPI."""
+    dpi, width, height = (record.get(k) for k in ("dpi", "logicalWidth", "logicalHeight"))
+    if not all(type(value) is int and value > 0 for value in (dpi, width, height)):
+        return False
+    if record.get("scale") != dpi / 96:
+        return False
+    with path.open("rb") as stream:
+        header = stream.read(24)
+    return (
+        len(header) == 24
+        and header[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        and struct.unpack(">II", header[16:]) == (round(width * dpi / 96), round(height * dpi / 96))
+    )
 
 
 def evaluate(document: dict, root: Path, *, reviewed: bool = False) -> list[dict]:
@@ -94,7 +111,10 @@ def evaluate(document: dict, root: Path, *, reviewed: bool = False) -> list[dict
                 continue
             motion = "reduced" if record.get("reducedMotion") else "normal"
             contrast = "-high-contrast" if record.get("highContrast") else ""
-            if identifier != f"{record.get('state')}-{record.get('theme')}-{motion}{contrast}":
+            if (not isinstance(record.get("reducedMotion"), bool)
+                    or not isinstance(record.get("highContrast"), bool)
+                    or record.get("theme") not in ("dark", "light", "system")
+                    or identifier != f"{record.get('state')}-{record.get('theme')}-{motion}{contrast}"):
                 finding("error", "variants.identity", f"metadata does not match '{identifier}'")
             if (record.get("applicationVersion") != document.get("applicationVersion")
                     or record.get("architecture") not in ("x64", "arm64")
@@ -107,10 +127,9 @@ def evaluate(document: dict, root: Path, *, reviewed: bool = False) -> list[dict
             finding("error", "variants.capture",
                     f"variant '{identifier}' references a missing file: {png}")
             continue
-        if reviewed:
-            with png_path.open("rb") as handle:
-                if handle.read(8) != b"\x89PNG\r\n\x1a\n":
-                    finding("error", "variants.capture", f"variant '{identifier}' is not a PNG")
+        if (reviewed or "dpi" in record) and not matches_viewport(record, png_path):
+            finding("error", "variants.viewport",
+                    f"variant '{identifier}' is missing or disagrees with PNG geometry or DPI")
         actual = sha256_of(png_path)
         if actual != expected_hash:
             finding("error", "variants.capture",
