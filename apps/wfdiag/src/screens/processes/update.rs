@@ -87,6 +87,7 @@ impl ProcessesScreen {
     /// Sort the heaviest consumers first without asking for a page: the
     /// caller navigates here next, and navigation requests the first page.
     pub(crate) fn focus(&mut self, sort_key: ProcessSortKey) {
+        self.filter.clear();
         self.sort_key = sort_key;
         self.sort_direction = ProcessSortDirection::Desc;
         self.offset = 0;
@@ -256,7 +257,24 @@ pub(crate) const fn live_tick_refreshes(
 
 #[cfg(test)]
 mod tests {
-    use super::live_tick_refreshes;
+    use super::{ProcessSortDirection, ProcessSortKey, ProcessesScreen, live_tick_refreshes};
+
+    #[test]
+    fn issue_shortcuts_reset_search_and_show_the_heaviest_processes_first() {
+        for key in [ProcessSortKey::CpuPercent, ProcessSortKey::MemoryMb] {
+            let mut screen = ProcessesScreen {
+                filter: "unrelated".into(),
+                offset: 100,
+                sort_direction: ProcessSortDirection::Asc,
+                ..Default::default()
+            };
+            screen.focus(key);
+            assert!(screen.filter.is_empty());
+            assert_eq!(screen.offset, 0);
+            assert_eq!(screen.sort_key, key);
+            assert_eq!(screen.sort_direction, ProcessSortDirection::Desc);
+        }
+    }
 
     #[test]
     fn the_live_tick_refreshes_only_on_the_processes_page_when_the_interval_elapsed() {
