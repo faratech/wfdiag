@@ -945,9 +945,16 @@ pub(crate) fn history_live_comparison(
                 )
             })
             .collect::<Vec<_>>();
-        let changes: View = if comparison.total_changes == 0 {
+        let changes: View = if comparison.shared_count() == 0 {
             TextBlock::new()
-                .text("No drift — both scans produced identical results.")
+                .text("Select a scan that includes some of the same checks to compare results.")
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        } else if comparison.total_changes == 0 {
+            TextBlock::new()
+                .text("No changes detected in the checks both scans ran.")
                 .font_size(CAPTION)
                 .foreground(palette.muted)
                 .text_wrapping(TextWrapping::Wrap)
@@ -958,6 +965,11 @@ pub(crate) fn history_live_comparison(
         StackPanel::new()
             .spacing(14.0)
             .children((
+                TextBlock::new()
+                    .text(comparison.coverage_text())
+                    .font_size(CAPTION)
+                    .foreground(palette.secondary)
+                    .text_wrapping(TextWrapping::Wrap),
                 history_stats(
                     palette,
                     output_changed,

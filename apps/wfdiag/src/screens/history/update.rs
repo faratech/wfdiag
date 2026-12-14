@@ -285,10 +285,7 @@ impl HistoryScreen {
             HistoryEvent::ComparedSummary { comparison } => {
                 self.comparing = false;
                 self.comparison_error = None;
-                cx.status(format!(
-                    "History comparison · {} changes",
-                    comparison.total_changes
-                ));
+                cx.status(comparison.coverage_text());
             }
             HistoryEvent::TaskDiff { diff } => {
                 self.task_diff_loading = false;

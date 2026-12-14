@@ -76,6 +76,34 @@ pub struct ComparisonSummary {
     pub status_unchanged: Vec<TaskChangeSummary>,
 }
 
+impl ComparisonSummary {
+    /// A check belongs to exactly one of these three shared-task partitions.
+    #[must_use]
+    pub fn shared_count(&self) -> usize {
+        self.new_failures.len() + self.new_successes.len() + self.status_unchanged.len()
+    }
+
+    /// Selection differences are coverage, never a regression or recovery.
+    #[must_use]
+    pub fn coverage_text(&self) -> String {
+        let shared = self.shared_count();
+        let latest_only = self.current_scan.task_count.saturating_sub(shared);
+        let earlier_only = self.previous_scan.task_count.saturating_sub(shared);
+        let compared = match shared {
+            0 => "No checks in common".to_string(),
+            1 => "1 check compared".to_string(),
+            n => format!("{n} checks compared"),
+        };
+        if latest_only == 0 && earlier_only == 0 {
+            compared
+        } else {
+            format!(
+                "{compared} · {latest_only} only in latest · {earlier_only} only in earlier scan"
+            )
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskChangeSummary {
     pub task_id: String,
@@ -1153,11 +1181,50 @@ mod tests {
         // regression — it must not inflate new_failures/total_changes
         let current = scan("cur", vec![("only_in_current", result(true, "x"))]);
         let previous = scan("prev", vec![("only_in_previous", result(true, "y"))]);
+        let summary =
+            ScanStorage::compute_comparison_summary_with_catalog(&current, &previous, &[]);
+        assert_eq!(summary.shared_count(), 0);
+        assert!(summary.coverage_text().starts_with("No checks in common"));
         let cmp = ScanStorage::compute_comparison(current, previous);
         assert_eq!(cmp.new_failures.len(), 0);
         assert_eq!(cmp.new_successes.len(), 0);
         assert_eq!(cmp.status_unchanged.len(), 0);
         assert_eq!(cmp.total_changes, 0);
+    }
+
+    #[test]
+    fn selection_coverage_is_separate_from_changes_in_the_shared_checks() {
+        let current = scan(
+            "current",
+            vec![
+                ("shared", result(true, "x")),
+                ("extra", result(true, "new")),
+            ],
+        );
+        let previous = scan("previous", vec![("shared", result(true, "x"))]);
+        let compare = |a, b| ScanStorage::compute_comparison_summary_with_catalog(a, b, &[]);
+        let partial = compare(&current, &previous);
+        assert_eq!(partial.shared_count(), 1);
+        assert_eq!(partial.total_changes, 0);
+        assert_eq!(
+            partial.coverage_text(),
+            "1 check compared · 1 only in latest · 0 only in earlier scan"
+        );
+        assert_eq!(
+            compare(&previous, &previous).coverage_text(),
+            "1 check compared"
+        );
+        let changed = scan(
+            "changed",
+            vec![
+                ("shared", result(false, "error")),
+                ("extra", result(true, "different")),
+            ],
+        );
+        let full = compare(&changed, &current);
+        assert_eq!(full.shared_count(), 2);
+        assert_eq!(full.total_changes, 2);
+        assert_eq!(full.coverage_text(), "2 checks compared");
     }
 
     #[test]
