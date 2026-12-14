@@ -1,0 +1,60 @@
+name: Capture Windows fixture variants
+
+# Disposable desktops only. Capture cannot promote a reference set or
+# publish software. Check both motion settings without touching a user's PC.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            triple: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            triple: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      EXE: target\${{ matrix.triple }}\debug\wfdiag.exe
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the validation app
+        run: cargo build --locked -p wfdiag --target ${{ matrix.triple }} --features self-contained,validation
+      - name: Capture both motion settings on the disposable runner
+        shell: powershell
+        run: |
+          $params = @{
+            Executable = $env:EXE
+            Themes = @("light","dark","system")
+            States = @("diagnostics-populated","monitor-empty","processes-empty","settings-bottom","scan-review","scan-review-compact")
+          }
+          .\scripts\capture-reactor-variants.ps1 @params -NormalMotion
+          .\scripts\capture-reactor-variants.ps1 @params -IncludeReducedMotion
+          $manifest = "validation-reports\variants\reports\variants.json"
+          $document = Get-Content $manifest -Raw | ConvertFrom-Json
+          if ($document.variants.Count -ne 36) { throw "Incomplete theme and motion coverage" }
+          $document | Add-Member -NotePropertyName sourceRevision -NotePropertyValue $env:GITHUB_SHA
+          $document | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding UTF8
+          python scripts/check-variants.py --manifest $manifest
+      - name: Upload unapproved fixture images for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-variants-${{ matrix.arch }}
+          path: |
+            validation-reports/variants/captures/*.png
+            validation-reports/variants/reports/variants.json
+          if-no-files-found: error

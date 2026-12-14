@@ -4,22 +4,25 @@
 # Variants are captured with the deterministic fixture environment so the
 # only difference between two captures of one state is the requested system
 # rendering variable (theme via WFDIAG_REACTOR_THEME, animation via
-# SPI_SETCLIENTAREAANIMATION). Reduced-motion capture first snapshots the
+# SPI_SETCLIENTAREAANIMATION). An explicit motion override first snapshots the
 # setting before Windows applies the temporary personalization change, then
 # restores and verifies that exact value in a finally block.
 #
 # Output: PNG captures under -OutputDirectory plus one variants.json record
 # per capture (validated by scripts/check-variants.py).
 
+[CmdletBinding(DefaultParameterSetName = "Normal")]
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [string]$OutputDirectory = "validation-reports\variants\captures",
     [string]$VariantsJson = "validation-reports\variants\reports\variants.json",
-    [ValidateSet("dark", "light")]
+    [ValidateSet("dark", "light", "system")]
     [string[]]$Themes = @("dark", "light"),
     [ValidateSet("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom", "scan-review", "scan-review-compact")]
     [string[]]$States = @("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom"),
-    [switch]$IncludeReducedMotion
+    [Parameter(ParameterSetName = "Reduced")][switch]$IncludeReducedMotion,
+    [Parameter(ParameterSetName = "Normal")][switch]$NormalMotion,
+    [ValidateSet(0, 96, 144, 192)][int]$ExpectedDpi = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,6 +31,7 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
 
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorEvidence.psm1") -Force
+Add-Type -AssemblyName System.Windows.Forms
 
 Add-Type @'
 using System;
@@ -151,15 +155,17 @@ $motionSnapshotTaken = $false
 $motionMutationAttempted = $false
 $originalMotionValue = $false
 try {
-    if ($IncludeReducedMotion) {
+    if ($IncludeReducedMotion -or $NormalMotion) {
         # Never attempt the mutation unless the exact original value is known.
         $originalMotionValue = Get-ClientAreaAnimation
         $motionSnapshotTaken = $true
         # Mark the attempt before calling SET so even a partial Win32 failure
         # takes the restoration path.
-        $motionMutationAttempted = $true
-        Set-ClientAreaAnimation -Enabled $false
-        Start-Sleep -Milliseconds 300
+        if ($originalMotionValue -ne [bool]$NormalMotion) {
+            $motionMutationAttempted = $true
+            Set-ClientAreaAnimation -Enabled ([bool]$NormalMotion)
+            Start-Sleep -Milliseconds 300
+        }
     }
 
     $records = @()
@@ -167,12 +173,14 @@ try {
     foreach ($theme in $Themes) {
         foreach ($state in $States) {
             $configuration = $stateCatalog[$state]
-            $motionReduced = $false
-            $motionLabel = "normal"
-            if ($IncludeReducedMotion) {
-                $motionReduced = $true
-                $motionLabel = "reduced"
+            # An existing accessibility preference must not be mislabeled
+            # as the normal-motion or default-contrast reference.
+            $motionReduced = -not (Get-ClientAreaAnimation)
+            if (($IncludeReducedMotion -and -not $motionReduced) -or ($NormalMotion -and $motionReduced)) {
+                throw "Windows did not retain the selected motion setting."
             }
+            $motionLabel = if ($motionReduced) { "reduced" } else { "normal" }
+            $highContrast = [Windows.Forms.SystemInformation]::HighContrast
 
             $variables = @{
                 WFDIAG_REACTOR_THEME = $theme
@@ -195,6 +203,7 @@ try {
                 -Seconds 10 -Variables $variables
             try {
                 $captureName = "$state-$theme-$motionLabel"
+                if ($highContrast) { $captureName += "-high-contrast" }
                 $capturePath = Join-Path $outputDirectory "$captureName.png"
                 $observed = Wait-VariantState -Process $session.process -State $state
                 $captureRecordPath = if ($capturePath.StartsWith($recordRoot, [StringComparison]::OrdinalIgnoreCase)) {
@@ -210,12 +219,20 @@ try {
 
                 $dpi = [WfDiagCaptureNative]::GetDpiForWindow($session.process.MainWindowHandle)
                 if ($dpi -eq 0) { throw "Could not determine window DPI for $captureName." }
+                if ($ExpectedDpi -and $dpi -ne $ExpectedDpi) {
+                    throw "Expected $ExpectedDpi DPI for $captureName, observed $dpi."
+                }
+                if ($highContrast -ne [Windows.Forms.SystemInformation]::HighContrast -or
+                    $motionReduced -ne (-not (Get-ClientAreaAnimation))) {
+                    throw "Accessibility settings changed while capturing $captureName."
+                }
                 $sha256 = (Get-FileHash -LiteralPath $capturePath -Algorithm SHA256).Hash
                 $records += [pscustomobject]@{
                     id = $captureName
                     theme = $theme
-                    highContrast = $false
+                    highContrast = $highContrast
                     reducedMotion = $motionReduced
+                    dpi = $dpi
                     scale = $dpi / 96.0
                     experimental = $false
                     state = $state

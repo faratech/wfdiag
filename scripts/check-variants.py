@@ -93,7 +93,8 @@ def evaluate(document: dict, root: Path, *, reviewed: bool = False) -> list[dict
                         f"variant '{identifier}' needs a repository-relative capture path")
                 continue
             motion = "reduced" if record.get("reducedMotion") else "normal"
-            if identifier != f"{record.get('state')}-{record.get('theme')}-{motion}":
+            contrast = "-high-contrast" if record.get("highContrast") else ""
+            if identifier != f"{record.get('state')}-{record.get('theme')}-{motion}{contrast}":
                 finding("error", "variants.identity", f"metadata does not match '{identifier}'")
             if (record.get("applicationVersion") != document.get("applicationVersion")
                     or record.get("architecture") not in ("x64", "arm64")

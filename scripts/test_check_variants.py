@@ -96,6 +96,8 @@ class CheckVariantsTest(unittest.TestCase):
             ("png", "apps/wfdiag/captures-2.5.8/variants/old.png", "variants.path"),
             ("png", str(repo / first["png"]), "variants.path"),
             ("state", "wrong-state", "variants.identity"),
+            ("highContrast", True, "variants.identity"),
+            ("reducedMotion", True, "variants.identity"),
             ("executableSha256", "missing", "variants.provenance"),
             ("observedText", "", "variants.provenance"),
             ("applicationVersion", "0.0.0", "variants.provenance"),
