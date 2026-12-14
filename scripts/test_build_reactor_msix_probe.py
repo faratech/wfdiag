@@ -1,13 +1,12 @@
 import importlib.util
 import json
-from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
-
+from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).with_name("build-reactor-msix-probe.py")
 SPEC = importlib.util.spec_from_file_location("build_reactor_msix_probe", SCRIPT_PATH)

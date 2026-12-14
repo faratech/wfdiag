@@ -12,7 +12,6 @@ import hashlib
 import importlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -20,6 +19,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 # Reuse the Store probe's target table, pin, version and PE reader.
 probe = importlib.import_module(
@@ -150,8 +150,10 @@ def compile_installers(args, version: str, payload: Path, msi: Path, setup: Path
         "-d", f"Version={version}", "-d", f"Publisher={publisher}", "-d", f"Payload={payload}",
         "-intermediateFolder", removals.parent / "wix", "-pdbtype", "none", "-out", msi,
     ], check=True)
-    definitions = dict(VERSION=version, ARCH=args.target, PAYLOAD=payload,
-                       PUBLISHER=publisher, DESTINATION=setup, REMOVE_LIST=removals)
+    definitions = {
+        "VERSION": version, "ARCH": args.target, "PAYLOAD": payload,
+        "PUBLISHER": publisher, "DESTINATION": setup, "REMOVE_LIST": removals,
+    }
     if not args.unsigned:
         definitions.update(SIGNTOOL=args.signtool, THUMBPRINT=args.thumbprint, TIMESTAMP=args.timestamp_url)
     subprocess.run([args.makensis, "/V2", "/WX", *(f"/D{k}={v}" for k, v in definitions.items()),

@@ -14,7 +14,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 SCRIPTS = Path(__file__).parent
 
 

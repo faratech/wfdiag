@@ -19,13 +19,10 @@ probe can never disagree about the manifest or the payload.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
 import re
-from pathlib import Path
 import shutil
 import struct
 import subprocess
@@ -33,7 +30,9 @@ import sys
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
-
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REACTOR_MANIFEST = PROJECT_ROOT / "apps/wfdiag" / "Cargo.toml"
@@ -820,7 +819,7 @@ def build_probe(args: argparse.Namespace) -> Path:
 
     report = {
         "schema_version": 1,
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "created_at_utc": datetime.now(UTC).isoformat(),
         "purpose": "non-publishing Reactor Store/MSIX alignment probe",
         "signed": False,
         "installed": False,

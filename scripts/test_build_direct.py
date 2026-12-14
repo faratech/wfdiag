@@ -1,14 +1,14 @@
 """Direct packaging checks that run without a Windows build or signing key."""
 
 import argparse
-from contextlib import redirect_stderr
 import io
-from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
 
 if __package__:
     from . import build_direct as direct

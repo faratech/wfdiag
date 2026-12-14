@@ -2,11 +2,11 @@
 
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import struct
 import tempfile
 import unittest
+from pathlib import Path
 
 if __package__:
     from . import import_store_baselines as importer

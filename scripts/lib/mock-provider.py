@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
         # prompts, or authorization headers.
         print(f"{self.command} {self.path} - {fmt % args}", flush=True)
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         if self.path.startswith("/v1/models"):
             body = b'{"data":[]}'
             self.send_response(200)
@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length).decode("utf-8", "replace")
         try:

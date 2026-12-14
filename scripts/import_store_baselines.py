@@ -8,16 +8,16 @@ existing baseline checks. It never sets a cutover or backend status to passed.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta
 import hashlib
 import importlib
 import json
-from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta
+from pathlib import Path, PureWindowsPath
 
 readiness = importlib.import_module(
     (f"{__package__}." if __package__ else "") + "check-reactor-readiness"
