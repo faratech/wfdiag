@@ -12,8 +12,8 @@
 # in the shared workspace target directory.
 
 param(
-    [string]$BuildRoot = "C:\Temp\claude\wfdiag",
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\validation-x64",
+    [string]$BuildRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$OutputDirectory = "validation-reports\x64",
     [string[]]$Suites = @("live-system", "chat", "report", "remediation"),
     [ValidateRange(30, 600)][int]$ScanWaitSeconds = 240
 )
@@ -29,17 +29,20 @@ if (-not (Test-Path -LiteralPath $cargo)) {
 # The suites this script drives set WFDIAG_REACTOR_* knobs (fixtures, page,
 # visual state, settings isolation) and read the --wfdiag-version-probe
 # document, all of which are compiled out without `validation` (#186, #212).
+$outputRoot = [IO.Directory]::CreateDirectory(
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
+$targetRoot = Join-Path $BuildRoot "target\validation"
 $buildArgs = @(
-    "build", "--target", "x86_64-pc-windows-msvc", "--features", "self-contained,validation"
+    "build", "--locked", "-p", "wfdiag", "--target-dir", $targetRoot,
+    "--target", "x86_64-pc-windows-msvc", "--features", "self-contained,validation"
 )
 Write-Host "Building x64 self-contained candidate..."
-& $cargo @buildArgs --manifest-path (Join-Path $BuildRoot "apps\wfdiag\Cargo.toml") 2>&1 |
-    Select-Object -Last 3
+& $cargo @buildArgs --manifest-path (Join-Path $BuildRoot "apps\wfdiag\Cargo.toml")
 if ($LASTEXITCODE -ne 0) {
     throw "x64 build failed with exit code $LASTEXITCODE."
 }
 
-$executable = Join-Path $BuildRoot "target\x86_64-pc-windows-msvc\debug\wfdiag.exe"
+$executable = Join-Path $targetRoot "x86_64-pc-windows-msvc\debug\wfdiag.exe"
 if (-not (Test-Path -LiteralPath $executable)) {
     throw "Built x64 executable not found: $executable"
 }
@@ -68,22 +71,28 @@ foreach ($suite in $Suites) {
     }
 
     Write-Host "=== Suite: $suite (emulated=$isEmulated) ==="
-    $outputDirectory = Join-Path $BuildRoot "validation-$suite"
-    $arguments = @{
-        Executable = $executable
-        OutputDirectory = $outputDirectory
-    }
+    $suiteDirectory = Join-Path $outputRoot $suite
+    # powershell.exe is a native command. Hashtable splatting does not turn
+    # keys into PowerShell named parameters at a subprocess boundary.
+    $arguments = @("-Executable", $executable, "-OutputDirectory", $suiteDirectory)
     # Only scan-driven suites declare this parameter. In particular, the
     # chat suite accepts ProviderWaitSeconds/HoldSeconds and Windows
     # PowerShell rejects an unknown -ScanWaitSeconds argument before it can
     # launch the test.
     if (@("report", "remediation") -contains $suite) {
-        $arguments.ScanWaitSeconds = $ScanWaitSeconds
+        $arguments += @("-ScanWaitSeconds", $ScanWaitSeconds)
     }
 
-    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
-        -File $scriptPath @arguments 2>&1
-    $code = $LASTEXITCODE
+    # Surface stderr from every failing child without losing the remaining
+    # suites or the JSON report on Windows PowerShell 5.1.
+    try {
+        $ErrorActionPreference = "Continue"
+        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath @arguments 2>&1
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = "Stop"
+    }
     $output | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
     $results += [pscustomobject]@{
         suite = $suite
@@ -103,7 +112,7 @@ $report = [ordered]@{
     failures = $failures
 }
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$reportPath = Join-Path $BuildRoot "x64-validation-$stamp.json"
+$reportPath = Join-Path $outputRoot "x64-validation-$stamp.json"
 $report | ConvertTo-Json -Depth 8 |
     Set-Content -LiteralPath $reportPath -Encoding UTF8
 Write-Host "Report: $reportPath"

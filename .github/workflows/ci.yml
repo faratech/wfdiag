@@ -75,6 +75,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ci
+      - name: Test Store evidence input checks
+        shell: powershell
+        run: .\scripts\test-reactor-evidence.ps1
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --features wfdiag/validation -- -D warnings
       - run: cargo test --locked --workspace --features wfdiag/validation

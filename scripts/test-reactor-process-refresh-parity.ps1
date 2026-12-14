@@ -9,13 +9,13 @@
 # Combined sheets are produced against the existing Store baseline when present.
 #
 # Output: PNGs + triptych JSON under -OutputDirectory and a record appended
-# to reactor-baselines/variants.json (validated by check-variants.py).
+# to the optional run-local variants manifest.
 
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\validation-process-refresh",
-    [string]$VariantsJson = "reactor-baselines\variants.json",
-    [string]$StoreBaselinePng = "reactor-baselines\captures\store-2.5.8\processes-populated-desktop-dark.png",
+    [string]$OutputDirectory = "validation-reports\process-refresh",
+    [string]$VariantsJson = "validation-reports\variants\reports\variants.json",
+    [string]$StoreBaselinePng,
     [ValidateRange(1, 20)][int]$HoldSeconds = 2,
     [ValidateRange(1, 5)][int]$RefreshCycles = 3,
     [ValidateRange(50, 1000)][int]$SampleIntervalMilliseconds = 100,
@@ -51,11 +51,34 @@ if ($version -ne $expectedVersion) {
     throw "Candidate version '$version' does not match repository version '$expectedVersion'."
 }
 
+# Keep the historical comparison available while the next signed reference
+# set is being collected. Never classify a cross-version pair as current.
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$contract = Get-Content -LiteralPath (Join-Path $repoRoot "reactor-baselines\manifest.json") -Raw |
+    ConvertFrom-Json
+$reference = @($contract.baseline.screenshots | Where-Object {
+    $_.id -ceq "processes-populated-desktop-dark"
+})
+if ($reference.Count -ne 1) { throw "Expected a unique Processes baseline." }
+$reference = $reference[0]
+$sourceVersion = $reference.source_application_version
+if (-not $StoreBaselinePng) { $StoreBaselinePng = Join-Path $repoRoot $reference.path }
+$storePath = (Resolve-Path -LiteralPath $StoreBaselinePng).ProviderPath
+if ((Get-FileHash -LiteralPath $storePath -Algorithm SHA256).Hash -ine $reference.sha256) {
+    throw "The supplied Processes reference does not match the manifest checksum."
+}
+$currentReference = ($sourceVersion -ceq $version -and
+    $contract.baseline.application_version -ceq $version -and
+    $contract.baseline.source_package.signature_kind -ceq "Store" -and
+    $contract.baseline.source_package.version -ceq "$version.0")
 $failures = [System.Collections.Generic.List[string]]::new()
 $evidence = [ordered]@{
     executable = $resolvedExecutable
     applicationVersion = $version
     suite = "process-refresh-parity"
+    sourceVersion = $sourceVersion
+    sourceSha256 = $reference.sha256
+    currentReference = $currentReference
     captures = @()
     refreshChecks = [ordered]@{
         refreshCycles = $RefreshCycles
@@ -470,38 +493,29 @@ try {
     Start-Sleep -Seconds 2
     $settled = Invoke-Capture "processes-refreshed"
 
-    # Combined sheets against the Store baseline when it exists.
-    $storeBaselinePath = Get-AbsolutePath -Path $StoreBaselinePng
-    if (Test-Path -LiteralPath $storeBaselinePath) {
-        # .Path may include the PowerShell provider prefix for WSL UNC paths;
-        # System.Drawing requires the native filesystem path.
-        $storePath = (Resolve-Path -LiteralPath $storeBaselinePath).ProviderPath
-        foreach ($pair in @(
-            @{ Reactor = $initial; Name = "processes-initial" },
-            @{ Reactor = $settled; Name = "processes-refreshed" },
-            @{ Reactor = $mid; Name = "processes-mid-refresh" })) {
-            $sheet = Join-Path $outputDirectory "$($pair.Name)-store-left-reactor-right.png"
-            New-CombinedImage -LeftPath $storePath -RightPath $pair.Reactor `
-                -OutputPath $sheet `
-                -LeftLabel "Store 2.5.8" -RightLabel "Reactor"
-            $evidence.captures += $sheet
-        }
-        Write-Host "Combined Store/Reactor sheets written."
+    foreach ($pair in @(
+        @{ Reactor = $initial; Name = "processes-initial" },
+        @{ Reactor = $settled; Name = "processes-refreshed" },
+        @{ Reactor = $mid; Name = "processes-mid-refresh" })) {
+        $sheet = Join-Path $outputDirectory "$($pair.Name)-store-left-reactor-right.png"
+        New-CombinedImage -LeftPath $storePath -RightPath $pair.Reactor `
+            -OutputPath $sheet `
+            -LeftLabel "Store $sourceVersion" -RightLabel "Reactor $version"
+        $evidence.captures += $sheet
     }
-    else {
-        Write-Warning "Store baseline '$StoreBaselinePng' not found; combined sheets skipped."
+    if (-not $currentReference) {
+        Write-Warning "Historical Store $sourceVersion comparison only. Current Store evidence is outstanding."
     }
 
     # Record the triptych in variants.json (defect evidence).
     $variantsPath = Get-AbsolutePath -Path $VariantsJson
     if (Test-Path -LiteralPath $variantsPath) {
         $document = Get-Content -LiteralPath $variantsPath -Raw | ConvertFrom-Json
-        $defectStatus = if ($failures.Count -eq 0) { "fixed" } else { "open" }
         $defects = @($document.defects | ForEach-Object {
             if ($_.id -eq "processes-refresh-rendering") {
                 $_ | Add-Member -NotePropertyName evidence -NotePropertyValue @(
                     $initial, $mid, $settled) -Force
-                $_ | Add-Member -NotePropertyName status -NotePropertyValue $defectStatus -Force
+                # Leave the reviewed defect status alone until both architectures are verified.
             }
             $_
         })

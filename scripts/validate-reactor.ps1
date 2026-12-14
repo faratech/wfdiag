@@ -23,7 +23,7 @@ param(
     # (2026-09-03 audit #315).
     [Parameter(Mandatory = $true)]
     [string]$Executable,
-    [string]$BuildRoot = "C:\Temp\claude\wfdiag",
+    [string]$BuildRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$ReportsRoot = "validation-reports"
 )
 
@@ -125,10 +125,7 @@ if ($Suite -contains "flows") {
 }
 
 if ($Suite -contains "visual") {
-    # Validation evidence is deliberately report-local. The capture scripts
-    # still support their historical tracked-manifest defaults for explicit
-    # baseline maintenance, but an ordinary validation run must never rewrite
-    # reactor-baselines/variants.json.
+    # Keep review evidence and the tracked variant set separate.
     $visualManifest = Join-Path $reportDirectory "visual-variants.json"
     $visualCaptureDirectory = Join-Path $reportDirectory "visual-variants"
 
@@ -150,8 +147,7 @@ if ($Suite -contains "visual") {
         -File (Join-Path $PSScriptRoot "test-reactor-process-refresh-parity.ps1") `
         -Executable $Executable `
         -OutputDirectory (Join-Path $reportDirectory "process-refresh") `
-        -VariantsJson $visualManifest `
-        -StoreBaselinePng (Join-Path $repoRoot "reactor-baselines\captures\store-2.5.8\processes-populated-desktop-dark.png") 2>&1
+        -VariantsJson $visualManifest 2>&1
     $code = $LASTEXITCODE
     $output | Select-Object -Last 8 | ForEach-Object { Write-Host "  $_" }
     $summary.suites["visual/process-refresh"] = @{ exitCode = $code }
@@ -175,7 +171,7 @@ if ($Suite -contains "x64") {
     Write-Host "`n=== x64 ==="
     $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
         -File (Join-Path $PSScriptRoot "test-reactor-x64.ps1") `
-        -BuildRoot $BuildRoot 2>&1
+        -BuildRoot $BuildRoot -OutputDirectory (Join-Path $reportDirectory "x64") 2>&1
     $code = $LASTEXITCODE
     $output | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
     $summary.suites["x64"] = @{ exitCode = $code }

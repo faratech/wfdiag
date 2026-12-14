@@ -18,13 +18,13 @@ depend on prepared scan/history/chat data must be explicitly acknowledged with
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\scripts\capture-store-baselines.ps1 `
   -State diagnostics-empty-desktop-dark `
-  -OutputDirectory C:\Temp\wfdiag-store-2.5.8 `
+  -OutputDirectory .\validation-reports\store `
   -RestartApplication
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\scripts\capture-store-baselines.ps1 `
   -CaptureAllFeasible `
-  -OutputDirectory C:\Temp\wfdiag-store-2.5.8 `
+  -OutputDirectory .\validation-reports\store `
   -RestartApplication
 #>
 
@@ -40,11 +40,11 @@ param(
     [switch]$ListStates,
 
     [Parameter(ParameterSetName = "Capture")]
-    [string]$OutputDirectory = "C:\Temp\wfdiag-store-2.5.8",
+    [string]$OutputDirectory,
 
-    [string]$PackageName = "32827MikeFara.WindowsForumDiagnostics",
+    [string]$PackageName,
 
-    [string]$ExpectedVersion = "2.5.8.0",
+    [string]$ExpectedVersion,
 
     [int]$WaitSeconds = 25,
 
@@ -170,7 +170,7 @@ $stateCatalog = [ordered]@{
     "settings-bottom-desktop-dark" = [pscustomobject]@{
         Width = 1440; Height = 900; Shortcut = "^2"; WaitMs = 900
         Prepared = $false
-        Requirement = "Settings opens over Live Monitor and its body is scrolled; no value is changed."
+        Requirement = "General settings open over Live Monitor with the last control visible. No value is changed."
         Action = "settings-bottom"
     }
 }
@@ -211,6 +211,15 @@ foreach ($stateId in $State) {
     if ($stateCatalog[$stateId].Prepared -and -not $TrustPreparedState) {
         throw "State '$stateId' requires prepared application data: $($stateCatalog[$stateId].Requirement) Re-run with -TrustPreparedState after verifying that precondition."
     }
+}
+
+Import-Module (Join-Path $PSScriptRoot "lib\ReactorEvidence.psm1") -Force
+Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
+$storeApplication = Get-WfdiagStoreApplication -PackageName $PackageName -ExpectedVersion $ExpectedVersion
+if (-not $OutputDirectory) {
+    $OutputDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) (
+        "validation-reports\store-{0}-{1}" -f $storeApplication.Evidence.applicationVersion,
+            $storeApplication.Evidence.binary.architecture)
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -295,45 +304,6 @@ public static class WfDiagStoreCaptureNative
 $previousDpiContext = [WfDiagStoreCaptureNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
 if ($previousDpiContext -eq [IntPtr]::Zero) {
     throw "Unable to enter the per-monitor DPI-aware thread context required for exact capture sizing."
-}
-
-function Get-InstalledStoreApplication {
-    $package = Get-AppxPackage -Name $PackageName |
-        Sort-Object -Property Version -Descending |
-        Select-Object -First 1
-    if ($null -eq $package) {
-        throw "The Microsoft Store package '$PackageName' is not installed for the current Windows user."
-    }
-
-    if ($package.SignatureKind.ToString() -ne "Store") {
-        throw "Package '$($package.PackageFullName)' is not Store-signed (SignatureKind=$($package.SignatureKind))."
-    }
-
-    $expected = [Version]$ExpectedVersion
-    if ($package.Version -ne $expected) {
-        throw "Expected Store version $expected but found $($package.Version) at '$($package.InstallLocation)'."
-    }
-
-    $manifestPath = Join-Path $package.InstallLocation "AppxManifest.xml"
-    [xml]$manifest = Get-Content -LiteralPath $manifestPath
-    $application = $manifest.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Applications']/*[local-name()='Application'][1]")
-    if ($null -eq $application -or [string]::IsNullOrWhiteSpace($application.Id)) {
-        throw "No Application Id was found in '$manifestPath'."
-    }
-
-    $executable = $application.Executable
-    if ([string]::IsNullOrWhiteSpace($executable)) {
-        throw "No executable was found for Application '$($application.Id)' in '$manifestPath'."
-    }
-
-    [pscustomobject]@{
-        Package = $package
-        ApplicationId = $application.Id
-        Aumid = "$($package.PackageFamilyName)!$($application.Id)"
-        Executable = $executable
-        ExecutablePath = Join-Path $package.InstallLocation $executable
-        ProcessName = [IO.Path]::GetFileNameWithoutExtension($executable)
-    }
 }
 
 function Find-StoreWindowProcess {
@@ -512,29 +482,15 @@ function Send-MouseWheel {
     Start-Sleep -Milliseconds 350
 }
 
-function Send-LogicalClick {
-    param(
-        [Parameter(Mandatory = $true)][IntPtr]$Hwnd,
-        [Parameter(Mandatory = $true)][int]$LogicalX,
-        [Parameter(Mandatory = $true)][int]$LogicalY
-    )
-
-    Focus-StoreWindow -Hwnd $Hwnd
-    Set-LogicalCursorPosition -Hwnd $Hwnd -LogicalX $LogicalX -LogicalY $LogicalY
-    [WfDiagStoreCaptureNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
-    Start-Sleep -Milliseconds 40
-    [WfDiagStoreCaptureNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
-    Start-Sleep -Milliseconds 120
-}
-
 function Open-SettingsDialog {
     param([Parameter(Mandatory = $true)][IntPtr]$Hwnd)
 
-    # At the fixed 1440x900 settings baseline size, the footer is stable. The
-    # icon column remains at x=35 whether the user's rail preference is open
-    # or collapsed, so this works in both layouts without clipboard/text input.
-    Send-LogicalClick -Hwnd $Hwnd -LogicalX 35 -LogicalY 698
-    Start-Sleep -Milliseconds 850
+    # General now contains the former bottom-of-dialog controls. The old
+    # Tauri rail coordinate can click a different command in the native app.
+    $root = [Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+    $deadline = (Get-Date).AddSeconds(10)
+    $null = Invoke-UiaButtonByName -Root $root -Name "Settings" -Deadline $deadline
+    $null = Wait-StatusText -Root $root -Accepted @("Close to tray") -Deadline $deadline
 }
 
 function Set-CaptureState {
@@ -563,7 +519,13 @@ function Set-CaptureState {
         "settings-bottom" {
             Start-Sleep -Milliseconds 450
             Open-SettingsDialog -Hwnd $Hwnd
-            Send-MouseWheel -Hwnd $Hwnd -LogicalX 720 -LogicalY 450 -Notches -28
+            # The last General control must be realized at this viewport.
+            $root = [Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+            $control = Wait-StatusText -Root $root -Accepted @("Max concurrent tasks") -Deadline (Get-Date).AddSeconds(10)
+            if ($control.statusElement.Current.IsOffscreen) {
+                Send-MouseWheel -Hwnd $Hwnd -LogicalX 720 -LogicalY 450 -Notches -28
+                if ($control.statusElement.Current.IsOffscreen) { throw "The last General setting is not visible." }
+            }
         }
         "chat-top" {
             Send-MouseWheel -Hwnd $Hwnd -LogicalX 450 -LogicalY 390 -Notches 28
@@ -589,7 +551,7 @@ function Save-WindowCapture {
     )
 
     $bounds = Get-WindowBounds -Hwnd $Hwnd
-    $absoluteOutput = [IO.Path]::GetFullPath($OutputPath)
+    $absoluteOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
     $directory = [IO.Path]::GetDirectoryName($absoluteOutput)
     [IO.Directory]::CreateDirectory($directory) | Out-Null
 
@@ -652,7 +614,6 @@ function Save-WindowCapture {
     return $absoluteOutput
 }
 
-$storeApplication = Get-InstalledStoreApplication
 $existing = Find-StoreWindowProcess -StoreApplication $storeApplication
 
 if ($RestartApplication -and $null -ne $existing) {
@@ -690,7 +651,7 @@ try {
         Write-Verbose "Requirement: $($definition.Requirement)"
 
         $measurement = Set-CaptureState -Hwnd $hwnd -Definition $definition
-        $outputPath = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) "$stateId.png"
+        $outputPath = Join-Path ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)) "$stateId.png"
         $savedPath = Save-WindowCapture `
             -Hwnd $hwnd `
             -OutputPath $outputPath `
@@ -709,6 +670,7 @@ try {
             signature_kind = $storeApplication.Package.SignatureKind.ToString()
             aumid = $storeApplication.Aumid
             executable = $storeApplication.ExecutablePath
+            executable_sha256 = $storeApplication.Evidence.binary.executableSha256
             logical_width = $definition.Width
             logical_height = $definition.Height
             dpi = $measurement.Dpi

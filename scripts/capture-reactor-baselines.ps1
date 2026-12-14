@@ -9,17 +9,20 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+Import-Module (Join-Path $PSScriptRoot "lib\ReactorEvidence.psm1") -Force
 $repoRoot = Split-Path $PSScriptRoot -Parent
+$expectedApplicationVersion = Get-WfdiagVersion
+$binary = Get-WfdiagBinaryIdentity -Executable $Executable
 $manifestPath = Join-Path $repoRoot "reactor-baselines\manifest.json"
 $captureScript = Join-Path $PSScriptRoot "capture-window.ps1"
 $versionProbeFlag = "--wfdiag-version-probe"
 $versionProbeEnvironment = "WFDIAG_REACTOR_VERSION_PROBE_FILE"
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $OutputDirectory = Join-Path $repoRoot "apps\wfdiag\captures-2.5.8\final"
+    $OutputDirectory = Join-Path $repoRoot "validation-reports\reactor-$expectedApplicationVersion-$($binary.architecture)"
 }
 
-$Executable = [IO.Path]::GetFullPath($Executable)
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$Executable = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Executable)
+$OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
     throw "Reactor executable does not exist: $Executable"
 }
@@ -104,10 +107,14 @@ $states = @{
 }
 
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-if ($manifest.baseline.application_version -ne "2.5.8") {
-    throw "This capture matrix is pinned to Store 2.5.8, but the manifest says '$($manifest.baseline.application_version)'."
+if ($manifest.baseline.application_version -cne $expectedApplicationVersion -or
+    $manifest.baseline.source_package.signature_kind -cne "Store" -or
+    $manifest.baseline.source_package.version -cne "$expectedApplicationVersion.0" -or
+    @($manifest.baseline.screenshots | Where-Object {
+        $_.source_application_version -cne $expectedApplicationVersion
+    }).Count -gt 0) {
+    throw "Capture the complete signed Store $expectedApplicationVersion set before comparing candidate frames."
 }
-$expectedApplicationVersion = [string]$manifest.baseline.application_version
 $executableApplicationVersion = Get-ReactorApplicationVersion -Path $Executable
 if ($executableApplicationVersion -cne $expectedApplicationVersion) {
     throw "Reactor executable reports application version '$executableApplicationVersion', but the baseline manifest requires '$expectedApplicationVersion'."
@@ -124,6 +131,8 @@ $environmentNames = @(
     "WFDIAG_REACTOR_SETTINGS",
     "WFDIAG_REACTOR_WIDTH",
     "WFDIAG_REACTOR_HEIGHT",
+    "WFDIAG_REACTOR_THEME",
+    "WFDIAG_REACTOR_LIVE_TEST_FIXTURE",
     # Hermetic capture: settings go to a scratch file and the tray never
     # starts, so baseline maintenance never writes the developer's real store.
     "WFDIAG_REACTOR_SETTINGS_TEST_PATH",
@@ -135,6 +144,8 @@ foreach ($name in $environmentNames) {
 }
 
 try {
+    [Environment]::SetEnvironmentVariable("WFDIAG_REACTOR_THEME", "dark", "Process")
+    [Environment]::SetEnvironmentVariable("WFDIAG_REACTOR_LIVE_TEST_FIXTURE", $null, "Process")
     foreach ($screenshot in $screenshots) {
         $id = [string]$screenshot.id
         if (-not $states.ContainsKey($id)) {
@@ -191,6 +202,7 @@ finally {
 
 [pscustomobject]@{
     executable = $Executable
+    binary = $binary
     sourceVersion = $expectedApplicationVersion
     executableVersion = $executableApplicationVersion
     captureCount = $screenshots.Count

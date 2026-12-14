@@ -1,19 +1,19 @@
 <#
 .SYNOPSIS
-Captures and validates the Microsoft Store 2.5.8 and native Reactor About dialogs.
+Compares the current Store and validation builds' About dialogs.
 
 .DESCRIPTION
-This script is intentionally pinned to the Store-signed ARM64 2.5.8 oracle on
-the validation host. It sizes each exact executable/PID to a 1440x1000 logical
-viewport at 144 DPI, opens About with UI Automation, captures the foreground
+The signed Store package and self-contained validation executable must match
+the release version and each other on x64 or ARM64. The script verifies
+the exact 1440x1000 logical viewport at the requested DPI (default 144),
+opens About with UI Automation, captures the foreground
 DWM-visible frame with CopyFromScreen, rejects missing dialog pixels, and
 writes source/native/combined images plus machine-readable evidence. The native
 candidate must also initially focus its header Close button, dismiss with
 Escape without exiting, dismiss through the exact about-close UIA button, and
 restore keyboard focus to the About navigation button after a final close.
 
-The script does not build Reactor. Supply a freshly built self-contained ARM64
-candidate; its version probe must report 2.5.8.
+Supply a self-contained build with the validation feature enabled.
 
 .EXAMPLE
 .\scripts\test-reactor-about-parity.ps1 `
@@ -31,6 +31,9 @@ param(
     [ValidateRange(10, 120)]
     [int]$WaitSeconds = 30,
 
+    [ValidateSet(96, 144, 192)]
+    [int]$Dpi = 144,
+
     [ValidateRange(0, 10)]
     [int]$SettleSeconds = 1
 )
@@ -40,47 +43,28 @@ Set-StrictMode -Version 3.0
 
 $logicalWidth = 1440
 $logicalHeight = 1000
-$requiredDpi = 144
-$physicalWidth = 2160
-$physicalHeight = 1500
-$oracleVersion = "2.5.8"
-$oraclePackageVersion = [Version]"2.5.8.0"
-$oraclePackageName = "32827MikeFara.WindowsForumDiagnostics"
-$oraclePackageFamilyName = (
-    "32827MikeFara.WindowsForumDiagnostics_t6j5qexy2jpp2")
-$oraclePackageFullName = (
-    "32827MikeFara.WindowsForumDiagnostics_2.5.8.0_arm64__t6j5qexy2jpp2")
-$oraclePublisherId = "t6j5qexy2jpp2"
-$oracleArchitecture = "Arm64"
-$oracleApplicationId = "App"
-$oracleExecutableName = "WindowsForum_Diagnostics.exe"
-$oracleAumid = "$oraclePackageFamilyName!$oracleApplicationId"
-$arm64PeMachine = [UInt16]0xAA64
+Import-Module (Join-Path $PSScriptRoot "lib\ReactorEvidence.psm1") -Force
+$requiredDpi = $Dpi
+$physicalWidth = [int]($logicalWidth * $requiredDpi / 96)
+$physicalHeight = [int]($logicalHeight * $requiredDpi / 96)
+$oracleVersion = Get-WfdiagVersion
+$binary = Get-WfdiagBinaryIdentity -Executable $Executable
+$candidateMachine = $binary.peMachine
 $versionProbeFlag = "--wfdiag-version-probe"
 $versionProbeEnvironment = "WFDIAG_REACTOR_VERSION_PROBE_FILE"
 $repoRoot = Split-Path $PSScriptRoot -Parent
-$versionPath = Join-Path $repoRoot "version.json"
 $resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
 $releaseDirectory = Split-Path -Parent $resolvedExecutable
 $startedAt = Get-Date
 $captureStamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
-if (-not (Test-Path -LiteralPath $versionPath -PathType Leaf)) {
-    throw "Canonical version file does not exist: $versionPath"
-}
-$canonicalVersion = [string](
-    (Get-Content -LiteralPath $versionPath -Raw | ConvertFrom-Json).version)
-if ($canonicalVersion -cne $oracleVersion) {
-    throw "This oracle is pinned to $oracleVersion, but version.json reports '$canonicalVersion'."
-}
-
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repoRoot (
-        "apps\wfdiag\captures-{0}\about-validation\{1}" -f
+        "validation-reports\about-{0}\{1}" -f
             $oracleVersion,
             $captureStamp)
 }
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $OutputDirectory) {
     $existingOutput = @(Get-ChildItem -LiteralPath $OutputDirectory -Force)
     if ($existingOutput.Count -gt 0) {
@@ -91,12 +75,12 @@ else {
     [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 }
 
-$storeLogicalPath = Join-Path $OutputDirectory "about-store-2.5.8.png"
-$storePhysicalPath = Join-Path $OutputDirectory "about-store-2.5.8.physical.png"
-$storeMetadataPath = Join-Path $OutputDirectory "about-store-2.5.8.capture.json"
-$nativeLogicalPath = Join-Path $OutputDirectory "about-reactor-arm64-2.5.8.png"
-$nativePhysicalPath = Join-Path $OutputDirectory "about-reactor-arm64-2.5.8.physical.png"
-$nativeMetadataPath = Join-Path $OutputDirectory "about-reactor-arm64-2.5.8.capture.json"
+$storeLogicalPath = Join-Path $OutputDirectory "about-store-$oracleVersion.png"
+$storePhysicalPath = Join-Path $OutputDirectory "about-store-$oracleVersion.physical.png"
+$storeMetadataPath = Join-Path $OutputDirectory "about-store-$oracleVersion.capture.json"
+$nativeLogicalPath = Join-Path $OutputDirectory "about-reactor-$($binary.architecture)-$oracleVersion.png"
+$nativePhysicalPath = Join-Path $OutputDirectory "about-reactor-$($binary.architecture)-$oracleVersion.physical.png"
+$nativeMetadataPath = Join-Path $OutputDirectory "about-reactor-$($binary.architecture)-$oracleVersion.capture.json"
 $combinedPath = Join-Path $OutputDirectory "about-store-left-reactor-right.png"
 $summaryPath = Join-Path $OutputDirectory "about-validation-summary.json"
 
@@ -306,32 +290,6 @@ function Write-JsonFile {
         Set-Content -LiteralPath $Path -Encoding UTF8
 }
 
-function Get-PeMachine {
-    param([Parameter(Mandatory = $true)][string]$Path)
-
-    $stream = [IO.File]::OpenRead($Path)
-    $reader = New-Object IO.BinaryReader($stream)
-    try {
-        if ($reader.ReadUInt16() -ne 0x5A4D) {
-            throw "'$Path' is not a PE image."
-        }
-        $stream.Position = 0x3C
-        $peOffset = $reader.ReadInt32()
-        if ($peOffset -lt 0 -or $peOffset -gt ($stream.Length - 6)) {
-            throw "'$Path' has an invalid PE header offset."
-        }
-        $stream.Position = $peOffset
-        if ($reader.ReadUInt32() -ne 0x00004550) {
-            throw "'$Path' has an invalid PE signature."
-        }
-        return [UInt16]$reader.ReadUInt16()
-    }
-    finally {
-        $reader.Dispose()
-        $stream.Dispose()
-    }
-}
-
 function Get-ReactorApplicationVersion {
     param([Parameter(Mandatory = $true)][string]$Path)
 
@@ -378,77 +336,6 @@ function Get-ReactorApplicationVersion {
             $previousProbePath,
             "Process")
         Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Get-OracleStoreApplication {
-    $packages = @(Get-AppxPackage -Name $oraclePackageName | Where-Object {
-        $_.PackageFamilyName -ceq $oraclePackageFamilyName
-    })
-    $matching = @($packages | Where-Object {
-        $_.PackageFullName -ceq $oraclePackageFullName
-    })
-    if ($matching.Count -ne 1) {
-        $found = if ($packages.Count -eq 0) {
-            "none"
-        }
-        else {
-            ($packages | ForEach-Object { $_.PackageFullName }) -join ", "
-        }
-        throw "Expected exact Store package '$oraclePackageFullName'; found: $found."
-    }
-
-    $package = $matching[0]
-    if ($package.Name -cne $oraclePackageName) {
-        throw "Store package Name mismatch: '$($package.Name)'."
-    }
-    if ($package.PackageFamilyName -cne $oraclePackageFamilyName) {
-        throw "Store PackageFamilyName mismatch: '$($package.PackageFamilyName)'."
-    }
-    if ($package.PublisherId -cne $oraclePublisherId) {
-        throw "Store PublisherId mismatch: '$($package.PublisherId)'."
-    }
-    if ($package.Version -ne $oraclePackageVersion) {
-        throw "Store version mismatch: '$($package.Version)'."
-    }
-    if ($package.Architecture.ToString() -cne $oracleArchitecture) {
-        throw "Store architecture mismatch: '$($package.Architecture)'."
-    }
-    if ($package.SignatureKind.ToString() -cne "Store") {
-        throw "Package '$($package.PackageFullName)' is not Store-signed."
-    }
-
-    $manifestPath = Join-Path $package.InstallLocation "AppxManifest.xml"
-    [xml]$manifest = Get-Content -LiteralPath $manifestPath
-    $identity = $manifest.SelectSingleNode(
-        "/*[local-name()='Package']/*[local-name()='Identity']")
-    if ($null -eq $identity -or
-        $identity.Name -cne $oraclePackageName -or
-        [Version]$identity.Version -ne $oraclePackageVersion -or
-        $identity.ProcessorArchitecture -cne "arm64") {
-        throw "Installed AppxManifest identity does not match the ARM64 2.5.8 oracle."
-    }
-
-    $application = $manifest.SelectSingleNode(
-        "/*[local-name()='Package']/*[local-name()='Applications']/*[local-name()='Application'][1]")
-    if ($null -eq $application -or
-        $application.Id -cne $oracleApplicationId -or
-        $application.Executable -cne $oracleExecutableName) {
-        throw "Installed Store Application identity does not match '$oracleAumid'."
-    }
-
-    $executablePath = Join-Path $package.InstallLocation $application.Executable
-    if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
-        throw "Installed Store executable is missing: $executablePath"
-    }
-
-    return [pscustomobject]@{
-        Package = $package
-        ManifestPath = $manifestPath
-        ApplicationId = [string]$application.Id
-        Aumid = $oracleAumid
-        ExecutablePath = $executablePath
-        ProcessName = [IO.Path]::GetFileNameWithoutExtension($executablePath)
     }
 }
 
@@ -604,7 +491,7 @@ function Set-ExactCaptureViewport {
     $hwnd = $Process.MainWindowHandle
     $dpi = [int][WfDiagAboutParityNative]::GetDpiForWindow($hwnd)
     if ($dpi -ne $requiredDpi) {
-        throw "PID $($Process.Id) is at $dpi DPI; this oracle requires exactly $requiredDpi DPI (150%)."
+        throw "PID $($Process.Id) is at $dpi DPI; this oracle requires exactly $requiredDpi DPI."
     }
 
     for ($attempt = 0; $attempt -lt 4; $attempt++) {
@@ -2038,11 +1925,6 @@ function Try-GracefulCleanup {
     }
 }
 
-$candidateMachine = Get-PeMachine -Path $resolvedExecutable
-if ($candidateMachine -ne $arm64PeMachine) {
-    throw ("Reactor candidate must be ARM64 PE machine 0xAA64; found 0x{0:X4}." -f
-        $candidateMachine)
-}
 Assert-NotRunning `
     -ExecutablePath $resolvedExecutable `
     -Label "Reactor candidate"
@@ -2051,7 +1933,7 @@ if ($candidateVersion -cne $oracleVersion) {
     throw "Reactor executable reports '$candidateVersion'; the About oracle requires '$oracleVersion'."
 }
 
-$storeApplication = Get-OracleStoreApplication
+$storeApplication = Get-WfdiagStoreApplication -Architecture $binary.architecture
 Assert-NotRunning `
     -ExecutablePath $storeApplication.ExecutablePath `
     -Label "Exact Store oracle"
@@ -2094,6 +1976,7 @@ try {
         -Root $storeRoot `
         -Name "About" `
         -Deadline (Get-Date).AddSeconds($WaitSeconds)
+    $storeRuntime = Get-WfdiagLoadedRuntime -Process $storeProcess -StoreApplication $storeApplication
     $storeAbout = Wait-AboutEvidence `
         -Root $storeRoot `
         -WindowMeasurement $storeMeasurement `
@@ -2118,6 +2001,7 @@ try {
     $storeMetadata = [ordered]@{
         capturedAtUtc = [DateTime]::UtcNow.ToString("o")
         role = "source-left"
+        loadedRuntime = $storeRuntime
         package = [ordered]@{
             name = $storeApplication.Package.Name
             fullName = $storeApplication.Package.PackageFullName
@@ -2256,7 +2140,7 @@ try {
         executableSha256 = (
             Get-FileHash $resolvedExecutable -Algorithm SHA256).Hash
         peMachine = ("0x{0:X4}" -f $candidateMachine)
-        architecture = "ARM64"
+        architecture = $binary.architecture
         applicationVersion = $candidateVersion
         pid = $nativeProcess.Id
         fixtureEnvironmentCleared = $true

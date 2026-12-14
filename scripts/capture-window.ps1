@@ -208,7 +208,7 @@ if ($width -le 0 -or $height -le 0) {
     throw "Resolved invalid window bounds ${width}x${height}."
 }
 
-$absoluteOutput = [IO.Path]::GetFullPath($OutputPath)
+$absoluteOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 $outputDirectory = [IO.Path]::GetDirectoryName($absoluteOutput)
 if (-not [string]::IsNullOrWhiteSpace($outputDirectory)) {
     [IO.Directory]::CreateDirectory($outputDirectory) | Out-Null

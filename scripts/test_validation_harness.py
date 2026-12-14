@@ -21,6 +21,20 @@ def _source(name: str) -> str:
 
 
 class ValidationHarnessContractTest(unittest.TestCase):
+    def test_reference_comparisons_follow_the_release_inputs(self):
+        for script in ("capture-store-baselines.ps1", "capture-reactor-baselines.ps1",
+                       "test-reactor-about-parity.ps1", "test-reactor-process-refresh-parity.ps1",
+                       "validate-reactor.ps1"):
+            with self.subTest(script=script):
+                self.assertNotIn("2.5.8", _source(script))
+        for script in ("capture-store-baselines.ps1", "test-reactor-about-parity.ps1"):
+            self.assertIn("Get-WfdiagStoreApplication", _source(script))
+        self.assertIn("Get-WfdiagVersion", _source("capture-reactor-baselines.ps1"))
+        refresh = _source("test-reactor-process-refresh-parity.ps1")
+        self.assertIn("$reference.sha256", refresh)
+        self.assertIn("currentReference = $currentReference", refresh)
+        self.assertNotIn('NotePropertyName status', refresh)
+
     def test_x64_scan_timeout_is_only_routed_to_scan_suites(self):
         source = _source("test-reactor-x64.ps1")
         self.assertIn('@("report", "remediation") -contains $suite', source)
