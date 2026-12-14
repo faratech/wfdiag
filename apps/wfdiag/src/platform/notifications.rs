@@ -159,7 +159,10 @@ fn record_failure(error: String) {
 /// When WinRT activation or the notifier call fails (reported, never fatal).
 fn show_scan_complete_toast(collected: usize, errors: usize) -> Result<(), String> {
     let body = if errors > 0 {
-        format!("{collected} diagnostics collected, {errors} errors")
+        format!(
+            "{collected} diagnostics collected, {errors} error{}",
+            if errors == 1 { "" } else { "s" }
+        )
     } else {
         format!("{collected} diagnostics collected with no collection errors")
     };

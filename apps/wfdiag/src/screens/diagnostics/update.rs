@@ -190,10 +190,17 @@ impl DiagnosticsScreen {
                     scan_complete_text(self.scan_label(), *completed, *errors, false)
                 });
             }
-            ScanEvent::TargetedCommitted { .. } => {
-                cx.status(format!(
-                    "Diagnostic rerun complete · {} collected · {} errors",
-                    self.completed, self.errors
+            ScanEvent::TargetedCommitted { task_ids, .. } => {
+                let errors = self
+                    .results
+                    .iter()
+                    .filter(|row| task_ids.contains(&row.task_id) && !row.success)
+                    .count();
+                cx.status(scan_complete_text(
+                    "Diagnostic rerun",
+                    task_ids.len(),
+                    errors,
+                    false,
                 ));
             }
             ScanEvent::TargetedFailed { error } => {

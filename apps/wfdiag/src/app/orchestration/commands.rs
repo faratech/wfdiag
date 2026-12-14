@@ -50,13 +50,13 @@ impl WfdiagShell {
         if self.shell.deterministic_visual || !self.shell.settings.show_notifications {
             return;
         }
-        let collected = self.diagnostics.results.len();
         let errors = self
             .diagnostics
             .results
             .iter()
             .filter(|result| !result.success)
             .count();
+        let collected = self.diagnostics.results.len().saturating_sub(errors);
         if let Err(error) = notifications::request_scan_complete_toast(collected, errors) {
             self.report_notification_failure(error);
         }

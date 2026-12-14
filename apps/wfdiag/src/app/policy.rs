@@ -676,7 +676,7 @@ pub(crate) fn scan_progress_text(
     if cancelling {
         format!("Stopping {label} · {task_name}")
     } else {
-        format!("{label} · {completed} of {total} collected · {task_name}")
+        format!("{label} · {completed} of {total} finished · {task_name}")
     }
 }
 
@@ -689,9 +689,12 @@ pub(crate) fn scan_result_text(
     errors: usize,
 ) -> String {
     if running {
-        format!("{label} · {completed} of {total} collected · {errors} errors")
+        format!(
+            "{label} · {completed} of {total} finished · {errors} error{}",
+            if errors == 1 { "" } else { "s" }
+        )
     } else {
-        format!("{label} complete · {completed} collected · {errors} errors")
+        scan_complete_text(label, completed, errors, false)
     }
 }
 
@@ -705,11 +708,14 @@ pub(crate) fn scan_complete_text(
     errors: usize,
     history_failed: bool,
 ) -> String {
-    if history_failed {
-        format!("{label} complete · {completed} collected · {errors} errors · history not saved")
+    let collected = completed.saturating_sub(errors);
+    let plural = if errors == 1 { "" } else { "s" };
+    let suffix = if history_failed {
+        " · history not saved"
     } else {
-        format!("{label} complete · {completed} collected · {errors} errors")
-    }
+        ""
+    };
+    format!("{label} complete · {collected} collected · {errors} error{plural}{suffix}")
 }
 
 /// The status line a worker that missed its reply deadline produces (#195).
@@ -2429,7 +2435,7 @@ pub(crate) mod tests {
     fn scan_status_text_distinguishes_running_stopping_and_complete() {
         assert_eq!(
             scan_progress_text("Quick Scan", false, 3, 17, "TPM"),
-            "Quick Scan · 3 of 17 collected · TPM"
+            "Quick Scan · 3 of 17 finished · TPM"
         );
         assert_eq!(
             scan_progress_text("Quick Scan", true, 3, 17, "TPM"),
@@ -2437,11 +2443,11 @@ pub(crate) mod tests {
         );
         assert_eq!(
             scan_result_text("Full Scan", true, 4, 17, 1),
-            "Full Scan · 4 of 17 collected · 1 errors"
+            "Full Scan · 4 of 17 finished · 1 error"
         );
         assert_eq!(
             scan_result_text("Full Scan", false, 17, 17, 1),
-            "Full Scan complete · 17 collected · 1 errors"
+            "Full Scan complete · 16 collected · 1 error"
         );
     }
 

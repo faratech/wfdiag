@@ -221,7 +221,7 @@ pub(crate) fn diagnostics_scanning_page(
             palette.accent,
             palette.info_bg,
         ),
-        meta_text(palette, format!("{completed} of {total} collected")),
+        meta_text(palette, format!("{completed} of {total} finished")),
     );
     let stop = Button::new()
         .tone(palette, Tone::Secondary)

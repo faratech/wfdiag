@@ -321,7 +321,11 @@ impl DiagnosticRuntime {
                     .publish_progress(
                         &session_id,
                         &task_id,
-                        TaskProgressStatus::Completed,
+                        if output.success {
+                            TaskProgressStatus::Completed
+                        } else {
+                            TaskProgressStatus::Failed
+                        },
                         None,
                         Some(output.success),
                     )
