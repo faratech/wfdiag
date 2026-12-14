@@ -182,7 +182,7 @@ with `cargo xwin clippy` locally before pushing Windows-only changes):
 
 | Job | Runner | Runs on | What |
 | --- | --- | --- | --- |
-| `store-identity` | ubuntu | PR, push, dispatch | `check-version-sync.py`, `check-store-identity.py`, probe unit tests |
+| `store-identity` | ubuntu | PR, push, dispatch | `check-version-sync.py`, `check-store-identity.py`, `check-variants.py`, Python tests |
 | `frontend` | ubuntu | PR, push, dispatch | `npm ci`, `tsc --noEmit`, `eslint`, `vitest run`, `npm audit --omit=dev` |
 | `rust-portable` | ubuntu | PR, push, dispatch | check / clippy `-D warnings` / **test** the workspace minus the two shells — the headless guarantee |
 | `rust` | windows | PR, dispatch | `cargo fmt --check`, then clippy + `cargo test` over the **whole** workspace with `--features wfdiag/validation`, then clippy again with no features and `cargo test -p wfdiag` with none — the release shape, and the only configuration in which the shell's `production_defaults` knob test compiles (#186, #212) |
@@ -191,10 +191,11 @@ with `cargo xwin clippy` locally before pushing Windows-only changes):
 
 Every cargo invocation in CI uses `--locked`. PR runs cancel the previous run for the same
 ref; push/schedule/dispatch runs are never cancelled mid-flight.
-`.github/workflows/reactor-validation.yml` is the x64 (`windows-latest`) + ARM64
-(`windows-11-arm`, best-effort) matrix: hermetic AI engine/report tests, a self-contained
-validation release build, version probe, then the AI-flow, live-system, chat, report, and
-remediation UIA suites.
+`.github/workflows/reactor-validation.yml` runs on x64 (`windows-latest`) and
+ARM64 (`windows-11-arm`). The final summary checks every requested outcome,
+including the mock-provider and live-system suites. The manual
+`direct-packages.yml` workflow builds unsigned MSI, NSIS and portable archives
+and compares all three payloads. Device sign-off stays separate.
 
 ## Release
 

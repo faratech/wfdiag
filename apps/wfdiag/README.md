@@ -123,7 +123,7 @@ the other Reactor-staged runtime files before it is handed to an MSI/NSIS packag
 
 At the pinned setup revision, the helper stages `Microsoft.Web.WebView2.Core.dll` even for
 projects that do not create a WebView. `build.rs` removes that exact unused projection after
-staging, leaving 37 files in the tested candidate. The crate has no WebView2 dependency,
+staging. The [direct builder](../../scripts/README.md#direct-packages) verifies the full runtime inventory. The crate has no WebView2 dependency,
 control, browser UI, JavaScript bundle, or web/native bridge.
 
 Keep the `self-contained` path separate from the Store/MSIX workflow. It validates loose
@@ -141,34 +141,23 @@ entry under `%LOCALAPPDATA%\\WFDiag\\logs`.
 
 ## Validation
 
-The orchestrator runs every Windows suite and writes reports under `validation-reports/`:
+The [validation guide](../../scripts/README.md#validation-lanes-windows-only)
+covers the exact build arguments, suite selection and report locations.
 
 ```powershell
-.\scripts\validate-reactor.ps1 -Suite all
-# or one lane:
-.\scripts\validate-reactor.ps1 -Suite startup|live-system|about|flows|visual|x64|readiness|gates
+$exe = 'target\validation\x86_64-pc-windows-msvc\release\wfdiag.exe'
+.\scripts\validate-reactor.ps1 -Executable $exe -Suite all
+.\scripts\test-reactor-startup.ps1 -Executable $exe -Iterations 3
 ```
 
-The startup/Settings crash gate, run against an exact candidate directory:
+The validation executable must use `self-contained,validation`. On a clean
+test profile, `.\scripts\validate-reactor.ps1 -Store` resolves the registered
+app, verifies its identity and runs the production checks without any fixture
+switches. See the [clean-machine protocol](../../docs/validation/clean-machine-protocol.md)
+before running the live suites.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File scripts/test-reactor-startup.ps1 `
-  -Executable target/self-contained/aarch64-pc-windows-msvc/release/wfdiag.exe `
-  -Iterations 3
-```
-
-It verifies normal and direct-to-Settings startup, repeated Settings open/close through UI
-Automation, PE-machine alignment for the executable and critical staged runtime DLLs, local
-XAML runtime loading, and the absence of new Application Error / Windows Error Reporting
-events. Every suite runs the executable's machine-readable version probe *before* any WinUI
-window is created and rejects a binary whose reported version does not match the pinned
-baseline, so a stale build cannot produce current-version evidence.
-
-`.github/workflows/reactor-validation.yml` runs the hermetic lanes on an x64 + ARM64 matrix.
-The deterministic AI lane is release-gating and has no `continue-on-error`: a no-provider
-result is a failure. The live-provider and live-system suites remain supplemental until
-hosted-runner UIA and device coverage are stable.
+The Windows workflow records selected checks on both x64 and ARM64.
+Any missing or failed requested check fails its architecture after evidence collection.
 
 ### Validated ARM64 candidate (2.5.8)
 
@@ -193,9 +182,15 @@ snapshots that drive monitor pause/resume and close-to-tray. Both were accepted 
 implementation for this release by the 2026-09-01 decision; an official Reactor API for either
 remains a tracked follow-up, not a blocker.
 
-## Current visual evidence
+## Visual evidence
 
-The visual oracle is the Store-signed WFDiag 2.5.8 package installed on this host. All 18 named
+The [reviewed fixtures](../../reactor-baselines/README.md) and signed Store
+references serve separate checks. CI validates the fixture images in the repository.
+The following historical comparison paths refer to the original development host.
+
+### Historical Store 2.5.8 evidence
+
+The original reference was the Store-signed WFDiag 2.5.8 package. All 18 named
 Store states are captured under `reactor-baselines/captures/store-2.5.8`. The final ARM64 candidate
 has same-viewport source-left/native-right evidence for all 18 states under
 `captures-2.5.8/final`, with a complete review sheet at

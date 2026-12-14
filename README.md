@@ -106,13 +106,12 @@ cargo build -p wfdiag --release --target aarch64-pc-windows-msvc
 cargo test --workspace --exclude wfdiag
 ```
 
-The Microsoft Store package is produced by `.github/workflows/build-and-publish-store.yml` on a
-version tag: it builds `wfdiag.exe` per architecture and packages it with
-`python3 scripts/build-reactor-msix-probe.py stage|pack|bundle|validate-msix`. The workflow
-uploads an unsigned bundle; Microsoft signs the package delivered through the Store.
-
-`AppxManifest.xml` launches `wfdiag.exe` and depends on `Microsoft.WindowsAppRuntime.2`
-(MinVersion 2.4.0.0), single-sourced from `reactor-baselines/manifest.json`.
+The [Store workflow](.github/workflows/build-and-publish-store.yml) packages
+`wfdiag.exe` for x64 and ARM64. Microsoft signs the Store-delivered package.
+The [readiness manifest](reactor-baselines/manifest.json) pins the shared Windows
+App Runtime dependency. For direct installer builds and the checks required
+before distribution, see [packaging](scripts/README.md#direct-packages)
+and [clean-machine validation](docs/validation/clean-machine-protocol.md).
 
 ## 🎯 Application API
 

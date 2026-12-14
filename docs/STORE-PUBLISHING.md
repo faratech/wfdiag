@@ -6,7 +6,7 @@ This document describes how to set up automated Microsoft Store publishing via G
 
 The `build-and-publish-store.yml` workflow automates:
 1. Building x64 and ARM64 executables
-2. Creating an unsigned MSIX bundle with x64/ARM64 packages and the Phi Silica AI SDK DLLs
+2. Creating an unsigned MSIX bundle with framework-dependent x64 and ARM64 packages
 3. Validating the package identity, capabilities, framework dependency, contents, and architectures
 4. Generating GitHub artifact attestations
 5. Creating a GitHub Release
@@ -73,7 +73,24 @@ From your Azure AD app registration:
 
 ## Workflow Triggers
 
-### Tag-Based Releases (Recommended)
+### Build-only rehearsal
+
+Before tagging, confirm that the reviewed commit has the intended version.
+Both manual publish switches default to true. Set both to false for a rehearsal.
+
+```bash
+VERSION="$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')"
+gh workflow run build-and-publish-store.yml \
+  -f version="$VERSION" \
+  -f publish_to_store=false \
+  -f create_release=false
+```
+
+Verify the artifact hashes and run the [clean-machine protocol](validation/clean-machine-protocol.md).
+Use [direct packaging](../scripts/README.md#direct-packages) for self-contained installers.
+The manual direct workflow has no release or Store submission step.
+
+### Tag-based publication
 
 Tags control what gets released:
 
@@ -136,24 +153,17 @@ The workflow produces:
 |----------|-------------|
 | `exe-x64` | x64 Windows executable |
 | `exe-arm64` | ARM64 Windows executable |
-| `frontend-dist` | Built frontend assets |
 | `msixbundle-unsigned` | Unsigned MSIX bundle |
 
 The unsigned bundle is the expected GitHub artifact and Store upload. The Microsoft-signed package is distributed by the Store and is not downloaded back into the workflow.
 
 ## MSIX Package Contents
 
-Each architecture package includes:
-- `WindowsForum_Diagnostics.exe` - Main executable
-- `dist/` - Frontend assets
-- `Logo.png`, `Square150x150Logo.png`, `Square44x44Logo.png` - App icons
-- `AppxManifest.xml` - Package manifest with `systemAIModels` capability
-- Windows App SDK AI DLLs (for Phi Silica support):
-  - `Microsoft.Windows.AI.Text.dll`
-  - `Microsoft.Windows.AI.Text.Projection.dll`
-  - `Microsoft.WindowsAppRuntime.dll`
-  - `Microsoft.WindowsAppRuntime.Bootstrap.dll`
-  - `WinRT.Runtime.dll`
+Each architecture package contains `wfdiag.exe`, the Store logos and the
+rendered `AppxManifest.xml`. The manifest declares the shared Windows App Runtime
+and the approved capabilities, including `systemAIModels` and `runFullTrust`.
+The Store validator rejects app-local DLLs, validation builds and the embedded
+self-contained runtime manifest. Microsoft signs the delivered package.
 
 ## Attestations
 
@@ -180,14 +190,12 @@ The GitHub-hosted Windows runners include ARM64 build tools. If builds fail:
 
 ## Local Development
 
-For local builds, use the existing scripts:
+Use a native Windows checkout with the Windows SDK. The shared probe builds,
+packages and checks the x64 and ARM64 candidates locally without installation,
+registration or submission.
 
-```bash
-# Build the same unsigned bundle submitted to the Store
-python3 scripts/build-cross.py build-all --build-msix
-
-# Optional: add --sign only for a locally sideloadable test package
-python3 scripts/build-cross.py build-all --build-msix --sign
+```powershell
+python scripts/build-reactor-msix-probe.py --output validation-reports/store-probe
 ```
 
 ## References

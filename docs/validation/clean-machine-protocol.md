@@ -1,68 +1,183 @@
-# Clean-machine validation protocol (windows-reactor cutover)
+# Windows release acceptance
 
-Manual protocol for the gates that cannot be closed from the dev box or CI.
-Every step lists the evidence to attach to
-`reactor-baselines/manifest.json` before the corresponding gate can move to
-`passed`. Work through it on a **clean machine snapshot** (x64 and ARM64),
-never the dev box.
+Use fresh Windows 11 snapshots on **native x64 and ARM64**. Keep the Store,
+MSI, NSIS and portable runs separate. A developer build, a compiler check or
+an unsigned ZIP cannot establish installation, hardware or certification results.
 
-## Prerequisites (per machine)
+The [2.6.3 preflight record](2.6.3-preflight.json) identifies the locally
+tested binaries, development checks and unsigned package hashes. Its
+[hosted packaging run](https://github.com/faratech/wfdiag/actions/runs/49214137849)
+is a separate build. Capture fresh hashes for every signed artifact.
 
-- Windows 11 with the Store app **uninstalled** (`Get-AppxPackage
-  *WindowsForumDiagnostics*` returns nothing).
-- `scripts/check-external-gates.py --skip-network` run first: the packaging
-  pre-flight must report `ready`.
-- Signed artifacts from the release pipeline: Store MSIX bundle, MSI, NSIS,
-  portable directory — recorded with SHA-256 in the run notes.
+## Before collecting evidence
 
-## 1. Store MSIX (gate: cutover.store_packaging_validation)
+1. Record the application commit, version, package and binary SHA-256, signing
+   status, Windows build, machine alias, architecture and date. Use a dedicated
+   account and synthetic or non-sensitive scan and chat data. Review evidence
+   before sharing. Never include credentials, private scan records or account details.
+2. Run `python scripts/check-external-gates.py --skip-network`. A ready
+   preflight confirms that the inputs exist. Continue with the actual tests below.
+3. Confirm `Get-AppxPackage *WindowsForumDiagnostics*` returns no package on the
+   clean snapshot. Start a separate upgrade snapshot with the previous release.
+4. Use [build-only packaging](../STORE-PUBLISHING.md#build-only-rehearsal) to
+   prepare a candidate. An authorized [limited Store flight](https://learn.microsoft.com/en-us/windows/apps/publish/package-flights)
+   can supply the signed candidate for testers. Keep flight and general certification
+   records separate. Resolve all certification notes before a general release.
 
-| # | Step | Acceptance |
-|---|------|------------|
-| 1.1 | Install the bundle (`Add-AppxPackage`) | Install succeeds; no dep-prompts for the Windows App Runtime |
-| 1.2 | Identity readback | `Get-AppxPackage` Name/Publisher/PFN match `AppxManifest.xml` exactly |
-| 1.3 | Capability readback | Manifest capabilities (incl. `systemAIModels`) unchanged |
-| 1.4 | Launch + `test-reactor-live-system.ps1` | All checks pass, zero WER events |
-| 1.5 | Flow suites | `test-reactor-chat.ps1`, `test-reactor-report.ps1`, `test-reactor-remediation.ps1` pass |
-| 1.6 | Upgrade | Installing a newer build preserves scans + settings |
-| 1.7 | Uninstall | Clean removal; `%LOCALAPPDATA%\WFDiag` credentials retained per policy |
+## 1. Store installation and certification
 
-## 2. Direct distribution (gate: cutover.direct_distribution_validation)
+Track [#519](https://github.com/faratech/wfdiag/issues/519) and
+`cutover.store_packaging_validation`.
 
-| # | Step | Acceptance |
-|---|------|------------|
-| 2.1 | MSI install / repair / uninstall | Clean install; `msiexec /fv` repair succeeds |
-| 2.2 | NSIS install / uninstall | Same acceptance as 2.1 |
-| 2.3 | Portable directory | Launches from any writable directory; no writes outside its roots |
-| 2.4 | Framework-dependent vs self-contained | Record which Windows App Runtime strategy each artifact uses; only ONE strategy may ship |
-| 2.5 | Update check | GitHub release check fires; Store installs stay silent |
+| Test | Acceptance |
+| --- | --- |
+| Clean install | The signed package installs with its framework dependency and no unexpected prompts. |
+| Identity | Name, publisher, family, version, architecture, registered application ID, executable and Store signature agree with the candidate. |
+| Capabilities | The installed manifest matches the canonical capability set, including `runFullTrust` and `systemAIModels`. |
+| Runtime | Loaded XAML belongs to a registered Windows App Runtime satisfying the pinned dependency. Check Application Error and Windows Error Reporting for crashes. |
+| Live flows | Live system details, chat, report generation, regeneration and repair review pass on the same binary. |
+| Upgrade | The new build preserves saved test scans and settings. |
+| Removal | Removal succeeds and credential retention follows the documented policy. |
+| Certification | Record the submission, package hashes, result, date and any outstanding notes. |
 
-## 3. On-device AI (gate: cutover.aion_store_validation)
+Use Windows PowerShell in the test profile. Configure a tool-capable provider
+approved for the test data. Turn off startup scanning, automatic fixes and
+close-to-tray. Exit any existing WFDiag instance first. These suites start
+real scans and submit prompts to the configured provider. The repair test
+only opens the System File Checker review and cancels it.
 
-On a real Copilot+ device (40+ TOPS), with the Store-signed build:
+```powershell
+Get-AppxPackage 32827MikeFara.WindowsForumDiagnostics |
+    Select-Object Name, Publisher, PackageFamilyName, PackageFullName, Version, Architecture, SignatureKind
+Get-AppxPackage Microsoft.WindowsAppRuntime* | Select-Object PackageFullName, Version
+.\scripts\validate-reactor.ps1 -Store
+```
 
-- Phi/Aion readiness reflects the documented Store-required behavior.
-- Chat with the on-device provider completes without the LAF `Unavailable`
-  defect (`docs/` Phi Silica notes apply).
-- Record `Get-AppxPackage Microsoft.WindowsAppRuntime*` output: the runtime
-  strategy must match the Store MSIX decision.
+Archive `validation-reports/<stamp>/summary.json` and the suite reports.
+For a focused retest pass `-Store` to `test-reactor-live-system.ps1`,
+`test-reactor-chat.ps1`, `test-reactor-report.ps1` or
+`test-reactor-remediation.ps1`. The registered app must match the version in
+`version.json` with a fourth component of zero. Record and investigate any
+difference in the delivered version. Never relabel a package or use a validation
+binary to work around the check.
 
-## 4. Runtime alignment decision (gate: runtime.alignment)
+## 2. Direct distribution
 
-Fill in after section 3 on both architectures:
+Track [#521](https://github.com/faratech/wfdiag/issues/521) and
+`cutover.direct_distribution_validation`. Use the signed outputs from
+[direct packaging](../../scripts/README.md#direct-packages). Match each file
+to its manifest, verify the signatures, and start each case on a fresh snapshot.
 
-- Chosen strategy: **1.8 framework / 2.x framework / self-contained** (circle one).
-- Evidence: the section-3 capture set + installed-framework listings from
-  every test machine.
-- If the Store manifest `PackageDependency` changes, update
-  `AppxManifest.xml`, `reactor-baselines/manifest.json` (`reactor_pin`), and
-  re-run `scripts/check-reactor-readiness.py` in the SAME reviewed change.
+| Test | Acceptance |
+| --- | --- |
+| MSI | Install, launch, repair with `msiexec /fv` and uninstall. Check the Start menu entry and removal. |
+| NSIS | Install as a standard user, launch, check registration and uninstall. Unrelated user files survive. |
+| Portable | Extract to writable directories including one with spaces. Launch without a shared runtime dependency. Trace application writes and confirm none outside the approved roots. |
+| Runtime | Confirm the direct package uses its own runtime. Compare loaded modules against the shipped files and reject mixed deployment modes. |
+| Updates | Direct releases offer the GitHub update when eligible. Store installs suppress in-app updates. |
+
+The portable archive currently uses the application's normal per-user data
+locations. Record the actual settings, scan history and log destinations.
+Keep the gate open if the observed writes exceed the portable policy.
+
+## 3. On-device AI
+
+Track [#520](https://github.com/faratech/wfdiag/issues/520),
+`cutover.aion_store_validation` and `on_device_ai_and_package_identity`.
+
+On eligible x64 and ARM64 Copilot+ PCs with the Store-signed package, verify
+retail Windows AI readiness, cold and warm start, an actual completed local
+answer, cancellation, attribution and the configured fallback policy. Record
+the package and framework versions, NPU driver, Windows build and results.
+A switch to a cloud provider cannot count as local generation. Check for
+the previously observed LAF `Unavailable` error.
+
+Follow [the separate Aion Instruct Preview procedure](../AION_PREVIEW_SETUP.md)
+on supported Snapdragon ARM64 hardware. Run `scripts/check-aion-prerequisites.ps1`
+there first. On x64 confirm the preview is reported unsupported. Do not infer the
+retail model from the Windows build or installed package name.
+
+## 4. Visual and service evidence
+
+### Signed reference capture
+
+Track [#516](https://github.com/faratech/wfdiag/issues/516). Use dark theme and
+a fresh profile. Capture empty History before preparing saved scans. Inspect
+Monitor and Processes because the first sample can arrive before the screenshot.
+Keep the two architectures in separate directories.
+
+```powershell
+.\scripts\capture-store-baselines.ps1 -ListStates
+$dir = 'C:\Evidence\current-store'
+.\scripts\capture-store-baselines.ps1 -State history-empty-desktop-dark -TrustPreparedState -OutputDirectory $dir
+.\scripts\capture-store-baselines.ps1 -CaptureAllFeasible -RestartApplication -OutputDirectory $dir
+```
+
+The script attempts ten states automatically. For each of the eight prepared
+states, including empty History, first reproduce the condition shown by
+`-ListStates`. For example, after a completed scan with issues run the following
+in the same session.
+
+```powershell
+.\scripts\capture-store-baselines.ps1 -State diagnostics-populated-desktop-dark,issues-populated-desktop-dark `
+    -TrustPreparedState -KeepApplicationOpen -OutputDirectory $dir
+```
+
+Also prepare the issue handoff, a two-scan history comparison and a test conversation
+at desktop and both compact scroll positions. Verify each image against its state.
+Keep the original PNGs and sidecars. If a screen exposes private information, prepare
+a clean test profile and recapture it.
+
+```powershell
+python scripts/import_store_baselines.py $dir
+# Only after checking state, privacy, provenance and the full set on the test host
+python scripts/import_store_baselines.py $dir --apply
+python scripts/check-reactor-readiness.py --json
+```
+
+Use one coherent installation for the 18 manifest references. Preserve the second
+architecture's evidence separately. The importer checks metadata and geometry,
+but cannot verify an offline machine's signature or approve the visual content.
+Record the actual Store checks alongside it. A complete current set addresses
+`baseline.version`, `baseline.source_package` and `baseline.screenshot_versions`.
+
+### Human comparison and native controls
+
+Compare the same states using the matching validation build on each architecture.
+Run [the capture and About checks](../../scripts/README.md#native-reactor-visual-capture).
+Record light, system, high contrast, reduced motion, keyboard focus and
+100%, 150% and 200% DPI comparisons for `current_baseline_capture`.
+
+For [#517](https://github.com/faratech/wfdiag/issues/517) review all eight
+`visual_acceptance_categories` on Diagnostics, Monitor, Processes, AI, Issues,
+History, Settings and dialogs. Include compact widths, keyboard traversal, focus
+restoration, UI Automation names and roles, Narrator output, text scaling and
+non-color status cues. Check loading, progress, errors, cancellation and destructive
+confirmations. Verify process refresh and standard-user maintenance row access.
+
+### Live service coverage
+
+For [#518](https://github.com/faratech/wfdiag/issues/518) attach per-service
+success and applicable error, cancellation, standard-user and elevated results
+for all 19 `backend_parity` entries. Include proposal expiry and the separate
+elevated second repair confirmation. Cancel before execution when testing the
+confirmation boundary. Flag any skipped cases and retain failed reports until retested.
 
 ## 5. Sign-off
 
-| Gate | Machine | Date | Result | Evidence paths |
-|------|---------|------|--------|----------------|
-| Store MSIX | | | | |
-| MSI/NSIS/portable | | | | |
-| Aion/Phi on device | | | | |
-| Runtime decision | | | | |
+Keep one row per channel and architecture. Include reviewer, date, machine,
+binary and package hashes, result and durable evidence locations. Update each
+matching manifest entry only after reviewing the evidence. Keep unresolved
+entries open. The current runtime alignment is checked from the canonical
+manifest and `reactor_pin`. Record any runtime change in the same reviewed change
+as the new device evidence.
+
+| Gate | Machine and architecture | Reviewer and date | Result | Evidence |
+| --- | --- | --- | --- | --- |
+| Signed images and visual comparison | | | | |
+| Native controls | | | | |
+| Live services | | | | |
+| Store install and certification | | | | |
+| Direct install, repair, removal and portable | | | | |
+| On-device Windows AI | | | | |
+| Runtime alignment | | | | |

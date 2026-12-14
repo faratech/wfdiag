@@ -56,22 +56,25 @@ tree. An unused WebView2 projection DLL staged by the upstream self-contained
 Windows App Runtime is a packaging artifact and does not satisfy or violate
 this UI rule by itself.
 
+## Updating the signed references
+
+Run `python3 scripts/import_store_baselines.py <capture-directory>` to check
+the 18 PNGs and 18 metadata files. This compares the package identity, executable
+hashes, image hashes and viewport geometry in a temporary directory. The
+original Windows capture helper verifies the actual Store signature. Retain
+its run evidence and inspect the images for the right state and sensitive data.
+After review, repeat with `--apply` to add a new versioned folder and replace
+the baseline records. The historical set and all gate decisions stay intact.
+Keep both architectures' results, using one coherent package as the core set.
+
 ## Pins carried here
 
-`reactor_pin` is authoritative for three values that must never be hand-edited
-anywhere else:
-
-- `revision` — the reviewed `microsoft/windows-rs` commit the shell builds
-  against (a **revision**, never a branch or tag), mirrored in
-  `apps/wfdiag/Cargo.toml` and the root `Cargo.lock`.
-- `windows_app_runtime_framework` / `windows_app_runtime_min_version` — the
-  `PackageDependency` written into `AppxManifest.xml`
-  (`Microsoft.WindowsAppRuntime.2`, minimum `2.4.0.0`).
-- `decision_record` — the anchor for the owner decision that closed the
-  official-release gate: `docs/REACTOR_MIGRATION.md#cutover-decision-2026-09-01`.
-
-Moving any of them means updating the manifest, both Cargo dependencies, and
-`scripts/build-reactor-msix-probe.py` together in one reviewed change.
+`reactor_pin` records the official crates.io release, reviewed upstream
+revision, Windows App Runtime framework and minimum version. The Store tool,
+version script and external watcher read these values. A pin update must
+keep the Cargo dependencies, lockfile, runtime dependency and readiness
+expectations together in one reviewed change. The owner decision remains in
+[the migration record](../docs/REACTOR_MIGRATION.md#cutover-decision-2026-09-01).
 
 ## Running the validator
 

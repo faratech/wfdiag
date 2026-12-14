@@ -63,12 +63,51 @@ the shipped package and the local probe cannot diverge.
 | `validate-msix --target <arch> <package>` | check an unsigned MSIX |
 | *(no subcommand)* | build a standalone framework-dependent probe end-to-end into `--output` (default `/mnt/c/code/wfdiag-reactor-store-probe`) |
 
-Each rendered manifest derives from the canonical `AppxManifest.xml` and changes only the
-executable, architecture, and Windows App Runtime dependency
-(`Microsoft.WindowsAppRuntime.2`, minimum `2.4.0.0`). No app-local DLLs are staged: the obsolete bootstrap shim,
-Windows App Runtime/WinUI DLLs and any app-local AI DLLs are rejected before and after
-packing. The script has no sign, install, registration,
-upload, or publishing operation. See `docs/REACTOR_STORE_PROBE.md`.
+The canonical `AppxManifest.xml` and `reactor-baselines/manifest.json` determine
+the application identity and the shared runtime dependency. Both layout and
+archive checks reject app-local DLLs, validation binaries and self-contained
+executables. See [the Store probe](../docs/REACTOR_STORE_PROBE.md).
+
+### Direct packages
+
+[Rehearse direct Windows packaging](../.github/workflows/direct-packages.yml)
+is a manual GitHub workflow with read-only repository permissions. It builds both architectures and
+uploads unsigned artifacts. It never creates a release or submits to the Store.
+
+For a local run use **native Windows** with the repository Rust toolchain,
+the x64 and ARM64 MSVC build tools, Python 3.12+, [WiX 5](https://docs.firegiant.com/wix/schema/wxs/files/),
+[NSIS 3.13](https://nsis.sourceforge.io/Download) and 7-Zip.
+The workflow pins the compiler versions and NSIS ZIP checksum. The tools
+can be on PATH or specified via `--wix`, `--makensis` and `--sevenzip`.
+
+```powershell
+foreach ($arch in 'x64', 'arm64') {
+    python scripts/build_direct.py --target $arch --output validation-reports/direct --unsigned
+    if ($LASTEXITCODE) { throw "Direct build failed for $arch" }
+}
+```
+
+Use a new output directory for each run. The default Cargo target directory
+is `target/direct`. The script selects only `self-contained`, checks the PE
+architecture of each native binary and reads the runtime inventory from
+the locked `windows-reactor-setup` crate. It stages the same application for
+the machine-wide MSI, per-user NSIS installer and portable ZIP. WiX and
+7-Zip extract the installers for a file-by-file SHA-256 comparison. Each
+output directory contains all three artifacts and `manifest.json`.
+In a staged source copy without Git metadata, pass the exact application
+source commit with `--revision`.
+
+On a provisioned signing host replace `--unsigned` with `--thumbprint`
+and `--timestamp-url`. Use the certificate identifier in the current user's
+certificate store and an HTTPS RFC 3161 server. Specify `--signtool` if
+[SignTool](https://learn.microsoft.com/en-us/windows/desktop/SecCrypto/signtool) is outside PATH. Keep the private key on the signing host. The
+builder signs the app before packaging, signs both installers and the
+uninstaller, and checks Authenticode signatures and timestamps. The ZIP
+contains the signed app and has its own recorded SHA-256.
+
+Complete [clean-machine acceptance](../docs/validation/clean-machine-protocol.md)
+before distributing. A self-contained runtime alone does not establish where
+the app stores user data.
 
 `python3 -m unittest discover -s scripts -p 'test_*.py'` runs in CI (`store-identity`).
 
@@ -106,102 +145,69 @@ scan and issue review in wide light and compact dark windows. The `flows`
 suite includes it. It uses the validation-only `scan-review` fixture with no
 live collection, AI, clipboard, or repair execution.
 
-`validate-reactor.ps1` is the orchestrator; reports land under `validation-reports/`.
+`validate-reactor.ps1` writes timestamped reports under `validation-reports/`.
+Use separate target directories for validation binaries and release packages.
+For native ARM64 replace the target triple with `aarch64-pc-windows-msvc`.
 
 ```powershell
-.\scripts\validate-reactor.ps1 -Suite all
-.\scripts\validate-reactor.ps1 -Suite startup,flows
+$target = 'x86_64-pc-windows-msvc'
+cargo build --locked --release -p wfdiag --target $target --target-dir target/validation --features self-contained,validation
+$exe = (Resolve-Path "target\validation\$target\release\wfdiag.exe").ProviderPath
+.\scripts\validate-reactor.ps1 -Executable $exe -Suite startup,flows
+.\scripts\validate-reactor.ps1 -Executable $exe -Suite all
 ```
+
+The `all` run includes the current Store comparison and the readiness check.
+Expect a nonzero result until all prerequisites and reviews are complete.
+For the separate installed-package run use `.\scripts\validate-reactor.ps1 -Store`
+on a clean test profile. See [the preparation steps](../docs/validation/clean-machine-protocol.md)
+before running live-provider tests.
 
 | Lane | Script(s) | Covers |
 | --- | --- | --- |
 | `startup` | `test-reactor-startup.ps1` | normal + direct-to-Settings startup, Settings open/close via UIA, PE-machine alignment, local XAML, no new Application Error/WER |
 | `live-system` | `test-reactor-live-system.ps1` | fixture-free live Diagnostics at 1440x1000; machine/OS/elevation/architecture UIA projection, footer version, browserless module state |
-| `about` | `test-reactor-about-parity.ps1` | installed Store 2.5.8 About dialog beside a fresh native candidate at 150% DPI (strict oracle: exact package family/AUMID, ARM64, matching version probe) |
+| `about` | `test-reactor-about-parity.ps1` | Current Store build and matching x64 or ARM64 validation build, identity, UI Automation, pixel and focus checks |
 | `flows` | `test-reactor-ai-flows.ps1`, `test-reactor-chat.ps1`, `test-reactor-report.ps1`, `test-reactor-remediation.ps1` | hermetic AI lane (isolated settings + mock provider: streaming chat, mid-stream Stop, the exact-ten tool contract, a real `list_remediations` returning `open_disk_cleanup`, streamed report, forced Regenerate) plus the supplemental live-provider suites |
-| `visual` | `capture-reactor-variants.ps1` + `check-variants.py` (`reactor-baselines/variants.json`), `test-reactor-process-refresh-parity.ps1` | theme and reduced-motion variants over deterministic fixtures, the open rendering-defect list, and the Processes refresh triptych |
-| `x64` | `test-reactor-x64.ps1` | x64 evidence locally (emulated) and on a clean `windows-latest` runner |
+| `visual` | `capture-reactor-variants.ps1` + `check-variants.py` (run-local manifest), `test-reactor-process-refresh-parity.ps1` | theme and reduced-motion variants over deterministic fixtures, the open rendering-defect list, and the Processes refresh triptych |
+| `x64` | `test-reactor-x64.ps1` | Native x64 checks or explicitly identified emulation on ARM64 |
 | `readiness` | `check-reactor-readiness.py` | the manifest gates |
 | `gates` | `check-external-gates.py` | crates.io / runtime drift / packaging pre-flight |
 
-Every lane runs against a **validation candidate** — `cargo build --release -p wfdiag
---features self-contained,validation` — because the deterministic knobs and the
-`--wfdiag-version-probe` entry point only exist under `validation`. A production-shaped build
-(no features) compiles the probe out entirely, so it never answers and the harness rejects it
-before any window is created — a release artifact cannot be mistaken for a validation
-candidate.
+Only a validation build can answer `--wfdiag-version-probe` or load the deterministic
+fixtures. `-Store` resolves the registered app from the current manifest. It verifies
+the signature, architecture, package identity, runtime and executable hash. It runs the
+live-system, chat, report and remediation tests and checks that all four observed the
+same installed app and runtime. The repair smoke test cancels at the initial review.
 
-Supporting pieces: `scripts/lib/ReactorUia.psm1` (hermetic launch, unique-button wait+invoke,
-status-text scanning, crash events, graceful close, combined-image sheets, WebView guard),
-`scripts/lib/mock-provider.py` (the isolated OpenAI-compatible mock),
-`measure-reactor-resources.ps1` (startup/memory/footprint), and
-`test-reactor-performance.ps1` (foreground-verified versus minimized native
-resource samples; rejects focus loss rather than reporting paused live-monitor CPU), and
-`docs/validation/clean-machine-protocol.md` (the manual clean-machine and Store-certification
-protocol with a sign-off table).
-
-The deterministic AI lane and the hermetic Rust suites
-(`cargo test -p wfdiag-native-ai-chat`, `-p wfdiag-native-ai-report`) run in
-`.github/workflows/reactor-validation.yml` on an x64 + ARM64 matrix **without**
-`continue-on-error`: a no-provider result is a failure.
+The Windows workflow records the requested tests and their outcomes in
+`validation-reports/summary.json` for each architecture. A failed or skipped requested
+suite fails that job after the results are collected. The external dependency watcher
+remains informational. On a clean runner without configured accounts, use
+`run-ui-suites=true` and `run-live-providers=false` for the UI checks that do
+not need a live AI account. The live-provider suites stay enabled by default.
+The mock provider stays on loopback, checks the ten-tool
+contract and returns a fingerprint of the scan evidence for report comparison.
 
 ## Native Reactor visual capture
 
-`capture-reactor-baselines.ps1` launches the supplied Reactor executable once
-for each of the 18 Store 2.5.8 states recorded in
-`reactor-baselines/manifest.json`. It applies the exact viewport and
-deterministic state variables, captures the launched PID rather than an
-arbitrary process-name match, validates every PNG's dimensions, and restores
-the caller's environment afterward. Before any WinUI window is created, the
-script runs the executable's machine-readable version probe and rejects a
-binary whose reported application version does not exactly match the pinned
-baseline manifest. Unsupported older binaries time out and are rejected, so a
-stale 2.5.4 development build cannot silently produce 2.5.8 evidence.
+The [fixture review](../reactor-baselines/README.md) and the signed Store set are
+independent. Follow the [clean-machine protocol](../docs/validation/clean-machine-protocol.md)
+to collect Store images. Import only reviewed captures. Use the first command below
+to verify the set without writing to the repository.
 
 ```powershell
-.\scripts\capture-reactor-baselines.ps1 `
-  -Executable C:\path\to\wfdiag.exe
+python scripts/import_store_baselines.py C:\Evidence\current-store
+python scripts/import_store_baselines.py C:\Evidence\current-store --apply
+.\scripts\capture-reactor-baselines.ps1 -Executable $exe
+.\scripts\test-reactor-about-parity.ps1 -Executable $exe -Dpi 144
 ```
 
-For one-off interactive captures, `capture-window.ps1` accepts either
-`-ProcessId` or `-ProcessName`. Automated evidence should use `-ProcessId`;
-name-based capture rejects ambiguous visible instances.
-
-`test-reactor-live-system.ps1` validates a built candidate without deterministic
-fixtures. It launches live Diagnostics at the Store 2.5.8 1440x1000 viewport,
-checks the native machine/OS/elevation/architecture UI Automation projection,
-footer version, local XAML and browserless module state, writes logical,
-physical and UIA evidence, closes the exact PID, and checks Application
-Error/WER. Build and run the startup gate first; this script does not build.
-
-```powershell
-.\scripts\test-reactor-live-system.ps1 `
-  -Executable C:\path\to\wfdiag.exe `
-  -OutputDirectory C:\path\to\live-system-evidence `
-  -HoldSeconds 2
-```
-
-`test-reactor-about-parity.ps1` captures the installed Microsoft Store 2.5.8
-About dialog beside a freshly built native Reactor candidate. The oracle is
-deliberately strict: it requires the exact Store-signed ARM64 2.5.8 package,
-the exact package family/AUMID, a 150% (144 DPI) display, and no already-running
-Store or candidate process. The candidate must be ARM64 and its version probe
-must report 2.5.8. The script opens both dialogs through UI Automation, requires
-the six exact control names plus the complete description, captures foreground
-DWM-visible frames at 1440x1000, rejects blank/dim-overlay-only captures, and
-writes source/native/combined PNGs and JSON evidence. It also verifies local
-WinUI XAML, no loaded or staged WebView2 files, graceful exits, and Application
-Error/WER. It does not build the candidate and refuses to overwrite a non-empty
-output directory.
-
-Run it only after the new ARM64 self-contained candidate has passed the startup
-and live-system gates:
-
-```powershell
-.\scripts\test-reactor-about-parity.ps1 `
-  -Executable C:\path\to\new-build\aarch64-pc-windows-msvc\release\wfdiag.exe `
-  -OutputDirectory C:\Temp\wfdiag-reactor-about-2.5.8-new
-```
+The comparator checks the full current set against `version.json` before running.
+The About test requires the same architecture on each side and accepts `-Dpi` 96, 144
+or 192. It checks the 1440×1000 logical frame, dialog contents, rendered pixels, keyboard
+focus, Escape and Close behavior, runtime origin and crash events. Keep a fresh output
+directory per run. Historical Processes comparisons carry their original version.
 
 `test-reactor-action-regressions.ps1` is the focused live UIA gate for the
 partial-remediation disclosure, export-format fallback, Device Manager, and
@@ -231,24 +237,17 @@ closing that child, the evidence identifies the exact PID for manual cleanup.
 
 ## Release workflow
 
-1. Bump the version: `python3 scripts/bump-version.py X.Y.Z` (see the table above), then
-   `python3 scripts/check-version-sync.py` to confirm all 11 files and both `Cargo.lock`
-   entries agree.
-2. Review and commit with an explicit pathspec — never `git add -A`:
-   `git diff` → `git commit -- version.json Cargo.lock apps/wfdiag/Cargo.toml AppxManifest.xml README.md`
-3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`. That triggers
-   `.github/workflows/build-and-publish-store.yml`, which builds `wfdiag.exe` for x64 and
-   ARM64 and packages them through `build-reactor-msix-probe.py`.
-4. The workflow uploads an **unsigned** bundle; Microsoft signs the package delivered through
-   the Store.
+Use `python3 scripts/bump-version.py X.Y.Z` and `python3 scripts/check-version-sync.py`.
+Review the five version files and commit them with explicit paths. During testing,
+use the [build-only procedure](../docs/STORE-PUBLISHING.md#build-only-rehearsal).
+**Version tags trigger publication.** Wait for the signed candidate, device review
+and certification evidence before general release.
 
 ## Store baseline and submission helpers
 
-Not part of the validation lanes; these drive the Store release process by hand:
+Use these tools during the separate Store acceptance process.
 
 - `capture-store-baselines.ps1` — captures repeatable visual baselines from the installed
   Microsoft Store build (the oracle the Reactor parity/visual scripts compare against).
-- `migrate-store-draft.py` — safely migrates a Partner Center draft into an API-owned
+- `migrate_store_draft.py` — safely migrates a Partner Center draft into an API-owned
   Store submission.
-- `store-release-as-secret.ps1` — uploads a store release file (e.g. the PFX) as a GitHub
-  Actions secret.

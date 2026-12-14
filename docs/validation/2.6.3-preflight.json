@@ -1,0 +1,151 @@
+{
+  "applicationVersion": "2.6.3",
+  "applicationCommit": "f7d58718a26b797036c836d67efaae474b56d083",
+  "scope": "Development checks and unsigned package inspection only. All device and certification decisions remain open.",
+  "reviewedFixtureManifest": "reactor-baselines/variants.json",
+  "developmentValidation": {
+    "architecture": "x64",
+    "features": [
+      "self-contained",
+      "validation"
+    ],
+    "profile": "debug",
+    "executableSha256": "b2751959e0a9d2f5119ef00fb53999f65e2c7499f32c807e68d57a3d1bfbbfab",
+    "startup": {
+      "passed": [
+        "no-webview-projection",
+        "complete-runtime-pe-alignment",
+        "normal-startup-1",
+        "normal-startup-2",
+        "normal-startup-3",
+        "settings-startup-1",
+        "settings-startup-2",
+        "settings-startup-3",
+        "settings-open-close-1",
+        "settings-open-close-2",
+        "settings-open-close-3",
+        "local-xaml-runtime",
+        "no-webview-modules-loaded",
+        "no-crash-events"
+      ],
+      "crashEventCount": 0
+    },
+    "liveSystem": {
+      "gracefulClose": true,
+      "crashEventCount": 0,
+      "dpi": 144,
+      "logicalViewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "physicalViewport": {
+        "width": 2160,
+        "height": 1500
+      },
+      "webViewModuleLoaded": false
+    },
+    "processRefresh": {
+      "sourceVersion": "2.5.8",
+      "currentReference": false,
+      "gracefulClose": true,
+      "cycles": 3,
+      "samples": 11,
+      "collapseSamples": 0,
+      "invalidGeometrySamples": 0,
+      "layoutOverlapSamples": 0,
+      "identityChurnSamples": 0
+    },
+    "scanReview": [
+      {
+        "layout": {
+          "width": 780,
+          "height": 780,
+          "theme": "dark"
+        },
+        "summary": "1 critical issue · 2 clear checks · 34 unverified checks",
+        "collection": "2 of 3 collected · 1 error · 75 ms",
+        "groups": [
+          "Failed or incomplete (3)",
+          "Outside this scan (22)",
+          "Requires administrator (6)",
+          "Connectivity tests off (3)"
+        ],
+        "gracefulClose": true,
+        "crashCount": 0
+      },
+      {
+        "layout": {
+          "width": 1280,
+          "height": 850,
+          "theme": "light"
+        },
+        "summary": "1 critical issue · 2 clear checks · 34 unverified checks",
+        "collection": "2 of 3 collected · 1 error · 75 ms",
+        "groups": [
+          "Failed or incomplete (3)",
+          "Outside this scan (22)",
+          "Requires administrator (6)",
+          "Connectivity tests off (3)"
+        ],
+        "gracefulClose": true,
+        "crashCount": 0
+      }
+    ],
+    "fixtureImagesMatchingReviewedHashes": 8,
+    "loopbackAI": {
+      "startedAtUtc": "2026-12-14T04:29:33.6552969Z",
+      "completedAtUtc": "2026-12-14T04:30:21.1754712Z",
+      "providerReady": true,
+      "streamingChat": "passed",
+      "cancelCheck": "passed",
+      "toolCheck": "passed",
+      "reportCheck": "passed",
+      "regenerateCheck": "passed",
+      "gracefulClose": true,
+      "failures": []
+    }
+  },
+  "store": {
+    "signed": false,
+    "bundleSha256": "a3c370b23b6a8ff939a0d8bb0e86c5090652e7ebcf3f42c0e5ffb8ea9d0732f3",
+    "executableSha256": {
+      "x64": "1e8ed18e7d22c145901f58d5e32f8116f51a6eb4dd854f88e7d3fcbd5f3b4495",
+      "arm64": "5ac6013b49ccf1722e9665d3b0bcb4406acb14825d2f1af5bf623bac2b306d68"
+    }
+  },
+  "direct": {
+    "signed": false,
+    "packagingCommit": "68ec3db8b1255968eaa4b75d6954aeeba43d2c1f",
+    "hostedRehearsal": "https://github.com/faratech/wfdiag/actions/runs/49214137849",
+    "localArtifacts": {
+      "x64": {
+        "executableSha256": "78c934f0fbf4a6ad36757b9a45f5046f1b8bac74015a8322bb8966a2b7b313a4",
+        "payloadFileCount": 206,
+        "verifiedPayloads": [
+          "msi",
+          "nsis",
+          "portable"
+        ],
+        "artifactsSha256": {
+          "WFDiag-2.6.3-x64-unsigned.msi": "8fdb9c18d9c4b0754a3f6b47d43f059b3f54517113f8bfd3d64e981ce3b1c0a6",
+          "WFDiag-2.6.3-x64-unsigned-setup.exe": "83cb6b5a312aa0ea827b07ba3807b179d2ab79e6a06c84b965e6d2f5c518ee86",
+          "WFDiag-2.6.3-x64-unsigned-portable.zip": "bb1ab24b38dfc601f1f905d61fece8670a44af99e67365c0cf315b8042b24d83"
+        }
+      },
+      "arm64": {
+        "executableSha256": "f6de528e489957b7458cb89c76382b93364bcc4153f596a8c21230edb2eb12be",
+        "payloadFileCount": 206,
+        "verifiedPayloads": [
+          "msi",
+          "nsis",
+          "portable"
+        ],
+        "artifactsSha256": {
+          "WFDiag-2.6.3-arm64-unsigned.msi": "dd811b08809c0bece9ced0e4d4119d36769cf4184f0199aa425feb9c2b94a038",
+          "WFDiag-2.6.3-arm64-unsigned-setup.exe": "96ba19fcbd8c836658fdcf251fdbd8ca69994cdf35262361e5e9229548fe7888",
+          "WFDiag-2.6.3-arm64-unsigned-portable.zip": "c2901cb254c29a3d1f8644a3365167b56746fe2541f72844e4ea69bfb95e4608"
+        }
+      }
+    }
+  }
+}

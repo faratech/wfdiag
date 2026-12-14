@@ -54,7 +54,7 @@ READY until the five remaining cutover gates (`current_baseline_capture`,
 `native_control_parity`, `aion_store_validation`, `store_packaging_validation`,
 `direct_distribution_validation`) and every `backend_parity` surface have real x64/ARM64
 evidence. Do not weaken or bypass a gate to make the command green; produce the evidence
-through `scripts/validate-reactor.ps1 -Suite all` and
+through `scripts/validate-reactor.ps1 -Executable <validation-exe> -Suite all` and
 [`docs/validation/clean-machine-protocol.md`](validation/clean-machine-protocol.md), and
 record it in the manifest.
 
@@ -476,49 +476,18 @@ each exact viewport/theme, source version, and SHA-256 under
 `reactor-baselines/captures/store-2.5.8`; inherited 2.5.4 screenshots are not
 accepted as the visual oracle.
 
-The native pass retains same-viewport source-left/native-right evidence for
-nine primary states under `apps/wfdiag/captures-2.5.8`: Diagnostics empty and
-populated, Monitor populated, AI empty, Issues empty and populated, History
-comparison, and Settings top use the `-reactor-current.png` / `-comparison-current.png`
-pairs. The corrected Processes milestone uses
-`live-process-validation/deterministic-processes-populated-1440x900.png` and
-`live-process-validation/processes-populated-store-left-reactor-right.png`.
+The historical ARM64 comparison sheets under `apps/wfdiag/captures-2.5.8/`
+were local development output. A clean checkout uses the durable
+[reviewed fixture set](../reactor-baselines/README.md) and validates those
+files with `python3 scripts/check-variants.py`.
 
-The final ARM64 candidate also has pairs for all 18 manifest states under
-`apps/wfdiag/captures-2.5.8/final`. These current-version reviews drive
-implementation but are not cutover approvals; themes, DPI values,
-accessibility modes, and x64 visual evidence still require matched review.
-
-Before implementing or approving a screen:
-
-1. Launch the current signed Tauri application on Windows with deterministic,
-   non-sensitive fixture data.
-2. Put it into the state named by the baseline manifest and set the specified
-   window dimensions, theme, scale factor, high-contrast setting, and
-   reduced-motion setting.
-3. Capture the application window with the repository helper. For example:
-
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass `
-     -File scripts/capture-window.ps1 `
-     -ProcessName wfdiag-tauri `
-     -OutputPath reactor-baselines/captures/diagnostics-populated-dark-1440x900.png `
-     -LogicalWidth 1440 `
-     -LogicalHeight 900
-   ```
-
-4. Capture the equivalent Reactor state using process name
-   `wfdiag` while the prototype is active.
-5. Record both paths, dimensions, hashes, state metadata, and review evidence
-   in `reactor-baselines/manifest.json`. Never use screenshots containing API
-   keys, usernames, machine-identifying paths, or real diagnostic data.
-6. Review structure, content, brand, responsive behavior, interaction states,
-   accessibility, and data visualization against every acceptance category in
-   the manifest. Native WinUI control metrics, caption buttons, focus visuals,
-   and Fluent symbols may differ; missing information, changed behavior, or
-   lost brand hierarchy may not. The deterministic pre-blurred wallpaper is an
-   explicit native approximation and must be judged in the same combined
-   image, not treated as literal CSS backdrop blur.
+Before approving a screen, follow the [clean-machine protocol](validation/clean-machine-protocol.md)
+to collect current signed references. Run `capture-store-baselines.ps1` against
+the installed app and `import_store_baselines.py` to verify its records. Use
+`capture-reactor-baselines.ps1` for the matching validation executable.
+Review the same viewport and state on each side. Record both paths, dimensions,
+hashes and any differences across all eight acceptance categories. Never include
+credentials, usernames, private machine paths or personal diagnostic data.
 
 Final evidence must include at least:
 
@@ -533,7 +502,7 @@ Final evidence must include at least:
 ## Runtime and packaging gate
 
 > **Superseded in part (2026-09-01).** `AppxManifest.xml` now depends on
-> `Microsoft.WindowsAppRuntime.2` (MinVersion `2.4.0.0`), single-sourced from
+> `Microsoft.WindowsAppRuntime.2` with its minimum version read from
 > `reactor-baselines/manifest.json` → `reactor_pin`. The runtime *alignment* question below is
 > therefore decided; the clean-machine and Store-certification *validation* bullets are still
 > open (`store_packaging_validation`, `direct_distribution_validation`, `aion_store_validation`).
@@ -661,9 +630,8 @@ The remaining-gate evidence is produced by a dedicated harness (owner goal:
 - `scripts/check-external-gates.py` — crates.io release watch, runtime
   alignment drift, packaging pre-flight (exit 1 when an external change
   becomes actionable).
-- `scripts/validate-reactor.ps1 -Suite startup|live-system|about|flows|visual|x64|readiness|gates|all`
-  — orchestrator; `all` includes every listed suite and reports land under
-  `validation-reports/`.
+- `scripts/validate-reactor.ps1 -Executable <validation-exe> -Suite all`
+  runs the validation suites under `validation-reports/`. Use `-Store` alone to run the installed-package checks.
 - `docs/validation/clean-machine-protocol.md` — the manual protocol for
   clean-machine and Store certification gates, with a sign-off table.
 
