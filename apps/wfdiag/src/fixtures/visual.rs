@@ -39,6 +39,8 @@ pub(crate) enum VisualState {
     AiConversationBottomCompact,
     SettingsBottom,
     RemediationPartial,
+    #[cfg(feature = "validation")]
+    ScanReview,
 }
 
 impl VisualState {
@@ -65,6 +67,8 @@ impl VisualState {
             }
             "settings-bottom-desktop-dark" | "settings-bottom" => Self::SettingsBottom,
             "remediation-partial-desktop-dark" | "remediation-partial" => Self::RemediationPartial,
+            #[cfg(feature = "validation")]
+            "scan-review" => Self::ScanReview,
             _ => Self::Live,
         }
     }
@@ -81,6 +85,8 @@ impl VisualState {
             | Self::AiConversationTopCompact
             | Self::AiConversationBottomCompact => Page::Ai,
             Self::Live => Page::Diagnostics,
+            #[cfg(feature = "validation")]
+            Self::ScanReview => Page::Diagnostics,
         }
     }
 
@@ -95,6 +101,8 @@ impl VisualState {
             | Self::SettingsBottom
             | Self::RemediationPartial => (1440.0, 900.0),
             Self::Live => (1200.0, 800.0),
+            #[cfg(feature = "validation")]
+            Self::ScanReview => (1200.0, 800.0),
         }
     }
 

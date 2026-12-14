@@ -125,6 +125,84 @@ pub(crate) fn fixture_258_issues() -> Vec<Issue> {
         .collect()
 }
 
+/// Render the current results layout using only deterministic, synthetic
+/// evidence. No diagnostic executor, history store or provider is started.
+pub(crate) fn load_scan_review(shell: &mut crate::app::WfdiagShell) {
+    use std::sync::Arc;
+    use wfdiag_app::domain::scan::ScanSnapshot;
+    use wfdiag_native_diagnostics::{DiagnosticExecutor, NativeDiagnosticExecutor, ScanKind};
+    use wfdiag_native_issues::{
+        DetectCtx, TaskResult, Timestamp, detect_all_with, find_remediation_metadata,
+    };
+    use wfdiag_ui_core::DiagnosticTaskResult;
+
+    let session = "scan-review";
+    let catalog = NativeDiagnosticExecutor.available_tasks();
+    let results: Vec<_> = [
+        (
+            "performance",
+            "",
+            Some("Windows did not return performance counters in time."),
+        ),
+        (
+            "logical_disk",
+            r#"[{"Name":"C:","Size":100000000000,"FreeSpace":5000000000}]"#,
+            None,
+        ),
+        ("pending_reboot", r#"{"pending":false,"reasons":[]}"#, None),
+    ]
+    .into_iter()
+    .map(|(id, output, error)| {
+        DiagnosticTaskResult::new(
+            session,
+            id,
+            Arc::new(TaskResult {
+                success: error.is_none(),
+                output: output.into(),
+                error: error.map(str::to_owned),
+                duration_ms: 25,
+            }),
+        )
+    })
+    .collect();
+    let scan = ScanSnapshot {
+        task_ids: results.iter().map(|row| row.task_id.clone()).collect(),
+        session_id: Some(session.into()),
+        scan_kind: Some(ScanKind::Quick),
+        total: results.len(),
+        completed: results.len(),
+        errors: 1,
+        results,
+        duration_ms: 75,
+    };
+    let evidence = scan.evidence();
+    let issues = detect_all_with(
+        &DetectCtx {
+            results: evidence.as_ref(),
+            now: Timestamp::from_secs(1_780_000_000),
+            temp_file_count: Some(0),
+            parsed_cache: Default::default(),
+        },
+        &|id| find_remediation_metadata(id).map(|item| item.summary()),
+    );
+    shell.diagnostics.overview = Some(Arc::new(scan.overview(&issues, &catalog, false, false)));
+    shell.diagnostics.results = scan.results;
+    shell.diagnostics.catalog = catalog;
+    shell.diagnostics.scan_kind = scan.scan_kind;
+    shell.diagnostics.duration_ms = scan.duration_ms;
+    shell.diagnostics.completed = scan.completed;
+    shell.diagnostics.total = scan.total;
+    shell.diagnostics.errors = scan.errors;
+    shell.issues.projected_session_id = scan.session_id;
+    shell.issues.cached_nav_badge_count = Some(1);
+    shell.issues.issues = issues;
+    shell.shell.status = "Quick Scan complete · 2 collected · 1 error".into();
+    shell.shell.is_admin = false;
+    shell.shell.system_info.is_admin = false;
+    shell.shell.settings.ai_enabled = false;
+    shell.shell.settings.close_to_tray = false;
+}
+
 #[cfg(test)]
 mod tests {
     use super::{fixture_258_issues, source_tasks};

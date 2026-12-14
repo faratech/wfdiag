@@ -101,6 +101,11 @@ packaging pre-flight for `docs/validation/clean-machine-protocol.md`.
 
 ## Validation lanes (Windows only)
 
+`test-reactor-scan-review.ps1 -Executable <validation-exe>` runs the synthetic
+scan and issue review in wide light and compact dark windows. The `flows`
+suite includes it. It uses the validation-only `scan-review` fixture with no
+live collection, AI, clipboard, or repair execution.
+
 `validate-reactor.ps1` is the orchestrator; reports land under `validation-reports/`.
 
 ```powershell

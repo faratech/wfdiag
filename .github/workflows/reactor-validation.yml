@@ -77,6 +77,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "version probe failed" }
           Get-Content $env:WFDIAG_REACTOR_VERSION_PROBE_FILE
 
+      - name: Synthetic scan and issue review
+        if: ${{ inputs.run-ui-suites }}
+        shell: powershell
+        run: |
+          .\scripts\test-reactor-scan-review.ps1 -Executable $env:EXE -OutputDirectory "validation-reports\scan-review"
+
       - name: Hermetic AI flow validation
         shell: powershell
         run: |

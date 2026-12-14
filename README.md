@@ -19,11 +19,19 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 - **37 Deterministic Issue Rules** with explicit verified, detected, and unknown outcomes
 - **Tiered Remediation** with backend-enforced confirmation for repair operations
 - **Safe-fix automation** (opt-in, off by default): one-click safe fixes run after each scan or on demand ("Fix safe issues now"); repairs always wait for your confirmation
-- **Assistant that acts** (opt-in): let the AI run the safe fixes it stages or plans; every fix is verified by re-collecting its evidence and the result is reported
+- **Optional assistant actions** can run eligible safe fixes with your permission. Each issue recheck reports whether the issue cleared, is still detected, or could not be verified.
 - **Root cause first**: symptoms rank below the issue they follow from and say so; unverified checks can be re-collected with one click; every action and automation decision lands in an audit trail (`%LOCALAPPDATA%\WFDiag\logs\actions.jsonl`)
 - **Scan History & Comparison** with intelligent change detection
 - **Process Explorer** with backend filtering, sorting, pagination, pause, and detail lookup
 - **Multiple Export Formats** (JSON, text, HTML, and forum-friendly text)
+
+### Troubleshoot your PC without setting up AI
+
+1. Run **Quick Scan**. A collected task means that Windows returned data. The summary above the results shows what WFDiag found in that data and which issue to review first.
+2. Choose **Review issues** to see recommendations. **Run additional checks** covers sources outside the scan. Checks that need administrator access or optional connectivity tests appear separately.
+3. If a task failed, select its row and choose **Retry check**. WFDiag keeps the other results. When a step opens a Windows tool, finish the work there and use **Recheck** in Diagnostics.
+4. Compare saved scans in **History**. The comparison identifies checks that both scans ran and those present in only one.
+5. To ask for help, **Share to Forum** prepares a clipboard summary with finding titles, severity and coverage. Review the computer name and report before posting. **Copy Report** and raw file exports include detailed diagnostic output.
 
 ### **Optional AI Assistant** 🧠
 - **Local/self-hosted options:** Phi Silica in the Microsoft Store build, Foundry Local, Ollama, and custom OpenAI-compatible servers

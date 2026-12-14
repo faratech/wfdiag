@@ -16,7 +16,7 @@ param(
     [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\variants",
     [string]$VariantsJson = "reactor-baselines\variants.json",
     [string[]]$Themes = @("dark", "light"),
-    [ValidateSet("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom")]
+    [ValidateSet("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom", "scan-review", "scan-review-compact")]
     [string[]]$States = @("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom"),
     [switch]$IncludeReducedMotion
 )
@@ -104,6 +104,8 @@ if ($version -ne $expectedVersion) {
 # State -> (env page, visual state, width, height). Fixture states only:
 # deterministic, and visual variants must be pure rendering diffs.
 $stateCatalog = @{
+    "scan-review" = @{ Page = "diagnostics"; Visual = "scan-review"; Width = 1280; Height = 850 }
+    "scan-review-compact" = @{ Page = "diagnostics"; Visual = "scan-review"; Width = 780; Height = 780 }
     "diagnostics-populated" = @{ Page = "diagnostics"; Fixture = "populated"; Width = 1440; Height = 900 }
     "monitor-empty" = @{ Page = "monitor"; Visual = "monitor-empty"; Width = 1440; Height = 1000 }
     "processes-empty" = @{ Page = "processes"; Visual = "processes-empty"; Width = 1440; Height = 1000 }

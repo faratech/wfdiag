@@ -414,6 +414,10 @@ impl Component for WfdiagShell {
 
         // The startup-scan gate now lives in the engine: `Start` arms it, and
         // the scan runs once settings and host identity have both settled.
+        #[cfg(feature = "validation")]
+        if visual_state == VisualState::ScanReview {
+            fixtures::issues::load_scan_review(&mut component);
+        }
         component.dispatch(AppCommand::Start {
             startup_scan: component.shell.settings.scan_on_startup,
         });

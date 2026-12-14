@@ -109,7 +109,7 @@ if ($Suite -contains "about") {
 }
 
 if ($Suite -contains "flows") {
-    foreach ($name in @("ai-flows", "chat", "report", "remediation")) {
+    foreach ($name in @("scan-review", "ai-flows", "chat", "report", "remediation")) {
         Write-Host "`n=== flows: $name ==="
         $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
             -File (Join-Path $PSScriptRoot "test-reactor-$name.ps1") `
