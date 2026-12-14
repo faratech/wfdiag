@@ -12,7 +12,7 @@
 # in the shared workspace target directory.
 
 param(
-    [string]$BuildRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$BuildRoot,
     [string]$OutputDirectory = "validation-reports\x64",
     [string[]]$Suites = @("live-system", "chat", "report", "remediation"),
     [ValidateRange(30, 600)][int]$ScanWaitSeconds = 240
@@ -20,6 +20,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+if (-not $BuildRoot) { $BuildRoot = Split-Path -Parent $PSScriptRoot }
 
 $cargo = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
 if (-not (Test-Path -LiteralPath $cargo)) {

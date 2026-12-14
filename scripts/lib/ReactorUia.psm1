@@ -8,6 +8,7 @@
 
 Set-StrictMode -Version Latest
 
+Import-Module (Join-Path $PSScriptRoot "ReactorEvidence.psm1")
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
@@ -39,6 +40,7 @@ function Get-ReactorApplicationVersion {
     param([Parameter(Mandatory = $true)][string]$Executable,
           [Parameter(Mandatory = $true)][string]$ProbeFile)
 
+    $previous = $env:WFDIAG_REACTOR_VERSION_PROBE_FILE
     $env:WFDIAG_REACTOR_VERSION_PROBE_FILE = $ProbeFile
     try {
         # The candidate is a GUI-subsystem executable: PowerShell does not
@@ -65,7 +67,87 @@ function Get-ReactorApplicationVersion {
         return [string]$document.application_version
     }
     finally {
-        Remove-Item Env:\WFDIAG_REACTOR_VERSION_PROBE_FILE -ErrorAction SilentlyContinue
+        $env:WFDIAG_REACTOR_VERSION_PROBE_FILE = $previous
+    }
+}
+
+function Resolve-ReactorTestTarget {
+    param([string]$Executable, [switch]$Store)
+
+    if ($Store) {
+        if ($Executable) { throw "A Store run resolves the registered application itself." }
+        $installed = Get-WfdiagStoreApplication
+        return [pscustomobject]@{
+            Executable = $installed.ExecutablePath
+            Version = $installed.Evidence.applicationVersion
+            Installed = $installed
+            Evidence = $installed.Evidence
+        }
+    }
+    $path = (Resolve-Path -LiteralPath $Executable).ProviderPath
+    $probe = Join-Path ([IO.Path]::GetTempPath()) ("wfdiag-live-{0}.json" -f [Guid]::NewGuid().ToString("N"))
+    try {
+        $version = Get-ReactorApplicationVersion -Executable $path -ProbeFile $probe
+        $expected = Get-WfdiagVersion
+        if ($version -cne $expected) { throw "Expected WFDiag $expected, got '$version'." }
+        return [pscustomobject]@{
+            Executable = $path
+            Version = $version
+            Installed = $null
+            Evidence = [ordered]@{
+                applicationVersion = $version
+                binary = Get-WfdiagBinaryIdentity -Executable $path
+            }
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Start-ReactorTestTarget {
+    param(
+        [Parameter(Mandatory = $true)]$Target,
+        [ValidateSet("ai", "diagnostics")][string]$Page = "diagnostics",
+        [int]$Seconds = 20
+    )
+    if ($null -eq $Target.Installed) {
+        return Start-ReactorCandidate -Executable $Target.Executable -Seconds $Seconds -Variables @{
+            WFDIAG_REACTOR_PAGE = $Page
+            WFDIAG_REACTOR_WIDTH = if ($Page -eq "ai") { "1200" } else { "1440" }
+            WFDIAG_REACTOR_HEIGHT = if ($Page -eq "ai") { "900" } else { "1000" }
+            WFDIAG_NO_TRAY = "1"
+        }
+    }
+    # A production package has neither the probe nor any fixture switches.
+    # Reject an existing instance so we never drive or close the user's window.
+    $app = $Target.Installed
+    if (Get-Process -Name $app.ProcessName -ErrorAction SilentlyContinue) {
+        throw "Exit all WFDiag windows and tray instances before Store validation."
+    }
+    $started = Get-Date
+    Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($app.Aumid)"
+    $deadline = $started.AddSeconds($Seconds)
+    do {
+        $owned = @(Get-Process -Name $app.ProcessName -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -ieq $app.ExecutablePath -and $_.StartTime -ge $started -and
+            $_.MainWindowHandle -ne [IntPtr]::Zero
+        })
+        if ($owned.Count -eq 1) { break }
+        Start-Sleep -Milliseconds 150
+    } while ((Get-Date) -lt $deadline)
+    if ($owned.Count -ne 1) { throw "No unique package-owned window for '$($app.Aumid)'." }
+    $process = $owned[0]
+    try {
+        $Target.Evidence.loadedRuntime = Get-WfdiagLoadedRuntime -StoreApplication $app -Process $process
+        $navigation = if ($Page -eq "ai") { "AI Analysis" } else { "Diagnostics" }
+        $root = Get-ReactorUiaRoot -Process $process
+        $null = Invoke-UiaButtonByName -Root $root -Name $navigation -Deadline $deadline
+        return [pscustomobject]@{ process = $process; startedAt = $started; store = $true }
+    }
+    catch {
+        if (-not $process.HasExited) { [void]$process.CloseMainWindow() }
+        throw
     }
 }
 
@@ -153,7 +235,7 @@ function Stop-ReactorCandidate {
 
     $null = $process.CloseMainWindow()
     $graceful = $process.WaitForExit($GraceSeconds * 1000)
-    if (-not $graceful) {
+    if (-not $graceful -and -not $Session.PSObject.Properties["store"]) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
     }
     return [pscustomobject]@{
@@ -652,6 +734,8 @@ function New-CombinedImage {
 
 Export-ModuleMember -Function @(
     "Write-JsonFile",
+    "Resolve-ReactorTestTarget",
+    "Start-ReactorTestTarget",
     "Get-ReactorApplicationVersion",
     "Start-ReactorCandidate",
     "Stop-ReactorCandidate",

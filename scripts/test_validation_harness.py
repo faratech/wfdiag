@@ -35,6 +35,33 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn("currentReference = $currentReference", refresh)
         self.assertNotIn('NotePropertyName status', refresh)
 
+    def test_store_flows_resolve_the_package_without_the_validation_probe(self):
+        for suite in ("live-system", "chat", "report", "remediation"):
+            with self.subTest(suite=suite):
+                script = _source(f"test-reactor-{suite}.ps1")
+                self.assertIn('ParameterSetName = "Store"', script)
+                self.assertIn("Resolve-ReactorTestTarget -Executable $Executable -Store:$Store", script)
+                self.assertIn("Start-ReactorTestTarget -Target $target", script)
+                self.assertNotIn("--wfdiag-version-probe", script)
+        helpers = _source("lib/ReactorUia.psm1")
+        self.assertIn("shell:AppsFolder", helpers)
+        self.assertIn("Get-WfdiagLoadedRuntime", helpers)
+        self.assertIn("Get-WfdiagStoreApplication", helpers)
+        self.assertIn("$_.Path -ieq $app.ExecutablePath", helpers)
+        self.assertIn("$_.StartTime -ge $started", helpers)
+        runner = _source("validate-reactor.ps1")
+        self.assertIn('$targetArguments = @("-Store")', runner)
+        self.assertIn('$flows = @("chat", "report", "remediation")', runner)
+        self.assertIn("$observed.binary.executableSha256", runner)
+        self.assertIn("$observed.loadedRuntime", runner)
+
+    def test_remediation_smoke_test_cancels_only_the_initial_review(self):
+        script = _source("test-reactor-remediation.ps1")
+        self.assertIn("reviewDismissed = $true", script)
+        self.assertIn('repairConfirmation = "Not exercised.', script)
+        self.assertNotIn("repairDialogAppeared = $true", script)
+        self.assertIn("Invoke-UiaButtonElement -Element $cancelButton.element", script)
+
     def test_x64_scan_timeout_is_only_routed_to_scan_suites(self):
         source = _source("test-reactor-x64.ps1")
         self.assertIn('@("report", "remediation") -contains $suite', source)

@@ -12,8 +12,11 @@
 # Output: JSON evidence under -OutputDirectory. Exit 1 on failure.
 
 param(
-    [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\validation-chat",
+    [Parameter(Mandatory = $true, ParameterSetName = "Validation")]
+    [string]$Executable,
+    [Parameter(Mandatory = $true, ParameterSetName = "Store")]
+    [switch]$Store,
+    [string]$OutputDirectory = "validation-reports\chat",
     [ValidateRange(5, 180)][int]$ProviderWaitSeconds = 60,
     [ValidateRange(1, 20)][int]$HoldSeconds = 2
 )
@@ -23,24 +26,20 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
 
-$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+$target = Resolve-ReactorTestTarget -Executable $Executable -Store:$Store
+$resolvedExecutable = $target.Executable
 if (-not (Test-Path -LiteralPath $OutputDirectory)) {
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 }
 $outputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-$version = Get-ReactorApplicationVersion -Executable $resolvedExecutable `
-    -ProbeFile (Join-Path $env:TEMP "wfdiag-reactor-chat-version.json")
-$expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\version.json") -Raw |
-    ConvertFrom-Json).version
-if ($version -ne $expectedVersion) {
-    throw "Candidate version '$version' is not the current source version '$expectedVersion'."
-}
+$version = $target.Version
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $evidence = [ordered]@{
     executable = $resolvedExecutable
     applicationVersion = $version
+    target = $target.Evidence
     suite = "chat"
     tier0RoundTrip = $null
     cancelCheck = $null
@@ -51,12 +50,7 @@ $evidence = [ordered]@{
     failures = $failures
 }
 
-$session = Start-ReactorCandidate -Executable $resolvedExecutable -Seconds 8 `
-    -Variables @{
-        WFDIAG_REACTOR_PAGE = "ai"
-        WFDIAG_REACTOR_WIDTH = "1200"
-        WFDIAG_REACTOR_HEIGHT = "900"
-    }
+$session = Start-ReactorTestTarget -Target $target -Page "ai"
 
 try {
     $process = $session.process
@@ -66,7 +60,7 @@ try {
 
     # --- Tier 0: composer round-trip -------------------------------------
     Set-UiaTextValue -Root $root -AutomationName "Chat message" `
-        -Value "What hardware am I running?" `
+        -Value "Explain what a Windows driver does in one sentence." `
         -Deadline (Get-Date).AddSeconds(10)
     $sendDeadline = (Get-Date).AddSeconds(10)
     $sendButton = Wait-UniqueUiaButton -Root $root -Deadline $sendDeadline `
@@ -75,8 +69,7 @@ try {
 
     $statusDeadline = (Get-Date).AddSeconds(15)
     $noProviderStatus = "Set up an available AI provider before sending"
-    $askingStatus = "Asking the AI assistant…"
-    $accepted = @($noProviderStatus, $askingStatus)
+    $askingStatus = "Asking the AI assistant"
     $observed = $null
     do {
         $elements = $root.FindAll(
@@ -85,7 +78,8 @@ try {
         for ($index = 0; $index -lt $elements.Count; $index++) {
             $name = $null
             try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
-            if ($name -ceq $noProviderStatus -or $name -ceq $askingStatus) {
+            if ($name -ceq $noProviderStatus -or $name -like "$askingStatus*" -or
+                $name -like "AI response complete*") {
                 $observed = $name
                 break
             }
@@ -160,7 +154,7 @@ try {
             for ($index = 0; $index -lt $elements.Count; $index++) {
                 $name = $null
                 try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
-                if ($name -ceq "Asking the AI assistant…") { $asking = $true; break }
+                if ($name -like "$askingStatus*") { $asking = $true; break }
             }
             if ($asking) { break }
             Start-Sleep -Milliseconds 100

@@ -1,10 +1,11 @@
-# Reactor validation: remediation tier gate and repair confirmation flow.
+# Reactor validation: review and cancel the System File Checker proposal.
 #
 # Flow: run a live Quick Scan (issue detection needs committed evidence),
 # open the Issues page, wait for maintenance rows, invoke the "System File
 # Checker" Repair entry, and assert:
-#  1. The "Run this repair?" confirmation dialog appears (Repair gate).
-#  2. Cancelling it executes nothing (status unchanged, no command).
+#  1. The initial review has the correct administrative or Repair action.
+#  2. Cancel dismisses it. Never approve a repair from this script.
+# The separate elevated second confirmation requires manual device evidence.
 #
 # -IncludeOpenTool additionally runs one benign OpenTool entry and asserts
 # the dispatch + result status round-trip.
@@ -12,8 +13,11 @@
 # Output: JSON evidence under -OutputDirectory. Exit 1 on failure.
 
 param(
-    [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\validation-remediation",
+    [Parameter(Mandatory = $true, ParameterSetName = "Validation")]
+    [string]$Executable,
+    [Parameter(Mandatory = $true, ParameterSetName = "Store")]
+    [switch]$Store,
+    [string]$OutputDirectory = "validation-reports\remediation",
     [ValidateRange(30, 600)][int]$ScanWaitSeconds = 180,
     [switch]$IncludeOpenTool
 )
@@ -23,28 +27,25 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
 
-$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+$target = Resolve-ReactorTestTarget -Executable $Executable -Store:$Store
+$resolvedExecutable = $target.Executable
 if (-not (Test-Path -LiteralPath $OutputDirectory)) {
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 }
 $outputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-$version = Get-ReactorApplicationVersion -Executable $resolvedExecutable `
-    -ProbeFile (Join-Path $env:TEMP "wfdiag-reactor-remediation-version.json")
-$expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\version.json") -Raw |
-    ConvertFrom-Json).version
-if ($version -ne $expectedVersion) {
-    throw "Candidate version '$version' is not the current source version '$expectedVersion'."
-}
+$version = $target.Version
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $evidence = [ordered]@{
     executable = $resolvedExecutable
     applicationVersion = $version
+    target = $target.Evidence
     suite = "remediation"
     quickScan = $null
-    repairDialogAppeared = $null
-    repairCancelHeld = $null
+    reviewAction = $null
+    reviewDismissed = $false
+    repairConfirmation = "Not exercised. Requires separate elevated validation."
     openToolCheck = $null
     gracefulClose = $null
     crashEvents = @()
@@ -75,12 +76,7 @@ function Find-StatusText {
     throw "Status beginning with '$AcceptedPrefix' was not observed in time."
 }
 
-$session = Start-ReactorCandidate -Executable $resolvedExecutable -Seconds 8 `
-    -Variables @{
-        WFDIAG_REACTOR_PAGE = "diagnostics"
-        WFDIAG_REACTOR_WIDTH = "1440"
-        WFDIAG_REACTOR_HEIGHT = "1000"
-    }
+$session = Start-ReactorTestTarget -Target $target -Page "diagnostics"
 
 try {
     $process = $session.process
@@ -139,17 +135,23 @@ try {
     }
     Invoke-UiaButtonElement -Element $repairButton.element
 
-    # The confirmation dialog's buttons carry implicit text names.
-    $cancelButton = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(5) `
-        -Name "Cancel"
-    $evidence.repairDialogAppeared = $true
-    Write-Host "Repair confirmation dialog appeared."
-
-    $cancelButton.element.SetFocus()
+    $deadline = (Get-Date).AddSeconds(10)
+    $action = Wait-StatusText -Root $root -Deadline $deadline `
+        -Accepted @("Administrator rights required", "Run repair once")
+    $evidence.reviewAction = $action.matched
+    $cancelButton = Wait-UniqueUiaButton -Root $root -Deadline $deadline -Name "Cancel"
     Invoke-UiaButtonElement -Element $cancelButton.element
-    Start-Sleep -Seconds 1
-    $evidence.repairCancelHeld = $true
-    Write-Host "Repair cancel held (no command dispatched)."
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $remaining = @(Get-UiaButtonCandidates -Root $root -Name "Cancel")
+        if ($remaining.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 150
+    } while ((Get-Date) -lt $deadline)
+    if ($remaining.Count -ne 0) { throw "Cancel did not dismiss the repair review." }
+    $null = Wait-UniqueUiaButton -Root $root -Deadline $deadline `
+        -Name "Run System File Checker" -AllowOffscreen
+    $evidence.reviewDismissed = $true
+    Write-Host "Cancelled the initial review without approving an action."
 
     # --- Optional benign OpenTool round-trip --------------------------------
     if ($IncludeOpenTool) {

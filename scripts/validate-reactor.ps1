@@ -12,18 +12,24 @@
 #   gates   - scripts/check-external-gates.py (crates.io, runtime drift)
 #   all     - everything above
 #
+# -Store runs only live-system, chat, report and remediation against the
+# installed package. Development-only suites still require -Executable.
 # Aggregated report: validation-reports/<stamp>/summary.json
 
 param(
+    [Parameter(ParameterSetName = "Validation")]
     [ValidateSet("startup", "live-system", "about", "flows", "visual", "x64", "readiness", "gates", "all")]
     [string[]]$Suite = @("all"),
     # Mandatory: the evidence must name the exact binary under test. A
     # default here pointed at an aarch64 debug exe that x64 hosts cannot
     # launch, silently divorcing the reports from the candidate
     # (2026-09-03 audit #315).
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = "Validation")]
     [string]$Executable,
-    [string]$BuildRoot = (Split-Path -Parent $PSScriptRoot),
+    [Parameter(Mandatory = $true, ParameterSetName = "Store")]
+    [switch]$Store,
+    [Parameter(ParameterSetName = "Validation")]
+    [string]$BuildRoot,
     [string]$ReportsRoot = "validation-reports"
 )
 
@@ -45,9 +51,17 @@ function Invoke-ReactorPython {
     return @{ Output = $output; ExitCode = $LASTEXITCODE }
 }
 Set-StrictMode -Version Latest
+if (-not $BuildRoot) { $BuildRoot = Split-Path -Parent $PSScriptRoot }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
+$targetArguments = @("-Executable", $Executable)
+$flows = @("scan-review", "ai-flows", "chat", "report", "remediation")
+if ($Store) {
+    $Suite = @("live-system", "flows")
+    $targetArguments = @("-Store")
+    $flows = @("chat", "report", "remediation")
+}
 if ($Suite -contains "all") {
     $Suite = @(
         "startup", "live-system", "about", "flows", "visual", "x64",
@@ -63,6 +77,7 @@ $reportDirectory = (Resolve-Path -LiteralPath $reportDirectory).Path
 $summary = [ordered]@{
     startedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
     executable = $Executable
+    channel = if ($Store) { "Store" } else { "validation" }
     suites = [ordered]@{}
     failures = [System.Collections.Generic.List[string]]::new()
 }
@@ -84,7 +99,7 @@ if ($Suite -contains "live-system") {
     Write-Host "`n=== live-system ==="
     $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
         -File (Join-Path $PSScriptRoot "test-reactor-live-system.ps1") `
-        -Executable $Executable `
+        @targetArguments `
         -OutputDirectory (Join-Path $reportDirectory "live-system") 2>&1
     $code = $LASTEXITCODE
     $output | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
@@ -109,11 +124,11 @@ if ($Suite -contains "about") {
 }
 
 if ($Suite -contains "flows") {
-    foreach ($name in @("scan-review", "ai-flows", "chat", "report", "remediation")) {
+    foreach ($name in $flows) {
         Write-Host "`n=== flows: $name ==="
         $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
             -File (Join-Path $PSScriptRoot "test-reactor-$name.ps1") `
-            -Executable $Executable `
+            @targetArguments `
             -OutputDirectory (Join-Path $reportDirectory $name) 2>&1
         $code = $LASTEXITCODE
         $output | Select-Object -Last 8 | ForEach-Object { Write-Host "  $_" }
@@ -206,6 +221,39 @@ if ($Suite -contains "gates") {
     }
     if ($code -eq 2) {
         $summary.failures.Add("gates/external failed to run")
+    }
+}
+
+if ($Store) {
+    $observations = @()
+    foreach ($name in @("live-system") + $flows) {
+        $folder = Join-Path $reportDirectory $name
+        $files = @(Get-ChildItem -LiteralPath $folder -Filter "$name*.json" -File -ErrorAction SilentlyContinue)
+        if ($files.Count -ne 1) {
+            $summary.failures.Add("Expected one Store evidence file for $name.")
+            continue
+        }
+        try {
+            $observed = (Get-Content -LiteralPath $files[0].FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).target
+            if ($observed.signatureKind -cne "Store" -or -not $observed.loadedRuntime -or
+                -not $observed.packageFullName -or -not $observed.binary.executableSha256) {
+                throw "Incomplete Store identity."
+            }
+            $observations += $observed
+        }
+        catch {
+            $summary.failures.Add("Invalid Store evidence for $name. $($_.Exception.Message)")
+        }
+    }
+    if ($observations.Count -gt 0) {
+        $summary.target = $observations[0]
+        foreach ($observed in $observations) {
+            if ($observed.packageFullName -cne $summary.target.packageFullName -or
+                $observed.binary.executableSha256 -cne $summary.target.binary.executableSha256 -or
+                $observed.loadedRuntime -cne $summary.target.loadedRuntime) {
+                $summary.failures.Add("The Store package or runtime changed during the run.")
+            }
+        }
     }
 }
 

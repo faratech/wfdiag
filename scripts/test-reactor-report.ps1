@@ -11,8 +11,11 @@
 # Output: JSON evidence under -OutputDirectory. Exit 1 on failure.
 
 param(
-    [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\validation-report",
+    [Parameter(Mandatory = $true, ParameterSetName = "Validation")]
+    [string]$Executable,
+    [Parameter(Mandatory = $true, ParameterSetName = "Store")]
+    [switch]$Store,
+    [string]$OutputDirectory = "validation-reports\report",
     [ValidateRange(30, 600)][int]$ScanWaitSeconds = 180,
     [ValidateRange(5, 300)][int]$ProviderWaitSeconds = 120
 )
@@ -22,24 +25,20 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
 
-$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+$target = Resolve-ReactorTestTarget -Executable $Executable -Store:$Store
+$resolvedExecutable = $target.Executable
 if (-not (Test-Path -LiteralPath $OutputDirectory)) {
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 }
 $outputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-$version = Get-ReactorApplicationVersion -Executable $resolvedExecutable `
-    -ProbeFile (Join-Path $env:TEMP "wfdiag-reactor-report-version.json")
-$expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\version.json") -Raw |
-    ConvertFrom-Json).version
-if ($version -ne $expectedVersion) {
-    throw "Candidate version '$version' is not the current source version '$expectedVersion'."
-}
+$version = $target.Version
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $evidence = [ordered]@{
     executable = $resolvedExecutable
     applicationVersion = $version
+    target = $target.Evidence
     suite = "report"
     quickScan = $null
     tier0RoundTrip = $null
@@ -74,12 +73,7 @@ function Find-StatusText {
     throw "Status beginning with '$AcceptedPrefix' was not observed in time."
 }
 
-$session = Start-ReactorCandidate -Executable $resolvedExecutable -Seconds 8 `
-    -Variables @{
-        WFDIAG_REACTOR_PAGE = "diagnostics"
-        WFDIAG_REACTOR_WIDTH = "1440"
-        WFDIAG_REACTOR_HEIGHT = "1000"
-    }
+$session = Start-ReactorTestTarget -Target $target -Page "diagnostics"
 
 try {
     $process = $session.process
@@ -147,7 +141,7 @@ try {
     }
     else {
         $evidence.tier0RoundTrip = "passed"
-        $evidence.providerTier = "passed"
+        $evidence.providerTier = "passed ($name)"
         Write-Host "Report ready."
 
         # --- Force-refresh Regenerate ----------------------------------
@@ -155,6 +149,11 @@ try {
             -Deadline (Get-Date).AddSeconds(10) -Name "Regenerate report"
         Invoke-UiaButtonElement -Element $regenerateButton.element
         try {
+            # A ready label can still be present from the first request.
+            # Require a fresh transition before accepting another completion.
+            $null = Find-StatusText -Root $root `
+                -Deadline (Get-Date).AddSeconds(15) `
+                -AcceptedPrefix "Generating AI report"
             $regenerated = Find-StatusText -Root $root `
                 -Deadline (Get-Date).AddSeconds($ProviderWaitSeconds) `
                 -AcceptedPrefix "AI report ready"

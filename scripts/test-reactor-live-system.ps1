@@ -1,6 +1,8 @@
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = "Validation")]
     [string]$Executable,
+    [Parameter(Mandatory = $true, ParameterSetName = "Store")]
+    [switch]$Store,
 
     [string]$OutputDirectory,
 
@@ -19,10 +21,9 @@ $logicalHeight = 1000
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $versionPath = Join-Path $repoRoot "version.json"
 $captureScript = Join-Path $PSScriptRoot "capture-window.ps1"
-$versionProbeFlag = "--wfdiag-version-probe"
-$versionProbeEnvironment = "WFDIAG_REACTOR_VERSION_PROBE_FILE"
-
-$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
+$target = Resolve-ReactorTestTarget -Executable $Executable -Store:$Store
+$resolvedExecutable = $target.Executable
 $releaseDirectory = Split-Path -Parent $resolvedExecutable
 if (-not (Test-Path -LiteralPath $versionPath -PathType Leaf)) {
     throw "Canonical version file does not exist: $versionPath"
@@ -39,9 +40,9 @@ if ([string]::IsNullOrWhiteSpace($canonicalVersion)) {
 
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repoRoot (
-        "apps\wfdiag\captures-{0}\live-system-validation" -f $canonicalVersion)
+        "validation-reports\live-system-{0}" -f $canonicalVersion)
 }
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 
 Add-Type -AssemblyName UIAutomationClient
@@ -92,56 +93,6 @@ public static class WfDiagLiveSystemNative
     public static extern uint GetDpiForWindow(IntPtr hwnd);
 }
 "@
-}
-
-function Get-ReactorApplicationVersion {
-    param([Parameter(Mandatory = $true)][string]$Path)
-
-    $probePath = Join-Path ([IO.Path]::GetTempPath()) (
-        "wfdiag-reactor-live-version-{0}.json" -f [Guid]::NewGuid().ToString("N"))
-    $previousProbePath = [Environment]::GetEnvironmentVariable(
-        $versionProbeEnvironment,
-        "Process")
-    $probe = $null
-
-    try {
-        [Environment]::SetEnvironmentVariable(
-            $versionProbeEnvironment,
-            $probePath,
-            "Process")
-        $probe = Start-Process `
-            -FilePath $Path `
-            -ArgumentList $versionProbeFlag `
-            -PassThru
-        if (-not $probe.WaitForExit(10000)) {
-            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
-            [void]$probe.WaitForExit(5000)
-            throw "Reactor version probe did not exit within 10 seconds."
-        }
-        if ($probe.ExitCode -ne 0) {
-            throw "Reactor version probe exited with code $($probe.ExitCode)."
-        }
-        if (-not (Test-Path -LiteralPath $probePath -PathType Leaf)) {
-            throw "Reactor version probe did not create '$probePath'."
-        }
-
-        $document = Get-Content -LiteralPath $probePath -Raw | ConvertFrom-Json
-        if ($document.schema -ne 1) {
-            throw "Reactor version probe returned unsupported schema '$($document.schema)'."
-        }
-        $applicationVersion = [string]$document.application_version
-        if ([string]::IsNullOrWhiteSpace($applicationVersion)) {
-            throw "Reactor version probe did not report application_version."
-        }
-        return $applicationVersion
-    }
-    finally {
-        [Environment]::SetEnvironmentVariable(
-            $versionProbeEnvironment,
-            $previousProbePath,
-            "Process")
-        Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-    }
 }
 
 function Get-WindowsVersionLabel {
@@ -262,7 +213,7 @@ function Get-ProcessPrivilegeLabel {
     }
 }
 
-$executableVersion = Get-ReactorApplicationVersion -Path $resolvedExecutable
+$executableVersion = $target.Version
 if ($executableVersion -cne $canonicalVersion) {
     throw "Reactor executable reports '$executableVersion', but version.json requires '$canonicalVersion'."
 }
@@ -272,21 +223,6 @@ $stagedWebView = Get-ChildItem -LiteralPath $releaseDirectory -File |
     Select-Object -First 1
 if ($null -ne $stagedWebView) {
     throw "Unused WebView2 projection is staged beside the native candidate."
-}
-
-$environmentNames = @(
-    "WFDIAG_REACTOR_PAGE",
-    "WFDIAG_REACTOR_VISUAL_STATE",
-    "WFDIAG_REACTOR_FIXTURE",
-    "WFDIAG_REACTOR_SETTINGS",
-    "WFDIAG_REACTOR_SETTINGS_TEST_PATH",
-    "WFDIAG_REACTOR_WIDTH",
-    "WFDIAG_REACTOR_HEIGHT",
-    $versionProbeEnvironment
-)
-$savedEnvironment = @{}
-foreach ($name in $environmentNames) {
-    $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
 }
 
 $startedAt = Get-Date
@@ -307,42 +243,8 @@ $failures = New-Object Collections.Generic.List[string]
 $gracefulClose = $false
 
 try {
-    try {
-        foreach ($name in $environmentNames) {
-            [Environment]::SetEnvironmentVariable($name, $null, "Process")
-        }
-        [Environment]::SetEnvironmentVariable(
-            "WFDIAG_REACTOR_PAGE", "diagnostics", "Process")
-        [Environment]::SetEnvironmentVariable(
-            "WFDIAG_REACTOR_WIDTH", [string]$logicalWidth, "Process")
-        [Environment]::SetEnvironmentVariable(
-            "WFDIAG_REACTOR_HEIGHT", [string]$logicalHeight, "Process")
-        $process = Start-Process -FilePath $resolvedExecutable -PassThru
-    }
-    finally {
-        foreach ($name in $environmentNames) {
-            [Environment]::SetEnvironmentVariable(
-                $name,
-                $savedEnvironment[$name],
-                "Process")
-        }
-    }
-
-    $deadline = (Get-Date).AddSeconds($WaitSeconds)
-    do {
-        $process.Refresh()
-        if ($process.HasExited) {
-            throw "PID $($process.Id) exited during startup with code $($process.ExitCode)."
-        }
-        if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
-            break
-        }
-        Start-Sleep -Milliseconds 150
-    } while ((Get-Date) -lt $deadline)
-    if ($process.MainWindowHandle -eq [IntPtr]::Zero) {
-        throw "PID $($process.Id) did not create a Diagnostics window within $WaitSeconds seconds."
-    }
-
+    $session = Start-ReactorTestTarget -Target $target -Page "diagnostics" -Seconds $WaitSeconds
+    $process = $session.process
     $expectedPrivilege = Get-ProcessPrivilegeLabel -Process $process
     $architecture = Get-ProcessArchitectureEvidence -Process $process
     $expectedMachineAutomationName = (
@@ -427,7 +329,9 @@ try {
     }
     $loadedXamlDirectory = [IO.Path]::GetFullPath(
         (Split-Path -Parent $loadedXaml.FileName))
-    if (-not [string]::Equals(
+    # Start-ReactorTestTarget verified the actual framework path for a Store
+    # activation. Loose self-contained candidates must still use local XAML.
+    if (-not $Store -and -not [string]::Equals(
         $loadedXamlDirectory,
         [IO.Path]::GetFullPath($releaseDirectory),
         [StringComparison]::OrdinalIgnoreCase)) {
@@ -525,8 +429,9 @@ try {
             width = $expectedPhysicalWidth
             height = $expectedPhysicalHeight
         }
-        fixtureEnvironmentCleared = $true
-        localXamlPath = $loadedXaml.FileName
+        target = $target.Evidence
+        fixtureEnvironmentCleared = -not $Store
+        loadedXamlPath = $loadedXaml.FileName
         webViewModuleLoaded = $false
     }
     $uiaEvidence | ConvertTo-Json -Depth 6 |
@@ -556,14 +461,17 @@ finally {
                 $gracefulClose = $process.CloseMainWindow()
                 if (-not $gracefulClose -or -not $process.WaitForExit(5000)) {
                     $failures.Add("PID $($process.Id) did not close gracefully within 5 seconds.")
-                    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-                    [void]$process.WaitForExit(5000)
+                    $gracefulClose = $false
+                    if (-not $Store) {
+                        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                        [void]$process.WaitForExit(5000)
+                    }
                 }
             }
         }
         catch {
             $failures.Add("Unable to close PID $($process.Id): $($_.Exception.Message)")
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            if (-not $Store) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
         }
     }
 }
@@ -595,6 +503,7 @@ if ($crashEvents.Count -gt 0) {
 
 $result = [pscustomobject]@{
     executable = $resolvedExecutable
+    target = $target.Evidence
     executableVersion = $executableVersion
     canonicalVersion = $canonicalVersion
     pid = if ($null -ne $process) { $process.Id } else { $null }
@@ -608,6 +517,7 @@ $result = [pscustomobject]@{
     crashEventCount = $crashEvents.Count
     failures = $failures
 }
+Write-JsonFile -Value $result -Path (Join-Path $OutputDirectory "live-system.json")
 $result | ConvertTo-Json -Depth 6
 
 if ($failures.Count -gt 0) {
