@@ -1,5 +1,23 @@
 # Reactor visual baseline contract
 
+## Reviewed fixture variants
+
+`variants.json` records the independent light/dark fixture checks. The reviewed
+2.6.3 set includes the first Monitor and Processes frames, the completed scan,
+General settings and two scan review layouts. The example machine shown in a
+fixture is synthetic. The executable architecture comes from its PE header.
+
+Run `scripts/capture-reactor-variants.ps1` against a `validation` build. Include
+`scan-review` and `scan-review-compact` in `-States` when refreshing the full
+set. Default output stays under `validation-reports/variants/`. Inspect each
+pair and its UI Automation text before moving the unmodified PNGs to a new
+versioned directory under `reactor-baselines/captures/`. Record the tested
+revision, build and review, use repository-relative paths, and retain the
+existing defect history. Check `python3 scripts/check-variants.py` on a clean
+checkout. CI runs the same check. These images do not establish Store provenance.
+
+## Store reference set
+
 `manifest.json` is the machine-readable visual oracle for the browserless
 native UI **and the single source of truth for the release pins**. It maps every
 currently available audit screenshot to a screen, state, theme, viewport, and

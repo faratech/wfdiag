@@ -219,6 +219,7 @@ __pycache__/
 # local. Only manifest/docs-referenced evidence PNGs are force-added to git.
 apps/wfdiag/*.png
 apps/wfdiag/captures-2.5.8/
+/validation-reports/
 
 # Windows NTFS mark-of-the-web artifacts
 *:Zone.Identifier

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest().upper()
 
 
-def evaluate(document: dict, root: Path) -> list[dict]:
+def evaluate(document: dict, root: Path, *, reviewed: bool = False) -> list[dict]:
     findings: list[dict] = []
 
     def finding(severity: str, code: str, message: str) -> None:
@@ -58,6 +59,10 @@ def evaluate(document: dict, root: Path) -> list[dict]:
                     f"variants document is missing the required defect '{required}'")
 
     variants = document.get("variants") or []
+    if reviewed and not re.fullmatch(
+        r"[0-9a-f]{40}", str((document.get("capture") or {}).get("sourceRevision", ""))
+    ):
+        finding("error", "variants.provenance", "missing capture source revision")
     seen: dict[str, dict] = {}
     for record in variants:
         identifier = record.get("id")
@@ -77,10 +82,34 @@ def evaluate(document: dict, root: Path) -> list[dict]:
                     f"variant '{identifier}' is missing its png path or sha256")
             continue
         png_path = root / png
+        if reviewed:
+            # A report may live anywhere. The repository's reviewed references
+            # must resolve from a clean checkout on both Linux and Windows.
+            captures = (root / "reactor-baselines" / "captures").resolve()
+            if (Path(png).is_absolute() or ".." in Path(png).parts
+                    or not png_path.resolve().is_relative_to(captures)
+                    or png_path.name != f"{identifier}.png"):
+                finding("error", "variants.path",
+                        f"variant '{identifier}' needs a repository-relative capture path")
+                continue
+            motion = "reduced" if record.get("reducedMotion") else "normal"
+            if identifier != f"{record.get('state')}-{record.get('theme')}-{motion}":
+                finding("error", "variants.identity", f"metadata does not match '{identifier}'")
+            if (record.get("applicationVersion") != document.get("applicationVersion")
+                    or record.get("architecture") not in ("x64", "arm64")
+                    or not record.get("observedText")
+                    or not record.get("capturedAtUtc")
+                    or not re.fullmatch(r"[0-9a-fA-F]{64}", str(record.get("executableSha256", "")))):
+                finding("error", "variants.provenance",
+                        f"variant '{identifier}' is missing consistent build or state evidence")
         if not png_path.is_file():
             finding("error", "variants.capture",
                     f"variant '{identifier}' references a missing file: {png}")
             continue
+        if reviewed:
+            with png_path.open("rb") as handle:
+                if handle.read(8) != b"\x89PNG\r\n\x1a\n":
+                    finding("error", "variants.capture", f"variant '{identifier}' is not a PNG")
         actual = sha256_of(png_path)
         if actual != expected_hash:
             finding("error", "variants.capture",
@@ -117,7 +146,8 @@ def main() -> int:
 
     # PowerShell Set-Content writes a UTF-8 BOM; tolerate it.
     document = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-    findings = evaluate(document, root)
+    tracked = Path(__file__).resolve().parents[1] / "reactor-baselines" / "variants.json"
+    findings = evaluate(document, root, reviewed=manifest_path.resolve() == tracked)
     blockers = sum(1 for item in findings if item["severity"] == "blocker")
     errors = sum(1 for item in findings if item["severity"] == "error")
     report = {

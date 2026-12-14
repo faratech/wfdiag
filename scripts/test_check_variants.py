@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import json
 import sys
 import tempfile
 import unittest
@@ -84,6 +85,25 @@ class CheckVariantsTest(unittest.TestCase):
         self.assertTrue(
             any(f["code"] == "variants.defects" and
                 "processes-refresh-rendering" in f["message"] for f in findings))
+
+    def test_reviewed_checkout_and_regressions(self):
+        repo = Path(__file__).resolve().parents[1]
+        document = json.loads((repo / "reactor-baselines" / "variants.json").read_text(
+            encoding="utf-8-sig"))
+        self.assertEqual(self.module.evaluate(document, repo, reviewed=True), [])
+        first = document["variants"][0]
+        for field, value, code in (
+            ("png", "apps/wfdiag/captures-2.5.8/variants/old.png", "variants.path"),
+            ("png", str(repo / first["png"]), "variants.path"),
+            ("state", "wrong-state", "variants.identity"),
+            ("executableSha256", "missing", "variants.provenance"),
+            ("observedText", "", "variants.provenance"),
+            ("applicationVersion", "0.0.0", "variants.provenance"),
+        ):
+            with self.subTest(field=field, value=value):
+                changed = {**document, "variants": [{**first, field: value}]}
+                errors = self.module.evaluate(changed, repo, reviewed=True)
+                self.assertIn(code, [f["code"] for f in errors])
 
 
 if __name__ == "__main__":
