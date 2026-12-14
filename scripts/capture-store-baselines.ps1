@@ -663,6 +663,9 @@ try {
         $metadata = [ordered]@{
             state = $stateId
             captured_at_utc = [DateTime]::UtcNow.ToString("o")
+            png_sha256 = (Get-FileHash -LiteralPath $savedPath -Algorithm SHA256).Hash
+            source_application_version = $storeApplication.Evidence.applicationVersion
+            publisher = $storeApplication.Package.Publisher
             package_full_name = $storeApplication.Package.PackageFullName
             package_family_name = $storeApplication.Package.PackageFamilyName
             package_version = $storeApplication.Package.Version.ToString()
