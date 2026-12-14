@@ -796,6 +796,24 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
     }
 }
 
+/// A single network verdict describes the first problem on the path.
+/// Failure to reach the router, for example, cannot establish working DNS.
+fn network_conclusive(id: &str, report: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let verdict = report.get("verdict").and_then(serde_json::Value::as_str);
+    match (id, verdict) {
+        ("no_internet", Some("no_internet" | "wan_down" | "dns_resolution_failing" | "clear"))
+        | (
+            "gateway_unreachable",
+            Some("gateway_unreachable" | "wan_down" | "dns_resolution_failing" | "clear"),
+        )
+        | ("dns_resolution_failing", Some("dns_resolution_failing")) => true,
+        ("dns_resolution_failing", Some("clear")) => {
+            report.get("probes").is_some_and(|p| p["dns"] == "ok")
+        }
+        _ => false,
+    }
+}
+
 fn source_tasks_for_issue(spec: &IssueSpec) -> Option<Vec<String>> {
     if spec.source_tasks.is_empty() {
         None
@@ -1015,10 +1033,9 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
                     .and_then(serde_json::Value::as_str)
                     .is_some()
         }),
-        "no_internet" | "gateway_unreachable" | "dns_resolution_failing" => object("network_path")?
-            .get("verdict")
-            .and_then(serde_json::Value::as_str)
-            .is_some(),
+        "no_internet" | "gateway_unreachable" | "dns_resolution_failing" => {
+            network_conclusive(spec.id, object("network_path")?)
+        }
         "realtime_protection_off" => defender_health_field(
             object("defender_health")?,
             "RealTimeProtectionEnabled",
@@ -1543,6 +1560,35 @@ mod tests {
                 issue_for(&rows, "space_consumers").status,
                 IssueStatus::Unknown
             );
+        }
+    }
+
+    #[test]
+    fn connectivity_passes_require_individual_evidence() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (verdict, dns, expected) in [
+            ("unknown", "skipped", [Unknown, Unknown, Unknown]),
+            ("other", "ok", [Unknown, Unknown, Unknown]),
+            (
+                "gateway_unreachable",
+                "failed",
+                [Unknown, Detected, Unknown],
+            ),
+            ("no_internet", "failed", [Detected, Unknown, Unknown]),
+            ("wan_down", "failed", [Detected, Ok, Unknown]),
+            ("dns_resolution_failing", "failed", [Ok, Ok, Detected]),
+            ("clear", "skipped", [Ok, Ok, Unknown]),
+            ("clear", "ok", [Ok, Ok, Ok]),
+        ] {
+            let data = serde_json::json!({"verdict":verdict,"probes":{"dns":dns}});
+            let rows = HashMap::from([("network_path".into(), evidence_row(&data.to_string()))]);
+            let actual = [
+                "no_internet",
+                "gateway_unreachable",
+                "dns_resolution_failing",
+            ]
+            .map(|id| issue_for(&rows, id).status);
+            assert_eq!(actual, expected, "{verdict} with DNS {dns}");
         }
     }
 
