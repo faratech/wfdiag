@@ -18,7 +18,11 @@ on:
   workflow_dispatch:
     inputs:
       run-ui-suites:
-        description: "Include scan review and live UI flows (chat and report require a configured provider)"
+        description: "Include synthetic scan review, remediation review and the selected provider tests"
+        type: boolean
+        default: true
+      run-live-providers:
+        description: "Include chat and report with a configured tool-capable provider when UI suites are enabled"
         type: boolean
         default: true
       run-external-gates:
@@ -112,7 +116,7 @@ jobs:
 
       - name: Chat flow validation
         id: chat
-        if: ${{ inputs.run-ui-suites }}
+        if: ${{ inputs.run-ui-suites && inputs.run-live-providers }}
         continue-on-error: true
         shell: powershell
         run: |
@@ -123,7 +127,7 @@ jobs:
 
       - name: Report flow validation
         id: report
-        if: ${{ inputs.run-ui-suites }}
+        if: ${{ inputs.run-ui-suites && inputs.run-live-providers }}
         continue-on-error: true
         shell: powershell
         run: |
@@ -161,6 +165,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           RUN_UI: ${{ inputs.run-ui-suites }}
+          RUN_PROVIDERS: ${{ inputs.run-ui-suites && inputs.run-live-providers }}
           ENGINE: ${{ steps.engine.outcome }}
           BUILD: ${{ steps.build.outcome }}
           PROBE: ${{ steps.probe.outcome }}
@@ -183,7 +188,11 @@ jobs:
           "| Check | Requested | Result |" >> $env:GITHUB_STEP_SUMMARY
           "| --- | --- | --- |" >> $env:GITHUB_STEP_SUMMARY
           $checks = foreach ($check in ($required + $optional).GetEnumerator()) {
-            $selected = $required.Contains($check.Key) -or $env:RUN_UI -eq "true"
+            $selected = if ($check.Key -in "chat", "report") {
+              $env:RUN_PROVIDERS -eq "true"
+            } else {
+              $required.Contains($check.Key) -or $env:RUN_UI -eq "true"
+            }
             if ($selected -and $check.Value -ne "success") { $failures += $check.Key }
             "| $($check.Key) | $selected | $($check.Value) |" >> $env:GITHUB_STEP_SUMMARY
             [ordered]@{ check = $check.Key; requested = $selected; outcome = $check.Value }
