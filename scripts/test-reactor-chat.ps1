@@ -72,9 +72,7 @@ try {
     $askingStatus = "Asking the AI assistant"
     $observed = $null
     do {
-        $elements = $root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
+        $elements = Get-ReactorUiaDescendants -Root $Root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             $name = $null
             try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
@@ -105,9 +103,7 @@ try {
         $terminalDeadline = (Get-Date).AddSeconds($ProviderWaitSeconds)
         $terminal = $null
         do {
-            $elements = $root.FindAll(
-                [Windows.Automation.TreeScope]::Descendants,
-                [Windows.Automation.Condition]::TrueCondition)
+            $elements = Get-ReactorUiaDescendants -Root $Root
             for ($index = 0; $index -lt $elements.Count; $index++) {
                 $name = $null
                 try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
@@ -148,9 +144,7 @@ try {
         $askDeadline = (Get-Date).AddSeconds(15)
         $asking = $false
         do {
-            $elements = $root.FindAll(
-                [Windows.Automation.TreeScope]::Descendants,
-                [Windows.Automation.Condition]::TrueCondition)
+            $elements = Get-ReactorUiaDescendants -Root $Root
             for ($index = 0; $index -lt $elements.Count; $index++) {
                 $name = $null
                 try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
@@ -186,9 +180,7 @@ try {
         $toolAnswered = $false
         $toolActivity = $false
         do {
-            $elements = $root.FindAll(
-                [Windows.Automation.TreeScope]::Descendants,
-                [Windows.Automation.Condition]::TrueCondition)
+            $elements = Get-ReactorUiaDescendants -Root $Root
             for ($index = 0; $index -lt $elements.Count; $index++) {
                 $name = $null
                 try { $name = [string]$elements.Item($index).Current.Name } catch { continue }

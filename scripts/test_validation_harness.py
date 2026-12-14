@@ -8,6 +8,8 @@ development host.
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import re
 import unittest
 from pathlib import Path
@@ -142,6 +144,13 @@ class ValidationHarnessContractTest(unittest.TestCase):
 
     def test_ai_flow_uses_the_wire_exact_provider_key_and_scan_free_prompts(self):
         source = _source("test-reactor-ai-flows.ps1")
+        self.assertIn('WFDIAG_REACTOR_PAGE = "diagnostics"', source)
+        self.assertIn('-Name "AI Analysis"', source)
+        self.assertIn('-Prefix "AI provider: Custom endpoint" -RequiredSubstring "mock-model"', source)
+        self.assertIn('-Prefix "Generating AI report"', source)
+        self.assertIn("autoSave = $false", source)
+        self.assertIn("networkTestsEnabled = $false", source)
+        self.assertNotIn("lastUiText", source)
         self.assertIn('preferredAIProvider = "custom_openai"', source)
         self.assertNotIn('preferredAiProvider = "custom_openai"', source)
         self.assertIn('-Value "hello"', source)
@@ -151,6 +160,18 @@ class ValidationHarnessContractTest(unittest.TestCase):
             '-Value "Write a tool-contract reply that lists vetted remediations."',
             source,
         )
+
+    def test_report_mock_does_not_echo_scan_data_or_treat_it_as_a_command(self):
+        spec = importlib.util.spec_from_file_location("mock_provider", SCRIPTS / "lib/mock-provider.py")
+        mock = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mock)
+        contents = "Slow startup, tool results, computer TEST-PRIVATE"
+        reply = mock.report_reply("Scan data:\n\n" + contents)
+        self.assertEqual(reply, f"MOCK_REPORT: Scan data: {hashlib.sha256(contents.encode()).hexdigest()} end")
+        self.assertNotIn("TEST-PRIVATE", reply)
+        self.assertNotEqual(reply, mock.report_reply("Scan data:\n\nother"))
+        self.assertIn("ERROR", mock.report_reply("Scan data:\n\n  "))
+        self.assertIsNone(mock.report_reply("Write a slow greeting."))
 
     def test_action_regression_gate_is_isolated_closed_and_non_destructive(self):
         source = _source("test-reactor-action-regressions.ps1")

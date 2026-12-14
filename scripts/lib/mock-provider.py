@@ -1,6 +1,7 @@
 """Hermetic OpenAI-compatible mock provider for native-shell validation.
 
 Serves POST /v1/chat/completions with scripted SSE streaming:
+- A scan report returns a fingerprint of its nonempty evidence, never the scan text.
 - A request whose last user message contains "slow" streams word-by-word
   with a 700 ms gap per chunk (reliable cancel window).
 - A request whose current user message mentions "tool", carries tools, and
@@ -18,6 +19,7 @@ Also serves GET /v1/models (empty list) for endpoint discovery probes.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +38,18 @@ EXPECTED_TOOL_NAMES = (
     "list_scan_history",
     "stage_remediation",
 )
+
+
+def report_reply(prompt: str) -> str | None:
+    """Recognize reports before matching any keywords in their evidence."""
+    prefix = "Scan data:\n\n"
+    if not prompt.startswith(prefix):
+        return None
+    evidence = prompt[len(prefix):]
+    if not evidence.strip():
+        return "MOCK_REPORT_ERROR: missing scan data"
+    fingerprint = hashlib.sha256(evidence.encode("utf-8")).hexdigest()
+    return f"MOCK_REPORT: Scan data: {fingerprint} end"
 
 
 def sse_chunk(delta: dict, finish: str | None = None) -> bytes:
@@ -108,6 +122,16 @@ class Handler(BaseHTTPRequestHandler):
                 return True
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 return False
+
+        report = report_reply(last_content)
+        if report is not None:
+            # Make the generating state observable even on a loopback connection.
+            time.sleep(0.7)
+            for word in report.split(" "):
+                send(sse_chunk({"content": word + " "}))
+            send(sse_chunk({}, "stop"))
+            send(b"data: [DONE]\n\n")
+            return
 
         # Tool round-trip: first turn with tools -> verify the closed catalog
         # and request one deterministic, read-only catalog operation.

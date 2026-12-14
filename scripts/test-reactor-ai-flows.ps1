@@ -16,7 +16,7 @@
 
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\validation-ai-flows",
+    [string]$OutputDirectory = "validation-reports\ai-flows",
     [ValidateRange(10, 120)][int]$StepWaitSeconds = 45,
     [ValidateRange(1, 65535)][int]$MockProviderPort = 18080
 )
@@ -32,19 +32,14 @@ if (-not (Test-Path -LiteralPath $OutputDirectory)) {
 }
 $outputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$expectedVersion = [string]((Get-Content -LiteralPath (Join-Path $repoRoot "version.json") `
-    -Raw | ConvertFrom-Json).version)
-$version = Get-ReactorApplicationVersion -Executable $resolvedExecutable `
-    -ProbeFile (Join-Path $env:TEMP "wfdiag-reactor-aiflows-version.json")
-if ($version -ne $expectedVersion) {
-    throw "Candidate version '$version' does not match repository version '$expectedVersion'."
-}
+$target = Resolve-ReactorTestTarget -Executable $resolvedExecutable
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $evidence = [ordered]@{
     executable = $resolvedExecutable
-    applicationVersion = $version
+    applicationVersion = $target.Version
+    binary = $target.Evidence.binary
+    startedAtUtc = [DateTime]::UtcNow.ToString("o")
     suite = "ai-flows"
     mockEndpoint = "http://127.0.0.1:$MockProviderPort"
     providerReady = $false
@@ -55,7 +50,6 @@ $evidence = [ordered]@{
     regenerateCheck = $null
     gracefulClose = $null
     crashEvents = @()
-    lastUiText = @()
     failures = $failures
 }
 
@@ -76,6 +70,12 @@ New-Item -ItemType Directory -Path $settingsDirectory -Force | Out-Null
 # UTF-8 WITHOUT BOM: the settings reader's serde_json rejects a BOM.
 [System.IO.File]::WriteAllText($settingsPath,
     (@{
+        # The test settings file is isolated, but History is a separate
+        # service. Keep this test scan and its provider use local and transient.
+        autoSave = $false
+        networkTestsEnabled = $false
+        networkGroundingEnabled = $false
+        cloudFallbackPolicy = "never"
         aiEnabled = $true
         preferredAIProvider = "custom_openai"
         customEndpoint = $mockEndpoint
@@ -135,10 +135,11 @@ if (-not $mockReady) {
 }
 
 $session = Start-ReactorCandidate -Executable $resolvedExecutable -Seconds 10 -Variables @{
-    WFDIAG_REACTOR_PAGE = "ai"
+    WFDIAG_REACTOR_PAGE = "diagnostics"
     WFDIAG_REACTOR_WIDTH = "1200"
     WFDIAG_REACTOR_HEIGHT = "900"
     WFDIAG_REACTOR_SETTINGS_TEST_PATH = $settingsPath
+    WFDIAG_NO_TRAY = "1"
 }
 
 function Wait-StatusPrefix {
@@ -150,9 +151,7 @@ function Wait-StatusPrefix {
     )
 
     do {
-        $elements = $Root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
+        $elements = Get-ReactorUiaDescendants -Root $Root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             $name = $null
             try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
@@ -189,29 +188,10 @@ function Send-ComposerText {
     Assert-NoWebViewModules -Process $process
     $root = Get-ReactorUiaRoot -Process $process
 
-    # Wait for the async provider probe to publish the ready pill (the same
-    # signal a user waits for before sending).
-    $providerReadyDeadline = (Get-Date).AddSeconds(30)
-    do {
-        $elements = $root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
-        $ready = $false
-        for ($index = 0; $index -lt $elements.Count; $index++) {
-            $name = $null
-            try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
-            if ($name.StartsWith("AI provider ready", [StringComparison]::Ordinal) -and
-                $name.IndexOf("custom_openai", [StringComparison]::Ordinal) -ge 0) {
-                $ready = $true
-                break
-            }
-        }
-        if ($ready) { break }
-        Start-Sleep -Milliseconds 250
-    } while ((Get-Date) -lt $providerReadyDeadline)
-    if (-not $ready) {
-        throw "The hermetic custom provider did not become ready within 30 seconds; no-provider is not a passing state."
-    }
+    # Navigating to AI starts discovery. A page override alone does not.
+    $null = Invoke-UiaButtonByName -Root $root -Name "AI Analysis" -Deadline (Get-Date).AddSeconds(15)
+    $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(30) `
+        -Prefix "AI provider: Custom endpoint" -RequiredSubstring "mock-model"
     $evidence.providerReady = $true
 
     # --- 1. Streaming chat round-trip ---------------------------------------
@@ -291,7 +271,10 @@ function Send-ComposerText {
     $reportBody = $null
     try {
         $reportBody = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(10) `
-            -Prefix "MOCK_REPLY" -RequiredSubstring "Scan data:"
+            -Prefix "MOCK_REPORT: Scan data: " -RequiredSubstring " end"
+        if ($reportBody -cnotmatch '^MOCK_REPORT: Scan data: [0-9a-f]{64} end\s*$') {
+            throw "Incomplete mock report fingerprint."
+        }
         $evidence.reportCheck = "passed"
     }
     catch {
@@ -308,7 +291,7 @@ function Send-ComposerText {
     # Observing the new preparing state proves the click was consumed; the POST
     # count below proves force-refresh crossed the provider boundary.
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Prefix "Preparing AI report"
+        -Prefix "Generating AI report"
     $regenerated = Wait-StatusPrefix -Root $root `
         -Deadline (Get-Date).AddSeconds($StepWaitSeconds) `
         -Prefix "AI report ready"
@@ -322,7 +305,7 @@ function Send-ComposerText {
     }
     try {
         $regeneratedBody = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(10) `
-            -Prefix "MOCK_REPLY" -RequiredSubstring "Scan data:"
+            -Prefix "MOCK_REPORT: Scan data: " -RequiredSubstring " end"
         if ($null -eq $reportBody -or $regeneratedBody -cne $reportBody) {
             throw "regenerated report body differed from the first deterministic report body"
         }
@@ -334,24 +317,9 @@ function Send-ComposerText {
     }
 }
 catch {
-    if ($null -ne $root) {
-        try {
-            $visibleText = [System.Collections.Generic.List[string]]::new()
-            $elements = $root.FindAll(
-                [Windows.Automation.TreeScope]::Descendants,
-                [Windows.Automation.Condition]::TrueCondition)
-            for ($index = 0; $index -lt $elements.Count; $index++) {
-                $name = $null
-                try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
-                if ($name -and -not $visibleText.Contains($name)) {
-                    $visibleText.Add($name)
-                }
-            }
-            $evidence.lastUiText = @($visibleText)
-        }
-        catch {
-        }
-    }
+    # The UI tree can contain actual machine and scan data. Keep only the
+    # failed assertion and its location in the workflow artifact.
+    $evidence.failedAtLine = $_.InvocationInfo.ScriptLineNumber
     $failures.Add($_.Exception.Message)
 }
 finally {
@@ -386,6 +354,7 @@ finally {
     Remove-Item -LiteralPath $settingsDirectory -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+$evidence.completedAtUtc = [DateTime]::UtcNow.ToString("o")
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $evidencePath = Join-Path $outputDirectory "ai-flows-$stamp.json"
 Write-JsonFile -Value $evidence -Path $evidencePath

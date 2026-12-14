@@ -112,12 +112,23 @@ function Start-ReactorTestTarget {
         [int]$Seconds = 20
     )
     if ($null -eq $Target.Installed) {
-        return Start-ReactorCandidate -Executable $Target.Executable -Seconds $Seconds -Variables @{
-            WFDIAG_REACTOR_PAGE = $Page
+        $session = Start-ReactorCandidate -Executable $Target.Executable -Seconds $Seconds -Variables @{
+            WFDIAG_REACTOR_PAGE = "diagnostics"
             WFDIAG_REACTOR_WIDTH = if ($Page -eq "ai") { "1200" } else { "1440" }
             WFDIAG_REACTOR_HEIGHT = if ($Page -eq "ai") { "900" } else { "1000" }
             WFDIAG_NO_TRAY = "1"
         }
+        if ($Page -eq "ai") {
+            try {
+                $root = Get-ReactorUiaRoot -Process $session.process
+                $null = Invoke-UiaButtonByName -Root $root -Name "AI Analysis" -Deadline (Get-Date).AddSeconds($Seconds)
+            }
+            catch {
+                $null = Stop-ReactorCandidate -Session $session -ExecutablePaths @($Target.Executable)
+                throw
+            }
+        }
+        return $session
     }
     # A production package has neither the probe nor any fixture switches.
     # Reject an existing instance so we never drive or close the user's window.
@@ -311,6 +322,25 @@ function Get-ReactorUiaRoot {
     return [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
 }
 
+# WinUI may invalidate the descendants collection as it replaces a control
+# (for example Stop becomes Send on cancellation). Only retry the read, never
+# repeat a user action. A persistent UI Automation failure is still fatal.
+function Get-ReactorUiaDescendants {
+    param([Parameter(Mandatory = $true)]$Root)
+
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        try {
+            return ,($Root.FindAll(
+                [Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.Condition]::TrueCondition))
+        }
+        catch [System.Management.Automation.MethodInvocationException] {
+            if ($attempt -eq 5) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 function Get-UiaButtonCandidates {
     param(
         [Parameter(Mandatory = $true)]$Root,
@@ -325,9 +355,7 @@ function Get-UiaButtonCandidates {
         throw "Specify exactly one of Name or AutomationId for a UIA button lookup."
     }
 
-    $elements = $Root.FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.Condition]::TrueCondition)
+    $elements = Get-ReactorUiaDescendants -Root $Root
     $candidates = @()
     for ($index = 0; $index -lt $elements.Count; $index++) {
         $element = $elements.Item($index)
@@ -377,9 +405,7 @@ function Get-UiaButtonCandidatesByPrefix {
         [switch]$AllowOffscreen
     )
 
-    $elements = $Root.FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.Condition]::TrueCondition)
+    $elements = Get-ReactorUiaDescendants -Root $Root
     $candidates = @()
     for ($index = 0; $index -lt $elements.Count; $index++) {
         $element = $elements.Item($index)
@@ -482,9 +508,7 @@ function Wait-StatusText {
     )
 
     do {
-        $elements = $Root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
+        $elements = Get-ReactorUiaDescendants -Root $Root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             $element = $elements.Item($index)
             $name = $null
@@ -524,9 +548,7 @@ function Set-UiaTextValue {
     )
 
     do {
-        $elements = $Root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
+        $elements = Get-ReactorUiaDescendants -Root $Root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             $element = $elements.Item($index)
             try {
@@ -612,9 +634,7 @@ function Find-UiaElementsByNamePrefix {
         [switch]$AllowOffscreen
     )
 
-    $elements = $Root.FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.Condition]::TrueCondition)
+    $elements = Get-ReactorUiaDescendants -Root $Root
     $records = @()
     for ($index = 0; $index -lt $elements.Count; $index++) {
         $element = $elements.Item($index)
@@ -741,6 +761,7 @@ Export-ModuleMember -Function @(
     "Stop-ReactorCandidate",
     "Get-UiaElementRecord",
     "Get-ReactorUiaRoot",
+    "Get-ReactorUiaDescendants",
     "Get-UiaButtonCandidates",
     "Wait-UniqueUiaButton",
     "Invoke-UiaButtonElement",

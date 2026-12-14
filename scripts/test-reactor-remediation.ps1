@@ -60,9 +60,7 @@ function Find-StatusText {
     )
 
     do {
-        $elements = $Root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
+        $elements = Get-ReactorUiaDescendants -Root $Root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             $name = $null
             try { $name = [string]$elements.Item($index).Current.Name } catch { continue }
