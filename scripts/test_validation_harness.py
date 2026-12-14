@@ -57,6 +57,14 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn("$observed.binary.executableSha256", runner)
         self.assertIn("$observed.loadedRuntime", runner)
 
+    def test_system_view_checks_the_current_machine_card_and_separate_footer_controls(self):
+        live = _source("test-reactor-live-system.ps1")
+        self.assertIn("$name -ceq $expectedMachineAutomationName", live)
+        self.assertIn("$expectedComputerName, $detail, $expectedPrivilege, $stampLabel", live)
+        self.assertIn("$privilegeBounds.Right -gt $versionBounds.Left", live)
+        self.assertNotIn("$footerPattern", live)
+        self.assertIn('-Name "Open Settings"', _source("capture-store-baselines.ps1"))
+
     def test_remediation_smoke_test_cancels_only_the_initial_review(self):
         script = _source("test-reactor-remediation.ps1")
         self.assertIn("reviewDismissed = $true", script)

@@ -109,15 +109,18 @@ function Start-ReactorTestTarget {
     param(
         [Parameter(Mandatory = $true)]$Target,
         [ValidateSet("ai", "diagnostics")][string]$Page = "diagnostics",
-        [int]$Seconds = 20
+        [int]$Seconds = 20,
+        [string]$ValidationSettings
     )
     if ($null -eq $Target.Installed) {
-        $session = Start-ReactorCandidate -Executable $Target.Executable -Seconds $Seconds -Variables @{
+        $variables = @{
             WFDIAG_REACTOR_PAGE = "diagnostics"
             WFDIAG_REACTOR_WIDTH = if ($Page -eq "ai") { "1200" } else { "1440" }
             WFDIAG_REACTOR_HEIGHT = if ($Page -eq "ai") { "900" } else { "1000" }
             WFDIAG_NO_TRAY = "1"
         }
+        if ($ValidationSettings) { $variables.WFDIAG_REACTOR_SETTINGS_TEST_PATH = $ValidationSettings }
+        $session = Start-ReactorCandidate -Executable $Target.Executable -Seconds $Seconds -Variables $variables
         if ($Page -eq "ai") {
             try {
                 $root = Get-ReactorUiaRoot -Process $session.process
@@ -132,6 +135,7 @@ function Start-ReactorTestTarget {
     }
     # A production package has neither the probe nor any fixture switches.
     # Reject an existing instance so we never drive or close the user's window.
+    if ($ValidationSettings) { throw "Store runs require a real test profile." }
     $app = $Target.Installed
     if (Get-Process -Name $app.ProcessName -ErrorAction SilentlyContinue) {
         throw "Exit all WFDiag windows and tray instances before Store validation."

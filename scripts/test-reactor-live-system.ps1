@@ -106,7 +106,7 @@ function Get-WindowsVersionLabel {
         throw "Windows CurrentBuild is not numeric."
     }
 
-    $baseName = if ($currentBuild -ge 22000) {
+    $baseName = if ($currentBuild -ge 22000 -and $productName -notlike "*Server*") {
         "Windows 11"
     }
     elseif ($productName.Contains("Windows 10")) {
@@ -229,7 +229,8 @@ $startedAt = Get-Date
 $process = $null
 $architecture = $null
 $machineAutomationName = $null
-$footerAutomationName = $null
+$footerNames = @()
+$validationSettings = $null
 $expectedComputerName = [Environment]::MachineName
 $expectedOs = Get-WindowsVersionLabel
 $expectedPrivilege = $null
@@ -243,7 +244,15 @@ $failures = New-Object Collections.Generic.List[string]
 $gracefulClose = $false
 
 try {
-    $session = Start-ReactorTestTarget -Target $target -Page "diagnostics" -Seconds $WaitSeconds
+    if (-not $Store) {
+        # Check the real system projection without reading a developer's scan
+        # preferences or starting a background scan from their saved profile.
+        $validationSettings = Join-Path $OutputDirectory ("live-{0}.json" -f [Guid]::NewGuid().ToString("N"))
+        [IO.File]::WriteAllText($validationSettings,
+            '{"aiEnabled":false,"autoSave":false,"scanOnStartup":false,"showNotifications":false,"networkTestsEnabled":false}')
+    }
+    $session = Start-ReactorTestTarget -Target $target -Page "diagnostics" -Seconds $WaitSeconds `
+        -ValidationSettings $validationSettings
     $process = $session.process
     $expectedPrivilege = Get-ProcessPrivilegeLabel -Process $process
     $architecture = Get-ProcessArchitectureEvidence -Process $process
@@ -256,13 +265,10 @@ try {
 
     $root = [Windows.Automation.AutomationElement]::FromHandle(
         $process.MainWindowHandle)
-    $trueCondition = [Windows.Automation.Condition]::TrueCondition
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     $machineElement = $null
     do {
-        $elements = $root.FindAll(
-            [Windows.Automation.TreeScope]::Descendants,
-            $trueCondition)
+        $elements = Get-ReactorUiaDescendants -Root $root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             try {
                 $name = [string]$elements.Item($index).Current.Name
@@ -270,7 +276,7 @@ try {
             catch {
                 continue
             }
-            if ($name -ceq $expectedMachineAutomationName) {
+            if ($name -ceq $expectedMachineAutomationName -and -not $elements.Item($index).Current.IsOffscreen) {
                 $machineElement = $elements.Item($index)
                 $machineAutomationName = $name
                 break
@@ -284,41 +290,41 @@ try {
         throw "UI Automation did not expose '$expectedMachineAutomationName'."
     }
 
-    $names = New-Object Collections.Generic.List[string]
-    $elements = $root.FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        $trueCondition)
-    for ($index = 0; $index -lt $elements.Count; $index++) {
+    # The accessible card above carries the full edition, build and execution
+    # mode. Its two visible labels use the compact OS and native architecture.
+    $shortOs = ($expectedOs -split ' \(', 2)[0] -creplace '^Microsoft ', ''
+    $shortOs = $shortOs.Replace("Professional", "Pro").Replace(" Edition", "").Trim()
+    $detail = "$shortOs $([char]0x00B7) $($architecture.nativeArchitecture)"
+    $stampLabel = "wfdiag $canonicalVersion"
+    $required = @($expectedComputerName, $detail, $expectedPrivilege, $stampLabel)
+    $visible = @{}
+    $elements = Get-ReactorUiaDescendants -Root $root
+    foreach ($element in $elements) {
         try {
-            $name = [string]$elements.Item($index).Current.Name
+            $current = $element.Current
+            if ($current.ControlType -eq [Windows.Automation.ControlType]::Text -and
+                -not $current.IsOffscreen -and $required -ccontains $current.Name) {
+                $visible[$current.Name] = $current.BoundingRectangle
+            }
         }
-        catch {
-            continue
-        }
-        if (-not [string]::IsNullOrWhiteSpace($name)) {
-            $names.Add($name)
-        }
+        catch { continue }
     }
-    foreach ($requiredText in @($expectedComputerName, $expectedOs, $expectedPrivilege)) {
-        if (-not $names.Contains($requiredText)) {
-            throw "Required live UI Automation text is absent: '$requiredText'."
+    foreach ($text in $required) {
+        if (-not $visible.ContainsKey($text)) {
+            throw "Required visible UI Automation text is absent: '$text'."
         }
     }
 
-    # Windows PowerShell 5.1 treats a BOM-less .ps1 as the active ANSI code
-    # page. Construct the middle dot rather than embedding a non-ASCII literal.
-    $middleDot = [string][char]0x00B7
-    $footerPattern = (
-        "^{0}\s+wfdiag\s+{1}\s+{2}\s+WindowsForum\.com$" -f
-            [Regex]::Escape($expectedPrivilege),
-            [Regex]::Escape($canonicalVersion),
-            [Regex]::Escape($middleDot))
-    $footerAutomationName = $names |
-        Where-Object { $_ -match $footerPattern } |
-        Select-Object -First 1
-    if ($null -eq $footerAutomationName) {
-        throw "The status footer does not expose '$expectedPrivilege' and wfdiag $canonicalVersion."
+    # Privilege and version are independent TextBlocks in the footer.
+    $privilegeBounds = $visible[$expectedPrivilege]
+    $versionBounds = $visible[$stampLabel]
+    if ($privilegeBounds.Right -gt $versionBounds.Left -or
+        $privilegeBounds.Bottom -le $versionBounds.Top -or
+        $versionBounds.Bottom -le $privilegeBounds.Top -or
+        $versionBounds.Top -lt $visible[$detail].Top) {
+        throw "Privilege and version must be visible together in the bottom status row."
     }
+    $footerNames = @($expectedPrivilege, $stampLabel)
 
     $process.Refresh()
     $loadedXaml = $process.Modules |
@@ -419,7 +425,7 @@ try {
         privilege = $expectedPrivilege
         architecture = $architecture
         machineCardAutomationName = $machineAutomationName
-        footerAutomationName = $footerAutomationName
+        footerAutomationNames = $footerNames
         logicalViewport = [pscustomobject]@{
             width = $logicalWidth
             height = $logicalHeight
@@ -474,6 +480,9 @@ finally {
             if (-not $Store) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
         }
     }
+    if ($validationSettings) {
+        Remove-Item -LiteralPath $validationSettings -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # Event Log writes can trail the process. Match the complete candidate path so
@@ -509,7 +518,7 @@ $result = [pscustomobject]@{
     pid = if ($null -ne $process) { $process.Id } else { $null }
     architecture = $architecture
     machineCardAutomationName = $machineAutomationName
-    footerAutomationName = $footerAutomationName
+    footerAutomationNames = $footerNames
     logicalCapture = $capturePath
     physicalCapture = $physicalCapturePath
     uiaEvidence = $uiaEvidencePath

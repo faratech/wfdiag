@@ -489,7 +489,7 @@ function Open-SettingsDialog {
     # Tauri rail coordinate can click a different command in the native app.
     $root = [Windows.Automation.AutomationElement]::FromHandle($Hwnd)
     $deadline = (Get-Date).AddSeconds(10)
-    $null = Invoke-UiaButtonByName -Root $root -Name "Settings" -Deadline $deadline
+    $null = Invoke-UiaButtonByName -Root $root -Name "Open Settings" -Deadline $deadline
     $null = Wait-StatusText -Root $root -Accepted @("Close to tray") -Deadline $deadline
 }
 
