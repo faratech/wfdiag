@@ -6,10 +6,9 @@
 # it owns its provider and settings and must complete chat, cancel,
 # exact-ten tool-contract, native-catalog, report, and forced-regeneration
 # flows. Shared chat tests pin the closed parser; shared report tests
-# separately pin cache hits and full-body rehydration. Hardware/live-provider
-# suites remain informational while hosted-runner UIA stability is still
-# being proven. The ARM64 leg is best-effort until the hosted ARM64 runner
-# image has been validated for WinUI (continue-on-error).
+# separately pin cache hits and full-body rehydration. Keep running the
+# other live suites after an individual failure. The final step below reads
+# each outcome before the workflow accepts either architecture.
 #
 # Evidence (logs + captures) is uploaded as workflow artifacts.
 
@@ -19,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       run-ui-suites:
-        description: "Run the UIA flow suites (experimental on runners)"
+        description: "Include scan review and live UI flows (chat and report require a configured provider)"
         type: boolean
         default: true
       run-external-gates:
@@ -39,14 +38,11 @@ jobs:
           - arch: x64
             runner: windows-latest
             triple: x86_64-pc-windows-msvc
-            best-effort: false
           - arch: arm64
             runner: windows-11-arm
             triple: aarch64-pc-windows-msvc
-            best-effort: true
     name: validate-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.best-effort }}
     timeout-minutes: 90
     env:
       EXE: target\${{ matrix.triple }}\release\wfdiag.exe
@@ -62,28 +58,40 @@ jobs:
           python-version: "3.13"
 
       - name: Test hermetic AI engine and report cache
+        id: engine
         run: |
           cargo test --locked -p wfdiag-native-ai-chat --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p wfdiag-native-ai-report --all-targets
 
       - name: Build self-contained validation candidate (release)
+        id: build
         run: cargo build --locked --release -p wfdiag --target ${{ matrix.triple }} --features self-contained,validation
 
       - name: Version probe
+        id: probe
         shell: pwsh
         run: |
           $env:WFDIAG_REACTOR_VERSION_PROBE_FILE = "${{ runner.temp }}\version.json"
-          & $env:EXE --wfdiag-version-probe
-          if ($LASTEXITCODE -ne 0) { throw "version probe failed" }
-          Get-Content $env:WFDIAG_REACTOR_VERSION_PROBE_FILE
+          $probe = Start-Process -FilePath $env:EXE -ArgumentList "--wfdiag-version-probe" -PassThru
+          if (-not $probe.WaitForExit(10000) -or $probe.ExitCode -ne 0) { throw "version probe failed" }
+          $doc = Get-Content $env:WFDIAG_REACTOR_VERSION_PROBE_FILE -Raw | ConvertFrom-Json
+          $expected = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          if ($doc.application_version -cne $expected -or -not $doc.settings_test_path) {
+            throw "Wrong candidate version or build features"
+          }
 
       - name: Synthetic scan and issue review
+        id: scan
+        continue-on-error: true
         if: ${{ inputs.run-ui-suites }}
         shell: powershell
         run: |
           .\scripts\test-reactor-scan-review.ps1 -Executable $env:EXE -OutputDirectory "validation-reports\scan-review"
 
       - name: Hermetic AI flow validation
+        id: hermetic
+        continue-on-error: true
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass `
@@ -92,6 +100,7 @@ jobs:
             -OutputDirectory "validation-reports\ai-flows"
 
       - name: Live-system validation
+        id: system
         continue-on-error: true
         shell: powershell
         run: |
@@ -102,6 +111,7 @@ jobs:
             -HoldSeconds 2
 
       - name: Chat flow validation
+        id: chat
         if: ${{ inputs.run-ui-suites }}
         continue-on-error: true
         shell: powershell
@@ -112,6 +122,7 @@ jobs:
             -OutputDirectory "validation-reports\chat"
 
       - name: Report flow validation
+        id: report
         if: ${{ inputs.run-ui-suites }}
         continue-on-error: true
         shell: powershell
@@ -123,6 +134,7 @@ jobs:
             -ScanWaitSeconds 300
 
       - name: Remediation flow validation
+        id: remediation
         if: ${{ inputs.run-ui-suites }}
         continue-on-error: true
         shell: powershell
@@ -143,12 +155,51 @@ jobs:
         run: |
           python scripts/check-external-gates.py --json
 
+      - name: Record selected checks and reject incomplete runs
+        if: always()
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUN_UI: ${{ inputs.run-ui-suites }}
+          ENGINE: ${{ steps.engine.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          PROBE: ${{ steps.probe.outcome }}
+          SCAN: ${{ steps.scan.outcome }}
+          HERMETIC: ${{ steps.hermetic.outcome }}
+          SYSTEM_CHECK: ${{ steps.system.outcome }}
+          CHAT: ${{ steps.chat.outcome }}
+          REPORT: ${{ steps.report.outcome }}
+          REMEDIATION: ${{ steps.remediation.outcome }}
+        run: |
+          $required = [ordered]@{
+            engine = $env:ENGINE; build = $env:BUILD; probe = $env:PROBE
+            hermetic = $env:HERMETIC; liveSystem = $env:SYSTEM_CHECK
+          }
+          $optional = [ordered]@{
+            scan = $env:SCAN; chat = $env:CHAT; report = $env:REPORT; remediation = $env:REMEDIATION
+          }
+          $failures = @()
+          "### WFDiag validation on $env:ARCH" >> $env:GITHUB_STEP_SUMMARY
+          "| Check | Requested | Result |" >> $env:GITHUB_STEP_SUMMARY
+          "| --- | --- | --- |" >> $env:GITHUB_STEP_SUMMARY
+          $checks = foreach ($check in ($required + $optional).GetEnumerator()) {
+            $selected = $required.Contains($check.Key) -or $env:RUN_UI -eq "true"
+            if ($selected -and $check.Value -ne "success") { $failures += $check.Key }
+            "| $($check.Key) | $selected | $($check.Value) |" >> $env:GITHUB_STEP_SUMMARY
+            [ordered]@{ check = $check.Key; requested = $selected; outcome = $check.Value }
+          }
+          $null = New-Item -ItemType Directory -Force -Path validation-reports
+          [ordered]@{
+            commit = $env:GITHUB_SHA; architecture = $env:ARCH; channel = "validation"
+            executableSha256 = if (Test-Path $env:EXE) { (Get-FileHash $env:EXE).Hash } else { $null }
+            checks = @($checks); failures = $failures
+          } | ConvertTo-Json -Depth 5 | Set-Content validation-reports/summary.json
+          if ($failures.Count) { throw "Checks without a pass on $env:ARCH - $($failures -join ', ')" }
+
       - name: Upload validation evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: reactor-validation-evidence-${{ matrix.arch }}
-          path: |
-            validation-reports/
-            apps/wfdiag/captures-2.5.8/validation-*/
-          if-no-files-found: warn
+          path: validation-reports/
+          if-no-files-found: error
