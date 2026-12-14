@@ -51,110 +51,103 @@ fn task_object(ctx: &DetectCtx, task_id: &str) -> Option<Arc<Value>> {
 /// string. WMI marshals CIM `uint64` properties (e.g. `Win32_LogicalDisk`'s
 /// `Size`/`FreeSpace`) as `VT_BSTR`, so they reach us as JSON strings — a
 /// plain `.as_u64()` silently returns `None` on real hardware.
-fn json_u64(v: &Value) -> Option<u64> {
+pub(crate) fn json_u64(v: &Value) -> Option<u64> {
     v.as_u64()
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-pub fn detect_low_disk_space(ctx: &DetectCtx) -> Option<Detection> {
-    for disk in &task_array(ctx, "logical_disk")? {
-        if let (Some(free_space), Some(size)) =
-            (json_u64(&disk["FreeSpace"]), json_u64(&disk["Size"]))
-            && size > 0
-        {
-            let free_percent = (free_space as f64 / size as f64) * 100.0;
-            if free_percent < 10.0 {
-                let mut description = format!(
-                    "The disk '{}' is running low on space ({:.2}% free).",
-                    disk["Name"].as_str().unwrap_or("Unknown"),
-                    free_percent
-                );
-                // `disk_usage` is not a listed source (old scans lack it), so
-                // its breakdown only enriches the wording when present.
-                if let Some(largest) = largest_reclaimable_consumers(ctx, 3) {
-                    description.push_str(" Largest items: ");
-                    description.push_str(&largest);
-                    description.push('.');
-                }
-                let detection = Detection::new(description);
-                // The fix that frees the most: the largest consumer's own
-                // remediation when the breakdown ran, else the default.
-                return Some(match top_space_remediation(ctx) {
-                    Some(remediation) => detection.with_remediation(remediation),
-                    None => detection,
-                });
-            }
-        }
+pub(crate) fn disk_free_percent(disk: &Value) -> Option<(&str, f64)> {
+    let name = disk["Name"].as_str()?.trim();
+    let free = json_u64(&disk["FreeSpace"])?;
+    let size = json_u64(&disk["Size"])?;
+    if name.is_empty() || size == 0 || free > size {
+        return None;
     }
-    None
+    Some((name, (free as f64 / size as f64) * 100.0))
 }
 
-/// The actionable consumers from `disk_usage`, largest first, that are at
-/// least 1 GiB or 2 % of the drive.
-fn actionable_space_consumers(ctx: &DetectCtx) -> Option<Vec<(String, u64, String)>> {
+pub fn detect_low_disk_space(ctx: &DetectCtx) -> Option<Detection> {
+    let disks = task_array(ctx, "logical_disk")?;
+    let (drive, percent) = disks
+        .iter()
+        .filter_map(disk_free_percent)
+        .filter(|(_, percent)| *percent < 10.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(b.0)))?;
+    let description = format!("The disk '{drive}' is running low on space ({percent:.2}% free).");
+    // A breakdown covers a single volume. With missing or unrelated evidence,
+    // leave the default action (Storage settings) in place.
+    if let Some(report) = task_object(ctx, "disk_usage")
+        && report["drive"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(drive))
+        && let Some((items, action)) = space_guidance(&report)
+    {
+        return Some(
+            Detection::new(format!("{description} Largest items: {items}."))
+                .with_remediation(action),
+        );
+    }
+    Some(Detection::new(description))
+}
+
+/// Rank fully measured items at or above 1 GiB or 2% of the volume.
+/// The advice and the chosen action always describe the same measurements.
+fn space_guidance(usage: &Value) -> Option<(String, &'static str)> {
     const MIN_BYTES: u64 = 1024 * 1024 * 1024;
-    let usage = task_object(ctx, "disk_usage")?;
-    let total = json_u64(&usage["total_bytes"]).unwrap_or(0);
+    if usage["error"]
+        .as_str()
+        .is_some_and(|error| !error.trim().is_empty())
+    {
+        return None;
+    }
+    let total = json_u64(&usage["total_bytes"]).filter(|total| *total > 0)?;
     let threshold = MIN_BYTES.min((total / 100).saturating_mul(2).max(1));
-    let mut consumers: Vec<(String, u64, String)> = usage["consumers"]
+    let mut consumers: Vec<_> = usage["consumers"]
         .as_array()?
         .iter()
         .filter_map(|consumer| {
+            if ["missing", "access_denied", "truncated"]
+                .iter()
+                .any(|key| consumer[*key] == true)
+            {
+                return None;
+            }
             let bytes = json_u64(&consumer["bytes"])?;
             let remediation = consumer["remediation"].as_str()?;
+            let action = ALTERNATE_SPACE_REMEDIATIONS
+                .iter()
+                .copied()
+                .find(|&known| known == remediation)?;
             let label = consumer["label"]
                 .as_str()
                 .or_else(|| consumer["id"].as_str())?;
-            (bytes >= threshold).then(|| (label.to_string(), bytes, remediation.to_string()))
+            (bytes >= threshold).then_some((label, bytes, action))
         })
         .collect();
-    consumers.sort_by_key(|&(_, size, _)| std::cmp::Reverse(size));
-    Some(consumers)
-}
-
-/// The vetted remediation of the largest actionable consumer, when `disk_usage`
-/// ran and its id is one the rules list.
-fn top_space_remediation(ctx: &DetectCtx) -> Option<&'static str> {
-    let consumers = actionable_space_consumers(ctx)?;
-    let (_, _, remediation) = consumers.first()?;
-    ALTERNATE_SPACE_REMEDIATIONS
-        .iter()
-        .copied()
-        .find(|known| known == remediation)
-}
-
-fn largest_reclaimable_consumers(ctx: &DetectCtx, limit: usize) -> Option<String> {
-    let consumers = actionable_space_consumers(ctx)?;
-    if consumers.is_empty() {
-        return None;
-    }
-    Some(
-        consumers
-            .iter()
-            .take(limit)
-            .map(|(label, bytes, _)| format!("{label} {}", format_bytes(*bytes)))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
-/// Info-level: the largest reclaimable items, with the top one's remediation.
-pub fn detect_space_consumers(ctx: &DetectCtx) -> Option<Detection> {
-    let consumers = actionable_space_consumers(ctx)?;
-    let (_, _, top_remediation) = consumers.first()?;
-    let listed = consumers
+    consumers.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
+    let &(_, _, remediation) = consumers.first()?;
+    let items = consumers
         .iter()
         .take(3)
         .map(|(label, bytes, _)| format!("{label} {}", format_bytes(*bytes)))
         .collect::<Vec<_>>()
         .join(", ");
-    let remediation: &'static str = ALTERNATE_SPACE_REMEDIATIONS
-        .iter()
-        .copied()
-        .find(|known| *known == top_remediation)?;
+    Some((items, remediation))
+}
+
+/// Personal folders are candidates for review. Their contents may be needed.
+pub fn detect_space_consumers(ctx: &DetectCtx) -> Option<Detection> {
+    let report = task_object(ctx, "disk_usage")?;
+    let drive = report["drive"].as_str()?.trim();
+    if drive.is_empty() {
+        return None;
+    }
+    let (items, action) = space_guidance(&report)?;
     Some(
-        Detection::new(format!("Largest reclaimable items: {listed}."))
-            .with_remediation(remediation),
+        Detection::new(format!(
+            "Largest measured items on {drive} to review: {items}."
+        ))
+        .with_remediation(action),
     )
 }
 
@@ -1188,7 +1181,7 @@ mod tests {
         let detection = detect_space_consumers(&ctx(&results)).expect("should detect");
         assert_eq!(
             detection.description,
-            "Largest reclaimable items: Recycle Bin 6.1 GB, Downloads 4.1 GB, Temporary files 1.3 GB."
+            "Largest measured items on C: to review: Recycle Bin 6.1 GB, Downloads 4.1 GB, Temporary files 1.3 GB."
         );
         assert_eq!(detection.remediation_id, Some("empty_recycle_bin"));
 
@@ -1210,7 +1203,7 @@ mod tests {
         results.insert(
             "disk_usage".to_string(),
             ok_result(
-                r#"{"total_bytes": 100000000000, "free_bytes": 5000000000, "consumers": [
+                r#"{"drive": "C:", "total_bytes": 100000000000, "free_bytes": 5000000000, "consumers": [
                     {"id": "downloads", "label": "Downloads", "bytes": 30000000000, "remediation": "open_downloads_folder"}
                 ]}"#,
             ),

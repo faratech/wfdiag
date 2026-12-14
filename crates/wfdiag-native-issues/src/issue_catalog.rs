@@ -173,16 +173,16 @@ pub fn catalog() -> &'static [IssueSpec] {
             default_severity: IssueSeverity::Critical,
             title: "Low Disk Space",
             ok_title: "Disk Space",
-            ok_description: "All disks have adequate free space (>10%).",
-            recommendation: "Free up space: clear temporary files and empty the Recycle Bin first, then remove large downloads you no longer need.",
+            ok_description: "All measured drives have at least 10% free space.",
+            recommendation: "Review the affected drive in Storage settings. Move large files or remove items you no longer need.",
             source_tasks: &["logical_disk"],
-            remediation_id: Some("clear_temp_files"),
+            remediation_id: Some("open_storage_settings"),
             alternate_remediations: &[
                 "empty_recycle_bin",
                 "windows_update_reset",
                 "clear_windows_temp",
                 "open_downloads_folder",
-                "open_storage_settings",
+                "clear_temp_files",
                 "open_disk_cleanup",
             ],
             detect: det::detect_low_disk_space,
@@ -191,10 +191,10 @@ pub fn catalog() -> &'static [IssueSpec] {
             id: "space_consumers",
             category: "Storage",
             default_severity: IssueSeverity::Info,
-            title: "Space You Can Reclaim",
+            title: "Large Items to Review",
             ok_title: "Disk Space Breakdown",
-            ok_description: "No single reclaimable item on the system drive is large enough to matter.",
-            recommendation: "Start with the largest item: the suggested action opens the right folder or tool, or clears it safely. Hibernation and page files are normal and are left alone.",
+            ok_description: "No large cleanup or review items were found on the system drive.",
+            recommendation: "Review the largest items first. Keep personal files you need and check what will be removed before cleaning up.",
             source_tasks: &["disk_usage"],
             remediation_id: Some("open_storage_settings"),
             alternate_remediations: &[
@@ -762,6 +762,22 @@ fn evaluate(spec: &IssueSpec, ctx: &DetectCtx) -> DetectionOutcome {
 /// the other hand, needs measurements for every relevant device or source.
 fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
     match id {
+        "low_disk_space" => ctx.cached_task_json("logical_disk").is_some_and(|report| {
+            report.as_array().is_some_and(|disks| {
+                disks
+                    .iter()
+                    .all(|disk| det::disk_free_percent(disk).is_some())
+            })
+        }),
+        "space_consumers" => ctx.cached_task_json("disk_usage").is_some_and(|report| {
+            report["budget_exhausted"] != true
+                && report["consumers"].as_array().is_some_and(|items| {
+                    !items.is_empty()
+                        && items
+                            .iter()
+                            .all(|item| item["truncated"] != true && item["access_denied"] != true)
+                })
+        }),
         "smart_failure_predicted" | "disk_unhealthy" => {
             ctx.cached_task_json("chkdsk").is_some_and(|report| {
                 report["disks"].as_array().is_some_and(|disks| {
@@ -890,25 +906,20 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
 
     let incomplete = || "the diagnostic data was incomplete for this check".to_string();
     let complete = match spec.id {
-        "low_disk_space" => nonempty_array("logical_disk")?.iter().all(|disk| {
-            disk.get("Name")
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-                && disk.get("FreeSpace").is_some_and(numeric)
-                && disk.get("Size").is_some_and(|size| {
-                    numeric(size)
-                        && size
-                            .as_u64()
-                            .or_else(|| {
-                                size.as_str()
-                                    .and_then(|text| text.trim().parse::<u64>().ok())
-                            })
-                            .is_some_and(|size| size > 0)
-                })
-        }),
+        "low_disk_space" => {
+            nonempty_array("logical_disk")?;
+            true
+        }
         "space_consumers" => {
             let usage = object("disk_usage")?;
-            usage.get("total_bytes").is_some_and(numeric)
+            usage
+                .get("drive")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|name| !name.trim().is_empty())
+                && usage
+                    .get("total_bytes")
+                    .and_then(det::json_u64)
+                    .is_some_and(|size| size > 0)
                 && usage
                     .get("consumers")
                     .and_then(serde_json::Value::as_array)
@@ -1303,7 +1314,8 @@ mod tests {
     /// rules point at this app's own Processes page.
     #[test]
     fn tool_handoffs_are_defaults_only_where_no_safe_built_in_fix_exists() {
-        const HANDOFF_DEFAULTS: [&str; 6] = [
+        const HANDOFF_DEFAULTS: [&str; 7] = [
+            "low_disk_space",
             "space_consumers",
             "pending_windows_updates",
             "device_manager_errors",
@@ -1446,6 +1458,91 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn low_space_only_uses_a_breakdown_for_the_affected_drive() {
+        let mut results = HashMap::from([(
+            "logical_disk".into(),
+            evidence_row(
+                r#"[{"Name":"C:","FreeSpace":50,"Size":100},{"Name":"D:","FreeSpace":1,"Size":100}]"#,
+            ),
+        )]);
+        for drive in [None, Some("C:"), Some("d:")] {
+            if let Some(name) = drive {
+                results.insert("disk_usage".into(), evidence_row(&serde_json::json!({
+                    "drive":name, "total_bytes":100_000_000_000_u64,
+                    "consumers":[{"id":"user_temp","label":"Temporary files","bytes":3_000_000_000_u64,
+                                  "remediation":"clear_temp_files"}]
+                }).to_string()));
+            }
+            let row = issue_for(&results, "low_disk_space");
+            assert_eq!(row.status, IssueStatus::Detected);
+            assert!(row.description.contains("D:"));
+            let matched = drive == Some("d:");
+            assert_eq!(row.description.contains("Temporary files"), matched);
+            assert_eq!(
+                row.remediation.unwrap().id,
+                if matched {
+                    "clear_temp_files"
+                } else {
+                    "open_storage_settings"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_drive_inventories_preserve_known_problems() {
+        let rows = HashMap::from([
+            (
+                "chkdsk".into(),
+                evidence_row(r#"{"errors_found":true,"disks":[]}"#),
+            ),
+            (
+                "logical_disk".into(),
+                evidence_row(
+                    r#"[
+                {"Name":"C:","Size":100,"FreeSpace":8},
+                {"Name":"D:","Size":100,"FreeSpace":1},
+                {"Name":"E:","Size":null,"FreeSpace":null}
+            ]"#,
+                ),
+            ),
+        ]);
+        assert_eq!(
+            issue_for(&rows, "disk_unhealthy").status,
+            IssueStatus::Detected
+        );
+        assert_eq!(
+            issue_for(&rows, "smart_failure_predicted").status,
+            IssueStatus::Unknown
+        );
+        let space = issue_for(&rows, "low_disk_space");
+        assert_eq!(space.status, IssueStatus::Detected);
+        assert!(space.description.contains("D:"));
+        let incomplete = HashMap::from([(
+            "logical_disk".into(),
+            evidence_row(r#"[{"Name":"C:","Size":100,"FreeSpace":99},{"Name":"D:","Size":null}]"#),
+        )]);
+        assert_eq!(
+            issue_for(&incomplete, "low_disk_space").status,
+            IssueStatus::Unknown
+        );
+    }
+
+    #[test]
+    fn unfinished_disk_measurements_are_not_clean_results() {
+        for flag in ["access_denied", "truncated"] {
+            let data = serde_json::json!({"drive":"C:","total_bytes":100_000_000_000_u64,
+                "budget_exhausted": flag=="truncated",
+                "consumers":[{"id":"downloads","bytes":0,(flag):true}]});
+            let rows = HashMap::from([("disk_usage".into(), evidence_row(&data.to_string()))]);
+            assert_eq!(
+                issue_for(&rows, "space_consumers").status,
+                IssueStatus::Unknown
+            );
         }
     }
 

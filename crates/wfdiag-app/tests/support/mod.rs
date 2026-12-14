@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 use wfdiag_app::ports::mock::MockPorts;
 use wfdiag_app::{AppCommand, AppConfig, AppEvent, AppEventReceiver, AppService};
 
+/// Matching, complete evidence for tests that need a built-in disk repair.
+pub const TEMP_USAGE: &str = r#"{"drive":"C:","total_bytes":100000000000,"consumers":[{"id":"user_temp","label":"Temporary files","bytes":3100000000,"remediation":"clear_temp_files","reclaimable":true}]}"#;
+
 /// A temporary directory removed when the harness drops.
 pub struct TempDir {
     path: PathBuf,

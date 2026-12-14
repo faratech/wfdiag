@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(low_disk.status, IssueStatus::Detected);
         assert_eq!(
             low_disk.remediation.as_ref().map(|value| value.id.as_str()),
-            Some("clear_temp_files")
+            Some("open_storage_settings")
         );
         runtime.shutdown(Duration::from_secs(2)).unwrap();
     }
@@ -444,20 +444,20 @@ mod tests {
                 "status": "detected",
                 "title": "Low Disk Space",
                 "description": "The disk 'C:' is running low on space (5.00% free).",
-                "recommendation": "Free up space: clear temporary files and empty the Recycle Bin first, then remove large downloads you no longer need.",
+                "recommendation": "Review the affected drive in Storage settings. Move large files or remove items you no longer need.",
                 "detected": true,
                 "source_tasks": ["logical_disk"],
                 "remediation": {
-                    "id": "clear_temp_files",
-                    "label": "Clean temp files",
-                    "description": "Permanently deletes files and folders in the user temp directory; locked items are skipped.",
-                    "tier": "repair",
+                    "id": "open_storage_settings",
+                    "label": "Open Storage settings",
+                    "description": "Opens Settings > System > Storage (ms-settings:storagesense) to see what is using space and remove Windows.old, temporary files and unused apps.",
+                    "tier": "open_tool",
                     "admin_required": false,
                     "requires_restart": false,
                     "long_running": false,
-                    "maintenance": true,
+                    "maintenance": false,
                     "batch_eligible": false,
-                    "cancellable": true
+                    "cancellable": false
                 }
             })
         );

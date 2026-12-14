@@ -21,7 +21,16 @@ use wfdiag_native_remediation::RemediationTier;
 /// what gives prioritisation and the fix plan a real detected issue to work
 /// from.
 fn boot_with_detected_issue(label: &str) -> Harness {
-    let mocks = ai_mocks();
+    let mut mocks = ai_mocks();
+    mocks.executor = wfdiag_app::ports::mock::ScriptedExecutor::with_tasks(&[
+        "os_info",
+        "processor",
+        "logical_disk",
+        "disk_usage",
+    ]);
+    mocks
+        .executor
+        .script("disk_usage", TaskScript::ok(support::TEMP_USAGE));
     mocks.executor.script(
         "logical_disk",
         TaskScript::ok(r#"[{"Name":"C:","FreeSpace":"5000000000","Size":"100000000000"}]"#),

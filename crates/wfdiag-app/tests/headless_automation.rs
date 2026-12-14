@@ -27,8 +27,18 @@ fn boot_with_findings(label: &str, defender: &str, disk: &str) -> Harness {
     let mut mocks = ai_mocks();
     // The default scripted catalog has no Defender task; add it so the
     // stale-definitions rule can fire.
-    mocks.executor =
-        ScriptedExecutor::with_tasks(&["os_info", "processor", "logical_disk", "defender_health"]);
+    mocks.executor = ScriptedExecutor::with_tasks(&[
+        "os_info",
+        "processor",
+        "logical_disk",
+        "defender_health",
+        "disk_usage",
+    ]);
+    if disk == LOW_DISK {
+        mocks
+            .executor
+            .script("disk_usage", TaskScript::ok(support::TEMP_USAGE));
+    }
     mocks
         .executor
         .script("defender_health", TaskScript::ok(defender));

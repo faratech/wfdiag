@@ -1568,6 +1568,14 @@ impl NativeDiagnostics {
             .map_err(|error| anyhow::anyhow!("disk usage report did not serialise: {error}"))
     }
 
+    fn on_report_drive(root: &Path, drive_root: &Path) -> bool {
+        root.ancestors().last().is_some_and(|volume| {
+            volume
+                .as_os_str()
+                .eq_ignore_ascii_case(drive_root.as_os_str())
+        })
+    }
+
     /// The consumers `get_disk_usage` measures, in a fixed order; the walker
     /// sorts the result by size.
     fn disk_usage_targets(
@@ -1579,7 +1587,11 @@ impl NativeDiagnostics {
 
         let mut targets: Vec<ConsumerTarget> = Vec::new();
         let mut directory = |id: ConsumerId, root: Option<PathBuf>| {
-            if let Some(root) = root {
+            // Known folders and TEMP can be redirected to other volumes.
+            // Only include directories on the volume named by this report.
+            if let Some(root) = root
+                && Self::on_report_drive(&root, drive_root)
+            {
                 targets.push(ConsumerTarget {
                     id,
                     root,
@@ -2765,6 +2777,16 @@ fn xml_unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{NativeDiagnostics, count_pending_file_operations, pending_reboot_output};
+
+    #[test]
+    fn redirected_folders_do_not_count_toward_the_system_volume() {
+        use std::path::Path;
+        let on_system =
+            |folder: &str| NativeDiagnostics::on_report_drive(Path::new(folder), Path::new(r"C:\"));
+        assert!(on_system(r"c:\Users\Test\Downloads"));
+        assert!(!on_system(r"D:\Downloads"));
+        assert!(!on_system(r"\\host\share\Downloads"));
+    }
 
     #[test]
     fn hosts_parser_expands_aliases_and_ignores_inline_comments() {
