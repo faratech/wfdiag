@@ -59,6 +59,8 @@ class ValidationHarnessContractTest(unittest.TestCase):
 
     def test_system_view_checks_the_current_machine_card_and_separate_footer_controls(self):
         live = _source("test-reactor-live-system.ps1")
+        self.assertIn("GetPhysicalName(5,", live)
+        self.assertLess(live.index("-ResizeOnly"), live.index("$machineElement ="))
         self.assertIn("$name -ceq $expectedMachineAutomationName", live)
         self.assertIn("$expectedComputerName, $detail, $expectedPrivilege, $stampLabel", live)
         self.assertIn("$privilegeBounds.Right -gt $versionBounds.Left", live)
@@ -119,6 +121,8 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn("GetDpiForWindow($session.process.MainWindowHandle)", source)
         self.assertRegex(source, r"if \(\$dpi -eq 0\) \{ throw")
         self.assertIn("scale = $dpi / 96.0", source)
+        self.assertLess(source.index("-ResizeOnly"), source.index("$observed = Wait-VariantState"))
+        self.assertIn("$image.Width -ne", source)
         self.assertIn("$dpi -ne $ExpectedDpi", source)
         self.assertIn("$motionReduced = -not (Get-ClientAreaAnimation)", source)
         self.assertIn("[Windows.Forms.SystemInformation]::HighContrast", source)

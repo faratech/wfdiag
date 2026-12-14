@@ -42,6 +42,11 @@ foreach ($size in @(
     }
     $report = [ordered]@{ version = $version; layout = $size }
     try {
+        & (Join-Path $PSScriptRoot "capture-window.ps1") `
+            -ResizeOnly -ProcessId $session.process.Id `
+            -LogicalWidth $size.width -LogicalHeight $size.height
+        $report.dpi = [WfDiagCaptureNative]::GetDpiForWindow($session.process.MainWindowHandle)
+        if (-not $report.dpi) { throw "Could not verify the scan review DPI." }
         $root = Get-ReactorUiaRoot -Process $session.process
         $deadline = (Get-Date).AddSeconds(20)
         $review = Wait-UniqueUiaButton -Root $root -Name "Review issues" -Deadline $deadline

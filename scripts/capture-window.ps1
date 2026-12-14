@@ -3,11 +3,16 @@ param(
     [string]$ProcessName,
 
     [Parameter(Mandatory = $true, ParameterSetName = "ById")]
+    [Parameter(Mandatory = $true, ParameterSetName = "Resize")]
     [ValidateRange(1, [int]::MaxValue)]
     [int]$ProcessId,
 
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = "ById")]
+    [Parameter(Mandatory = $true, ParameterSetName = "ByName")]
     [string]$OutputPath,
+
+    [Parameter(Mandatory = $true, ParameterSetName = "Resize")]
+    [switch]$ResizeOnly,
 
     [int]$WaitSeconds = 20,
 
@@ -22,6 +27,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($ResizeOnly -and ($LogicalWidth -le 0 -or $LogicalHeight -le 0)) {
+    throw "Resizing requires both viewport dimensions."
+}
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -117,7 +125,7 @@ function Get-CaptureWindowBounds {
     }
 }
 
-$processDescription = if ($PSCmdlet.ParameterSetName -eq "ById") {
+$processDescription = if ($PSCmdlet.ParameterSetName -ne "ByName") {
     "process id $ProcessId"
 } else {
     "process '$ProcessName'"
@@ -126,7 +134,7 @@ $processDescription = if ($PSCmdlet.ParameterSetName -eq "ById") {
 $deadline = (Get-Date).AddSeconds($WaitSeconds)
 $process = $null
 do {
-    if ($PSCmdlet.ParameterSetName -eq "ById") {
+    if ($PSCmdlet.ParameterSetName -ne "ByName") {
         $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }
     }
@@ -198,6 +206,11 @@ if ($LogicalWidth -gt 0 -and $LogicalHeight -gt 0) {
     if (-not $sized) {
         throw "Unable to obtain an exact logical ${LogicalWidth}x${LogicalHeight} visible frame."
     }
+}
+
+if ($ResizeOnly) {
+    [void][WfDiagCaptureNative]::SetThreadDpiAwarenessContext($previousDpiContext)
+    return
 }
 
 $bounds = Get-CaptureWindowBounds -Hwnd $hwnd

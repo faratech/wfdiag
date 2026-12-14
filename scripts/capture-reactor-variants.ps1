@@ -205,6 +205,11 @@ try {
                 $captureName = "$state-$theme-$motionLabel"
                 if ($highContrast) { $captureName += "-high-contrast" }
                 $capturePath = Join-Path $outputDirectory "$captureName.png"
+                # A hosted desktop can clamp the startup size to its work area.
+                # Restore the intended frame before checking the visible state.
+                & (Join-Path $PSScriptRoot "capture-window.ps1") `
+                    -ResizeOnly -ProcessId $session.process.Id `
+                    -LogicalWidth $configuration.Width -LogicalHeight $configuration.Height
                 $observed = Wait-VariantState -Process $session.process -State $state
                 $captureRecordPath = if ($capturePath.StartsWith($recordRoot, [StringComparison]::OrdinalIgnoreCase)) {
                     $capturePath.Substring($recordRoot.Length)
@@ -226,6 +231,16 @@ try {
                     $motionReduced -ne (-not (Get-ClientAreaAnimation))) {
                     throw "Accessibility settings changed while capturing $captureName."
                 }
+                $image = [Drawing.Image]::FromFile($capturePath)
+                try {
+                    if ($image.Width -ne [Math]::Round($configuration.Width * $dpi / 96.0) -or
+                        $image.Height -ne [Math]::Round($configuration.Height * $dpi / 96.0)) {
+                        throw "Window dimensions changed during capture of $captureName."
+                    }
+                }
+                finally {
+                    $image.Dispose()
+                }
                 $sha256 = (Get-FileHash -LiteralPath $capturePath -Algorithm SHA256).Hash
                 $records += [pscustomobject]@{
                     id = $captureName
@@ -233,6 +248,8 @@ try {
                     highContrast = $highContrast
                     reducedMotion = $motionReduced
                     dpi = $dpi
+                    logicalWidth = $configuration.Width
+                    logicalHeight = $configuration.Height
                     scale = $dpi / 96.0
                     experimental = $false
                     state = $state

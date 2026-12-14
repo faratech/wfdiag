@@ -89,6 +89,11 @@ public static class WfDiagLiveSystemNative
         out ushort processMachine,
         out ushort nativeMachine);
 
+    [DllImport("kernel32.dll", EntryPoint = "GetComputerNameExW", CharSet = CharSet.Unicode,
+        ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetPhysicalName(int format, System.Text.StringBuilder name, ref uint size);
+
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
 }
@@ -231,7 +236,14 @@ $architecture = $null
 $machineAutomationName = $null
 $footerNames = @()
 $validationSettings = $null
-$expectedComputerName = [Environment]::MachineName
+# WFDiag uses ComputerNamePhysicalDnsHostname, which can differ from the
+# shortened NetBIOS name returned by Environment.MachineName.
+$buffer = [Text.StringBuilder]::new(256)
+[uint32]$capacity = $buffer.Capacity
+if (-not [WfDiagLiveSystemNative]::GetPhysicalName(5, $buffer, [ref]$capacity)) {
+    throw "Cannot verify the physical DNS host name."
+}
+$expectedComputerName = $buffer.ToString()
 $expectedOs = Get-WindowsVersionLabel
 $expectedPrivilege = $null
 $dpi = 0
@@ -263,20 +275,35 @@ try {
             $expectedPrivilege,
             $architecture.status)
 
+    # A constrained desktop can clamp the initial window below the navigation
+    # breakpoint. Establish the required viewport before querying the rail.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $captureScript `
+        -ResizeOnly -ProcessId $process.Id -WaitSeconds $WaitSeconds `
+        -LogicalWidth $logicalWidth -LogicalHeight $logicalHeight
+    if ($LASTEXITCODE -ne 0) { throw "Could not establish the live-system viewport." }
     $root = [Windows.Automation.AutomationElement]::FromHandle(
         $process.MainWindowHandle)
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     $machineElement = $null
+    $cardState = "no machine card"
     do {
         $elements = Get-ReactorUiaDescendants -Root $root
         for ($index = 0; $index -lt $elements.Count; $index++) {
             try {
-                $name = [string]$elements.Item($index).Current.Name
+                $current = $elements.Item($index).Current
+                $name = [string]$current.Name
+                $offscreen = $current.IsOffscreen
             }
             catch {
                 continue
             }
-            if ($name -ceq $expectedMachineAutomationName -and -not $elements.Item($index).Current.IsOffscreen) {
+            if ($name.StartsWith("Computer ", [StringComparison]::Ordinal)) {
+                $cardState = ("offscreen={0}, host={1}, OS={2}, privilege={3}, execution={4}" -f
+                    $offscreen, $name.StartsWith("Computer $expectedComputerName,"),
+                    $name.Contains($expectedOs), $name.Contains($expectedPrivilege),
+                    $name.Contains($architecture.status))
+            }
+            if ($name -ceq $expectedMachineAutomationName -and -not $offscreen) {
                 $machineElement = $elements.Item($index)
                 $machineAutomationName = $name
                 break
@@ -287,7 +314,7 @@ try {
         }
     } while ($null -eq $machineElement -and (Get-Date) -lt $deadline)
     if ($null -eq $machineElement) {
-        throw "UI Automation did not expose '$expectedMachineAutomationName'."
+        throw "Machine card does not match the live system at the requested viewport ($cardState)."
     }
 
     # The accessible card above carries the full edition, build and execution
@@ -311,7 +338,7 @@ try {
     }
     foreach ($text in $required) {
         if (-not $visible.ContainsKey($text)) {
-            throw "Required visible UI Automation text is absent: '$text'."
+            throw "A required machine or footer control is missing (field $([array]::IndexOf($required, $text)))."
         }
     }
 
@@ -367,6 +394,7 @@ try {
         -WaitSeconds $WaitSeconds `
         -LogicalWidth $logicalWidth `
         -LogicalHeight $logicalHeight `
+        -WindowOnly `
         -KeepPhysicalCapture
     if ($LASTEXITCODE -ne 0) {
         throw "Native window capture failed with exit code $LASTEXITCODE."
