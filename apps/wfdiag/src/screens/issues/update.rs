@@ -2,7 +2,10 @@
 
 #![deny(unsafe_code)]
 
-use crate::app::policy::{action_run_status_text, rejection_text};
+use crate::app::policy::{
+    action_run_is_open_tool_handoff, action_run_schedules_restart, action_run_status_text,
+    rejection_text,
+};
 use crate::app::screen::{Effect, ScreenCx};
 use crate::app::state::{FixPlanActionSelection, Page};
 use crate::dialogs::notice::state::NoticeKind;
@@ -375,13 +378,18 @@ impl IssuesScreen {
                 cx.status(action_run_status_text(summary));
             }
             ActionEvent::Summary { summary } => {
-                let succeeded = summary
-                    .actions
-                    .iter()
-                    .any(|action| action.result.as_ref().is_some_and(|result| result.success));
                 cx.status(action_run_status_text(summary));
                 let outcome = match summary.status {
-                    ActionRunStatus::Succeeded => Some((NoticeKind::Success, "Fix applied")),
+                    ActionRunStatus::Succeeded if action_run_is_open_tool_handoff(summary) => {
+                        Some((NoticeKind::Info, "Tool opened"))
+                    }
+                    ActionRunStatus::Succeeded if action_run_schedules_restart(summary) => {
+                        Some((NoticeKind::Warning, "Restart scheduled"))
+                    }
+                    ActionRunStatus::Succeeded if summary.requires_restart() => {
+                        Some((NoticeKind::Info, "Restart required"))
+                    }
+                    ActionRunStatus::Succeeded => Some((NoticeKind::Success, "Action completed")),
                     ActionRunStatus::Partial => Some((NoticeKind::Warning, "Fix partly completed")),
                     ActionRunStatus::Failed => Some((NoticeKind::Error, "Fix failed")),
                     ActionRunStatus::Cancelled => Some((NoticeKind::Info, "Fix cancelled")),
@@ -389,15 +397,6 @@ impl IssuesScreen {
                 };
                 if let Some((kind, title)) = outcome {
                     cx.notice(kind, title, action_run_status_text(summary));
-                }
-                if succeeded
-                    && !cx.shell.deterministic_visual
-                    && cx.dispatch(AppCommand::RefreshIssues).is_accepted()
-                {
-                    // The fix may have changed what detection sees. Refresh
-                    // the authoritative projection even when the user left the
-                    // Issues page while a long repair ran.
-                    self.refreshing = true;
                 }
             }
             ActionEvent::Rejected { message } => cx.status(message.clone()),
@@ -425,76 +424,62 @@ impl IssuesScreen {
                     ));
                 }
             }
-            ActionEvent::SafeFixesFinished {
-                origin,
-                runs,
-                succeeded,
-            } => {
-                if *runs > 0 {
-                    let (kind, title) = if succeeded == runs {
-                        (NoticeKind::Success, "Safe fixes applied")
-                    } else if *succeeded > 0 {
-                        (NoticeKind::Warning, "Safe fixes partly applied")
-                    } else {
-                        (NoticeKind::Error, "Safe fixes failed")
-                    };
-                    cx.notice(
-                        kind,
-                        title,
-                        format!(
-                            "{}: {succeeded} of {runs} run{} succeeded",
-                            origin.label(),
-                            if *runs == 1 { "" } else { "s" }
-                        ),
-                    );
-                }
+            ActionEvent::SafeFixesFinished { totals, .. } if totals.total() > 0 => {
+                let (kind, title) = if totals.failed == totals.total() {
+                    (NoticeKind::Error, "Safe fixes failed")
+                } else if totals.cancelled > 0 {
+                    (NoticeKind::Warning, "Safe fixes cancelled")
+                } else if totals.succeeded != totals.total() {
+                    (NoticeKind::Warning, "Safe fixes partly completed")
+                } else if totals.unresolved > 0 || totals.not_rechecked > 0 {
+                    (NoticeKind::Warning, "Actions completed · review rechecks")
+                } else {
+                    (NoticeKind::Success, "Safe fixes completed")
+                };
+                cx.notice(kind, title, totals.summary_text());
             }
             ActionEvent::Verified {
+                run_id,
                 resolved,
                 unresolved,
-                ..
+                not_rechecked,
             } => {
-                let titles = |ids: &[String]| {
-                    ids.iter()
-                        .map(|id| self.issue_title(id))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                if !resolved.is_empty() && !unresolved.is_empty() {
-                    let next_step = unresolved
-                        .first()
-                        .and_then(|id| self.issues.iter().find(|issue| &issue.id == id))
-                        .map(|issue| issue.recommendation.clone())
-                        .filter(|text| !text.is_empty())
-                        .map_or_else(String::new, |text| format!(" · Next: {text}"));
-                    cx.notice(
-                        NoticeKind::Warning,
-                        "Partially verified",
-                        format!(
-                            "Cleared: {} · Still detected: {}{next_step}",
-                            titles(resolved),
-                            titles(unresolved)
-                        ),
-                    );
-                } else if !resolved.is_empty() {
-                    cx.notice(
-                        NoticeKind::Success,
-                        "Verified",
-                        format!("Fresh evidence no longer shows: {}", titles(resolved)),
-                    );
-                } else if !unresolved.is_empty() {
-                    let next_step = unresolved
-                        .first()
-                        .and_then(|id| self.issues.iter().find(|issue| &issue.id == id))
-                        .map(|issue| issue.recommendation.clone())
-                        .filter(|text| !text.is_empty())
-                        .map_or_else(String::new, |text| format!(" · Next: {text}"));
-                    cx.notice(
-                        NoticeKind::Warning,
-                        "Still detected after the fix",
-                        format!("{}{next_step}", titles(unresolved)),
-                    );
+                let mut parts = Vec::new();
+                for (label, ids) in [
+                    ("Cleared", resolved),
+                    ("Still detected", unresolved),
+                    ("Could not verify", not_rechecked),
+                ] {
+                    if !ids.is_empty() {
+                        let names = ids
+                            .iter()
+                            .map(|id| self.issue_title(id))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        parts.push(format!("{label} · {names}"));
+                    }
                 }
+                if let Some(next) = unresolved
+                    .first()
+                    .and_then(|id| self.issues.iter().find(|issue| &issue.id == id))
+                    .map(|issue| &issue.recommendation)
+                    .filter(|text| !text.is_empty())
+                {
+                    parts.push(next.clone());
+                }
+                if !not_rechecked.is_empty() {
+                    parts.push("Retry the check in Diagnostics or run a new scan.".into());
+                }
+                let (kind, title) = if unresolved.is_empty() && not_rechecked.is_empty() {
+                    (NoticeKind::Success, "Verified")
+                } else if resolved.is_empty() {
+                    (NoticeKind::Warning, "Follow-up needed")
+                } else {
+                    (NoticeKind::Warning, "Partially verified")
+                };
+                let detail = parts.join(" · ");
+                self.verifications.insert(run_id.clone(), detail.clone());
+                cx.notice(kind, title, detail);
             }
             _ => {}
         }

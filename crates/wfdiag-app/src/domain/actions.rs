@@ -136,8 +136,7 @@ pub struct PendingVerification {
     /// The run.
     pub run_id: String,
     /// The issues the run's actions were bound to, each with its source
-    /// tasks captured at arm time: an issue the rerun clears disappears
-    /// from the fresh projection, so its tasks must be remembered here.
+    /// tasks captured before the evidence changes.
     pub issue_tasks: Vec<(String, Vec<String>)>,
     /// The tasks the verification rerun re-collects. Empty when the verdict
     /// comes from a plain re-detection instead.
@@ -202,9 +201,8 @@ pub fn verification_tasks(issue_ids: &[String], issues: &[Issue]) -> Vec<String>
     tasks
 }
 
-/// Split a verification's issues into the ones the fresh projection no
-/// longer detects, the ones it still does, and the ones this rerun never
-/// re-checked.
+/// Split a verification's issues into explicitly clear, still detected and
+/// unverified checks. Scheduling a task does not prove it collected data.
 ///
 /// Only an issue whose source tasks were all re-collected can be called
 /// resolved or unresolved; anything the rerun did not cover is reported as
@@ -220,20 +218,21 @@ pub fn verification_result(
     let mut unresolved = Vec::new();
     let mut not_rechecked = Vec::new();
     for (issue_id, source_tasks) in &pending.issue_tasks {
-        let covered = !pending.rerun_tasks.is_empty()
-            && !source_tasks.is_empty()
-            && source_tasks
-                .iter()
-                .all(|task| pending.rerun_tasks.contains(task));
-        if !covered {
-            not_rechecked.push(issue_id.clone());
-        } else if issues
-            .iter()
-            .any(|issue| &issue.id == issue_id && issue.status == IssueStatus::Detected)
-        {
-            unresolved.push(issue_id.clone());
-        } else {
-            resolved.push(issue_id.clone());
+        // The temp count is sampled by the issue worker on every detection.
+        // It is the one check with fresh evidence outside the task catalog.
+        let covered = pending.evidence_ready
+            && (issue_id == "temp_files"
+                || (!source_tasks.is_empty()
+                    && source_tasks
+                        .iter()
+                        .all(|task| pending.rerun_tasks.contains(task))));
+        let issue = issues.iter().find(|issue| &issue.id == issue_id);
+        match issue.filter(|_| covered).map(|row| row.status) {
+            Some(IssueStatus::Ok) => resolved.push(issue_id.clone()),
+            Some(IssueStatus::Detected) => unresolved.push(issue_id.clone()),
+            Some(IssueStatus::Skipped | IssueStatus::Unknown) | None => {
+                not_rechecked.push(issue_id.clone());
+            }
         }
     }
     (resolved, unresolved, not_rechecked)
@@ -556,11 +555,10 @@ mod tests {
             tasks.iter().map(|task| (*task).to_string()).collect(),
             true,
         );
-        let after = vec![issue(
-            "space_consumers",
-            true,
-            &["disk_usage", "logical_disk"],
-        )];
+        let after = vec![
+            issue("low_disk_space", false, &["logical_disk"]),
+            issue("space_consumers", true, &["disk_usage", "logical_disk"]),
+        ];
         assert_eq!(
             verification_result(&pending, &after),
             (
@@ -598,10 +596,35 @@ mod tests {
         assert_eq!(
             verification_result(&pending, &[]),
             (
-                vec!["low_disk_space".to_string()],
                 Vec::<String>::new(),
-                vec!["issue_without_sources".to_string()],
+                Vec::<String>::new(),
+                vec![
+                    "low_disk_space".to_string(),
+                    "issue_without_sources".to_string()
+                ],
             )
         );
+    }
+
+    #[test]
+    fn verification_requires_explicit_fresh_clear_evidence() {
+        let mut row = issue("disk", "clear_temp_files", IssueStatus::Detected);
+        row.source_tasks = Some(vec!["logical_disk".into()]);
+        let mut pending = arm_verification(
+            "run".into(),
+            &["disk".into()],
+            std::slice::from_ref(&row),
+            vec!["logical_disk".into()],
+            true,
+        );
+        for status in [IssueStatus::Unknown, IssueStatus::Skipped, IssueStatus::Ok] {
+            row.status = status;
+            row.detected = false;
+            pending.evidence_ready = status != IssueStatus::Ok;
+            assert_eq!(
+                verification_result(&pending, std::slice::from_ref(&row)),
+                (vec![], vec![], vec!["disk".to_string()])
+            );
+        }
     }
 }

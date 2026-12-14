@@ -702,7 +702,7 @@ pub enum ActionEvent {
     Verified {
         /// The run.
         run_id: String,
-        /// Issues the fresh evidence no longer detects.
+        /// Issues explicitly cleared by fresh evidence.
         resolved: Vec<String>,
         /// Issues still detected; the user needs the next step.
         unresolved: Vec<String>,
@@ -717,8 +717,10 @@ pub enum ActionEvent {
         origin: SafeFixOrigin,
         /// Proposals that ran.
         runs: usize,
-        /// Proposals in which at least one action succeeded.
+        /// Proposals in which every action succeeded.
         succeeded: usize,
+        /// Individual action results and issue recheck counts.
+        totals: crate::domain::automation::SafeFixTotals,
     },
 }
 
@@ -1047,7 +1049,10 @@ impl EventQueue {
             AppEvent::Scan(scan) => matches!(scan, crate::event::ScanEvent::Finalized { .. }),
             AppEvent::Action(action) => matches!(
                 action,
-                crate::event::ActionEvent::RepairConfirmationRequired { .. }
+                ActionEvent::RepairConfirmationRequired { .. }
+                    | ActionEvent::Summary { .. }
+                    | ActionEvent::Verified { .. }
+                    | ActionEvent::SafeFixesFinished { .. }
             ),
             _ => false,
         }

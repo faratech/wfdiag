@@ -12,8 +12,63 @@ use std::collections::{HashSet, VecDeque};
 use wfdiag_native_issues::auto_fix::{DeferReason, DeferredFix, SafeFixPlan, SafeLane, classify};
 use wfdiag_native_issues::{Issue, IssueStatus, RemediationSummary};
 use wfdiag_native_remediation::broker::ActionRequest;
+use wfdiag_native_remediation::runtime::{ActionItemStatus, ActionRunStatus, ActionRunSummary};
 
 use crate::event::SafeFixOrigin;
+
+/// Per-action outcomes and the separate verdicts for the issues rechecked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SafeFixTotals {
+    /// Actions that completed fully.
+    pub succeeded: usize,
+    /// Actions that completed some of their steps.
+    pub partial: usize,
+    /// Actions that failed.
+    pub failed: usize,
+    /// Actions cancelled before completion.
+    pub cancelled: usize,
+    /// Actions the runner never attempted after a prior failure.
+    pub skipped: usize,
+    /// Issues explicitly clear on recheck.
+    pub resolved: usize,
+    /// Issues still detected on recheck.
+    pub unresolved: usize,
+    /// Issues with insufficient fresh evidence.
+    pub not_rechecked: usize,
+}
+
+impl SafeFixTotals {
+    /// Total number of items in the run summaries, including skipped items.
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.succeeded + self.partial + self.failed + self.cancelled + self.skipped
+    }
+
+    /// Keep execution outcomes separate from the subsequent issue verdicts.
+    #[must_use]
+    pub fn summary_text(self) -> String {
+        let mut parts = vec![format!(
+            "{} of {} action{} completed",
+            self.succeeded,
+            self.total(),
+            if self.total() == 1 { "" } else { "s" }
+        )];
+        for (count, label) in [
+            (self.partial, "partial"),
+            (self.failed, "failed"),
+            (self.cancelled, "cancelled"),
+            (self.skipped, "skipped"),
+            (self.resolved, "cleared"),
+            (self.unresolved, "still detected"),
+            (self.not_rechecked, "unverified"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {label}"));
+            }
+        }
+        parts.join(" · ")
+    }
+}
 
 /// How the next group of actions is chosen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,8 +96,10 @@ pub struct Automation {
     pub attempted: HashSet<String>,
     /// Proposals that ran to a terminal state.
     pub runs: usize,
-    /// Proposals in which at least one action succeeded.
+    /// Proposals in which every action succeeded.
     pub succeeded: usize,
+    /// Per-action and per-issue totals for the completion notice.
+    pub totals: SafeFixTotals,
 }
 
 impl Default for Automation {
@@ -55,11 +112,31 @@ impl Default for Automation {
             attempted: HashSet::new(),
             runs: 0,
             succeeded: 0,
+            totals: SafeFixTotals::default(),
         }
     }
 }
 
 impl Automation {
+    /// Record a terminal proposal without treating partial batches as successes.
+    pub fn record_run(&mut self, summary: &ActionRunSummary) {
+        self.runs += 1;
+        self.succeeded += usize::from(summary.status == ActionRunStatus::Succeeded);
+        for item in &summary.actions {
+            match item.status {
+                ActionItemStatus::Succeeded => self.totals.succeeded += 1,
+                ActionItemStatus::Partial => self.totals.partial += 1,
+                ActionItemStatus::Failed => self.totals.failed += 1,
+                ActionItemStatus::Cancelled => self.totals.cancelled += 1,
+                ActionItemStatus::Skipped
+                | ActionItemStatus::Pending
+                | ActionItemStatus::Running => {
+                    self.totals.skipped += 1;
+                }
+            }
+        }
+    }
+
     /// Begin a session.
     pub fn start(&mut self, origin: SafeFixOrigin, mode: AutomationMode) {
         *self = Self {

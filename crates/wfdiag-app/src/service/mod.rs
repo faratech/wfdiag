@@ -2561,10 +2561,39 @@ impl AppService {
     /// finish: nothing else clears `await_projection`, so leaving it set
     /// stranded every later safe-fix run behind `Busy` (2026-09-03 audit).
     fn abandon_verification_scan(&mut self) {
-        if self.verification.take().is_some() && self.automation.await_projection {
-            self.automation.await_projection = false;
-            self.continue_automation();
+        if let Some(mut pending) = self.verification.take() {
+            pending.evidence_ready = false;
+            self.publish_verification(&pending);
+            if self.automation.await_projection {
+                self.finish_automation();
+            }
         }
+    }
+
+    fn publish_verification(&mut self, pending: &PendingVerification) {
+        let (resolved, unresolved, not_rechecked) =
+            verification_result(pending, &self.snapshot.issues);
+        if self.automation.active() {
+            let totals = &mut self.automation.totals;
+            totals.resolved += resolved.len();
+            totals.unresolved += unresolved.len();
+            totals.not_rechecked += not_rechecked.len();
+        }
+        self.audit(
+            crate::ports::audit::AuditKind::Verified,
+            serde_json::json!({
+                "runId": pending.run_id,
+                "resolved": resolved,
+                "unresolved": unresolved,
+                "notRechecked": not_rechecked,
+            }),
+        );
+        self.queue.push(AppEvent::Action(ActionEvent::Verified {
+            run_id: pending.run_id.clone(),
+            resolved,
+            unresolved,
+            not_rechecked,
+        }));
     }
 
     fn apply_history_reply(
@@ -2991,23 +3020,7 @@ impl AppService {
                 .is_some_and(|pending| pending.evidence_ready);
             if verification_ready {
                 let pending = self.verification.take().expect("checked above");
-                let (resolved, unresolved, not_rechecked) =
-                    verification_result(&pending, &self.snapshot.issues);
-                self.audit(
-                    crate::ports::audit::AuditKind::Verified,
-                    serde_json::json!({
-                        "runId": pending.run_id,
-                        "resolved": resolved,
-                        "unresolved": unresolved,
-                        "notRechecked": not_rechecked,
-                    }),
-                );
-                self.queue.push(AppEvent::Action(ActionEvent::Verified {
-                    run_id: pending.run_id,
-                    resolved,
-                    unresolved,
-                    not_rechecked,
-                }));
+                self.publish_verification(&pending);
             }
             // The automation layer: continue a session that waited for this
             // projection, or start one after a new scan when the user asked

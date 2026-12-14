@@ -156,6 +156,52 @@ fn a_repair_approved_with_mere_review_runs_nothing_and_asks_again() {
 }
 
 #[test]
+fn opening_storage_settings_leaves_the_recheck_for_the_user() {
+    let mut h = boot_actions("open_storage");
+    let before = h.mocks.executor.executed();
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareRemediation {
+                issue_id: Some("low_disk_space".into()),
+                remediation_id: "open_storage_settings".into(),
+            })
+            .is_accepted()
+    );
+    h.pump_for("tool preview", |event| {
+        matches!(event, AppEvent::Action(ActionEvent::Proposal { .. }))
+    });
+    let proposal_id = h
+        .service
+        .snapshot()
+        .actions
+        .review
+        .as_ref()
+        .unwrap()
+        .proposal_id
+        .clone();
+    assert!(
+        h.service
+            .dispatch(AppCommand::ApproveAction {
+                proposal_id,
+                confirm_repair: false,
+            })
+            .is_accepted()
+    );
+    let mut events = h.pump_for("tool launch", |event| {
+        matches!(event, AppEvent::Action(ActionEvent::Summary { .. }))
+    });
+    events.extend(h.pump_briefly());
+    assert_eq!(h.mocks.ai.actions.executed(), ["open_storage_settings"]);
+    assert_eq!(h.mocks.executor.executed(), before);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AppEvent::Action(ActionEvent::Verified { .. })))
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn shared_repair_stays_bound_to_the_selected_finding_through_verification() {
     let mut mocks = ai_mocks();
     mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);

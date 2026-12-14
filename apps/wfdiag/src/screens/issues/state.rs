@@ -31,6 +31,8 @@ pub(crate) struct IssuesScreen {
     // ---- remediation runs ------------------------------------------------
     pub(crate) active_run: Option<ActionRunSummary>,
     pub(crate) run_history: Vec<ActionRunSummary>,
+    /// The outcome of each recheck lives alongside its run after the toast closes.
+    pub(crate) verifications: std::collections::HashMap<String, String>,
     pub(crate) expanded_runs: HashSet<String>,
     pub(crate) busy: bool,
 }

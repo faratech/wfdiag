@@ -26,7 +26,7 @@ use crate::domain::actions::{
 use crate::domain::ai_intent::{
     IntentAction, IntentReadiness, PendingAiIntent, requires_scan_data,
 };
-use crate::domain::automation::{AutomationMode, fixed_groups};
+use crate::domain::automation::{AutomationMode, SafeFixTotals, fixed_groups};
 use crate::domain::catalog::{RefreshDecision, auto_discovery_allowed};
 use crate::domain::consent::{
     ChatAttempt, ConsentAnswer, FallbackDecision, PendingConsent, PendingPolicyWrite,
@@ -1844,6 +1844,7 @@ impl AppService {
                     origin,
                     runs: 0,
                     succeeded: 0,
+                    totals: SafeFixTotals::default(),
                 }));
             return DispatchOutcome::Ignored {
                 detail: "no detected issue has a one-click safe fix",
@@ -1881,6 +1882,7 @@ impl AppService {
                     origin,
                     runs: 0,
                     succeeded: 0,
+                    totals: SafeFixTotals::default(),
                 }));
             return DispatchOutcome::Ignored {
                 detail: "none of the requested actions is a one-click safe fix",
@@ -1953,11 +1955,23 @@ impl AppService {
     }
 
     /// Re-collect the evidence behind `issue_ids` with a targeted rerun so
-    /// the next projection verifies the fix; fall back to re-detection over
-    /// the existing evidence when a rerun cannot start. Returns whether a
-    /// projection update is now expected.
+    /// the next projection verifies the fix. An unavailable rerun must
+    /// never turn an older projection into a verdict.
     fn begin_verification(&mut self, run_id: String, issue_ids: &[String]) -> bool {
-        let rerun_tasks = verification_tasks(issue_ids, &self.snapshot.issues);
+        let mut rerun_tasks = verification_tasks(issue_ids, &self.snapshot.issues);
+        // The space breakdown enriches low-disk advice when available. Don't
+        // keep recommending an item that was just removed.
+        if issue_ids.iter().any(|id| id == "low_disk_space")
+            && self
+                .scan
+                .snapshot()
+                .results
+                .iter()
+                .any(|row| row.task_id == "disk_usage")
+            && !rerun_tasks.iter().any(|task| task == "disk_usage")
+        {
+            rerun_tasks.push("disk_usage".into());
+        }
         if !rerun_tasks.is_empty()
             && self
                 .start_scan(
@@ -1979,28 +1993,46 @@ impl AppService {
             ));
             return true;
         }
-        self.refresh_issues().is_accepted()
+        let sampled = rerun_tasks.is_empty() && self.refresh_issues().is_accepted();
+        let pending = arm_verification(
+            run_id,
+            issue_ids,
+            &self.snapshot.issues,
+            Vec::new(),
+            sampled,
+        );
+        if sampled {
+            self.verification = Some(pending);
+        } else {
+            self.publish_verification(&pending);
+        }
+        sampled
     }
 
     /// A run reached its terminal state: record it, verify the fix, and let
     /// the automation layer continue.
     fn finish_action_run(&mut self, execution: ActionExecution, automated: bool) {
         self.action_pending = None;
-        // The issues the run's actions were bound to, for verification.
-        let fixed_issue_ids: Vec<String> =
-            self.action_pending_review.take().map_or_default(|review| {
-                review
-                    .proposal
-                    .actions
-                    .iter()
-                    .filter_map(|action| action.issue_id.clone())
-                    .collect()
-            });
-        let succeeded = execution
-            .summary
-            .actions
-            .iter()
-            .any(|item| item.result.as_ref().is_some_and(|result| result.success));
+        self.action_pending_review = None;
+        // Only executed, completed actions can have a fix to verify. Opening
+        // Settings hands control back to the user, and a restart is pending.
+        let mut changed = false;
+        let mut fixed_issue_ids = Vec::new();
+        for item in &execution.items {
+            if item.remediation.tier != wfdiag_native_issues::RemediationTier::OpenTool
+                && item
+                    .result
+                    .as_ref()
+                    .is_ok_and(|r| r.success && !r.requires_restart)
+            {
+                changed = true;
+                fixed_issue_ids.extend(item.issue_id.iter().cloned());
+            }
+        }
+        if automated {
+            self.automation.pending = false;
+            self.automation.record_run(&execution.summary);
+        }
         let already_final = self
             .snapshot
             .actions
@@ -2011,46 +2043,51 @@ impl AppService {
         if !already_final {
             self.apply_run_summary(execution.summary);
         }
-        let refreshing = if succeeded {
-            // Verify the fix: re-collect the fixed issues' evidence
-            // so the next projection says whether they cleared. When
-            // that cannot run, at least never show the known-stale,
-            // pre-repair projection.
-            self.begin_verification(run_id, &fixed_issue_ids)
-        } else {
+        let refreshing = if !changed {
             false
+        } else if fixed_issue_ids.is_empty() {
+            self.refresh_issues().is_accepted()
+        } else {
+            self.begin_verification(run_id, &fixed_issue_ids)
         };
         if automated {
-            self.automation.pending = false;
-            self.automation.runs += 1;
-            if succeeded {
-                self.automation.succeeded += 1;
-            }
             if refreshing {
                 // The next group is planned against the refreshed
                 // projection, so a cleared issue is not fixed twice.
                 self.automation.await_projection = true;
+            } else if changed {
+                self.finish_automation();
             } else {
                 self.continue_automation();
             }
         }
     }
 
-    fn finish_automation(&mut self) {
+    pub(super) fn finish_automation(&mut self) {
         let runs = self.automation.runs;
         let succeeded = self.automation.succeeded;
+        let totals = self.automation.totals;
         if let Some(origin) = self.automation.finish() {
             self.ports.audit.record(&AuditEntry {
                 at: self.ports.environment.now(),
                 kind: AuditKind::SafeFixesFinished,
                 origin: Some(origin),
-                detail: serde_json::json!({ "runs": runs, "succeeded": succeeded }),
+                detail: serde_json::json!({
+                    "runs": runs, "succeeded": succeeded,
+                    "actions": {
+                        "succeeded": totals.succeeded, "partial": totals.partial,
+                        "failed": totals.failed, "cancelled": totals.cancelled, "skipped": totals.skipped,
+                    },
+                    "resolved": totals.resolved, "unresolved": totals.unresolved,
+                    "notRechecked": totals.not_rechecked,
+                }),
             });
             self.queue
                 .push(AppEvent::Action(ActionEvent::SafeFixesFinished {
                     origin,
                     runs,
                     succeeded,
+                    totals,
                 }));
         }
     }
@@ -3490,8 +3527,9 @@ impl AppService {
             .history
             .iter()
             .any(|run| run.run_id == event.summary.run_id);
-        if finished && !event.summary.status.terminal() {
-            // A late non-terminal transition for a run that already ended.
+        if finished {
+            // The Done reply can arrive before this stream. Publish and
+            // audit the terminal summary exactly once in either order.
             return;
         }
         let first = !finished

@@ -66,6 +66,7 @@ fn finished(events: &[AppEvent]) -> Option<(SafeFixOrigin, usize, usize)> {
             origin,
             runs,
             succeeded,
+            ..
         }) => Some((*origin, *runs, *succeeded)),
         _ => None,
     })
@@ -354,6 +355,41 @@ fn history_failure_does_not_skip_automatic_fix_verification() {
 }
 
 #[test]
+fn failed_malformed_and_unavailable_rechecks_never_report_a_fix() {
+    for script in [
+        Some(TaskScript::failed("timed out")),
+        Some(TaskScript::ok("{}")),
+        None,
+    ] {
+        let mut harness = boot_with_findings("unverified", STALE_DEFENDER, HEALTHY_DISK);
+        if let Some(script) = script {
+            harness.mocks.executor.script("defender_health", script);
+        } else {
+            harness.mocks.executor.remove_task("defender_health");
+        }
+        assert!(
+            harness
+                .service
+                .dispatch(AppCommand::RunSafeFixes)
+                .is_accepted()
+        );
+        let events = harness.pump_for("recheck verdict", |event| {
+            matches!(
+                event,
+                AppEvent::Action(ActionEvent::SafeFixesFinished { .. })
+            )
+        });
+        assert!(events.iter().any(|event| matches!(event,
+            AppEvent::Action(ActionEvent::Verified { resolved, unresolved, not_rechecked, .. })
+            if resolved.is_empty() && unresolved.is_empty() && not_rechecked == &["defender_definitions_stale"])));
+        assert!(events.iter().any(|event| matches!(event,
+            AppEvent::Action(ActionEvent::SafeFixesFinished { totals, .. })
+            if totals.not_rechecked == 1 && totals.resolved == 0)));
+        harness.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[test]
 fn old_findings_cannot_start_actions_while_replacement_evidence_streams() {
     let mut harness = boot_with_findings("stale_during_scan", STALE_DEFENDER, HEALTHY_DISK);
     let _started = harness.mocks.executor.hold("defender_health");
@@ -401,6 +437,60 @@ fn old_findings_cannot_start_actions_while_replacement_evidence_streams() {
             .iter()
             .any(|row| row.detected)
     );
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_partial_batch_reports_each_action_and_only_verifies_the_successful_one() {
+    let mut mocks = ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["network_path", "defender_health"]);
+    mocks
+        .executor
+        .script("defender_health", TaskScript::ok(STALE_DEFENDER));
+    mocks.executor.script("network_path", TaskScript::ok(r#"{"verdict":"dns_resolution_failing","probes":{"gateway":"10.0.0.1","dns":"failed"}}"#));
+    let mut harness = boot_ai_with("batch", mocks);
+    enable(&mut harness, SettingsUpdate::NetworkTests(true));
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Full
+            })
+            .is_accepted()
+    );
+    harness.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some(),
+        "two safe fixes",
+    );
+    harness
+        .mocks
+        .ai
+        .actions
+        .executor
+        .fail_on("update_defender_signatures");
+    harness.mocks.executor.script(
+        "network_path",
+        TaskScript::ok(r#"{"verdict":"clear","probes":{"dns":"ok"}}"#),
+    );
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::RunSafeFixes)
+            .is_accepted()
+    );
+    let events = harness.pump_for("batch completion", |event| {
+        matches!(
+            event,
+            AppEvent::Action(ActionEvent::SafeFixesFinished { .. })
+        )
+    });
+    assert_eq!(finished(&events), Some((SafeFixOrigin::User, 1, 0)));
+    assert!(events.iter().any(|event| matches!(event,
+        AppEvent::Action(ActionEvent::SafeFixesFinished { totals, .. })
+        if totals.total() == 2 && totals.succeeded == 1 && totals.failed == 1 && totals.resolved == 1)));
+    assert!(events.iter().any(|event| matches!(event,
+        AppEvent::Action(ActionEvent::Verified { resolved, unresolved, .. })
+        if resolved == &["dns_resolution_failing"] && unresolved.is_empty())));
     harness.shutdown(Duration::from_secs(2));
 }
 

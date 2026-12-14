@@ -329,6 +329,9 @@ impl WfdiagShell {
             .cloned()
             .collect();
         self.issues.expanded_runs = keep;
+        self.issues
+            .verifications
+            .retain(|id, _| visible.contains(id.as_str()));
     }
 
     /// Clear the pending flag a timed-out worker owned.

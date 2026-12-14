@@ -23,7 +23,7 @@ use crate::widgets::palette_colors::Palette;
 use crate::widgets::typography::{
     BODY, CAPTION, CARD_RADIUS, DISPLAY, LABEL, MONOSPACE_FONT, ROW_RADIUS, SECTION,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use wfdiag_native_ai_analysis::ValidatedFixPlan;
 use wfdiag_native_issues::auto_fix::safe_fix_plan;
 use wfdiag_native_issues::correlation::{cause_hint, likely_cause};
@@ -64,6 +64,7 @@ impl IssuesScreen {
             self.active_run.as_ref(),
             &self.run_history,
             &self.expanded_runs,
+            &self.verifications,
             competing_action_busy,
             env.settings.ai_enabled,
             env.is_admin,
@@ -105,6 +106,7 @@ pub(crate) fn issues_page(
     active_action_run: Option<&ActionRunSummary>,
     action_run_history: &[ActionRunSummary],
     action_expanded_runs: &HashSet<String>,
+    verifications: &HashMap<String, String>,
     action_busy: bool,
     ai_enabled: bool,
     is_admin: bool,
@@ -141,6 +143,7 @@ pub(crate) fn issues_page(
             active_action_run,
             action_run_history,
             action_expanded_runs,
+            verifications,
             cancel_action_run,
             set_action_run_expanded,
         );
@@ -228,6 +231,7 @@ pub(crate) fn issues_page(
                 active_action_run,
                 action_run_history,
                 action_expanded_runs,
+                verifications,
                 cancel_action_run,
                 set_action_run_expanded.clone(),
             ),
@@ -761,6 +765,7 @@ pub(crate) fn action_run_summary_view(
     palette: Palette,
     run: &ActionRunSummary,
     live: bool,
+    verification: Option<&str>,
     expanded: bool,
     expanded_changed: Callback<bool>,
     cancel: Callback<()>,
@@ -822,7 +827,10 @@ pub(crate) fn action_run_summary_view(
                             .font_size(BODY)
                             .font_weight(FontWeight::MEDIUM),
                         TextBlock::new()
-                            .text(action_run_status_text(run))
+                            .text(verification.map_or_else(
+                                || action_run_status_text(run),
+                                |result| format!("{}\n{result}", action_run_status_text(run)),
+                            ))
                             .font_size(CAPTION)
                             .foreground(palette.muted)
                             .text_wrapping(TextWrapping::Wrap),
@@ -839,6 +847,7 @@ pub(crate) fn action_run_panel(
     active: Option<&ActionRunSummary>,
     history: &[ActionRunSummary],
     expanded_runs: &HashSet<String>,
+    verifications: &HashMap<String, String>,
     cancel: Callback<()>,
     set_expanded: Callback<(String, bool)>,
 ) -> View {
@@ -852,6 +861,7 @@ pub(crate) fn action_run_panel(
                 palette,
                 active,
                 true,
+                None,
                 expanded_runs.contains(&active.run_id),
                 Callback::new(move |expanded| {
                     forward.call((run_id.clone(), expanded));
@@ -873,6 +883,7 @@ pub(crate) fn action_run_panel(
                 palette,
                 run,
                 false,
+                verifications.get(&run.run_id).map(String::as_str),
                 expanded_runs.contains(&run.run_id),
                 Callback::new(move |expanded| {
                     forward.call((run_id.clone(), expanded));
@@ -938,6 +949,7 @@ pub(crate) fn issues_empty_page(
     active_action_run: Option<&ActionRunSummary>,
     action_run_history: &[ActionRunSummary],
     action_expanded_runs: &HashSet<String>,
+    verifications: &HashMap<String, String>,
     cancel_action_run: Callback<()>,
     set_action_run_expanded: Callback<(String, bool)>,
 ) -> View {
@@ -1014,6 +1026,7 @@ pub(crate) fn issues_empty_page(
                 active_action_run,
                 action_run_history,
                 action_expanded_runs,
+                verifications,
                 cancel_action_run,
                 set_action_run_expanded,
             ))
