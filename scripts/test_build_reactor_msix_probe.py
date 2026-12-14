@@ -193,6 +193,28 @@ class ReactorMsixProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(probe.ProbeBuildError, "PE machine"):
             probe.stage_layout(self.root / "output", self.target, executable)
 
+    def test_store_layout_and_archive_reject_non_shipping_executables(self):
+        executable = self._payload_files()
+        # Reactor itself includes the lookup string in either deployment mode.
+        executable.write_bytes(self.exe_bytes + b"windows-reactor-self-contained")
+        layout = probe.stage_layout(self.root / "output", self.target, executable)
+        for marker, error in (
+            (b"--wfdiag-version-probe", "Validation"),
+            (b"WFDIAG_REACTOR_SETTINGS_TEST_PATH", "Validation"),
+            (b"<description>windows-reactor-self-contained</description>", "framework-dependent"),
+        ):
+            with self.subTest(marker=marker):
+                (layout / probe.STORE_EXECUTABLE).write_bytes(self.exe_bytes + marker)
+                with self.assertRaisesRegex(probe.ProbeBuildError, error):
+                    probe.assert_layout_contract(layout, self.target)
+                package = self.root / "wrong-build.msix"
+                with zipfile.ZipFile(package, "w") as archive:
+                    for file in layout.rglob("*"):
+                        if file.is_file():
+                            archive.write(file, file.relative_to(layout).as_posix())
+                with self.assertRaisesRegex(probe.ProbeBuildError, error):
+                    probe.assert_msix_contract(package, self.target)
+
     def test_framework_build_command_never_enables_validation_or_self_contained_features(self):
         command = probe._cargo_command(probe.TARGETS["arm64"], True)
 

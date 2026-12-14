@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build an unsigned, non-publishing Windows Reactor Store/MSIX probe.
 
-This path is deliberately separate from the shipping Tauri Store workflow. It
+The Store workflow and local rehearsal share these package checks. The probe
 builds the framework-dependent Reactor executable for x64 and ARM64, stages
 no app-local runtime DLLs, derives the package
 manifest from the canonical Store manifest, and packages unsigned MSIX files
@@ -414,6 +414,18 @@ def pe_machine_bytes(data: bytes, description: str) -> int:
     return struct.unpack_from("<H", data, pe_offset + 4)[0]
 
 
+def assert_release_mode(data: bytes, *, self_contained: bool) -> None:
+    """Reject the wrong WFDiag artifact even in an otherwise correct layout."""
+    if any(marker in data for marker in (b"--wfdiag-version-probe", b"WFDIAG_REACTOR_SETTINGS_TEST_PATH")):
+        raise ProbeBuildError("Validation builds cannot be packaged for release")
+    # Reactor's lookup string also occurs in the framework-dependent .rdata.
+    # Match the complete description emitted by windows-reactor-setup.
+    embedded = b"<description>windows-reactor-self-contained</description>" in data
+    if embedded != self_contained:
+        expected = "self-contained" if self_contained else "framework-dependent"
+        raise ProbeBuildError(f"Expected the {expected} WFDiag executable")
+
+
 def assert_pe_architecture(path: Path, target: Target) -> None:
     try:
         machine = pe_machine_bytes(path.read_bytes(), str(path))
@@ -590,6 +602,7 @@ def assert_layout_contract(layout: Path, target: Target) -> None:
         if not asset_path.is_file() or asset_path.stat().st_size == 0:
             raise ProbeBuildError(f"manifest asset is missing or empty: {asset_path}")
     assert_pe_architecture(layout / STORE_EXECUTABLE, target)
+    assert_release_mode((layout / STORE_EXECUTABLE).read_bytes(), self_contained=False)
 
 
 def stage_layout(
@@ -698,7 +711,9 @@ def assert_msix_contract(package: Path, target: Target) -> None:
             )
             if executable_name is None:
                 raise ProbeBuildError(f"package is missing the Reactor payload: {package}")
-            if pe_machine_bytes(archive.read(executable_name), executable_name) != target.pe_machine:
+            binary = archive.read(executable_name)
+            assert_release_mode(binary, self_contained=False)
+            if pe_machine_bytes(binary, executable_name) != target.pe_machine:
                 raise ProbeBuildError(f"packaged executable architecture is wrong: {package}")
     except (OSError, zipfile.BadZipFile) as error:
         raise ProbeBuildError(f"cannot inspect MSIX {package}: {error}") from error
