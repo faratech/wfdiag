@@ -17,6 +17,9 @@ pub mod disk_usage;
 pub mod bugcheck;
 pub mod deadlines;
 
+#[cfg(any(windows, test))]
+mod event_record;
+
 /// Portable network-path verdict (probe constants, decision table).
 pub mod network_path;
 

@@ -3,6 +3,24 @@
 //! this one) keeps one source of truth for what a code means and which
 //! vetted remediation answers it.
 
+/// Rule, System log provider and event codes. An empty set matches all
+/// events from that provider. Also identifies which rule a failed query affects.
+pub const CRITICAL_EVENTS: &[(&str, &str, &[u32])] = &[
+    (
+        "kernel_power_crashes",
+        "Microsoft-Windows-Kernel-Power",
+        &[41],
+    ),
+    ("unexpected_shutdowns", "EventLog", &[6008]),
+    ("disk_io_errors", "disk", &[7, 51, 153]),
+    ("whea_errors", "Microsoft-Windows-WHEA-Logger", &[]),
+    (
+        "service_crash_loops",
+        "Service Control Manager",
+        &[7031, 7034],
+    ),
+];
+
 pub mod size {
     //! Byte counts the way people paste them on forums.
 

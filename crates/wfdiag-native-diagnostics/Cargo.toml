@@ -19,6 +19,7 @@ wfdiag-native-issues = { workspace = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
 encoding_rs = { workspace = true }
+quick-xml = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 wfdiag-native-core = { workspace = true }
@@ -48,6 +49,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+quick-xml = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 

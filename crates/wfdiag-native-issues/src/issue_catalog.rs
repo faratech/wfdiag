@@ -761,6 +761,21 @@ fn evaluate(spec: &IssueSpec, ctx: &DetectCtx) -> DetectionOutcome {
 /// Use positive evidence even in a partial inventory. A clean verdict, on
 /// the other hand, needs measurements for every relevant device or source.
 fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
+    if let Some(&(_, source, _)) = crate::evidence::CRITICAL_EVENTS
+        .iter()
+        .find(|(rule, _, _)| *rule == id)
+    {
+        return ctx
+            .cached_task_json("event_codes_critical")
+            .is_some_and(|report| {
+                report.get("incomplete_sources").is_none_or(|sources| {
+                    sources.as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .all(|row| row.as_str().is_some_and(|name| name != source))
+                    })
+                })
+            });
+    }
     match id {
         "low_disk_space" => ctx.cached_task_json("logical_disk").is_some_and(|report| {
             report.as_array().is_some_and(|disks| {
@@ -1621,6 +1636,26 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn interrupted_event_queries_only_invalidate_their_own_clean_verdicts() {
+        let results = HashMap::from([(
+            "event_codes_critical".into(),
+            evidence_row(
+                r#"{"events":[{"source":"Microsoft-Windows-Kernel-Power","code":41,"count":1}],
+                "incomplete_sources":["disk","Microsoft-Windows-Kernel-Power"]}"#,
+            ),
+        )]);
+        assert_eq!(
+            issue_for(&results, "kernel_power_crashes").status,
+            IssueStatus::Detected
+        );
+        assert_eq!(
+            issue_for(&results, "disk_io_errors").status,
+            IssueStatus::Unknown
+        );
+        assert_eq!(issue_for(&results, "whea_errors").status, IssueStatus::Ok);
     }
 
     #[test]

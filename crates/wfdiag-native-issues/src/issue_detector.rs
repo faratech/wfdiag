@@ -685,7 +685,10 @@ pub fn detect_bsod_recent(ctx: &DetectCtx) -> Option<Detection> {
 
 /// Total count + most recent sample for a source (optionally a code subset)
 /// from the aggregated event_codes_critical output.
-fn event_code_count(ctx: &DetectCtx, source: &str, codes: &[u64]) -> Option<(u64, String)> {
+fn event_code_count(ctx: &DetectCtx, rule: &str) -> Option<(u64, String)> {
+    let &(_, source, codes) = crate::evidence::CRITICAL_EVENTS
+        .iter()
+        .find(|(id, _, _)| *id == rule)?;
     let data = task_object(ctx, "event_codes_critical")?;
     let mut total = 0u64;
     let mut sample = String::new();
@@ -694,7 +697,7 @@ fn event_code_count(ctx: &DetectCtx, source: &str, codes: &[u64]) -> Option<(u64
             continue;
         }
         let code = json_u64(&event["code"]).unwrap_or(0);
-        if !codes.is_empty() && !codes.contains(&code) {
+        if !codes.is_empty() && !codes.iter().any(|&c| u64::from(c) == code) {
             continue;
         }
         total += json_u64(&event["count"]).unwrap_or(0);
@@ -712,7 +715,7 @@ fn event_code_count(ctx: &DetectCtx, source: &str, codes: &[u64]) -> Option<(u64
 }
 
 pub fn detect_kernel_power_crashes(ctx: &DetectCtx) -> Option<Detection> {
-    let (count, _) = event_code_count(ctx, "Microsoft-Windows-Kernel-Power", &[41])?;
+    let (count, _) = event_code_count(ctx, "kernel_power_crashes")?;
     Some(Detection::new(format!(
         "{} Kernel-Power 41 event(s) in the last 7 days - the system lost power or crashed without a clean shutdown.",
         count
@@ -720,7 +723,7 @@ pub fn detect_kernel_power_crashes(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_unexpected_shutdowns(ctx: &DetectCtx) -> Option<Detection> {
-    let (count, _) = event_code_count(ctx, "EventLog", &[6008])?;
+    let (count, _) = event_code_count(ctx, "unexpected_shutdowns")?;
     Some(Detection::new(format!(
         "{} unexpected shutdown(s) (event 6008) in the last 7 days.",
         count
@@ -728,7 +731,7 @@ pub fn detect_unexpected_shutdowns(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_disk_io_errors(ctx: &DetectCtx) -> Option<Detection> {
-    let (count, _) = event_code_count(ctx, "disk", &[7, 51, 153])?;
+    let (count, _) = event_code_count(ctx, "disk_io_errors")?;
     let severity = if count >= 5 {
         Some(IssueSeverity::Critical)
     } else {
@@ -745,7 +748,7 @@ pub fn detect_disk_io_errors(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_whea_errors(ctx: &DetectCtx) -> Option<Detection> {
-    let (count, _) = event_code_count(ctx, "Microsoft-Windows-WHEA-Logger", &[])?;
+    let (count, _) = event_code_count(ctx, "whea_errors")?;
     let severity = if count >= 5 {
         Some(IssueSeverity::Critical)
     } else {
@@ -762,7 +765,7 @@ pub fn detect_whea_errors(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_service_crash_loops(ctx: &DetectCtx) -> Option<Detection> {
-    let (count, sample) = event_code_count(ctx, "Service Control Manager", &[7031, 7034])?;
+    let (count, sample) = event_code_count(ctx, "service_crash_loops")?;
     if count < 3 {
         return None;
     }

@@ -5,6 +5,7 @@
 //! only restate that message.
 #![allow(clippy::missing_errors_doc)]
 
+use crate::event_record::EventRecord;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -34,15 +35,19 @@ impl Drop for EventLogHandle {
     }
 }
 
-#[derive(Debug)]
-struct EventRecord {
-    source: String,
-    code: u64,
-    time_iso: String,
-    time_secs: i64,
-    level: Option<u64>,
-    sample_message: String,
-    event_data: serde_json::Map<String, Value>,
+#[derive(Default)]
+struct EventBatch {
+    records: Vec<EventRecord>,
+    incomplete: bool,
+}
+
+impl EventBatch {
+    fn complete(self) -> Result<Vec<EventRecord>> {
+        if self.incomplete {
+            anyhow::bail!("The event log query timed out or returned unreadable records");
+        }
+        Ok(self.records)
+    }
 }
 
 /// `PendingFileRenameOperations` is a `REG_MULTI_SZ` containing source/
@@ -243,26 +248,19 @@ impl NativeDiagnostics {
     pub fn get_critical_event_codes(&self) -> Result<Value> {
         const WINDOW_DAYS: i64 = 7;
         const ROW_CAP: usize = 100;
-        // (source, codes); empty codes = every event from that source
-        const TARGETS: &[(&str, &[u32])] = &[
-            ("Microsoft-Windows-Kernel-Power", &[41]),
-            ("EventLog", &[6008]),
-            ("disk", &[7, 51, 153]),
-            ("Microsoft-Windows-WHEA-Logger", &[]),
-            ("Service Control Manager", &[7031, 7034]),
-        ];
-
         let mut events: Vec<Value> = Vec::new();
-
-        for (source, codes) in TARGETS {
-            let records =
-                match Self::query_event_records("System", source, codes, WINDOW_DAYS, ROW_CAP) {
-                    Ok(records) => records,
-                    Err(e) => {
-                        eprintln!("Failed to query critical events for {source}: {e}");
-                        continue;
-                    }
-                };
+        let mut incomplete_sources = Vec::new();
+        for &(_, source, codes) in wfdiag_native_issues::evidence::CRITICAL_EVENTS {
+            let Ok(batch) =
+                Self::query_event_records("System", source, codes, WINDOW_DAYS, ROW_CAP)
+            else {
+                incomplete_sources.push(source);
+                continue;
+            };
+            if batch.incomplete {
+                incomplete_sources.push(source);
+            }
+            let records = batch.records;
             let mut groups: HashMap<u64, (u64, i64, String)> = HashMap::new();
             for record in records {
                 let entry = groups.entry(record.code).or_insert((0, 0, String::new()));
@@ -288,7 +286,16 @@ impl NativeDiagnostics {
             }
         }
 
-        Ok(json!({ "window_days": WINDOW_DAYS, "events": events }))
+        if events.is_empty()
+            && incomplete_sources.len() == wfdiag_native_issues::evidence::CRITICAL_EVENTS.len()
+        {
+            anyhow::bail!("None of the critical System log queries completed");
+        }
+        let mut report = json!({ "window_days": WINDOW_DAYS, "events": events });
+        if !incomplete_sources.is_empty() {
+            report["incomplete_sources"] = json!(incomplete_sources);
+        }
+        Ok(report)
     }
 
     fn query_event_records(
@@ -297,7 +304,7 @@ impl NativeDiagnostics {
         codes: &[u32],
         window_days: i64,
         row_cap: usize,
-    ) -> Result<Vec<EventRecord>> {
+    ) -> Result<EventBatch> {
         let mut predicates = vec![format!(
             "Provider[@Name='{}']",
             source.replace('\'', "&apos;")
@@ -317,7 +324,7 @@ impl NativeDiagnostics {
         channel: &str,
         window_days: i64,
         row_cap: usize,
-    ) -> Result<Vec<EventRecord>> {
+    ) -> Result<EventBatch> {
         Self::query_channel_events(
             channel,
             &["(Level=1 or Level=2)".to_string()],
@@ -331,7 +338,7 @@ impl NativeDiagnostics {
         system_predicates: &[String],
         window_days: i64,
         row_cap: usize,
-    ) -> Result<Vec<EventRecord>> {
+    ) -> Result<EventBatch> {
         let window_ms = window_days * 24 * 60 * 60 * 1000;
         let mut predicates = Vec::with_capacity(system_predicates.len() + 1);
         predicates.push(format!("TimeCreated[timediff(@SystemTime) <= {window_ms}]"));
@@ -350,66 +357,46 @@ impl NativeDiagnostics {
         }?;
         let query = EventLogHandle(query);
 
-        let mut records = Vec::new();
+        let mut batch = EventBatch::default();
         let mut handles = [0isize; 16];
-        while records.len() < row_cap {
+        let mut retries = 2;
+        let mut remaining = row_cap;
+        while remaining > 0 {
+            // Bound the work including malformed records. Reading past the
+            // cap could flag an unreadable row outside the requested window.
+            let capacity = remaining.min(handles.len());
             let mut returned = 0u32;
-            if let Err(error) = unsafe { EvtNext(query.0, &mut handles, 250, 0, &raw mut returned) }
+            if let Err(error) =
+                unsafe { EvtNext(query.0, &mut handles[..capacity], 250, 0, &raw mut returned) }
             {
-                // ERROR_NO_MORE_ITEMS is the normal end of the result set;
-                // ERROR_TIMEOUT cannot be waited out with a 0 ms timeout.
-                // Every other failure used to be swallowed here as "end of
-                // results", reporting a prefix of the window as if it were
-                // complete - fail the query instead (2026-09-03 audit).
                 let code = error.code();
-                if code != ERROR_NO_MORE_ITEMS.to_hresult() && code != ERROR_TIMEOUT.to_hresult() {
-                    anyhow::bail!("EvtNext failed while reading '{channel}': {code:?}");
+                if code == ERROR_NO_MORE_ITEMS.to_hresult() {
+                    break;
                 }
+                if code == ERROR_TIMEOUT.to_hresult() && retries > 0 {
+                    retries -= 1;
+                    continue;
+                }
+                batch.incomplete = true;
                 break;
             }
             if returned == 0 {
+                batch.incomplete = true;
                 break;
             }
 
-            // Always visit every handle EvtNext returned so each one gets
-            // EvtClose'd — breaking early here would leak the handles still
-            // sitting in the rest of this batch's buffer.
+            remaining -= returned as usize;
             for raw_handle in handles.iter().take(returned as usize) {
-                let event_handle = EVT_HANDLE(*raw_handle);
-                let record = Self::render_event_record(event_handle);
-                let _ = unsafe { EvtClose(event_handle) };
-
-                if let Some(record) = record {
-                    records.push(record);
+                let event = EventLogHandle(EVT_HANDLE(*raw_handle));
+                let xml = Self::render_event_xml(event.0);
+                if let Some(record) = xml.ok().and_then(|text| EventRecord::parse(&text)) {
+                    batch.records.push(record);
+                } else {
+                    batch.incomplete = true;
                 }
             }
         }
-        records.truncate(row_cap);
-
-        Ok(records)
-    }
-
-    fn render_event_record(event_handle: EVT_HANDLE) -> Option<EventRecord> {
-        let xml = Self::render_event_xml(event_handle).ok()?;
-        let source = xml_attr(&xml, "Provider", "Name")?;
-        let code = xml_text(&xml, "EventID")?.parse::<u64>().ok()?;
-        let time_iso = xml_attr(&xml, "TimeCreated", "SystemTime")?;
-        let time_secs = wfdiag_native_core::timestamp::Timestamp::from_iso_string(&time_iso)
-            .ok()?
-            .secs;
-        let event_data = xml_event_data(&xml);
-        let sample_message =
-            event_data_summary(&event_data).unwrap_or_else(|| format!("{source} event {code}"));
-
-        Some(EventRecord {
-            source,
-            code,
-            time_iso,
-            time_secs,
-            level: xml_text(&xml, "Level").and_then(|level| level.parse().ok()),
-            sample_message,
-            event_data,
-        })
+        Ok(batch)
     }
 
     fn render_event_xml(event_handle: EVT_HANDLE) -> Result<String> {
@@ -717,11 +704,8 @@ impl NativeDiagnostics {
         let mut all_events = Vec::new();
 
         for log_file in ["System", "Application"] {
-            let Ok(records) =
-                Self::query_recent_error_events(log_file, WINDOW_DAYS, ROW_CAP_PER_LOG)
-            else {
-                continue;
-            };
+            let records = Self::query_recent_error_events(log_file, WINDOW_DAYS, ROW_CAP_PER_LOG)?
+                .complete()?;
             for record in records {
                 all_events.push(json!({
                     "LogFile": log_file,
@@ -2466,10 +2450,8 @@ impl NativeDiagnostics {
         const CHANNEL: &str = "Microsoft-Windows-WindowsUpdateClient/Operational";
         const PROVIDER: &str = "Provider[@Name='Microsoft-Windows-WindowsUpdateClient']";
 
-        // The channel can legitimately not exist or be disabled by policy
-        // (common in enterprises); that is an honest zero, not a failed
-        // task. The success half already tolerated it - both halves do now
-        // (2026-09-03 audit).
+        // Both halves must be available to distinguish a clean window from
+        // a failed query, or a persistent failure from a later success.
         let failure_records = Self::query_channel_events(
             CHANNEL,
             &[
@@ -2479,15 +2461,15 @@ impl NativeDiagnostics {
             ],
             WINDOW_DAYS,
             ROW_CAP,
-        )
-        .unwrap_or_default();
+        )?
+        .complete()?;
         let success_records = Self::query_channel_events(
             CHANNEL,
             &[PROVIDER.to_string(), "(EventID=19)".to_string()],
             WINDOW_DAYS,
             ROW_CAP,
-        )
-        .unwrap_or_default();
+        )?
+        .complete()?;
 
         let data_text = |record: &EventRecord, key: &str| {
             record
@@ -2689,89 +2671,6 @@ impl NativeDiagnostics {
 
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn xml_text(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let start = xml.find(&open)?;
-    let content_start = xml[start..].find('>')? + start + 1;
-    let close = format!("</{tag}>");
-    let content_end = xml[content_start..].find(&close)? + content_start;
-    Some(xml_unescape(xml[content_start..content_end].trim()))
-}
-
-fn xml_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let start = xml.find(&open)?;
-    let tag_end = xml[start..].find('>')? + start;
-    xml_attr_from_fragment(&xml[start..tag_end], attr)
-}
-
-fn xml_attr_from_fragment(fragment: &str, attr: &str) -> Option<String> {
-    let needle = format!("{attr}=\"");
-    let start = fragment.find(&needle)? + needle.len();
-    let end = fragment[start..].find('"')? + start;
-    Some(xml_unescape(&fragment[start..end]))
-}
-
-fn xml_event_data(xml: &str) -> serde_json::Map<String, Value> {
-    let mut data = serde_json::Map::new();
-    let mut rest = xml;
-    let mut fallback_index = 1usize;
-
-    while let Some(data_pos) = rest.find("<Data") {
-        rest = &rest[data_pos..];
-        let Some(tag_end) = rest.find('>') else {
-            break;
-        };
-        let tag_fragment = &rest[..tag_end];
-        let name = xml_attr_from_fragment(tag_fragment, "Name").unwrap_or_else(|| {
-            let name = format!("Data{fallback_index}");
-            fallback_index += 1;
-            name
-        });
-
-        if tag_fragment.ends_with('/') {
-            data.insert(name, json!(""));
-            rest = &rest[tag_end + 1..];
-            continue;
-        }
-
-        let value_start = tag_end + 1;
-        let Some(value_end) = rest[value_start..].find("</Data>") else {
-            break;
-        };
-        let value = xml_unescape(rest[value_start..value_start + value_end].trim());
-        data.insert(name, json!(value));
-        rest = &rest[value_start + value_end + "</Data>".len()..];
-    }
-
-    data
-}
-
-fn event_data_summary(data: &serde_json::Map<String, Value>) -> Option<String> {
-    let summary = data
-        .iter()
-        .filter_map(|(key, value)| {
-            let text = value.as_str()?.trim();
-            (!text.is_empty()).then(|| format!("{key}={text}"))
-        })
-        .take(6)
-        .collect::<Vec<_>>()
-        .join("; ");
-    if summary.is_empty() {
-        None
-    } else {
-        Some(summary.chars().take(300).collect())
-    }
-}
-
-fn xml_unescape(text: &str) -> String {
-    text.replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
