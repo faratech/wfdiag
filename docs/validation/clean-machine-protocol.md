@@ -4,10 +4,14 @@ Use fresh Windows 11 snapshots on **native x64 and ARM64**. Keep the Store,
 MSI, NSIS and portable runs separate. A developer build, a compiler check or
 an unsigned ZIP cannot establish installation, hardware or certification results.
 
-The [2.6.3 preflight record](2.6.3-preflight.json) identifies the locally
-tested binaries, development checks and unsigned package hashes. Its
-[hosted packaging run](https://github.com/faratech/wfdiag/actions/runs/49214137849)
-is a separate build. Capture fresh hashes for every signed artifact.
+The [2.6.3 preflight record](2.6.3-preflight.json) identifies the local and
+hosted binaries, development results and unsigned package hashes.
+[Hosted validation](https://github.com/faratech/wfdiag/actions/runs/49217867488)
+passed the seven requested checks on each architecture. It used a loopback
+AI provider and explicitly skipped chat and report with a configured live account.
+[Visual fixture capture](https://github.com/faratech/wfdiag/actions/runs/49217746116)
+and [direct packaging](https://github.com/faratech/wfdiag/actions/runs/49214137849)
+used separate builds. Capture fresh hashes for every signed artifact.
 
 ## Before collecting evidence
 

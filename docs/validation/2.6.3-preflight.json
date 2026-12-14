@@ -176,5 +176,48 @@
         "artifactSha256": "737f9d5e7014b760c4c95ceb7ead98c898fc630960694b91cb695aa08b545a7e"
       }
     }
+  },
+  "hostedValidation": {
+    "sourceRevision": "fc0e57e2df08670daca94606b14687f3100296f3",
+    "workflow": "https://github.com/faratech/wfdiag/actions/runs/49217867488",
+    "scope": "Hosted self-contained validation builds. Configured-provider chat and report were excluded. No sign-off for signed builds, certification, Copilot+ or real repair execution.",
+    "results": {
+      "x64": {
+        "binarySha256": "03d3ba89d171d05461726a3c1d6e25976c67df7632037e084c0cbb17aecf12fe",
+        "artifactSha256": "e354039b5fd5fcd726d81329de4a3e989770b7a93ca2a65a12970993d956ffe1",
+        "passed": [
+          "engine",
+          "build",
+          "probe",
+          "hermetic",
+          "liveSystem",
+          "scan",
+          "remediation"
+        ],
+        "notRequested": [
+          "chat",
+          "report"
+        ],
+        "nativeExecution": true
+      },
+      "arm64": {
+        "binarySha256": "1e0bcb355a136f9fa4e1cafb8cf2ac4192189c8c882874b76a2e3101fedce679",
+        "artifactSha256": "3cf320466bab76b25551c4727ea92e36fe2be5623cf90c81ad066e5522a269ac",
+        "passed": [
+          "engine",
+          "build",
+          "probe",
+          "hermetic",
+          "liveSystem",
+          "scan",
+          "remediation"
+        ],
+        "notRequested": [
+          "chat",
+          "report"
+        ],
+        "nativeExecution": true
+      }
+    }
   }
 }
