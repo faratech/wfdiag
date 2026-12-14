@@ -38,10 +38,8 @@ pub(crate) struct IssuesScreen {
 }
 
 impl IssuesScreen {
-    /// Whether the visible projection describes the visible scan.
-    ///
-    /// The engine only publishes issues for evidence it has committed, so
-    /// "current" is simply: the projection names the visible scan.
+    /// Match the visible session. The facade's overview also requires the
+    /// latest revision of the evidence within that session.
     pub(crate) fn projection_current(&self, visible_session_id: Option<&str>) -> bool {
         self.projected_session_id.as_deref() == visible_session_id
     }
@@ -54,7 +52,7 @@ pub(crate) enum IssuesMsg {
     /// Run every one-click safe fix for the detected issues now.
     RunSafeFixes,
     /// Re-collect the evidence behind the checks that could not be verified.
-    RunMissingChecks,
+    RunMissingChecks(Vec<String>),
     /// Jump to the Processes page sorted for this rule's culprits.
     ShowProcesses(InAppAction),
     AskAiAboutIssue(String),

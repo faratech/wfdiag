@@ -589,6 +589,12 @@ impl Component for WfdiagShell {
             monitoring_paused: self.monitor.paused,
             settings: &self.shell.settings,
             scan: ScanEnv {
+                overview: self.diagnostics.overview.as_deref(),
+                first_message: self
+                    .diagnostics
+                    .overview
+                    .as_ref()
+                    .and_then(|summary| summary.first_message(&self.issues.issues)),
                 busy: self.diagnostics.busy(),
                 cancelling: self.diagnostics.cancelling(),
                 completed: self.diagnostics.completed,
@@ -602,14 +608,8 @@ impl Component for WfdiagShell {
                     .map(|result| result.session_id.as_str()),
             },
         };
-        // The engine only publishes issues for evidence it has committed, so
-        // "current" is simply: the projection names the visible scan.
-        let issue_projection_current = self.issues.projected_session_id.as_deref()
-            == self
-                .diagnostics
-                .results
-                .first()
-                .map(|result| result.session_id.as_str());
+        let issue_projection_current = self.issues.projection_current(env.scan.session_id)
+            && (env.deterministic_visual || env.scan.overview.is_some());
         let diagnostic_ai_available = self.shell.settings.ai_enabled
             && !self.shell.deterministic_visual
             && self

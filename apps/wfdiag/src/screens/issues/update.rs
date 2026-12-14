@@ -15,7 +15,7 @@ use wfdiag_app::{
     ActionEvent, AppCommand, AppEvent, DispatchOutcome, FixPlanEvent, IssuesEvent,
     PrioritizationEvent, ScanEvent,
 };
-use wfdiag_native_issues::projection::{missing_check_tasks, project_issues};
+use wfdiag_native_issues::projection::project_issues;
 use wfdiag_native_remediation::broker::ActionRequest;
 use wfdiag_native_remediation::runtime::ActionRunStatus;
 
@@ -24,15 +24,8 @@ impl IssuesScreen {
         match message {
             IssuesMsg::RunRemediation(request) => self.run_remediation(request, cx),
             IssuesMsg::RunSafeFixes => self.run_safe_fixes(cx),
-            IssuesMsg::RunMissingChecks => {
-                let projection = project_issues(&self.issues);
-                let tasks = missing_check_tasks(
-                    &projection.unknown,
-                    cx.shell.settings.network_tests_enabled,
-                );
-                if tasks.is_empty() {
-                    cx.status("Every check has been verified");
-                } else {
+            IssuesMsg::RunMissingChecks(tasks) => {
+                if !cx.scan.busy && !tasks.is_empty() {
                     cx.effect(Effect::BeginTargetedScan(tasks));
                 }
             }

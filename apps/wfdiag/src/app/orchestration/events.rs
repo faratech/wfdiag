@@ -112,6 +112,13 @@ impl WfdiagShell {
             }
 
             // ---- scan --------------------------------------------------
+            if changes.contains(wfdiag_app::SnapshotChanges::SCAN)
+                || changes.contains(wfdiag_app::SnapshotChanges::ISSUES)
+            {
+                self.diagnostics
+                    .overview
+                    .clone_from(&snapshot.scan_overview);
+            }
             if changes.contains(wfdiag_app::SnapshotChanges::SCAN) {
                 if self.diagnostics.catalog.is_empty() && !snapshot.catalog.is_empty() {
                     self.diagnostics.catalog.clone_from(&snapshot.catalog);

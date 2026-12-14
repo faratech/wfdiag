@@ -12,6 +12,7 @@ use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgressStatus};
 /// Everything the Diagnostics page renders.
 #[derive(Default)]
 pub(crate) struct DiagnosticsScreen {
+    pub(crate) overview: Option<std::sync::Arc<wfdiag_native_issues::overview::ScanOverview>>,
     pub(crate) results: Vec<DiagnosticTaskResult>,
     pub(crate) catalog: Vec<DiagnosticTask>,
     pub(crate) expected_task_ids: Vec<String>,
@@ -64,6 +65,7 @@ pub(crate) enum DiagnosticsMsg {
     FilterChanged(String),
     SetRawOutput(bool),
     SelectResult(String),
+    RetryCheck(String),
     AnalyzeSelected,
     RetrySelectedAnalysis,
     CancelAnalysis,

@@ -30,9 +30,8 @@ use wfdiag_native_issues::correlation::{cause_hint, likely_cause};
 use wfdiag_native_issues::next_steps::{
     DO_THIS_FIRST_LIMIT, InAppAction, NextStep, do_this_first, in_app_action,
 };
-use wfdiag_native_issues::projection::{
-    IssueCounts, missing_check_tasks, project_issues, unknown_check_hint,
-};
+use wfdiag_native_issues::overview::{CheckGap, ScanOverview};
+use wfdiag_native_issues::projection::{IssueCounts, project_issues, unknown_check_hint};
 use wfdiag_native_issues::{Issue, IssueSeverity, RemediationSummary, RemediationTier};
 use wfdiag_native_remediation::broker::{ActionRequest, MAX_BATCH_ACTIONS};
 use wfdiag_native_remediation::remediation;
@@ -71,13 +70,15 @@ impl IssuesScreen {
             self.refreshing,
             self.error.as_deref(),
             env.scan.has_results,
-            self.projection_current(env.scan.session_id),
+            self.projection_current(env.scan.session_id)
+                && (env.deterministic_visual || env.scan.overview.is_some()),
+            env.scan.overview,
             env.settings.network_tests_enabled,
             vc.message(Message::Diagnostics(DiagnosticsMsg::RequestQuickScan)),
             vc.callback(|value| Message::Issues(IssuesMsg::RunRemediation(value))),
             vc.callback(|value| Message::Issues(IssuesMsg::ShowProcesses(value))),
             vc.message(Message::Issues(IssuesMsg::RunSafeFixes)),
-            vc.message(Message::Issues(IssuesMsg::RunMissingChecks)),
+            vc.callback(|tasks| Message::Issues(IssuesMsg::RunMissingChecks(tasks))),
             vc.callback(|value| Message::Issues(IssuesMsg::AskAiAboutIssue(value))),
             vc.message(Message::Issues(IssuesMsg::Prioritize)),
             vc.message(Message::Issues(IssuesMsg::CancelPrioritization)),
@@ -114,12 +115,13 @@ pub(crate) fn issues_page(
     detection_error: Option<&str>,
     has_committed_evidence: bool,
     projection_current: bool,
+    overview: Option<&ScanOverview>,
     network_tests_enabled: bool,
     quick_scan: Callback<()>,
     run_remediation: Callback<ActionRequest>,
     show_processes: Callback<InAppAction>,
     run_safe_fixes: Callback<()>,
-    run_missing_checks: Callback<()>,
+    run_missing_checks: Callback<Vec<String>>,
     ask_ai: Callback<String>,
     prioritize_issues: Callback<()>,
     cancel_issue_prioritization: Callback<()>,
@@ -150,6 +152,8 @@ pub(crate) fn issues_page(
     }
 
     let projection = project_issues(issues);
+    let action_busy = action_busy || !projection_current;
+    let ai_enabled = ai_enabled && projection_current;
     let safe_fix_count = if action_busy {
         0
     } else {
@@ -267,7 +271,7 @@ pub(crate) fn issues_page(
 
     // "Do this first" only earns its place when it narrows a longer list:
     // with DO_THIS_FIRST_LIMIT issues or fewer it repeated every row below.
-    if projection.detected.len() > DO_THIS_FIRST_LIMIT {
+    if !action_busy && projection.detected.len() > DO_THIS_FIRST_LIMIT {
         children.push(KeyedView::new(
             "do-this-first",
             next_steps_card(
@@ -388,7 +392,45 @@ pub(crate) fn issues_page(
             ),
         ));
     }
-    if projection.counts.unknown > 0 {
+    if let Some(overview) = overview {
+        for gap in CheckGap::ALL {
+            let rows: Vec<_> = projection
+                .unknown
+                .iter()
+                .copied()
+                .filter(|issue| overview.gap_for(&issue.id) == Some(gap))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let task_group = match gap {
+                CheckGap::NotRun => Some(("Run additional checks", &overview.additional_tasks)),
+                CheckGap::Inconclusive => Some(("Retry checks", &overview.retry_tasks)),
+                CheckGap::Administrator | CheckGap::ConnectivityOff => None,
+            };
+            let action = task_group
+                .filter(|(_, tasks)| !tasks.is_empty() && !action_busy)
+                .map(|(label, tasks)| {
+                    let run = run_missing_checks.clone();
+                    let tasks = tasks.clone();
+                    (
+                        label.to_string(),
+                        Callback::new(move |()| run.call(tasks.clone())),
+                    )
+                });
+            children.push(KeyedView::new(
+                format!("unverified-{gap:?}"),
+                issue_check_group(
+                    palette,
+                    &format!("{} ({})", gap.label(), rows.len()),
+                    &rows,
+                    false,
+                    network_tests_enabled,
+                    action,
+                ),
+            ));
+        }
+    } else if projection.counts.unknown > 0 {
         children.push(KeyedView::new(
             "unknown",
             issue_check_group(
@@ -397,18 +439,7 @@ pub(crate) fn issues_page(
                 &projection.unknown,
                 false,
                 network_tests_enabled,
-                {
-                    let tasks = missing_check_tasks(&projection.unknown, network_tests_enabled);
-                    (!tasks.is_empty()).then(|| {
-                        (
-                            format!(
-                                "Run the missing check{}",
-                                if tasks.len() == 1 { "" } else { "s" }
-                            ),
-                            run_missing_checks,
-                        )
-                    })
-                },
+                None,
             ),
         ));
     }
@@ -439,7 +470,11 @@ fn issues_meta_text(counts: &IssueCounts, projection_current: bool) -> String {
         .saturating_sub(counts.critical + counts.warnings);
     let mut parts = Vec::with_capacity(5);
     if counts.detected == 0 {
-        parts.push("No issues detected".to_string());
+        parts.push(if counts.passed == 0 {
+            "No checks verified".to_string()
+        } else {
+            "No issues detected in completed checks".to_string()
+        });
     } else {
         parts.push(format!(
             "{} need{} attention",
@@ -459,6 +494,9 @@ fn issues_meta_text(counts: &IssueCounts, projection_current: bool) -> String {
     }
     if info > 0 {
         parts.push(format!("{info} info"));
+    }
+    if counts.unknown > 0 {
+        parts.push(format!("{} unverified", counts.unknown));
     }
     parts.push(
         if projection_current {
@@ -1677,7 +1715,7 @@ pub(crate) fn issue_check_group(
                     .grid_column(1)
                     .tone(palette, Tone::Secondary)
                     .on_click(callback)
-                    .automation_name("Run the missing checks")
+                    .automation_name(text.clone())
                     .content(fa_icon_label(FaIcon::Refresh, &text)),
             ))
             .into(),

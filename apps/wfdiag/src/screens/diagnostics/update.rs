@@ -24,6 +24,11 @@ impl DiagnosticsScreen {
                 }
             }
             DiagnosticsMsg::FilterChanged(value) => self.apply_filter(value),
+            DiagnosticsMsg::RetryCheck(id) => {
+                if self.effective_selected_task_id() == Some(&id) && !self.busy() {
+                    cx.effect(Effect::BeginTargetedScan(vec![id]));
+                }
+            }
             DiagnosticsMsg::SetRawOutput(raw) => self.raw_output = raw,
             DiagnosticsMsg::SelectResult(task_id) => {
                 let name = self

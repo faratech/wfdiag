@@ -13,9 +13,11 @@ use crate::app::WfdiagShell;
 use crate::app::consts::BOT_AVATAR;
 use crate::app::message::Message;
 use crate::app::screen::ShellEnv;
+use crate::app::shell_msg::ShellMsg;
 use crate::app::state::{DiagnosticAnalysisDisplay, Page};
 use crate::screens::ai::state::AiMsg;
 use crate::screens::diagnostics::state::{DiagnosticsMsg, DiagnosticsScreen};
+use crate::screens::issues::state::IssuesMsg;
 use crate::widgets::badges::{dot_status_pill, status_dot, status_pill, tag};
 use crate::widgets::buttons::{Tone, Toned, accent_icon_label};
 use crate::widgets::chrome::{
@@ -33,6 +35,7 @@ use crate::widgets::typography::{
 use std::collections::HashMap;
 use wfdiag_native_ai_analysis::{GroundingTrace, GroundingTraceSource};
 use wfdiag_native_diagnostics::DiagnosticTask;
+use wfdiag_native_issues::overview::ScanOverview;
 use wfdiag_native_projection::markdown::safe_markdown_link_target;
 use wfdiag_native_projection::task_output::{PropertyRow, property_rows};
 use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgressStatus};
@@ -624,6 +627,7 @@ struct ScanSummary {
 
 /// The callbacks the results layout wires.
 struct ResultCallbacks {
+    retry_check: Option<Callback<()>>,
     quick_scan: Callback<()>,
     full_scan: Callback<()>,
     explain_scan: Callback<()>,
@@ -1038,6 +1042,7 @@ fn property_header(palette: Palette) -> View {
 fn detail_pane(
     palette: Palette,
     detail: DetailModel,
+    retry_check: Option<Callback<()>>,
     raw_output: bool,
     show_output: Callback<()>,
     show_raw: Callback<()>,
@@ -1057,6 +1062,18 @@ fn detail_pane(
     });
     if detail.admin_required {
         status_row.push(status_pill("Admin", palette.warn, palette.warn_bg));
+    }
+    if detail.success
+        && let Some(recheck) = retry_check.clone()
+    {
+        status_row.push(
+            Button::new()
+                .tone(palette, Tone::Ghost)
+                .automation_name(format!("Recheck {}", detail.name))
+                .on_click(recheck)
+                .content(fa_icon_label(FaIcon::Refresh, "Recheck"))
+                .into(),
+        );
     }
     let mut header_actions: Vec<View> = Vec::with_capacity(2);
     header_actions.push(segmented(
@@ -1155,11 +1172,26 @@ fn detail_pane(
                         .foreground(palette.err)
                         .is_text_selection_enabled(true)
                         .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text("This diagnostic could not complete. Administrator-only diagnostics require relaunching the app elevated.")
-                        .font_size(CAPTION)
-                        .foreground(palette.secondary)
-                        .text_wrapping(TextWrapping::Wrap),
+                    retry_check.map_or_else(
+                        || {
+                            TextBlock::new()
+                                .text("Check access and connectivity settings before retrying.")
+                                .font_size(CAPTION)
+                                .foreground(palette.secondary)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .into()
+                        },
+                        |retry| -> View {
+                            Button::new()
+                                .tone(palette, Tone::Secondary)
+                                .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .automation_name(format!("Retry diagnostic {}", detail.name))
+                                .on_click(retry)
+                                .content(fa_icon_label(FaIcon::Refresh, "Retry check"))
+                                .into()
+                        },
+                    ),
                 )),
             )
             .into()
@@ -1273,11 +1305,133 @@ fn detail_pane(
         .into()
 }
 
+/// Local findings and coverage sit above the detailed evidence. Stack the
+/// actions below the summary on a narrow window.
+fn overview_band(
+    env: &ShellEnv<'_>,
+    overview: &ScanOverview,
+    vc: &mut ViewContext<WfdiagShell>,
+) -> View {
+    let palette = env.palette;
+    let review = vc.message(Message::Shell(ShellMsg::Navigate(Some(
+        Page::Issues.tag().into(),
+    ))));
+    let export = vc.message(Message::Shell(ShellMsg::Navigate(Some("export".into()))));
+    let mut lines: Vec<View> = vec![
+        TextBlock::new()
+            .text(overview.summary_text())
+            .font_size(BODY)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .foreground(if overview.counts.critical > 0 {
+                palette.err
+            } else if overview.counts.warnings > 0 {
+                palette.warn
+            } else {
+                palette.text
+            })
+            .text_wrapping(TextWrapping::Wrap)
+            .automation_heading_level(AutomationHeadingLevel::Level2)
+            .into(),
+    ];
+    if let Some(first) = env.scan.first_message {
+        let label = if overview.counts.critical + overview.counts.warnings == 0 {
+            "For information"
+        } else {
+            "Start here"
+        };
+        lines.push(
+            TextBlock::new()
+                .text(format!("{label} · {first}"))
+                .font_size(BODY)
+                .foreground(palette.text)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    let gaps = overview.coverage_text();
+    if !gaps.is_empty() {
+        lines.push(
+            TextBlock::new()
+                .text(gaps)
+                .font_size(CAPTION)
+                .foreground(palette.secondary)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    let summary = StackPanel::new().spacing(3.0).children(lines);
+    let mut buttons: Vec<View> = vec![
+        Button::new()
+            .tone(palette, Tone::Secondary)
+            .automation_name("Review issues")
+            .on_click(review)
+            .content("Review issues")
+            .into(),
+    ];
+    if !overview.additional_tasks.is_empty() {
+        let tasks = overview.additional_tasks.clone();
+        let additional = vc.message(Message::Issues(IssuesMsg::RunMissingChecks(tasks)));
+        buttons.push(
+            Button::new()
+                .tone(palette, Tone::Secondary)
+                .automation_name("Run additional checks")
+                .on_click(additional)
+                .content("Run additional checks")
+                .into(),
+        );
+    }
+    buttons.push(
+        Button::new()
+            .tone(palette, Tone::Ghost)
+            .automation_name("Export this scan")
+            .on_click(export)
+            .content(fa_icon_label(FaIcon::FileExport, "Export"))
+            .into(),
+    );
+    let actions = StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(6.0)
+        .children(buttons);
+    let layout: View = if env.compact {
+        StackPanel::new()
+            .spacing(8.0)
+            .children((summary, actions))
+            .into()
+    } else {
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                summary,
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(actions),
+            ))
+            .into()
+    };
+    Border::new()
+        .margin(Thickness::new(
+            -PAGE_GUTTER,
+            -HEADER_GAP,
+            -PAGE_GUTTER,
+            HEADER_GAP,
+        ))
+        .padding(Thickness::new(PAGE_GUTTER, 12.0, 14.0, 12.0))
+        .background(palette.card)
+        .border_brush(palette.border)
+        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+        .automation_name("Scan findings and coverage")
+        .content(layout)
+        .into()
+}
+
 /// The populated page: header, then the list and result panes bleeding to
 /// the panel edges with a hairline between them.
 #[allow(clippy::too_many_arguments)]
 fn results_layout(
     palette: Palette,
+    overview: Option<View>,
     compact: Option<f64>,
     summary: ScanSummary,
     rows: &[TaskRowModel],
@@ -1290,6 +1444,7 @@ fn results_layout(
     callbacks: ResultCallbacks,
 ) -> View {
     let ResultCallbacks {
+        retry_check,
         quick_scan,
         full_scan,
         explain_scan,
@@ -1313,6 +1468,7 @@ fn results_layout(
         Some(detail) => detail_pane(
             palette,
             detail,
+            retry_check,
             raw_output,
             show_output,
             show_raw,
@@ -1353,20 +1509,26 @@ fn results_layout(
             .into()
     };
 
+    let header = page_header_with(
+        palette,
+        Page::Diagnostics,
+        scan_meta(palette, summary),
+        scan_actions(
+            palette,
+            analysis_available.then_some(explain_scan),
+            quick_scan,
+            full_scan,
+        ),
+    );
+    let header = if let Some(overview) = overview {
+        StackPanel::new().children((header, overview)).into()
+    } else {
+        header
+    };
     Grid::new()
         .rows([GridLength::Auto, GridLength::Star(1.0)])
         .children((
-            page_header_with(
-                palette,
-                Page::Diagnostics,
-                scan_meta(palette, summary),
-                scan_actions(
-                    palette,
-                    analysis_available.then_some(explain_scan),
-                    quick_scan,
-                    full_scan,
-                ),
-            ),
+            header,
             Border::new()
                 .grid_row(1)
                 .margin(Thickness::new(
@@ -1381,27 +1543,19 @@ fn results_layout(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn diagnostics_live_results_page(
+fn diagnostics_live_results_page(
     palette: Palette,
     compact: Option<f64>,
+    overview: Option<View>,
     results: &[DiagnosticTaskResult],
     catalog: &[DiagnosticTask],
     duration_ms: u64,
     selected_task_id: Option<&str>,
-    select_result: Callback<String>,
     filter: &str,
-    filter_changed: Callback<String>,
     raw_output: bool,
-    show_output: Callback<()>,
-    show_raw: Callback<()>,
-    quick_scan: Callback<()>,
-    full_scan: Callback<()>,
-    explain_scan: Callback<()>,
     analysis: Option<&DiagnosticAnalysisDisplay>,
     analysis_available: bool,
-    analyze: Callback<()>,
-    retry_analysis: Callback<()>,
-    cancel_analysis: Callback<()>,
+    callbacks: ResultCallbacks,
 ) -> View {
     let collected = results.iter().filter(|result| result.success).count();
     let summary = ScanSummary {
@@ -1460,6 +1614,7 @@ pub(crate) fn diagnostics_live_results_page(
 
     results_layout(
         palette,
+        overview,
         compact,
         summary,
         &rows,
@@ -1469,171 +1624,93 @@ pub(crate) fn diagnostics_live_results_page(
         raw_output,
         analysis,
         analysis_available,
-        ResultCallbacks {
-            quick_scan,
-            full_scan,
-            explain_scan,
-            select_result,
-            filter_changed,
-            show_output,
-            show_raw,
-            analyze,
-            retry_analysis,
-            cancel_analysis,
-        },
+        callbacks,
     )
 }
 
 impl DiagnosticsScreen {
-    /// Paint the page from the screen's own state plus the chrome's env.
-    ///
-    /// `analysis_available` stays an argument because it is an AI-provider
-    /// fact, which the AI screen owns; the root passes it in.
     pub(crate) fn view(
         &self,
         env: &ShellEnv<'_>,
         analysis_available: bool,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> View {
-        let selected_analysis = self
-            .effective_selected_task_id()
-            .and_then(|task_id| self.analyses.get(task_id));
-        diagnostics_page(
+        if self.busy() {
+            return diagnostics_scanning_page(
+                env.palette,
+                &self.catalog,
+                &self.expected_task_ids,
+                &self.task_statuses,
+                self.completed,
+                self.total,
+                self.current_task.as_deref(),
+                self.cancelling(),
+                vc.message(Message::Diagnostics(DiagnosticsMsg::CancelScan)),
+            );
+        }
+        let quick_scan = vc.message(Message::Diagnostics(DiagnosticsMsg::RequestQuickScan));
+        let full_scan = vc.message(Message::Diagnostics(DiagnosticsMsg::RequestFullScan));
+        if self.results.is_empty() {
+            return diagnostics_empty_page(env.palette, &self.catalog, quick_scan, full_scan);
+        }
+        let selected = self.effective_selected_task_id();
+        let retry_check = selected.and_then(|id| {
+            let task = self.catalog.iter().find(|task| task.id == id)?;
+            wfdiag_app::domain::scan::task_runnable(
+                task,
+                env.is_admin,
+                env.settings.network_tests_enabled,
+            )
+            .then(|| {
+                vc.message(Message::Diagnostics(DiagnosticsMsg::RetryCheck(
+                    id.to_string(),
+                )))
+            })
+        });
+        let callbacks = ResultCallbacks {
+            quick_scan,
+            full_scan,
+            explain_scan: vc.message(Message::Ai(AiMsg::ExplainLatestScan)),
+            retry_check,
+            select_result: vc
+                .callback(|value| Message::Diagnostics(DiagnosticsMsg::SelectResult(value))),
+            filter_changed: vc
+                .callback(|value| Message::Diagnostics(DiagnosticsMsg::FilterChanged(value))),
+            show_output: vc.message(Message::Diagnostics(DiagnosticsMsg::SetRawOutput(false))),
+            show_raw: vc.message(Message::Diagnostics(DiagnosticsMsg::SetRawOutput(true))),
+            analyze: vc.message(Message::Diagnostics(DiagnosticsMsg::AnalyzeSelected)),
+            retry_analysis: vc.message(Message::Diagnostics(DiagnosticsMsg::RetrySelectedAnalysis)),
+            cancel_analysis: vc.message(Message::Diagnostics(DiagnosticsMsg::CancelAnalysis)),
+        };
+        let compact = env
+            .compact
+            .then(|| (env.window_size.height - 94.0).clamp(280.0, 560.0));
+        if self.visible_session_id() == Some("visual-fixture") {
+            return visual_fixture_results_page(
+                env.palette,
+                compact,
+                &self.filter,
+                self.raw_output,
+                callbacks,
+            );
+        }
+        diagnostics_live_results_page(
             env.palette,
-            // Compact: the result pane gets a height that fits the visible
-            // area (window minus title bar, status bar and panel border), so
-            // its inner scroller never sits partly off-screen.
-            env.compact
-                .then(|| (env.window_size.height - 94.0).clamp(280.0, 560.0)),
+            compact,
+            env.scan
+                .overview
+                .map(|overview| overview_band(env, overview, vc)),
             &self.results,
             &self.catalog,
-            &self.expected_task_ids,
-            &self.task_statuses,
-            self.busy(),
-            self.cancelling(),
-            self.completed,
-            self.total,
-            self.current_task.as_deref(),
             self.duration_ms,
-            vc.message(Message::Diagnostics(DiagnosticsMsg::RequestQuickScan)),
-            vc.message(Message::Diagnostics(DiagnosticsMsg::RequestFullScan)),
-            vc.message(Message::Diagnostics(DiagnosticsMsg::CancelScan)),
-            vc.message(Message::Ai(AiMsg::ExplainLatestScan)),
-            self.selected_task_id.clone(),
-            vc.callback(|value| Message::Diagnostics(DiagnosticsMsg::SelectResult(value))),
+            selected,
             &self.filter,
-            vc.callback(|value| Message::Diagnostics(DiagnosticsMsg::FilterChanged(value))),
             self.raw_output,
-            vc.message(Message::Diagnostics(DiagnosticsMsg::SetRawOutput(false))),
-            vc.message(Message::Diagnostics(DiagnosticsMsg::SetRawOutput(true))),
-            selected_analysis,
+            selected.and_then(|id| self.analyses.get(id)),
             analysis_available,
-            vc.message(Message::Diagnostics(DiagnosticsMsg::AnalyzeSelected)),
-            vc.message(Message::Diagnostics(DiagnosticsMsg::RetrySelectedAnalysis)),
-            vc.message(Message::Diagnostics(DiagnosticsMsg::CancelAnalysis)),
+            callbacks,
         )
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn diagnostics_page(
-    palette: Palette,
-    compact: Option<f64>,
-    results: &[DiagnosticTaskResult],
-    catalog: &[DiagnosticTask],
-    expected_task_ids: &[String],
-    task_statuses: &HashMap<String, TaskProgressStatus>,
-    scan_active: bool,
-    scan_cancelling: bool,
-    completed: usize,
-    total: usize,
-    current_task: Option<&str>,
-    duration_ms: u64,
-    quick_scan: Callback<()>,
-    full_scan: Callback<()>,
-    cancel_scan: Callback<()>,
-    explain_scan: Callback<()>,
-    selected_result_task_id: Option<String>,
-    select_result: Callback<String>,
-    filter: &str,
-    filter_changed: Callback<String>,
-    raw_output: bool,
-    show_output: Callback<()>,
-    show_raw: Callback<()>,
-    analysis: Option<&DiagnosticAnalysisDisplay>,
-    analysis_available: bool,
-    analyze: Callback<()>,
-    retry_analysis: Callback<()>,
-    cancel_analysis: Callback<()>,
-) -> View {
-    if scan_active {
-        return diagnostics_scanning_page(
-            palette,
-            catalog,
-            expected_task_ids,
-            task_statuses,
-            completed,
-            total,
-            current_task,
-            scan_cancelling,
-            cancel_scan,
-        );
-    }
-    if results.is_empty() {
-        return diagnostics_empty_page(palette, catalog, quick_scan, full_scan);
-    }
-    let callbacks = ResultCallbacks {
-        quick_scan,
-        full_scan,
-        explain_scan,
-        select_result,
-        filter_changed,
-        show_output,
-        show_raw,
-        analyze,
-        retry_analysis,
-        cancel_analysis,
-    };
-    if results
-        .iter()
-        .any(|result| result.session_id == "visual-fixture")
-    {
-        return visual_fixture_results_page(palette, compact, filter, raw_output, callbacks);
-    }
-    let ResultCallbacks {
-        quick_scan,
-        full_scan,
-        explain_scan,
-        select_result,
-        filter_changed,
-        show_output,
-        show_raw,
-        analyze,
-        retry_analysis,
-        cancel_analysis,
-    } = callbacks;
-    diagnostics_live_results_page(
-        palette,
-        compact,
-        results,
-        catalog,
-        duration_ms,
-        selected_result_task_id.as_deref(),
-        select_result,
-        filter,
-        filter_changed,
-        raw_output,
-        show_output,
-        show_raw,
-        quick_scan,
-        full_scan,
-        explain_scan,
-        analysis,
-        analysis_available,
-        analyze,
-        retry_analysis,
-        cancel_analysis,
-    )
 }
 
 /// The deterministic screenshot state (`visual-fixture` session): the same
@@ -1710,6 +1787,7 @@ fn visual_fixture_results_page(
     };
     results_layout(
         palette,
+        None,
         compact,
         ScanSummary {
             collected: 17,

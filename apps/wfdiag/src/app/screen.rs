@@ -183,6 +183,8 @@ pub(crate) struct ScanFacts {
 /// The scan facts other screens read without owning them.
 #[derive(Clone, Copy)]
 pub(crate) struct ScanEnv<'a> {
+    pub(crate) overview: Option<&'a wfdiag_native_issues::overview::ScanOverview>,
+    pub(crate) first_message: Option<&'a str>,
     pub(crate) busy: bool,
     pub(crate) cancelling: bool,
     pub(crate) completed: usize,
