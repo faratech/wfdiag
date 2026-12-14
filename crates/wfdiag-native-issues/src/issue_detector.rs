@@ -469,6 +469,32 @@ pub fn detect_dns_resolution_failing(ctx: &DetectCtx) -> Option<Detection> {
     })
 }
 
+pub(crate) fn operational_status_known(disk: &Value) -> bool {
+    let known = |v: &Value| matches!(json_u64(v), Some(2..=6));
+    match &disk["OperationalStatus"] {
+        Value::Array(states) => !states.is_empty() && states.iter().all(known),
+        Value::Null => disk["OperationalStatusText"].as_str().is_some_and(|text| {
+            matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "ok" | "degraded" | "stressed" | "predictive failure" | "error"
+            )
+        }),
+        other => known(other),
+    }
+}
+
+/// Whether a disk explicitly reported a healthy state in either collector.
+pub fn disk_reports_healthy(disk: &Value) -> bool {
+    // Win32_DiskDrive fallback provides only text. An unrecognized numeric
+    // code must not silently fall through to an optimistic text default.
+    if !disk["HealthStatus"].is_null() {
+        return json_u64(&disk["HealthStatus"]) == Some(0);
+    }
+    disk["HealthStatusText"].as_str().is_some_and(|s| {
+        s.trim().eq_ignore_ascii_case("healthy") || s.trim().eq_ignore_ascii_case("ok")
+    })
+}
+
 pub fn detect_smart_failure_predicted(ctx: &DetectCtx) -> Option<Detection> {
     let health = task_object(ctx, "chkdsk")?;
     for disk in health["disks"].as_array()? {

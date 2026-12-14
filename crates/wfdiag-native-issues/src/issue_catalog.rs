@@ -751,7 +751,32 @@ fn evaluate(spec: &IssueSpec, ctx: &DetectCtx) -> DetectionOutcome {
     }
     match (spec.detect)(ctx) {
         Some(detection) => DetectionOutcome::Detected(detection),
+        None if !can_clear(spec.id, ctx) => {
+            DetectionOutcome::Unknown("the source did not return complete measurements".into())
+        }
         None => DetectionOutcome::Clear,
+    }
+}
+
+/// Use positive evidence even in a partial inventory. A clean verdict, on
+/// the other hand, needs measurements for every relevant device or source.
+fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
+    match id {
+        "smart_failure_predicted" | "disk_unhealthy" => {
+            ctx.cached_task_json("chkdsk").is_some_and(|report| {
+                report["disks"].as_array().is_some_and(|disks| {
+                    !disks.is_empty()
+                        && disks.iter().all(|disk| {
+                            if id == "smart_failure_predicted" {
+                                det::operational_status_known(disk)
+                            } else {
+                                det::disk_reports_healthy(disk)
+                            }
+                        })
+                })
+            })
+        }
+        _ => true,
     }
 }
 
@@ -1000,30 +1025,12 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
         "dns_misconfigured" => nonempty_array("network_adapter")?
             .iter()
             .all(serde_json::Value::is_object),
-        "smart_failure_predicted" => nonempty_array_from_object(object("chkdsk")?, "disks")?
-            .iter()
-            .all(|disk| {
-                disk.get("OperationalStatus").is_some()
-                    || disk.get("OperationalStatusText").is_some()
-            }),
-        "disk_unhealthy" => {
-            let chkdsk = object("chkdsk")?;
-            if chkdsk
-                .get("errors_found")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
-                true
-            } else {
-                nonempty_array_from_object(chkdsk, "disks")?
-                    .iter()
-                    .all(|disk| {
-                        disk.get("HealthStatus").is_some()
-                            || disk.get("HealthStatusText").is_some()
-                            || disk.get("OperationalStatus").is_some()
-                            || disk.get("OperationalStatusText").is_some()
-                    })
-            }
+        "smart_failure_predicted" | "disk_unhealthy" => {
+            // Explicit aggregate errors survive an empty device list.
+            // A clean result still requires positive status from every disk.
+            object("chkdsk")?
+                .get("disks")
+                .is_some_and(serde_json::Value::is_array)
         }
         "dism_corruption" => object("dism_health")?
             .get("status")
@@ -1176,21 +1183,6 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
     };
 
     complete.then_some(()).ok_or_else(incomplete)
-}
-
-fn nonempty_array_from_object<'a>(
-    object: &'a serde_json::Map<String, serde_json::Value>,
-    field: &str,
-) -> Result<&'a Vec<serde_json::Value>, String> {
-    let values = object
-        .get(field)
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "the diagnostic data had an unexpected shape".to_string())?;
-    if values.is_empty() {
-        Err("the diagnostic returned no records for this check".to_string())
-    } else {
-        Ok(values)
-    }
 }
 
 #[cfg(test)]
@@ -1446,6 +1438,46 @@ mod tests {
             .into_iter()
             .find(|issue| issue.id == id)
             .expect("catalog issue exists")
+    }
+
+    fn evidence_row(output: &str) -> TaskResult {
+        TaskResult {
+            success: true,
+            output: output.to_string(),
+            error: None,
+            duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn missing_disk_status_never_masks_a_known_failure_or_certifies_health() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (disks, expected) in [
+            (r#"[]"#, [Unknown, Unknown]),
+            (
+                r#"[{"HealthStatusText":"Unknown","OperationalStatusText":"Unknown"}]"#,
+                [Unknown, Unknown],
+            ),
+            (
+                r#"[{"HealthStatus":255,"OperationalStatus":[0]}]"#,
+                [Unknown, Unknown],
+            ),
+            (r#"[{"HealthStatus":0,"OperationalStatus":[2]}]"#, [Ok, Ok]),
+            (r#"[{"HealthStatusText":"OK"}]"#, [Ok, Unknown]),
+            (
+                r#"[{},{"HealthStatus":2,"OperationalStatus":[5]}]"#,
+                [Detected, Detected],
+            ),
+        ] {
+            let rows = HashMap::from([(
+                "chkdsk".into(),
+                evidence_row(&format!(r#"{{"disks":{disks}}}"#)),
+            )]);
+            assert_eq!(
+                ["disk_unhealthy", "smart_failure_predicted"].map(|id| issue_for(&rows, id).status),
+                expected
+            );
+        }
     }
 
     #[test]

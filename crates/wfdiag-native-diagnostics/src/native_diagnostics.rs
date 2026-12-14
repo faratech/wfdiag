@@ -1026,6 +1026,17 @@ impl NativeDiagnostics {
             }
         }
 
+        if disks_data.is_empty() {
+            anyhow::bail!("Windows returned no physical disk health information");
+        }
+        if !disks_data
+            .iter()
+            .all(wfdiag_native_issues::issue_detector::disk_reports_healthy)
+        {
+            health_info["status"] = json!("Unknown");
+            health_info["message"] =
+                json!("Health information is incomplete for one or more disks");
+        }
         health_info["disks"] = json!(disks_data);
 
         if !all_healthy {
