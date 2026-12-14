@@ -182,6 +182,11 @@ def check_packaging_pre_flight(root: Path) -> dict:
         "AppxManifest.xml",
         "apps/wfdiag/Cargo.toml",
         "apps/wfdiag/build.rs",
+        "scripts/build_direct.py",
+        "scripts/direct/wfdiag.wxs",
+        "scripts/direct/wfdiag.nsi",
+        "scripts/test-reactor-evidence.ps1",
+        "scripts/lib/ReactorEvidence.psm1",
         "docs/validation/clean-machine-protocol.md",
     ]
     missing = [name for name in expected if not (root / name).is_file()]

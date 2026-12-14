@@ -8,6 +8,7 @@ workflows:
   # The Windows Store / release family: the most expensive runners in the
   # repository, previously absent from the mapping entirely.
   .github/workflows/build-and-publish-store.yml: deep
+  .github/workflows/direct-packages.yml: deep
   .github/workflows/release-signed.yml: deep
   .github/workflows/sign-existing.yml: deep
   .github/workflows/check-store-submission.yml: fast

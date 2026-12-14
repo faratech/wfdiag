@@ -1,0 +1,62 @@
+name: Rehearse direct Windows packaging
+
+# An explicit, non-publishing run. Signing takes place on a provisioned
+# Windows host, using the same script and its certificate-store mode.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: direct-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Unsigned ${{ matrix.arch }} MSI, NSIS and portable ZIP
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check source and activate the repository Rust toolchain
+        shell: pwsh
+        run: |
+          python scripts/check-version-sync.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup show active-toolchain
+      - name: Prepare installer compilers
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP tools
+          dotnet tool install wix --version 5.0.2 --allow-roll-forward --tool-path $tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = Join-Path $env:RUNNER_TEMP nsis.zip
+          Invoke-WebRequest -Uri 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') {
+            throw "Unexpected NSIS distribution checksum."
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools
+          $tools >> $env:GITHUB_PATH
+          (Join-Path $tools 'nsis-3.13') >> $env:GITHUB_PATH
+      - name: Build, unpack and compare all three payloads
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.arch }}
+        run: |
+          python scripts/build_direct.py --target $env:TARGET --unsigned --output packages `
+            --target-dir (Join-Path $env:RUNNER_TEMP 'wf-direct') `
+            --sevenzip (Join-Path $env:ProgramFiles '7-Zip\7z.exe')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wfdiag-unsigned-${{ matrix.arch }}
+          path: packages/${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
