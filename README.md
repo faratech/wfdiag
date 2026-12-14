@@ -1,7 +1,7 @@
-# WF Diagnostics v2.6.2 - WindowsForum Diagnostic Tool
+# WF Diagnostics v2.6.3 - WindowsForum Diagnostic Tool
 
 [![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC_BY--NC--ND_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc-nd/4.0/)
-[![Version](https://img.shields.io/badge/version-2.6.2-blue.svg)](https://github.com/faratech/wfdiag/releases)
+[![Version](https://img.shields.io/badge/version-2.6.3-blue.svg)](https://github.com/faratech/wfdiag/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightblue.svg)](https://github.com/faratech/wfdiag)
 [![Security](https://img.shields.io/badge/security-hardened-green.svg)](https://github.com/faratech/wfdiag)
 [![AI](https://img.shields.io/badge/AI-Hybrid-purple.svg)](https://github.com/faratech/wfdiag)
@@ -145,7 +145,11 @@ Auto routing is local-first: Aion Instruct → Phi Silica → Foundry Local → 
 
 ## 🔄 Version History
 
-### **v2.6.2 (Current) - Starts on Clean Windows Installs**
+### **v2.6.3 (Current) - Release candidate**
+- Review ranked findings and coverage gaps after a scan. Retry failed checks, see what a repair verified, and share assessed results.
+- This is the source version under validation. See [published releases](https://github.com/faratech/wfdiag/releases) for downloadable builds.
+
+### **v2.6.2 - Starts on Clean Windows Installs**
 - ✅ **No VC++ Redistributable needed**: `wfdiag.exe` now links the C runtime statically, so it no longer fails with "VCRUNTIME140.dll was not found" on machines without the Visual C++ Redistributable (#433).
 
 ### **v2.5.9 - Automation, Built-in Fixes, and an Assistant That Acts**
