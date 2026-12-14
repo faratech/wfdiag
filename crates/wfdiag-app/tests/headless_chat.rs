@@ -48,13 +48,12 @@ fn a_long_conversation_survives_worker_history_eviction() {
     );
     harness.commit_scan();
     for index in 0..60 {
+        let outcome = harness.service.dispatch(AppCommand::ChatSend {
+            prompt: format!("Explain the scan, question {index}"),
+        });
         assert!(
-            harness
-                .service
-                .dispatch(AppCommand::ChatSend {
-                    prompt: format!("Explain the scan, question {index}"),
-                })
-                .is_accepted()
+            outcome.is_accepted(),
+            "turn {index} was refused: {outcome:?}"
         );
         let events = harness.pump_for("a terminal after history eviction", |event| {
             matches!(event, AppEvent::Chat(ChatEvent::Done { .. }))

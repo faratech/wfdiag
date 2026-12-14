@@ -673,8 +673,6 @@ impl ToolExecutor for NoTools {
 struct WorkerState<R: ProviderResolver, T: ChatTurnTools> {
     resolver: R,
     tools: T,
-    events: std_mpsc::Sender<ChatWorkerEvent>,
-    wake: WorkerWake,
     messages: Vec<ChatMessage>,
 }
 
@@ -682,7 +680,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
     #[allow(clippy::too_many_arguments)] // One physical attempt's full identity.
     async fn run_turn(
         &mut self,
-        request_id: u64,
+        emitter: &WorkerEmitter,
         prompt: String,
         provider: AIProvider,
         fallback_from: Option<AIProvider>,
@@ -690,14 +688,12 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         evidence: T::Evidence,
         cancel: CancellationToken,
     ) {
-        let emitter = WorkerEmitter::new(request_id, self.events.clone(), Arc::clone(&self.wake));
         if cancel.is_cancelled() {
             emitter.cancel_once(provider);
-            emitter.flush_terminal();
             return;
         }
         let Some(resolved) = self
-            .resolve_or_finish(provider, fallback_from, allow_fallback, &cancel, &emitter)
+            .resolve_or_finish(provider, fallback_from, allow_fallback, &cancel, emitter)
             .await
         else {
             return;
@@ -716,7 +712,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             scan_evidence.as_deref(),
             &plan,
         );
-        let message_id = format!("chat_{request_id}");
+        let message_id = format!("chat_{}", emitter.request_id);
         let mut provider_use = ProviderUse::for_provider(provider, fallback_from)
             .with_requested_model(resolved.requested_model.as_deref());
         let catalog = self.tools.catalog(&evidence);
@@ -747,7 +743,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             &system,
             &specs,
             tool_executor,
-            &emitter,
+            emitter,
             cancel.clone(),
             allow_fallback,
         )
@@ -786,10 +782,9 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         // history, and can be out of bounds after older turns are removed.
         // Cancelled and failed turns can also retain partial assistant text.
         self.trim_completed_history();
-        emitter.flush_terminal();
     }
 
-    /// Resolve the turn's transport, or publish the one terminal event a
+    /// Resolve the turn's transport, or stage the one terminal event a
     /// failed resolution earns: cancellation wins over a clean failure, and a
     /// clean failure is retryable only while fallback is still allowed.
     async fn resolve_or_finish(
@@ -813,7 +808,6 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
                 } else {
                     emitter.fail_once(message, "error");
                 }
-                emitter.flush_terminal();
                 None
             }
         }
@@ -881,8 +875,6 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                 let mut state = WorkerState {
                     resolver,
                     tools,
-                    events,
-                    wake,
                     messages: Vec::new(),
                 };
                 while let Ok(command) = command_rx.recv() {
@@ -906,9 +898,11 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                             let runtime = tokio::runtime::Builder::new_current_thread()
                                 .enable_all()
                                 .build();
-                            if let Ok(runtime) = runtime {
+                            let emitter =
+                                WorkerEmitter::new(request_id, events.clone(), Arc::clone(&wake));
+                            if let Ok(runtime) = &runtime {
                                 runtime.block_on(state.run_turn(
-                                    request_id,
+                                    &emitter,
                                     prompt,
                                     provider,
                                     fallback_from,
@@ -916,20 +910,20 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                                     *evidence,
                                     cancel,
                                 ));
-                                runtime.shutdown_timeout(Duration::from_secs(1));
                             } else {
-                                let emitter = WorkerEmitter::new(
-                                    request_id,
-                                    state.events.clone(),
-                                    Arc::clone(&state.wake),
-                                );
                                 emitter.fail_once(
                                     "The native AI chat runtime could not start".to_string(),
                                     "error",
                                 );
-                                emitter.flush_terminal();
                             }
+                            // The host can submit another turn from the terminal
+                            // wake itself. Release only after history is reconciled
+                            // and before that event is observable (#523).
                             worker_active.clear(request_id);
+                            emitter.flush_terminal();
+                            if let Ok(runtime) = runtime {
+                                runtime.shutdown_timeout(Duration::from_secs(1));
+                            }
                         }
                         ChatCommand::Reset => state.messages.clear(),
                     }
@@ -971,9 +965,7 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
     }
 
     /// Queue the next physical attempt immediately after a clean failure.
-    /// The worker may still be clearing `previous_request_id` when the UI
-    /// receives that terminal event, so replacement is an explicit atomic
-    /// operation instead of a timing-dependent retry.
+    /// A retry may replace only the named request if a slot is occupied.
     #[must_use]
     #[allow(clippy::too_many_arguments)] // The retried attempt's full identity.
     pub fn retry_attempt(
@@ -1440,20 +1432,53 @@ mod tests {
         assert!(cancel.is_cancelled());
     }
 
+    struct NoProviders;
+
+    impl ProviderResolver for NoProviders {
+        fn resolve(
+            &self,
+            _provider: AIProvider,
+            _cancel: CancellationToken,
+        ) -> ChatResolveFuture<'_> {
+            Box::pin(async { Err("no provider".to_string()) })
+        }
+    }
+
+    #[test]
+    fn a_terminal_wake_can_queue_the_next_chat_immediately() {
+        // Hold the worker inside the first notification. This forces the
+        // receive-and-send order without depending on scheduler timing.
+        let (resume, wait) = std_mpsc::channel::<()>();
+        let wait = Mutex::new(Some(wait));
+        let wake = Arc::new(move || {
+            if let Some(receiver) = wait.lock().unwrap().take() {
+                let _ = receiver.recv_timeout(Duration::from_secs(5));
+            }
+        });
+        let (mut runtime, events) =
+            NativeChatRuntime::start(NoProviders, NoEvidenceTools, wake).unwrap();
+        let send =
+            |id| runtime.send_attempt(id, "hello".into(), AIProvider::OpenAI, None, false, ());
+        assert!(send(1));
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ChatWorkerEvent::Failed { request_id: 1, .. }
+        ));
+        assert!(
+            send(2),
+            "a terminal event must release the previous request"
+        );
+        assert!(!send(3), "the second request still owns the slot");
+        resume.send(()).unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ChatWorkerEvent::Failed { request_id: 2, .. }
+        ));
+        assert!(runtime.stop_and_join(Duration::from_secs(2)));
+    }
+
     #[test]
     fn stop_and_join_is_bounded_and_idempotent() {
-        struct NoProviders;
-
-        impl ProviderResolver for NoProviders {
-            fn resolve(
-                &self,
-                _provider: AIProvider,
-                _cancel: CancellationToken,
-            ) -> ChatResolveFuture<'_> {
-                Box::pin(async { Err("no provider".to_string()) })
-            }
-        }
-
         let (mut runtime, events) =
             NativeChatRuntime::start(NoProviders, NoEvidenceTools, no_wake()).unwrap();
         assert!(runtime.send_attempt(1, "hello".to_string(), AIProvider::OpenAI, None, false, (),));
