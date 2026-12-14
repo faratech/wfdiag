@@ -39,7 +39,9 @@ jobs:
           dotnet tool install wix --version 5.0.2 --allow-roll-forward --tool-path $tools
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $zip = Join-Path $env:RUNNER_TEMP nsis.zip
-          Invoke-WebRequest -Uri 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip' -OutFile $zip
+          # The SourceForge redirect sometimes returns an HTML page on hosted
+          # runners. This mirror is byte-identical to the upstream 3.13 ZIP.
+          Invoke-WebRequest -Uri 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') {
             throw "Unexpected NSIS distribution checksum."
           }
