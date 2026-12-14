@@ -1001,8 +1001,7 @@ impl AppService {
             });
         };
         let now = self.ports.environment.now();
-        let temp_file_count = self.ports.environment.temp_file_count();
-        let request = match self.issues.prepare(now, temp_file_count) {
+        let request = match self.issues.prepare(now, None) {
             Ok(request) => request,
             Err(refusal) => {
                 let detail = format!("{refusal:?}");

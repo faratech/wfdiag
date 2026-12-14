@@ -207,16 +207,20 @@ impl AppWorkers {
         // 5. Issue detection, validated against the canonical remediation
         //    catalog before its worker starts.
         let remediations = remediation_summaries();
-        let (issues, issue_replies) = match IssueRuntime::start(remediations.clone()) {
-            Ok((runtime, replies)) => (Some(runtime), Some(replies)),
-            Err(error) => {
-                failures.push(WorkerStartFailure {
-                    worker: WorkerKind::Issues,
-                    detail: format!("Native issue detection is unavailable: {error}"),
-                });
-                (None, None)
-            }
-        };
+        let environment = Arc::clone(&ports.environment);
+        let (issues, issue_replies) =
+            match IssueRuntime::start_with_temp_count(remediations.clone(), move || {
+                environment.temp_file_count()
+            }) {
+                Ok((runtime, replies)) => (Some(runtime), Some(replies)),
+                Err(error) => {
+                    failures.push(WorkerStartFailure {
+                        worker: WorkerKind::Issues,
+                        detail: format!("Native issue detection is unavailable: {error}"),
+                    });
+                    (None, None)
+                }
+            };
 
         // 6. Scan history, reading the live retention policy on every save.
         let history = if let Some(directory) = config.history_storage_dir.clone() {

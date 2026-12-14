@@ -118,6 +118,19 @@ impl IssueRuntime {
     pub fn start(
         remediation_summaries: Vec<RemediationSummary>,
     ) -> Result<(Self, mpsc::Receiver<IssueDetectionCompleted>), IssueRuntimeError> {
+        Self::start_with_temp_count(remediation_summaries, || None)
+    }
+
+    /// Sample temporary-file evidence on the worker for each new request.
+    /// Explicit counts remain authoritative when replaying a fixture.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same startup failures as [`Self::start`].
+    pub fn start_with_temp_count(
+        remediation_summaries: Vec<RemediationSummary>,
+        temp_count: impl Fn() -> Option<usize> + Send + 'static,
+    ) -> Result<(Self, mpsc::Receiver<IssueDetectionCompleted>), IssueRuntimeError> {
         let mut by_id = HashMap::with_capacity(remediation_summaries.len());
         for summary in remediation_summaries {
             let id = summary.id.clone();
@@ -150,7 +163,7 @@ impl IssueRuntime {
                                 parsed_cache: std::cell::RefCell::new(HashMap::new()),
                                 results: request.results.as_ref(),
                                 now: request.now,
-                                temp_file_count: request.temp_file_count,
+                                temp_file_count: request.temp_file_count.or_else(&temp_count),
                             };
                             let resolve = |id: &str| summaries_for_worker.get(id).cloned();
                             let issues = detect_all_with(&ctx, &resolve);
@@ -321,6 +334,38 @@ mod tests {
             "drop blocked the caller: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn temp_count_is_fresh_on_the_issue_worker_and_never_blocks_enqueue() {
+        let host = thread::current().id();
+        let (started, worker) = mpsc::channel();
+        let (release, counts) = mpsc::channel();
+        let (runtime, replies) =
+            IssueRuntime::start_with_temp_count(complete_remediation_catalog(), move || {
+                started.send(thread::current().id()).unwrap();
+                counts.recv_timeout(Duration::from_secs(2)).ok()
+            })
+            .unwrap();
+        for (id, count, expected) in [(1, 101, IssueStatus::Detected), (2, 1, IssueStatus::Ok)] {
+            let mut request = low_disk_request(id);
+            request.temp_file_count = None;
+            runtime.enqueue(request).unwrap();
+            assert_ne!(host, worker.recv_timeout(Duration::from_secs(2)).unwrap());
+            release.send(count).unwrap();
+            let reply = replies.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(reply.request_id, id);
+            assert_eq!(
+                reply
+                    .issues
+                    .iter()
+                    .find(|i| i.id == "temp_files")
+                    .unwrap()
+                    .status,
+                expected
+            );
+        }
+        runtime.shutdown(Duration::from_secs(2)).unwrap();
     }
 
     #[test]
