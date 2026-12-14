@@ -15,12 +15,11 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
-pub const MOCK_PORT: u16 = 18093;
-pub const MOCK_ENDPOINT: &str = "http://127.0.0.1:18093";
 pub const MOCK_MODEL: &str = "mock-model";
 pub const SCAN_SUMMARY_TOOL: &str = "get_scan_summary";
 
 pub struct MockController {
+    pub endpoint: String,
     shutdown: std_mpsc::Sender<()>,
 }
 
@@ -31,8 +30,11 @@ pub struct MockController {
 /// When the port cannot be bound.
 #[must_use]
 pub fn spawn() -> MockController {
-    let listener =
-        TcpListener::bind(("127.0.0.1", MOCK_PORT)).expect("mock provider port must bind");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock provider port must bind");
+    let endpoint = format!(
+        "http://{}",
+        listener.local_addr().expect("bound listener address")
+    );
     listener
         .set_nonblocking(true)
         .expect("mock provider listener must become nonblocking");
@@ -68,6 +70,7 @@ pub fn spawn() -> MockController {
         })
         .expect("mock provider thread");
     MockController {
+        endpoint,
         shutdown: shutdown_tx,
     }
 }

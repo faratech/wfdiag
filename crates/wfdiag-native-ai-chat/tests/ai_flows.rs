@@ -17,7 +17,7 @@ use wfdiag_native_settings::{AppSettings, ProviderKeyId};
 
 mod mock_provider;
 
-use mock_provider::{MOCK_ENDPOINT, MOCK_MODEL};
+use mock_provider::MOCK_MODEL;
 
 /// Integration tests run in parallel, so all turns share one process-lifetime
 /// mock instead of racing to bind the same loopback port.
@@ -157,7 +157,7 @@ async fn run_turn(
         provider,
         &CompatConfigPorts {
             settings: AppSettings {
-                custom_endpoint: Some(MOCK_ENDPOINT.to_string()),
+                custom_endpoint: Some(ensure_mock_provider().endpoint.clone()),
                 custom_model: Some(MOCK_MODEL.to_string()),
                 ..AppSettings::default()
             },
@@ -229,7 +229,6 @@ async fn run_turn(
 
 #[tokio::test]
 async fn streaming_round_trip_reaches_completed_with_mock_reply() {
-    let _mock = ensure_mock_provider();
     let outcome = run_turn(
         AIProvider::CustomOpenAI,
         "hello there",
@@ -252,7 +251,6 @@ async fn streaming_round_trip_reaches_completed_with_mock_reply() {
 
 #[tokio::test]
 async fn slow_stream_cancels_mid_turn() {
-    let _mock = ensure_mock_provider();
     let cancel = CancellationToken::new();
     let cancel_request = cancel.clone();
     let cancellation = tokio::spawn(async move {
@@ -276,7 +274,6 @@ async fn slow_stream_cancels_mid_turn() {
 
 #[tokio::test]
 async fn tool_round_trip_feeds_the_scan_summary_into_the_answer() {
-    let _mock = ensure_mock_provider();
     let scan_summary = "Computer name: TESTBOX\nOperating system: Windows 11";
     let outcome = run_turn(
         AIProvider::CustomOpenAI,
@@ -294,13 +291,23 @@ async fn tool_round_trip_feeds_the_scan_summary_into_the_answer() {
 }
 
 #[test]
+fn independent_mock_providers_can_run_at_the_same_time() {
+    let first = ensure_mock_provider();
+    let second = mock_provider::spawn();
+    assert!(first.endpoint.starts_with("http://127.0.0.1:"));
+    assert!(second.endpoint.starts_with("http://127.0.0.1:"));
+    assert_ne!(first.endpoint, second.endpoint);
+}
+
+#[test]
 fn compat_resolution_yields_the_mock_endpoint_and_model() {
+    let endpoint = &ensure_mock_provider().endpoint;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let settings = AppSettings {
-        custom_endpoint: Some("http://127.0.0.1:18093".to_string()),
+        custom_endpoint: Some(endpoint.clone()),
         custom_model: Some(MOCK_MODEL.to_string()),
         ..AppSettings::default()
     };
@@ -309,7 +316,7 @@ fn compat_resolution_yields_the_mock_endpoint_and_model() {
         &ports(settings),
     ));
     let resolved = resolved.expect("custom endpoint must resolve");
-    assert_eq!(resolved.endpoint.as_deref(), Some("http://127.0.0.1:18093"));
+    assert_eq!(resolved.endpoint.as_ref(), Some(endpoint));
     assert_eq!(resolved.model.as_deref(), Some(MOCK_MODEL));
     assert!(resolved.api_key.is_none());
 }
