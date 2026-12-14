@@ -394,7 +394,7 @@ impl WfdiagShell {
             commands.push(PALETTE_STOP_SCAN_TEMPLATE.command(!self.diagnostics.cancelling()));
         }
 
-        let report_ready = !self.diagnostics.results.is_empty() && self.export.pending.is_none();
+        let report_ready = self.export_ready();
         commands.extend(
             PALETTE_REPORT_TEMPLATES
                 .into_iter()

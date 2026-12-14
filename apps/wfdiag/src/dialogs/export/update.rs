@@ -39,6 +39,28 @@ use wfdiag_native_export::{
 use windows_reactor::*;
 
 impl WfdiagShell {
+    /// A partial task list or an older revision of the issue set cannot be
+    /// shared. The facade checks this again when the picker returns.
+    pub(crate) fn export_ready(&self) -> bool {
+        !self.diagnostics.busy()
+            && (self.diagnostics.overview.is_some()
+                || (self.shell.deterministic_visual && !self.diagnostics.results.is_empty()))
+            && self.export.pending.is_none()
+            && !self.export.picker_busy
+    }
+
+    fn check_export_readiness(&mut self) -> bool {
+        if self.export_ready() {
+            return true;
+        }
+        self.shell.status = if self.issues.error.is_some() {
+            "Refresh Issues before sharing this scan".to_string()
+        } else {
+            "Wait for the scan and issue checks to finish".to_string()
+        };
+        false
+    }
+
     /// The machine metadata every decorated export carries.
     fn export_metadata(&mut self) -> Option<ExportMetadata> {
         match current_export_date_strings() {
@@ -70,7 +92,7 @@ impl WfdiagShell {
             self.shell.status = empty_status.to_string();
             return false;
         }
-        true
+        self.check_export_readiness()
     }
 
     /// Render one payload and remember what to do with it.
@@ -190,6 +212,9 @@ impl WfdiagShell {
             self.shell.status = "Run a scan before exporting a report".to_string();
             return;
         }
+        if !self.check_export_readiness() {
+            return;
+        }
         let format = resolved_export_format(&self.shell.settings.export_format);
         self.open_save_picker(SavePickerRequest::Export(format));
     }
@@ -225,6 +250,13 @@ impl WfdiagShell {
             return;
         }
         self.export.picker_busy = false;
+        if matches!(
+            &reply,
+            SavePickerReply::Export(_) | SavePickerReply::SupportPackage(_)
+        ) && !self.check_export_readiness()
+        {
+            return;
+        }
         match (kind, reply) {
             // Cancellation stays silent, exactly like the shipping `save()`
             // dialog path.

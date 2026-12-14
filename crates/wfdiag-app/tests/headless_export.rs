@@ -4,20 +4,15 @@ mod support;
 
 use std::time::Duration;
 use support::{boot, boot_with};
-use wfdiag_app::ports::mock::MockPorts;
+use wfdiag_app::ports::mock::{MockPorts, TaskScript};
 use wfdiag_app::{AppCommand, AppEvent, ExportEvent, ScanEvent, SystemEvent};
 use wfdiag_native_diagnostics::ScanKind;
-use wfdiag_native_export::{ExportPayload, ExportRequestKind, ReportFormat};
+use wfdiag_native_export::{ExportMetadata, ExportPayload, ExportRequestKind, ReportFormat};
 
 #[test]
 fn a_committed_scan_renders_a_json_report() {
     let mut harness = boot("export_report");
-    harness.service.dispatch(AppCommand::StartScan {
-        kind: ScanKind::Quick,
-    });
-    harness.pump_for("the scan", |event| {
-        matches!(event, AppEvent::Scan(ScanEvent::Finalized { .. }))
-    });
+    harness.commit_scan();
 
     assert!(
         harness
@@ -47,6 +42,126 @@ fn a_committed_scan_renders_a_json_report() {
         json.contains("os_info"),
         "the report renders the committed evidence"
     );
+    harness.shutdown(Duration::from_secs(2));
+}
+
+fn metadata() -> ExportMetadata {
+    ExportMetadata {
+        computer_name: "TEST-PC".into(),
+        generated: "now".into(),
+        local_date: "today".into(),
+        os_version: "Windows".into(),
+        is_admin: false,
+    }
+}
+
+fn shared_report(harness: &mut support::Harness, kind: ExportRequestKind) -> String {
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ExportResults {
+                kind: Box::new(kind)
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("export", |e| matches!(e, AppEvent::Export(_)));
+    events
+        .into_iter()
+        .find_map(|e| {
+            if let AppEvent::Export(ExportEvent::Completed { payload }) = e {
+                match *payload {
+                    ExportPayload::WindowsForumPost(post) => Some(post),
+                    ExportPayload::Email(email) => Some(email.clipboard_body),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
+#[test]
+fn sharing_includes_the_current_findings_without_raw_task_details() {
+    let mut harness = boot("share_assessment");
+    for free in [1, 90] {
+        harness.mocks.executor.script(
+            "logical_disk",
+            TaskScript::ok(format!(
+                r#"[{{"Name":"C:","FreeSpace":{free},"Size":100,"Label":"private-label"}}]"#
+            )),
+        );
+        harness.commit_scan();
+        let snapshot = harness.service.snapshot();
+        let overview = snapshot.scan_overview.as_ref().unwrap();
+        assert_eq!(
+            overview
+                .first_message(&snapshot.issues)
+                .is_some_and(|text| text.contains("1.00% free")),
+            free == 1,
+        );
+        for kind in [
+            ExportRequestKind::WindowsForumPost {
+                metadata: metadata(),
+            },
+            ExportRequestKind::Email {
+                metadata: metadata(),
+            },
+        ] {
+            let body = shared_report(&mut harness, kind);
+            assert!(body.contains("3 tasks collected") && body.contains("unverified"));
+            assert!(body.contains("Status: Collected"));
+            assert!(!body.contains("private-label") && !body.contains("FreeSpace"));
+            assert!(
+                !body.contains("1.00% free"),
+                "the device-local explanation must stay local"
+            );
+            assert_eq!(body.contains("Critical · Low Disk Space"), free == 1);
+        }
+    }
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_partial_scan_cannot_be_shared_and_failed_progress_is_preserved() {
+    let mut harness = boot("partial_share");
+    let _started = harness.mocks.executor.hold("logical_disk");
+    harness
+        .mocks
+        .executor
+        .script("os_info", TaskScript::failed("timed out"));
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Quick
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_until(
+        |h, _| h.service.snapshot().scan.completed == 2,
+        "partial scan",
+    );
+    let outcome = harness.service.dispatch(AppCommand::ExportResults {
+        kind: Box::new(ExportRequestKind::WindowsForumPost {
+            metadata: metadata(),
+        }),
+    });
+    harness.mocks.executor.release();
+    assert!(outcome.rejection().is_some());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AppEvent::Scan(ScanEvent::Progress {
+        task_id, status:wfdiag_ui_core::TaskProgressStatus::Failed, ..
+    }) if task_id=="os_info"))
+    );
+    harness.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some(),
+        "assessment",
+    );
+    let overview = harness.service.snapshot().scan_overview.as_ref().unwrap();
+    assert_eq!((overview.collected, overview.failed), (2, 1));
     harness.shutdown(Duration::from_secs(2));
 }
 

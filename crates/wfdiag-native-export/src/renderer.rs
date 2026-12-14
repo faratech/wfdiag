@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use wfdiag_native_issues::TaskResult;
+use wfdiag_native_issues::overview::ScanOverview;
 
 /// Diagnostic metadata required by text and HTML rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +301,11 @@ where
                     text.push_str(&format!("{}:\n", task.name));
                     text.push_str(&format!(
                         "  Status: {}\n",
-                        if result.success { "Passed" } else { "Failed" }
+                        if result.success {
+                            "Collected"
+                        } else {
+                            "Failed"
+                        }
                     ));
                     text.push_str(&format!("  Duration: {} ms\n", result.duration_ms));
 
@@ -377,7 +382,11 @@ where
                     ));
                     html.push_str(&format!(
                         "<div class=\"meta\">Status: {} - Duration: {} ms</div>\n",
-                        if result.success { "Passed" } else { "Failed" },
+                        if result.success {
+                            "Collected"
+                        } else {
+                            "Failed"
+                        },
                         result.duration_ms
                     ));
 
@@ -472,7 +481,43 @@ where
     ))
 }
 
-/// Render the shipping `WindowsForum` post body. Delivery remains with the UI.
+/// An assessment only carries catalog titles and aggregate counts. Never
+/// append issue descriptions, evidence or AI text to the shared report.
+fn shared_content<R: Borrow<TaskResult>>(
+    results: &HashMap<String, R>,
+    tasks: &[ExportTask],
+    overview: &ScanOverview,
+) -> String {
+    let mut content = String::new();
+    if overview.counts.total > 0 {
+        content.push_str(&format!(
+            "=== Findings ===\n{}\n{} task{} collected · {} collection error{}\n",
+            overview.summary_text(),
+            overview.collected,
+            if overview.collected == 1 { "" } else { "s" },
+            overview.failed,
+            if overview.failed == 1 { "" } else { "s" },
+        ));
+        let coverage = overview.coverage_text();
+        if !coverage.is_empty() {
+            content.push_str(&coverage);
+            content.push('\n');
+        }
+        for finding in &overview.findings {
+            let severity = match finding.severity {
+                wfdiag_native_issues::IssueSeverity::Critical => "Critical",
+                wfdiag_native_issues::IssueSeverity::Warning => "Warning",
+                wfdiag_native_issues::IssueSeverity::Info => "Information",
+                wfdiag_native_issues::IssueSeverity::Ok => "Clear",
+            };
+            content.push_str(&format!("- {severity} · {}\n", finding.title));
+        }
+    }
+    content.push_str(&render_text(results, &task_map(tasks), false));
+    content
+}
+
+/// Render a task-only `WindowsForum` post for callers without an assessment.
 #[must_use]
 pub fn render_windows_forum_post<R>(
     metadata: &ExportMetadata,
@@ -482,7 +527,10 @@ pub fn render_windows_forum_post<R>(
 where
     R: Borrow<TaskResult>,
 {
-    let content = render_text(results, &task_map(tasks), false);
+    forum_post(metadata, &render_text(results, &task_map(tasks), false))
+}
+
+fn forum_post(metadata: &ExportMetadata, content: &str) -> String {
     format!(
         "[B]WindowsForum Diagnostic Report[/B]\n[CODE]\nGenerated: {}\nComputer: {}\nOS: {}\nAdmin Mode: {}\n\n{}\n[/CODE]\n\n[I]Generated using WindowsForum Diagnostics Tool[/I]",
         metadata.generated,
@@ -524,7 +572,10 @@ pub fn render_email<R>(
 where
     R: Borrow<TaskResult>,
 {
-    let content = render_text(results, &task_map(tasks), false);
+    email_payload(metadata, &render_text(results, &task_map(tasks), false))
+}
+
+fn email_payload(metadata: &ExportMetadata, content: &str) -> EmailPayload {
     EmailPayload {
         subject: format!(
             "Diagnostic Report - {} - {}",
@@ -562,6 +613,7 @@ pub(crate) fn render_request<R>(
     kind: &ExportRequestKind,
     results: &HashMap<String, R>,
     tasks: &[ExportTask],
+    overview: &ScanOverview,
 ) -> Result<ExportPayload, ExportError>
 where
     R: Borrow<TaskResult> + Serialize,
@@ -578,14 +630,15 @@ where
         } => render_saved_report(*format, *include_raw, metadata, results, tasks)
             .map(ExportPayload::Report),
         ExportRequestKind::WindowsForumPost { metadata } => Ok(ExportPayload::WindowsForumPost(
-            render_windows_forum_post(metadata, results, tasks),
+            forum_post(metadata, &shared_content(results, tasks, overview)),
         )),
         ExportRequestKind::ForumClipboard { metadata } => Ok(ExportPayload::ForumClipboard(
             render_forum_clipboard(metadata, results, tasks),
         )),
-        ExportRequestKind::Email { metadata } => {
-            Ok(ExportPayload::Email(render_email(metadata, results, tasks)))
-        }
+        ExportRequestKind::Email { metadata } => Ok(ExportPayload::Email(email_payload(
+            metadata,
+            &shared_content(results, tasks, overview),
+        ))),
         ExportRequestKind::SupportPackage { include_raw } => {
             render_support_package(*include_raw, results, tasks).map(ExportPayload::SupportPackage)
         }
@@ -666,7 +719,7 @@ mod tests {
             concat!(
                 "\n=== System ===\n\n",
                 "Operating System:\n",
-                "  Status: Passed\n",
+                "  Status: Collected\n",
                 "  Duration: 12 ms\n",
                 "  First Key : alpha\n",
                 "  Items:\n",
@@ -694,7 +747,7 @@ mod tests {
                 "Admin Mode: Yes\n",
                 "\n=== System ===\n\n",
                 "Operating System:\n",
-                "  Status: Passed\n",
+                "  Status: Collected\n",
                 "  Duration: 12 ms\n",
                 "  Edition : Pro\n",
                 "\n",
@@ -724,6 +777,7 @@ mod tests {
             },
             &results,
             &tasks(),
+            &ScanOverview::default(),
         )
         .unwrap();
         let ExportPayload::Report(report) = payload else {
@@ -742,6 +796,7 @@ mod tests {
             &ExportRequestKind::SupportPackage { include_raw: true },
             &results,
             &tasks(),
+            &ScanOverview::default(),
         )
         .unwrap();
         let ExportPayload::SupportPackage(package) = payload else {
@@ -852,7 +907,7 @@ mod tests {
                 "\n",
                 "\n=== System ===\n\n",
                 "Operating System:\n",
-                "  Status: Passed\n",
+                "  Status: Collected\n",
                 "  Duration: 12 ms\n",
                 "\n",
                 "\n[/CODE]\n",
@@ -875,7 +930,7 @@ mod tests {
                     "\n",
                     "\n=== System ===\n\n",
                     "Operating System:\n",
-                    "  Status: Passed\n",
+                    "  Status: Collected\n",
                     "  Duration: 12 ms\n",
                     "\n"
                 )
@@ -940,7 +995,7 @@ mod tests {
                 "Admin Mode: Yes\n",
                 "\n=== System ===\n\n",
                 "Operating System:\n",
-                "  Status: Passed\n",
+                "  Status: Collected\n",
                 "  Duration: 12 ms\n",
                 "raw payload\n",
                 "\n",

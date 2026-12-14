@@ -11,6 +11,8 @@ pub struct ExportRequest {
     pub request_id: u64,
     pub kind: ExportRequestKind,
     pub results: SharedScanEvidence,
+    /// Assessment captured with these results, before the worker is queued.
+    pub overview: Arc<wfdiag_native_issues::overview::ScanOverview>,
 }
 
 /// Terminal response for one export request.
@@ -95,6 +97,7 @@ impl ExportRuntime {
                                 &request.kind,
                                 request.results.as_ref(),
                                 &worker_tasks,
+                                &request.overview,
                             );
                             if reply_tx
                                 .send(ExportCompleted {
@@ -232,6 +235,7 @@ mod tests {
         // the next enqueue cannot be delivered.
         assert_eq!(
             runtime.enqueue(ExportRequest {
+                overview: Arc::default(),
                 request_id: 1,
                 kind: ExportRequestKind::Report {
                     format: ReportFormat::Text,
@@ -262,6 +266,7 @@ mod tests {
         let (runtime, replies) = ExportRuntime::start(tasks).unwrap();
         runtime
             .enqueue(ExportRequest {
+                overview: Arc::default(),
                 request_id: 42,
                 kind: ExportRequestKind::Report {
                     format: ReportFormat::Text,
@@ -292,6 +297,7 @@ mod tests {
         let (runtime, replies) = ExportRuntime::start(tasks).unwrap();
         runtime
             .enqueue(ExportRequest {
+                overview: Arc::default(),
                 request_id: 43,
                 kind: ExportRequestKind::SavedReport {
                     format: ReportFormat::Text,
@@ -322,6 +328,7 @@ mod tests {
         let (runtime, replies) = ExportRuntime::start(tasks).unwrap();
         runtime
             .enqueue(ExportRequest {
+                overview: Arc::default(),
                 request_id: 44,
                 kind: ExportRequestKind::Email { metadata },
                 results,
@@ -343,6 +350,7 @@ mod tests {
         let (runtime, replies) = ExportRuntime::start(tasks).unwrap();
         runtime
             .enqueue(ExportRequest {
+                overview: Arc::default(),
                 request_id: 45,
                 kind: ExportRequestKind::SupportPackage { include_raw: true },
                 results,

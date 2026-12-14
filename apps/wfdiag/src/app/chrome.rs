@@ -129,7 +129,7 @@ impl WfdiagShell {
             })
             .collect::<Vec<_>>();
 
-        let tools_enabled = !self.diagnostics.results.is_empty() && self.export.pending.is_none();
+        let tools_enabled = self.export_ready();
         let tools_nav = [
             (FaIcon::FileExport, "Export Report", "export"),
             (FaIcon::ShareNodes, "Share to Forum", "share"),

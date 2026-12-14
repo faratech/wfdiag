@@ -1979,6 +1979,14 @@ impl AppService {
     // ---- export --------------------------------------------------------
 
     fn export_results(&mut self, kind: ExportRequestKind) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
+        let Some(overview) = self.snapshot.scan_overview.clone() else {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "The scan summary is still being prepared".to_string(),
+            });
+        };
         let Some(runtime) = self.workers.export.as_ref() else {
             return DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
                 worker: WorkerKind::Export,
@@ -1997,6 +2005,7 @@ impl AppService {
             request_id: request.get(),
             kind,
             results,
+            overview,
         }) {
             Ok(()) => {
                 self.export_requests.push(request.get());
