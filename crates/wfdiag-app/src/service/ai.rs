@@ -1438,6 +1438,9 @@ impl AppService {
     }
 
     pub(super) fn prioritize_issues(&mut self, force_refresh: bool) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
         if !self.snapshot.settings.ai_enabled {
             return DispatchOutcome::Rejected(RejectReason::NotReady {
                 detail: "Enable AI insights in Settings before prioritizing issues".to_string(),
@@ -1522,6 +1525,9 @@ impl AppService {
             return DispatchOutcome::Ignored {
                 detail: "no detected issues need a fix plan",
             };
+        }
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
         }
         let Some(status) = self.provider_status().cloned() else {
             let reason = self.provider_not_ready("proposing a fix plan");
@@ -1656,6 +1662,11 @@ impl AppService {
                 detail: "no remediation was selected".to_string(),
             });
         }
+        if actions.iter().any(|action| action.issue_id.is_some())
+            && let Err(reason) = self.require_current_findings()
+        {
+            return DispatchOutcome::Rejected(reason);
+        }
         if self.action_pending.is_some() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "a remediation request is already active".to_string(),
@@ -1744,6 +1755,15 @@ impl AppService {
         surface: ReviewSurface,
         approval: ActionApproval,
     ) -> DispatchOutcome {
+        if proposal
+            .actions
+            .iter()
+            .any(|action| action.issue_id.is_some())
+            && let Err(reason) = self.require_current_findings()
+        {
+            self.restore_review(StagedReview { proposal, surface });
+            return DispatchOutcome::Rejected(reason);
+        }
         let snapshot = self.action_snapshot();
         if admin_blocked(&proposal, snapshot.is_admin) {
             let review = StagedReview { proposal, surface };
@@ -1786,6 +1806,9 @@ impl AppService {
 
     /// Run every one-click safe fix for the current projection.
     pub(super) fn run_safe_fixes(&mut self, origin: SafeFixOrigin) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
         if self.automation.active() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "safe fixes are already running".to_string(),
@@ -1840,6 +1863,11 @@ impl AppService {
         deferred: Vec<wfdiag_native_issues::auto_fix::DeferredFix>,
     ) -> DispatchOutcome {
         let actions: Vec<ActionRequest> = groups.iter().flatten().cloned().collect();
+        if actions.iter().any(|action| action.issue_id.is_some())
+            && let Err(reason) = self.require_current_findings()
+        {
+            return DispatchOutcome::Rejected(reason);
+        }
         self.audit_planned(origin, &actions, &deferred);
         self.queue
             .push(AppEvent::Action(ActionEvent::SafeFixesPlanned {

@@ -37,9 +37,7 @@ use crate::domain::history::{
 use crate::domain::invalidation::Invalidation;
 use crate::domain::issues::IssueTracker;
 use crate::domain::providers::OnDevicePreferenceGate;
-use crate::domain::scan::{
-    RunOutcome, ScanPolicy, ScanState, select_scan_tasks, task_allowed_by_privacy,
-};
+use crate::domain::scan::{RunOutcome, ScanPolicy, ScanState, select_scan_tasks, task_runnable};
 use crate::domain::startup::{StartupReadiness, StartupScanGate};
 use crate::domain::subscriptions::SignInRequirement;
 use crate::domain::update::{START_DELAY, UpdateSchedule, schedule};
@@ -49,7 +47,7 @@ use crate::event::{
     IssuesEvent, MonitorEvent, ProviderEvent, ScanEvent, SettingsEvent as SettingsFact,
     SystemEvent, UpdateEvent,
 };
-use crate::ids::{Generation, Generations, RequestId, RequestIds};
+use crate::ids::{Epoch, Generation, Generations, RequestId, RequestIds};
 use crate::ports::AppPorts;
 use crate::ports::monitor::ProcessDetail;
 use crate::ports::monitor::{NetworkConnection, ProcessQuery, ProcessQueryOutcome};
@@ -276,10 +274,12 @@ pub struct AppService {
     process_page_request: Option<RequestId>,
     network_request_id: Option<RequestId>,
     process_detail_request: Option<RequestId>,
-    issue_outstanding: bool,
     /// The scan whose issues are currently projected; a projection for a
     /// different scan compares against the previous one for escalations.
     projected_issue_session: Option<String>,
+    // A new projection can arrive before history finalization releases the
+    // scan slot needed for verification. Consume this intent exactly once.
+    after_scan_pending: Option<Epoch>,
     update_startup_due: Option<Instant>,
     started: bool,
     terminating: bool,
@@ -411,8 +411,8 @@ impl AppService {
             process_page_request: None,
             network_request_id: None,
             process_detail_request: None,
-            issue_outstanding: false,
             projected_issue_session: None,
+            after_scan_pending: None,
             update_startup_due: None,
             started: false,
             terminating: false,
@@ -675,6 +675,7 @@ impl AppService {
         self.drain_internal();
         self.maybe_start_delayed_update_check();
         self.maybe_start_startup_scan();
+        self.maybe_run_after_scan_fixes();
         if self.queue.changes().contains(crate::SnapshotChanges::SCAN) {
             self.snapshot.scan_phase = self.scan.phase();
             self.snapshot.scan = self.scan.snapshot().clone();
@@ -690,6 +691,7 @@ impl AppService {
             self.snapshot.scan = self.scan.snapshot().clone();
             self.queue.mark_changes(crate::SnapshotChanges::SCAN);
         }
+        self.sync_overview();
         self.publish_pending_work();
         self.queue.take()
     }
@@ -794,6 +796,11 @@ impl AppService {
     }
 
     fn start_scan(&mut self, kind: ScanKind, task_ids: Option<Vec<String>>) -> DispatchOutcome {
+        if self.action_pending.is_some() || self.verification.is_some() {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Wait for the current action and its recheck to finish".to_string(),
+            });
+        }
         if self.scan.is_busy() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "a diagnostic scan is already running".to_string(),
@@ -818,12 +825,13 @@ impl AppService {
                 let available: Vec<String> = requested
                     .into_iter()
                     .filter(|task_id| {
-                        task_allowed_by_privacy(
-                            task_id,
-                            self.snapshot.settings.network_tests_enabled,
-                        ) && self.snapshot.catalog.iter().any(|task| {
+                        self.snapshot.catalog.iter().any(|task| {
                             &task.id == task_id
-                                && (self.snapshot.is_admin() || !task.admin_required)
+                                && task_runnable(
+                                    task,
+                                    self.snapshot.is_admin(),
+                                    self.snapshot.settings.network_tests_enabled,
+                                )
                         })
                     })
                     .collect();
@@ -865,6 +873,10 @@ impl AppService {
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
+        self.after_scan_pending = None;
+        self.snapshot.scan_phase = self.scan.phase();
+        self.snapshot.scan = self.scan.snapshot().clone();
+        self.snapshot.scan_overview = None;
         self.queue.mark_changes(crate::SnapshotChanges::SCAN);
         let invalidation = Invalidation::on_scan_start(!invalidates);
         self.snapshot.derived_invalidated = invalidation;
@@ -943,6 +955,7 @@ impl AppService {
             // on as soon as the session exists.
             return DispatchOutcome::accepted();
         }
+        self.snapshot.scan_phase = self.scan.phase();
         let Some(session_id) = self.scan.snapshot().session_id.clone() else {
             return DispatchOutcome::Rejected(RejectReason::Invalid {
                 detail: "the active diagnostic session could not be identified".to_string(),
@@ -984,6 +997,8 @@ impl AppService {
     }
 
     fn enqueue_issue_detection(&mut self) -> Result<(), RejectReason> {
+        self.snapshot.scan_overview = None;
+        self.queue.mark_changes(crate::SnapshotChanges::ISSUES);
         let Some(runtime) = self.workers.issues.as_ref() else {
             let detail = self
                 .snapshot
@@ -1019,7 +1034,6 @@ impl AppService {
                 detail,
             });
         }
-        self.issue_outstanding = true;
         self.snapshot.issue_error = None;
         Ok(())
     }
@@ -1027,7 +1041,6 @@ impl AppService {
     fn stop_issue_delivery(&mut self, reason: impl Into<String>) {
         let reason = reason.into();
         self.issues.abandon();
-        self.issue_outstanding = false;
         self.workers.issues = None;
         self.workers.issue_replies = None;
         self.snapshot.issue_error = Some(reason.clone());
@@ -1052,6 +1065,62 @@ impl AppService {
         match self.enqueue_issue_detection() {
             Ok(()) => DispatchOutcome::accepted(),
             Err(reason) => DispatchOutcome::Rejected(reason),
+        }
+    }
+
+    /// Match both the session and its evidence revision. A targeted rerun
+    /// reuses the base session, and a replacement can still be streaming.
+    fn findings_current(&self) -> bool {
+        !self.scan.is_busy()
+            && self.issues.projection_current()
+            && self.snapshot.issue_error.is_none()
+            && self.issues.committed_session_id() == self.scan.snapshot().session_id.as_deref()
+    }
+
+    fn require_current_findings(&self) -> Result<(), RejectReason> {
+        if self.scan.is_busy() || self.issues.pending().is_some() {
+            return Err(RejectReason::Busy {
+                detail: "Wait for the scan and issue checks to finish".to_string(),
+            });
+        }
+        if !self.findings_current() {
+            return Err(RejectReason::NotReady {
+                detail: "Run a scan or refresh Issues to get current findings".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn sync_overview(&mut self) {
+        use crate::SnapshotChanges;
+        if !self.findings_current() {
+            if self.snapshot.scan_overview.take().is_some() {
+                self.queue.mark_changes(SnapshotChanges::ISSUES);
+            }
+            return;
+        }
+        if self.snapshot.scan_overview.is_none() {
+            self.snapshot.scan_overview = Some(Arc::new(self.scan.snapshot().overview(
+                &self.snapshot.issues,
+                &self.snapshot.catalog,
+                self.snapshot.is_admin(),
+                self.snapshot.settings.network_tests_enabled,
+            )));
+            self.queue.mark_changes(SnapshotChanges::ISSUES);
+        }
+    }
+
+    fn maybe_run_after_scan_fixes(&mut self) {
+        if self.scan.is_busy() || self.issues.pending().is_some() {
+            return;
+        }
+        if let Some(epoch) = self.after_scan_pending.take()
+            && !self.terminating
+            && self.snapshot.settings.auto_fix_safe_issues
+            && self.issues.committed_epoch() == Some(epoch)
+            && !self.automation.active()
+        {
+            let _ = self.run_safe_fixes(SafeFixOrigin::AfterScan);
         }
     }
 
@@ -1900,6 +1969,9 @@ impl AppService {
     fn apply_loaded_settings(&mut self, settings: AppSettings) {
         self.workers.set_retention(RetentionPolicy::from(&settings));
         self.startup_gate.apply_preference(settings.scan_on_startup);
+        if self.snapshot.settings.network_tests_enabled != settings.network_tests_enabled {
+            self.snapshot.scan_overview = None;
+        }
         self.snapshot.settings = settings;
         self.snapshot.settings_error = None;
     }
@@ -2881,7 +2953,6 @@ impl AppService {
                 // committed; a newer pending request stays intact.
                 continue;
             };
-            self.issue_outstanding = false;
             // A projection for a *new* scan is compared with the previous
             // scan's projection; a refresh of the same scan never announces.
             let previous_session = self
@@ -2954,7 +3025,7 @@ impl AppService {
                 && self.snapshot.settings.auto_fix_safe_issues
                 && !self.automation.active()
             {
-                let _ = self.run_safe_fixes(SafeFixOrigin::AfterScan);
+                self.after_scan_pending = Some(pending.epoch);
             }
         }
         if hit_limit && !stopped {
@@ -2963,8 +3034,10 @@ impl AppService {
         if stopped && !self.terminating {
             self.workers.issue_replies = None;
             self.workers.issues = None;
-            self.issue_outstanding = false;
             self.issues.abandon();
+            self.snapshot.issue_error =
+                Some("Issue detection stopped. Restart the app to retry.".into());
+            self.queue.mark_changes(crate::SnapshotChanges::ISSUES);
             self.abandon_verification_scan();
             self.queue.push(AppEvent::WorkerStopped {
                 worker: WorkerKind::Issues,
@@ -3063,6 +3136,9 @@ impl AppService {
             }
             match completion.result {
                 Ok(SystemPayload::SystemInfo(info)) => {
+                    if info.is_admin != self.snapshot.is_admin() {
+                        self.snapshot.scan_overview = None;
+                    }
                     self.snapshot.system_info = Some(info.clone());
                     self.snapshot.system_error = None;
                     self.queue
@@ -3197,7 +3273,7 @@ impl AppService {
     }
 
     fn publish_pending_work(&self) {
-        let outstanding = usize::from(self.issue_outstanding)
+        let outstanding = usize::from(self.issues.pending().is_some())
             + self.export_requests.len()
             + usize::from(self.system_info_request.is_some())
             + usize::from(self.architecture_request.is_some());

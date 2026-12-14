@@ -43,6 +43,46 @@ pub struct ScanSnapshot {
 }
 
 impl ScanSnapshot {
+    /// Classify missing evidence independently of the detector's error text.
+    #[must_use]
+    pub fn overview(
+        &self,
+        issues: &[wfdiag_native_issues::Issue],
+        catalog: &[DiagnosticTask],
+        is_admin: bool,
+        network_tests_enabled: bool,
+    ) -> wfdiag_native_issues::overview::ScanOverview {
+        use wfdiag_native_issues::overview::{CheckGap, ScanOverview};
+        let mut overview = ScanOverview::new(
+            issues,
+            self.completed.saturating_sub(self.errors),
+            self.errors,
+            |id| {
+                if !task_allowed_by_privacy(id, network_tests_enabled) {
+                    CheckGap::ConnectivityOff
+                } else if !is_admin
+                    && catalog
+                        .iter()
+                        .any(|task| task.id == id && task.admin_required)
+                {
+                    CheckGap::Administrator
+                } else if self.results.iter().any(|row| row.task_id == id) {
+                    CheckGap::Inconclusive
+                } else {
+                    CheckGap::NotRun
+                }
+            },
+        );
+        let eligible = |id: &String| {
+            catalog
+                .iter()
+                .any(|task| task.id == *id && task_runnable(task, is_admin, network_tests_enabled))
+        };
+        overview.additional_tasks.retain(eligible);
+        overview.retry_tasks.retain(eligible);
+        overview
+    }
+
     /// True when no scan has ever committed evidence.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -1157,8 +1197,7 @@ pub fn select_scan_tasks(
     let custom_quick_tasks = custom_quick_tasks.filter(|tasks| !tasks.is_empty());
     catalog
         .iter()
-        .filter(|task| task_allowed_by_privacy(&task.id, network_tests_enabled))
-        .filter(|task| is_admin || !task.admin_required)
+        .filter(|task| task_runnable(task, is_admin, network_tests_enabled))
         .filter(|task| match scan_kind {
             ScanKind::Quick => custom_quick_tasks.map_or_else(
                 || QUICK_SCAN_TASK_IDS.contains(&task.id.as_str()),
@@ -1183,6 +1222,12 @@ pub const NETWORK_PROBE_TASK_IDS: [&str; 1] = ["network_path"];
 #[must_use]
 pub fn task_allowed_by_privacy(task_id: &str, network_tests_enabled: bool) -> bool {
     network_tests_enabled || !NETWORK_PROBE_TASK_IDS.contains(&task_id)
+}
+
+/// Whether a diagnostic can be selected or rechecked under current policy.
+#[must_use]
+pub fn task_runnable(task: &DiagnosticTask, is_admin: bool, network_tests_enabled: bool) -> bool {
+    (is_admin || !task.admin_required) && task_allowed_by_privacy(&task.id, network_tests_enabled)
 }
 
 #[cfg(test)]
@@ -1228,6 +1273,64 @@ mod selection_tests {
             "cheap issue sources are always unioned in"
         );
         assert!(!selected.contains(&"os_info".to_string()));
+    }
+
+    #[test]
+    fn overview_groups_gaps_and_offers_only_distinct_runnable_sources() {
+        use wfdiag_native_issues::{DetectCtx, Timestamp, detect_all_with, overview::CheckGap};
+        let catalog = vec![
+            task("performance", false),
+            task("network_path", false),
+            task("drivers_list", false),
+            task("chkdsk", true),
+        ];
+        let scan = super::ScanSnapshot {
+            results: vec![wfdiag_ui_core::DiagnosticTaskResult::new(
+                "s",
+                "performance",
+                std::sync::Arc::new(wfdiag_native_issues::TaskResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some("timed out".into()),
+                    duration_ms: 1,
+                }),
+            )],
+            completed: 1,
+            errors: 1,
+            ..super::ScanSnapshot::default()
+        };
+        let evidence = scan.evidence();
+        let issues = detect_all_with(
+            &DetectCtx {
+                results: evidence.as_ref(),
+                now: Timestamp::from_secs(1_800_000_000),
+                temp_file_count: Some(0),
+                parsed_cache: std::cell::RefCell::default(),
+            },
+            &|_| None,
+        );
+        let overview = scan.overview(&issues, &catalog, false, false);
+        assert_eq!(
+            overview.gap_for("high_memory_usage"),
+            Some(CheckGap::Inconclusive)
+        );
+        assert_eq!(overview.gap_for("outdated_drivers"), Some(CheckGap::NotRun));
+        assert_eq!(
+            overview.gap_for("disk_unhealthy"),
+            Some(CheckGap::Administrator)
+        );
+        assert_eq!(
+            overview.gap_for("no_internet"),
+            Some(CheckGap::ConnectivityOff)
+        );
+        assert_eq!(overview.additional_tasks, ["drivers_list"]);
+        assert_eq!(overview.retry_tasks, ["performance"]);
+        assert_eq!((overview.collected, overview.failed), (0, 1));
+        let enabled = scan.overview(&issues, &catalog, true, true);
+        assert_eq!(
+            enabled.additional_tasks,
+            ["drivers_list", "network_path", "chkdsk"]
+        );
     }
 
     #[test]

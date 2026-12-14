@@ -274,18 +274,133 @@ fn after_scan_automation_runs_only_when_switched_on_and_only_for_new_scans() {
         ["update_defender_signatures"]
     );
     assert!(no_review_was_opened(&events));
-    // Finalized waits for the history auto-save, which the automation does
-    // not: SafeFixesFinished can legitimately land first (Windows), or
-    // Finalized can already be in this window (Linux) — accept either order,
-    // but the scan must finalize exactly once.
-    if !events
+    let finalized = events
         .iter()
-        .any(|event| matches!(event, AppEvent::Scan(ScanEvent::Finalized { .. })))
-    {
-        harness.pump_for("the scan to finalize", |event| {
-            matches!(event, AppEvent::Scan(ScanEvent::Finalized { .. }))
-        });
+        .position(|event| matches!(event, AppEvent::Scan(ScanEvent::Finalized { .. })))
+        .unwrap();
+    let planned = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AppEvent::Action(ActionEvent::SafeFixesPlanned { .. })
+            )
+        })
+        .unwrap();
+    assert!(
+        finalized < planned,
+        "verification must have a free scan slot"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AppEvent::Scan(ScanEvent::TargetedCommitted { .. })))
+    );
+    assert!(events.iter().any(|e| matches!(e, AppEvent::Action(ActionEvent::Verified { unresolved, .. }) if unresolved == &["defender_definitions_stale"])));
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn history_failure_does_not_skip_automatic_fix_verification() {
+    let mut mocks = ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["defender_health"]);
+    mocks
+        .executor
+        .script("defender_health", TaskScript::ok(STALE_DEFENDER));
+    let mut harness = support::start_with("unavailable_history", mocks, |mut config| {
+        config.history_storage_dir = None;
+        config
+    });
+    harness.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    harness.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            !s.settings_loading && s.system_info.is_some()
+        },
+        "startup",
+    );
+    enable(&mut harness, SettingsUpdate::AutoFixSafeIssues(true));
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Quick
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("verification after failed save", |event| {
+        matches!(
+            event,
+            AppEvent::Action(ActionEvent::SafeFixesFinished { .. })
+        )
+    });
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::Scan(ScanEvent::Finalized {
+            history: Some(Err(_)),
+            ..
+        })
+    )));
+    assert_eq!(
+        harness.mocks.executor.executed(),
+        ["defender_health", "defender_health"]
+    );
+    assert!(events.iter().any(|event| matches!(event, AppEvent::Action(
+        ActionEvent::Verified { unresolved, .. }
+    ) if unresolved == &["defender_definitions_stale"])));
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn old_findings_cannot_start_actions_while_replacement_evidence_streams() {
+    let mut harness = boot_with_findings("stale_during_scan", STALE_DEFENDER, HEALTHY_DISK);
+    let _started = harness.mocks.executor.hold("defender_health");
+    harness
+        .mocks
+        .executor
+        .script("defender_health", TaskScript::ok(FRESH_DEFENDER));
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Quick
+            })
+            .is_accepted()
+    );
+    harness.pump_until(
+        |h, _| h.service.snapshot().scan.completed > 0 && h.service.snapshot().scan_busy(),
+        "streamed rows",
+    );
+    assert!(harness.service.snapshot().scan_overview.is_none());
+    for command in [
+        AppCommand::RunSafeFixes,
+        AppCommand::PrepareRemediation {
+            remediation_id: "update_defender_signatures".into(),
+            issue_id: Some("defender_definitions_stale".into()),
+        },
+        AppCommand::RunAssistantRemediation {
+            remediation_id: "update_defender_signatures".into(),
+            issue_id: Some("defender_definitions_stale".into()),
+        },
+    ] {
+        assert!(harness.service.dispatch(command).rejection().is_some());
     }
+    harness.mocks.executor.release();
+    harness.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some(),
+        "new findings",
+    );
+    assert_eq!(harness.mocks.ai.actions.executed(), Vec::<String>::new());
+    assert!(
+        !harness
+            .service
+            .snapshot()
+            .issues
+            .iter()
+            .any(|row| row.detected)
+    );
     harness.shutdown(Duration::from_secs(2));
 }
 

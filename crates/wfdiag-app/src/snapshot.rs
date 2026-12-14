@@ -148,6 +148,8 @@ pub struct AppSnapshot {
     pub scan: ScanSnapshot,
     /// Where the scan machine is.
     pub scan_phase: ScanPhase,
+    /// Present only for an idle, committed scan with a current assessment.
+    pub scan_overview: Option<std::sync::Arc<wfdiag_native_issues::overview::ScanOverview>>,
     /// The current issue projection.
     pub issues: Vec<Issue>,
     /// The most recent issue-detection failure.

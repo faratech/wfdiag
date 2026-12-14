@@ -18,6 +18,7 @@ pub mod issue_catalog;
 #[allow(clippy::pedantic)]
 pub mod issue_detector;
 pub mod next_steps;
+pub mod overview;
 pub mod projection;
 mod remediation;
 mod runtime;

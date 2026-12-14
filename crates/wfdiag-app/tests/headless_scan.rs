@@ -24,6 +24,67 @@ fn committed(events: &[AppEvent]) -> Option<(&String, usize, usize, bool)> {
 }
 
 #[test]
+#[cfg(windows)]
+fn default_quick_scan_accounts_for_the_thirteen_unselected_rules() {
+    use wfdiag_native_diagnostics::{DiagnosticExecutor, NativeDiagnosticExecutor};
+    use wfdiag_native_issues::overview::CheckGap;
+    use wfdiag_native_issues::{DetectCtx, Timestamp, detect_all_with};
+    // Read only the native catalog. No real collector runs in this test.
+    let catalog = NativeDiagnosticExecutor.available_tasks();
+    let ids =
+        wfdiag_app::domain::scan::select_scan_tasks(&catalog, ScanKind::Quick, false, None, false);
+    assert_eq!(ids.len(), 20);
+    let rows = ids
+        .iter()
+        .map(|id| {
+            wfdiag_ui_core::DiagnosticTaskResult::new(
+                "quick",
+                id,
+                std::sync::Arc::new(wfdiag_native_issues::TaskResult {
+                    success: true,
+                    output: "{}".into(),
+                    error: None,
+                    duration_ms: 0,
+                }),
+            )
+        })
+        .collect();
+    let scan = wfdiag_app::domain::scan::ScanSnapshot {
+        results: rows,
+        completed: ids.len(),
+        total: ids.len(),
+        task_ids: ids,
+        ..wfdiag_app::domain::scan::ScanSnapshot::default()
+    };
+    let evidence = scan.evidence();
+    let issues = detect_all_with(
+        &DetectCtx {
+            results: evidence.as_ref(),
+            now: Timestamp::from_secs(1_800_000_000),
+            temp_file_count: Some(0),
+            parsed_cache: std::cell::RefCell::default(),
+        },
+        &|_| None,
+    );
+    let overview = scan.overview(&issues, &catalog, false, false);
+    let count = |reason| {
+        overview
+            .gaps
+            .iter()
+            .filter(|(_, gap)| *gap == reason)
+            .count()
+    };
+    assert_eq!(overview.counts.total, 37);
+    assert_eq!(count(CheckGap::NotRun), 4);
+    assert_eq!(count(CheckGap::Administrator), 6);
+    assert_eq!(count(CheckGap::ConnectivityOff), 3);
+    assert_eq!(
+        overview.additional_tasks,
+        ["drivers_list", "event_logs", "windows_update"]
+    );
+}
+
+#[test]
 fn a_quick_scan_streams_progress_and_commits_catalog_ordered_evidence() {
     let mut harness = boot("quick_scan");
     assert!(

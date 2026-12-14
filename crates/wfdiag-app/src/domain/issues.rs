@@ -37,6 +37,7 @@ pub struct IssueTracker {
     requests: RequestIds,
     epochs: Epochs,
     committed_epoch: Option<Epoch>,
+    projected_epoch: Option<Epoch>,
     session_id: Option<String>,
     evidence: Option<SharedScanEvidence>,
     pending: Option<PendingDetection>,
@@ -53,6 +54,15 @@ impl IssueTracker {
     #[must_use]
     pub const fn committed_epoch(&self) -> Option<Epoch> {
         self.committed_epoch
+    }
+
+    /// Whether the last accepted projection describes the committed evidence,
+    /// including in-place reruns that reuse a session id.
+    #[must_use]
+    pub fn projection_current(&self) -> bool {
+        self.pending.is_none()
+            && self.committed_epoch.is_some()
+            && self.projected_epoch == self.committed_epoch
     }
 
     /// The session id of the committed evidence.
@@ -136,7 +146,11 @@ impl IssueTracker {
                 && Some(pending.epoch) == self.committed_epoch
                 && self.session_id.as_deref() == Some(pending.session_id.as_str())
         });
-        if matches { self.pending.take() } else { None }
+        if !matches {
+            return None;
+        }
+        self.projected_epoch = self.committed_epoch;
+        self.pending.take()
     }
 
     /// Forget the in-flight request (worker unavailable, host shutting down).
@@ -196,6 +210,21 @@ mod tests {
             tracker.accept(&completion(1)).is_none(),
             "a reply is consumed exactly once"
         );
+    }
+
+    #[test]
+    fn the_same_session_must_receive_a_new_projection_after_a_targeted_rerun() {
+        let mut tracker = IssueTracker::new();
+        for _ in 0..2 {
+            tracker
+                .commit_evidence("same-session".into(), evidence("logical_disk"))
+                .unwrap();
+            assert!(!tracker.projection_current());
+            let request = tracker.prepare(Timestamp::from_secs(10), None).unwrap();
+            assert!(!tracker.projection_current());
+            assert!(tracker.accept(&completion(request.request_id)).is_some());
+            assert!(tracker.projection_current());
+        }
     }
 
     #[test]
