@@ -151,6 +151,8 @@ pub enum AppCommand {
     },
     /// Compare the committed scan with the newest other stored scan.
     CompareCurrentToLatest,
+    /// Drop the selected comparison and any outstanding requests for its details.
+    ClearHistoryComparison,
     /// Fetch both outputs for one task across two stored scans.
     HistoryTaskDiff {
         /// The newer scan.

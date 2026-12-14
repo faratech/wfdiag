@@ -57,11 +57,13 @@ impl HistoryScreen {
         self.comparison = None;
         self.comparison_error = None;
         let Some(latest_id) = self.summaries.first().map(|scan| scan.id.clone()) else {
+            cx.dispatch(AppCommand::ClearHistoryComparison);
             self.selected_id = None;
             cx.status("No history comparison is available".to_string());
             return;
         };
         if selected_id == latest_id {
+            cx.dispatch(AppCommand::ClearHistoryComparison);
             cx.status("Latest scan is the comparison baseline".to_string());
             return;
         }
@@ -256,6 +258,7 @@ impl HistoryScreen {
                     .is_some_and(|selected| !scans.iter().any(|scan| &scan.id == selected))
                 {
                     self.selected_id = None;
+                    cx.dispatch(AppCommand::ClearHistoryComparison);
                     self.comparing = false;
                     self.comparison = None;
                     self.comparison_error = None;
@@ -288,6 +291,9 @@ impl HistoryScreen {
                 cx.status(comparison.coverage_text());
             }
             HistoryEvent::TaskDiff { diff } => {
+                if self.expanded_task_id.as_deref() != Some(diff.task_id.as_str()) {
+                    return;
+                }
                 self.task_diff_loading = false;
                 self.task_diff = Some(HistoryTaskDiffProjection::from(*diff));
                 self.task_diff_error = None;

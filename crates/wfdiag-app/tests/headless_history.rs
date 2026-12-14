@@ -29,6 +29,74 @@ fn run_scan(harness: &mut support::Harness) -> (String, Vec<AppEvent>) {
 }
 
 #[test]
+fn selecting_another_scan_or_the_baseline_clears_stale_comparisons_and_diffs() {
+    let mut h = boot("history_selection");
+    let (first, _) = run_scan(&mut h);
+    h.mocks.environment.advance(1500);
+    let (second, _) = run_scan(&mut h);
+    h.mocks.environment.advance(1500);
+    let (latest, _) = run_scan(&mut h);
+    h.service.dispatch(AppCommand::ListHistory);
+    h.pump_for("list", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    let compare = |previous_id: &str| AppCommand::CompareHistory {
+        current_id: latest.clone(),
+        previous_id: previous_id.into(),
+        summary_only: true,
+    };
+    assert!(h.service.dispatch(compare(&first)).is_accepted());
+    h.pump_for("first comparison", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::ComparedSummary { .. }))
+    });
+    assert!(h.service.snapshot().history.comparison_summary.is_some());
+    h.service.dispatch(AppCommand::HistoryTaskDiff {
+        current_id: latest.clone(),
+        previous_id: first.clone(),
+        task_id: "processor".into(),
+    });
+    assert!(h.service.dispatch(compare(&second)).is_accepted());
+    assert!(h.service.snapshot().history.comparison_summary.is_none());
+    let events = h.pump_for("second comparison", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::ComparedSummary { .. }))
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AppEvent::History(HistoryEvent::TaskDiff { .. })))
+    );
+    assert_eq!(
+        h.service
+            .snapshot()
+            .history
+            .comparison_summary
+            .as_ref()
+            .unwrap()
+            .previous_scan
+            .id,
+        second
+    );
+    assert!(h.service.dispatch(compare(&first)).is_accepted());
+    assert!(
+        h.service
+            .dispatch(AppCommand::ClearHistoryComparison)
+            .is_accepted()
+    );
+    assert!(!h.service.snapshot().history.loading);
+    h.service.dispatch(AppCommand::ListHistory);
+    let events = h.pump_for("baseline", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AppEvent::History(HistoryEvent::ComparedSummary { .. })))
+    );
+    assert!(h.service.snapshot().history.comparison_summary.is_none());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn a_completed_scan_is_auto_saved_and_then_listed() {
     let mut harness = boot("history_autosave");
     let (session_id, saved) = run_scan(&mut harness);

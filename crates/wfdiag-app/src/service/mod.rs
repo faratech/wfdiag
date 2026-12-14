@@ -490,6 +490,7 @@ impl AppService {
             | AppCommand::LoadHistoryScan { .. }
             | AppCommand::CompareHistory { .. }
             | AppCommand::CompareCurrentToLatest
+            | AppCommand::ClearHistoryComparison
             | AppCommand::HistoryTaskDiff { .. }
             | AppCommand::SaveHistoryLabel { .. }
             | AppCommand::SaveHistoryTags { .. }
@@ -539,6 +540,10 @@ impl AppService {
                 summary_only,
             } => self.history_compare(current_id, previous_id, summary_only),
             AppCommand::CompareCurrentToLatest => self.history_compare_to_latest(),
+            AppCommand::ClearHistoryComparison => {
+                self.clear_history_comparison();
+                DispatchOutcome::accepted()
+            }
             AppCommand::HistoryTaskDiff {
                 current_id,
                 previous_id,
@@ -1212,12 +1217,21 @@ impl AppService {
         }
     }
 
+    fn clear_history_comparison(&mut self) {
+        self.history_latest.remove(&HistoryRequest::Compare);
+        self.history_latest.remove(&HistoryRequest::TaskDiff);
+        self.snapshot.history.comparison_summary = None;
+        self.snapshot.history.comparison = None;
+        self.sync_history_loading();
+    }
+
     fn history_compare(
         &mut self,
         current_id: String,
         previous_id: String,
         summary_only: bool,
     ) -> DispatchOutcome {
+        self.clear_history_comparison();
         let history = match self.history() {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
@@ -2498,6 +2512,11 @@ impl AppService {
         self.sync_history_loading();
         let event = match payload {
             HistoryPayload::Summaries(Ok(scans)) => {
+                if self.snapshot.history.summaries.first().map(|scan| &scan.id)
+                    != scans.first().map(|scan| &scan.id)
+                {
+                    self.clear_history_comparison();
+                }
                 self.snapshot.history.summaries.clone_from(&scans);
                 self.snapshot.history.error = None;
                 HistoryEvent::Listed { scans }
@@ -2528,8 +2547,7 @@ impl AppService {
                 },
                 HistoryRequest::Clear => {
                     self.snapshot.history.summaries.clear();
-                    self.snapshot.history.comparison = None;
-                    self.snapshot.history.comparison_summary = None;
+                    self.clear_history_comparison();
                     self.snapshot.history.trends.clear();
                     HistoryEvent::Cleared
                 }
