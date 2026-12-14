@@ -15,7 +15,10 @@ param(
 
     [int]$LogicalHeight = 0,
 
-    [switch]$KeepPhysicalCapture
+    [switch]$KeepPhysicalCapture,
+
+    # Prevent anything overlapping the fixture from entering its evidence.
+    [switch]$WindowOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -233,6 +236,9 @@ try {
         $graphics.ReleaseHdc($targetDc)
     }
     if (-not $captured) {
+        if ($WindowOnly) {
+            throw "PrintWindow could not capture the candidate window."
+        }
         $graphics.CopyFromScreen(
             $rect.Left,
             $rect.Top,

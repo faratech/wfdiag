@@ -166,15 +166,18 @@ try {
                 $null = & (Join-Path $PSScriptRoot "capture-window.ps1") `
                     -ProcessId $session.process.Id `
                     -OutputPath $capturePath `
+                    -WindowOnly `
                     -WaitSeconds 15
 
+                $dpi = [WfDiagCaptureNative]::GetDpiForWindow($session.process.MainWindowHandle)
+                if ($dpi -eq 0) { throw "Could not determine window DPI for $captureName." }
                 $sha256 = (Get-FileHash -LiteralPath $capturePath -Algorithm SHA256).Hash
                 $records += [pscustomobject]@{
                     id = $captureName
                     theme = $theme
                     highContrast = $false
                     reducedMotion = $motionReduced
-                    scale = 1.0
+                    scale = $dpi / 96.0
                     experimental = $false
                     state = $state
                     applicationVersion = $version

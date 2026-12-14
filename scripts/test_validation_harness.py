@@ -63,6 +63,15 @@ class ValidationHarnessContractTest(unittest.TestCase):
         )
         self.assertIn("& $python.Source $Script @ScriptArguments", source)
 
+    def test_capture_records_candidate_dpi_and_scopes_images_to_the_window(self):
+        source = _source("capture-reactor-variants.ps1")
+        self.assertIn("GetDpiForWindow($session.process.MainWindowHandle)", source)
+        self.assertRegex(source, r"if \(\$dpi -eq 0\) \{ throw")
+        self.assertIn("scale = $dpi / 96.0", source)
+        self.assertIn("-WindowOnly", source)
+        capture = _source("capture-window.ps1")
+        self.assertRegex(capture, r"if \(-not \$captured\) \{\s*if \(\$WindowOnly\) \{\s*throw")
+
     def test_reduced_motion_snapshots_and_always_restores(self):
         source = _source("capture-reactor-variants.ps1")
         self.assertIn("IntPtr pvParam", source)
