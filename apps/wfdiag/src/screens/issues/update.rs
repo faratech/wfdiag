@@ -14,13 +14,12 @@ use wfdiag_app::{
 };
 use wfdiag_native_issues::projection::{missing_check_tasks, project_issues};
 use wfdiag_native_remediation::broker::ActionRequest;
-use wfdiag_native_remediation::remediation;
 use wfdiag_native_remediation::runtime::ActionRunStatus;
 
 impl IssuesScreen {
     pub(crate) fn update(&mut self, message: IssuesMsg, cx: &mut ScreenCx<'_>) {
         match message {
-            IssuesMsg::RunRemediation(remediation_id) => self.run_remediation(remediation_id, cx),
+            IssuesMsg::RunRemediation(request) => self.run_remediation(request, cx),
             IssuesMsg::RunSafeFixes => self.run_safe_fixes(cx),
             IssuesMsg::RunMissingChecks => {
                 let projection = project_issues(&self.issues);
@@ -135,34 +134,14 @@ impl IssuesScreen {
         cx.effect(Effect::AskAi { prompt });
     }
 
-    fn run_remediation(&mut self, remediation_id: String, cx: &mut ScreenCx<'_>) {
+    fn run_remediation(&mut self, request: ActionRequest, cx: &mut ScreenCx<'_>) {
         if cx.shell.deterministic_visual
             && cx.shell.live_test_fixture != Some(LiveTestFixture::DeviceManager)
         {
             cx.status("Visual fixture mode · remediation is disabled");
             return;
         }
-        let Some(spec) = remediation::find(&remediation_id) else {
-            cx.status(format!("Unknown remediation '{remediation_id}'"));
-            return;
-        };
-        let issue_id = self
-            .issues
-            .iter()
-            .find(|issue| {
-                issue.status == wfdiag_native_issues::IssueStatus::Detected
-                    && issue.remediation.as_ref().map(|item| item.id.as_str())
-                        == Some(remediation_id.as_str())
-            })
-            .map(|issue| issue.id.clone());
-        if issue_id.is_none() && !spec.maintenance {
-            cx.status(format!(
-                "'{}' is no longer mapped to a detected issue",
-                spec.label
-            ));
-            return;
-        }
-        self.prepare_remediation(remediation_id, issue_id, cx);
+        self.prepare_remediation(request.remediation_id, request.issue_id, cx);
     }
 
     pub(crate) fn prepare_remediation(

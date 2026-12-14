@@ -8,8 +8,8 @@ mod support;
 
 use std::time::Duration;
 use support::{Harness, ai_mocks, boot_ai_with};
-use wfdiag_app::ports::mock::TaskScript;
-use wfdiag_app::{ActionEvent, AppCommand, AppEvent, IssuesEvent};
+use wfdiag_app::ports::mock::{ScriptedExecutor, TaskScript};
+use wfdiag_app::{ActionEvent, AppCommand, AppEvent, IssuesEvent, ScanEvent};
 use wfdiag_native_issues::IssueStatus;
 use wfdiag_native_remediation::runtime::ActionRunStatus;
 
@@ -153,6 +153,84 @@ fn a_repair_approved_with_mere_review_runs_nothing_and_asks_again() {
     });
     assert_eq!(harness.mocks.ai.actions.executed(), [REPAIR]);
     harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn shared_repair_stays_bound_to_the_selected_finding_through_verification() {
+    let mut mocks = ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
+    mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":100000000000,"FreeSpace":1000000000}]"#),
+    );
+    mocks
+        .executor
+        .script("disk_usage", TaskScript::ok(support::TEMP_USAGE));
+    let mut h = boot_ai_with("same_remediation", mocks);
+    h.commit_scan();
+    let same_action = h
+        .service
+        .snapshot()
+        .issues
+        .iter()
+        .filter(|i| i.remediation.as_ref().is_some_and(|r| r.id == REPAIR))
+        .map(|i| i.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(same_action, ["low_disk_space", "space_consumers"]);
+    let selected = "space_consumers";
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareRemediation {
+                remediation_id: REPAIR.into(),
+                issue_id: Some(selected.into())
+            })
+            .is_accepted()
+    );
+    h.pump_for("preview", |e| {
+        matches!(e, AppEvent::Action(ActionEvent::Proposal { .. }))
+    });
+    let proposal = h.service.snapshot().actions.review.as_ref().unwrap();
+    assert_eq!(proposal.actions[0].issue_id.as_deref(), Some(selected));
+    let proposal_id = proposal.proposal_id.clone();
+    assert!(
+        h.service
+            .dispatch(AppCommand::ApproveAction {
+                proposal_id: proposal_id.clone(),
+                confirm_repair: false,
+            })
+            .is_accepted()
+    );
+    h.pump_for("confirmation", |e| {
+        matches!(
+            e,
+            AppEvent::Action(ActionEvent::RepairConfirmationRequired { .. })
+        )
+    });
+    h.mocks.executor.script(
+        "disk_usage",
+        TaskScript::ok(support::TEMP_USAGE.replace("3100000000", "0")),
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::ApproveAction {
+                proposal_id,
+                confirm_repair: true
+            })
+            .is_accepted()
+    );
+    let events = h.pump_for("verdict", |e| {
+        matches!(e, AppEvent::Action(ActionEvent::Verified { .. }))
+    });
+    assert!(events.iter().any(|e|matches!(e,AppEvent::Scan(ScanEvent::TargetedCommitted{task_ids,..}) if task_ids==&["disk_usage"])));
+    assert!(events.iter().any(|e|matches!(e,AppEvent::Action(ActionEvent::Verified{resolved,..}) if resolved==&[selected])));
+    assert!(
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .any(|i| i.id == "low_disk_space" && i.detected)
+    );
+    h.shutdown(Duration::from_secs(2));
 }
 
 #[test]

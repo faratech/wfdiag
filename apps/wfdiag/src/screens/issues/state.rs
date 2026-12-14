@@ -48,7 +48,7 @@ impl IssuesScreen {
 /// Everything the Issues page can ask for.
 #[derive(Clone)]
 pub(crate) enum IssuesMsg {
-    RunRemediation(String),
+    RunRemediation(wfdiag_native_remediation::broker::ActionRequest),
     /// Run every one-click safe fix for the detected issues now.
     RunSafeFixes,
     /// Re-collect the evidence behind the checks that could not be verified.

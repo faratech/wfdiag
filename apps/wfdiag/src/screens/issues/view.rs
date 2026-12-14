@@ -114,7 +114,7 @@ pub(crate) fn issues_page(
     projection_current: bool,
     network_tests_enabled: bool,
     quick_scan: Callback<()>,
-    run_remediation: Callback<String>,
+    run_remediation: Callback<ActionRequest>,
     show_processes: Callback<InAppAction>,
     run_safe_fixes: Callback<()>,
     run_missing_checks: Callback<()>,
@@ -290,15 +290,18 @@ pub(crate) fn issues_page(
                 // destination (the rules guarantee at most one exists).
                 let action: Option<IssueAction> =
                     match (issue.remediation.as_ref(), in_app_action(&issue.id)) {
-                        (Some(remediation), _) => {
+                        (Some(remediation), _) if !action_busy => {
                             let run = run_remediation.clone();
-                            let remediation_id = remediation.id.clone();
+                            let request = ActionRequest {
+                                issue_id: Some(issue.id.clone()),
+                                remediation_id: remediation.id.clone(),
+                            };
                             Some(IssueAction {
                                 label: remediation.label.clone(),
                                 icon: remediation_icon(remediation),
                                 external: remediation.tier == RemediationTier::OpenTool,
                                 on_click: Box::new(move || {
-                                    run.call(remediation_id.clone());
+                                    run.call(request.clone());
                                 }),
                             })
                         }
@@ -313,7 +316,7 @@ pub(crate) fn issues_page(
                                 }),
                             })
                         }
-                        (None, None) => None,
+                        _ => None,
                     };
                 let ask_ai_callback = {
                     let ask_ai = ask_ai.clone();
@@ -931,7 +934,7 @@ pub(crate) fn issues_empty_page(
     detection_pending: bool,
     detection_error: Option<&str>,
     quick_scan: Callback<()>,
-    run_remediation: Callback<String>,
+    run_remediation: Callback<ActionRequest>,
     active_action_run: Option<&ActionRunSummary>,
     action_run_history: &[ActionRunSummary],
     action_expanded_runs: &HashSet<String>,
@@ -1358,7 +1361,7 @@ pub(crate) fn issue_detection_notice(palette: Palette, text: &str, is_error: boo
 pub(crate) fn maintenance_card(
     palette: Palette,
     maintenance: &[RemediationSummary],
-    run_remediation: Callback<String>,
+    run_remediation: Callback<ActionRequest>,
 ) -> View {
     let last = maintenance.len().saturating_sub(1);
     let rows = maintenance
@@ -1370,7 +1373,10 @@ pub(crate) fn maintenance_card(
             KeyedView::new(
                 remediation.id.clone(),
                 maintenance_row(palette, remediation, index == last, move || {
-                    run.call(remediation_id.clone());
+                    run.call(ActionRequest {
+                        remediation_id: remediation_id.clone(),
+                        issue_id: None,
+                    });
                 }),
             )
         })
@@ -1737,7 +1743,7 @@ pub(crate) fn next_steps_card(
     palette: Palette,
     steps: &[NextStep],
     is_admin: bool,
-    run_remediation: Callback<String>,
+    run_remediation: Callback<ActionRequest>,
     show_processes: Callback<InAppAction>,
 ) -> View {
     if steps.is_empty() {
@@ -1755,12 +1761,15 @@ pub(crate) fn next_steps_card(
             let action: View = match (step.remediation.as_ref(), step.in_app) {
                 (Some(remediation), _) => {
                     let run = run_remediation.clone();
-                    let remediation_id = remediation.id.clone();
+                    let request = ActionRequest {
+                        issue_id: Some(step.issue_id.clone()),
+                        remediation_id: remediation.id.clone(),
+                    };
                     Button::new()
                         .grid_column(2)
                         .tone(palette, Tone::Secondary)
                         .on_click(move || {
-                            run.call(remediation_id.clone());
+                            run.call(request.clone());
                         })
                         .automation_name(format!("{} for {}", remediation.label, step.title))
                         .content(remediation_button_label(remediation, &remediation.label))
