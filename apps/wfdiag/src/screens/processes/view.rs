@@ -11,6 +11,7 @@ use crate::app::shell_msg::ShellMsg;
 use crate::app::state::Page;
 #[cfg(feature = "validation")]
 use crate::fixtures::visual::PROCESS_ROWS_258;
+use crate::fixtures::visual::VisualState;
 use crate::screens::monitor::state::MonitorMsg;
 use crate::screens::processes::state::{ProcessesMsg, ProcessesScreen};
 use crate::widgets::buttons::{Tone, Toned};
@@ -161,6 +162,7 @@ impl Component for ProcessRowComponent {
 impl ProcessesScreen {
     /// Paint the page from the screen's own state plus the chrome's env.
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
+        let waiting = env.visual_state == VisualState::ProcessesEmpty;
         processes_page(
             env.palette,
             env.window_size.width,
@@ -168,11 +170,11 @@ impl ProcessesScreen {
             &self.filter,
             self.page.as_ref(),
             &self.rows,
-            self.loading,
+            self.loading || waiting,
             self.error.as_deref(),
             self.sort_key,
             self.sort_direction,
-            env.deterministic_visual,
+            env.deterministic_visual && !waiting,
             self.selected,
             self.detail.as_ref(),
             env.monitoring_paused,
@@ -203,7 +205,7 @@ pub(crate) fn processes_page(
     error: Option<&str>,
     sort_key: ProcessSortKey,
     sort_direction: ProcessSortDirection,
-    deterministic_visual: bool,
+    use_fixture_rows: bool,
     selected_identity: Option<ProcessIdentity>,
     selected_detail: Option<&ProcessDetail>,
     paused: bool,
@@ -217,7 +219,7 @@ pub(crate) fn processes_page(
     refresh: Callback<()>,
 ) -> View {
     let needle = filter.trim().to_ascii_lowercase();
-    let (display_rows, total, offset, limit) = if deterministic_visual {
+    let (display_rows, total, offset, limit) = if use_fixture_rows {
         #[cfg(feature = "validation")]
         {
             let rows = PROCESS_ROWS_258
@@ -279,13 +281,13 @@ pub(crate) fn processes_page(
     let start = if total == 0 { 0 } else { offset + 1 };
     // The fixture arm is unreachable in a shipping build (its knobs are
     // compile-time defaults), so it needs no cfg of its own.
-    let end = if deterministic_visual && needle.is_empty() {
+    let end = if use_fixture_rows && needle.is_empty() {
         (offset + limit).min(total)
     } else {
         offset.saturating_add(visible).min(total)
     };
     let mut summary = format!("Showing {start}–{end} of {total} processes");
-    if loading && process_page.is_some() && !deterministic_visual {
+    if loading && process_page.is_some() && !use_fixture_rows {
         summary.push_str(" · Refreshing…");
     }
     let meta = {
@@ -347,7 +349,7 @@ pub(crate) fn processes_page(
     let empty_message: View = if visible == 0 {
         let message = if let Some(error) = error {
             format!("Could not load processes: {error}")
-        } else if loading && !deterministic_visual {
+        } else if loading && !use_fixture_rows {
             "Loading processes…".to_string()
         } else if !filter.trim().is_empty() {
             format!("No processes match “{}”.", filter.trim())

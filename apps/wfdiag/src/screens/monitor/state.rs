@@ -5,7 +5,7 @@
 use crate::app::state::MonitorHistory;
 use crate::fixtures::visual::VisualState;
 #[cfg(feature = "validation")]
-use crate::fixtures::visual::{fixture_monitor_empty_stats, fixture_system_stats};
+use crate::fixtures::visual::fixture_system_stats;
 use wfdiag_app::ports::monitor::NetworkConnection;
 use wfdiag_ui_core::SystemStats;
 
@@ -30,23 +30,15 @@ impl MonitorScreen {
     pub(crate) fn new(visual_state: VisualState, fixture_mode: bool) -> Self {
         #[cfg(feature = "validation")]
         {
+            // Keep the first frame empty until the first real sample would arrive.
+            if visual_state == VisualState::MonitorEmpty
+                || (!fixture_mode && visual_state != VisualState::SettingsBottom)
+            {
+                return Self::default();
+            }
             Self {
-                stats: match visual_state {
-                    VisualState::MonitorEmpty => Some(fixture_monitor_empty_stats()),
-                    VisualState::SettingsBottom => Some(fixture_system_stats()),
-                    _ if fixture_mode => Some(fixture_system_stats()),
-                    _ => None,
-                },
-                history: match visual_state {
-                    VisualState::MonitorEmpty => {
-                        let mut history = MonitorHistory::default();
-                        history.push_stats(&fixture_monitor_empty_stats());
-                        history
-                    }
-                    VisualState::SettingsBottom => MonitorHistory::fixture_258(),
-                    _ if fixture_mode => MonitorHistory::fixture_258(),
-                    _ => MonitorHistory::default(),
-                },
+                stats: Some(fixture_system_stats()),
+                history: MonitorHistory::fixture_258(),
                 ..Self::default()
             }
         }
@@ -66,4 +58,23 @@ pub(crate) enum MonitorMsg {
     /// Pause or resume live sampling.
     ToggleMonitoring,
     RequestNetworkConnections,
+}
+
+#[cfg(all(test, feature = "validation"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_capture_has_no_telemetry_even_with_the_populated_switch() {
+        for fixture in [false, true] {
+            let monitor = MonitorScreen::new(VisualState::MonitorEmpty, fixture);
+            assert!(monitor.stats.is_none());
+            assert!(monitor.history.samples.is_empty());
+        }
+        assert!(
+            MonitorScreen::new(VisualState::SettingsBottom, false)
+                .stats
+                .is_some()
+        );
+    }
 }

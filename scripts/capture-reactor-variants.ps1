@@ -1,5 +1,5 @@
 # Reactor visual-variant capture: theme x motion over deterministic fixture
-# states, recorded into reactor-baselines/variants.json.
+# states. Review the report in isolation before updating the tracked set.
 #
 # Variants are captured with the deterministic fixture environment so the
 # only difference between two captures of one state is the requested system
@@ -13,8 +13,9 @@
 
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$OutputDirectory = "apps\wfdiag\captures-2.5.8\variants",
-    [string]$VariantsJson = "reactor-baselines\variants.json",
+    [string]$OutputDirectory = "validation-reports\variants\captures",
+    [string]$VariantsJson = "validation-reports\variants\reports\variants.json",
+    [ValidateSet("dark", "light")]
     [string[]]$Themes = @("dark", "light"),
     [ValidateSet("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom", "scan-review", "scan-review-compact")]
     [string[]]$States = @("diagnostics-populated", "monitor-empty", "processes-empty", "settings-bottom"),
@@ -25,6 +26,8 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
+
+Import-Module (Join-Path $PSScriptRoot "lib\ReactorEvidence.psm1") -Force
 
 Add-Type @'
 using System;
@@ -87,16 +90,23 @@ function Get-AbsolutePath {
     return [IO.Path]::GetFullPath((Join-Path (Get-Location).ProviderPath $Path))
 }
 
-$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).ProviderPath
+$binary = Get-WfdiagBinaryIdentity -Executable $resolvedExecutable
+$variantsPath = Get-AbsolutePath -Path $VariantsJson
+$manifestDirectory = [IO.Directory]::CreateDirectory((Split-Path -Parent $variantsPath)).FullName
+# check-variants.py resolves PNGs relative to the manifest directory's parent.
+$recordRoot = (Split-Path -Parent $manifestDirectory).TrimEnd('\') + '\'
+if (Get-Process -Name "wfdiag" -ErrorAction SilentlyContinue) {
+    throw "Close the existing WFDiag instance before capturing fixtures."
+}
 if (-not (Test-Path -LiteralPath $OutputDirectory)) {
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 }
 $outputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
 $version = Get-ReactorApplicationVersion -Executable $resolvedExecutable `
-    -ProbeFile (Join-Path $env:TEMP "wfdiag-reactor-variants-version.json")
-$expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\version.json") -Raw |
-    ConvertFrom-Json).version
+    -ProbeFile (Join-Path $manifestDirectory "variants-probe.json")
+$expectedVersion = Get-WfdiagVersion
 if ($version -ne $expectedVersion) {
     throw "Candidate version '$version' is not the current source version '$expectedVersion'."
 }
@@ -109,7 +119,32 @@ $stateCatalog = @{
     "diagnostics-populated" = @{ Page = "diagnostics"; Fixture = "populated"; Width = 1440; Height = 900 }
     "monitor-empty" = @{ Page = "monitor"; Visual = "monitor-empty"; Width = 1440; Height = 1000 }
     "processes-empty" = @{ Page = "processes"; Visual = "processes-empty"; Width = 1440; Height = 1000 }
-    "settings-bottom" = @{ Page = "ai"; Visual = "settings-bottom"; Width = 1440; Height = 900 }
+    "settings-bottom" = @{ Page = "monitor"; Visual = "settings-bottom"; Width = 1440; Height = 900 }
+}
+
+# A window handle can appear before the page. Prove that the requested
+# state is visible before using its name as the identifier of a capture.
+function Wait-VariantState {
+    param($Process, [string]$State)
+    $prefix = switch ($State) {
+        "monitor-empty"         { "Waiting for the first native telemetry sample" }
+        "processes-empty"       { "Loading processes" }
+        "settings-bottom"       { "Close to tray" }
+        "diagnostics-populated" { "17 of 17 collected" }
+        "scan-review"           { "2 of 3 collected" }
+        "scan-review-compact"   { "2 of 3 collected" }
+        default { throw "No state check for '$State'." }
+    }
+    $root = Get-ReactorUiaRoot -Process $Process
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        $matchesFound = @(Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix)
+        if ($matchesFound.Count -gt 0) {
+            return $matchesFound[0].record.name
+        }
+        Start-Sleep -Milliseconds 150
+    } while ((Get-Date) -lt $deadline)
+    throw "The '$State' capture did not show '$prefix'."
 }
 
 $motionSnapshotTaken = $false
@@ -128,7 +163,6 @@ try {
     }
 
     $records = @()
-    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
     foreach ($theme in $Themes) {
         foreach ($state in $States) {
@@ -162,9 +196,12 @@ try {
             try {
                 $captureName = "$state-$theme-$motionLabel"
                 $capturePath = Join-Path $outputDirectory "$captureName.png"
-                # Record the repo-relative form passed via -OutputDirectory.
-                $captureRecordPath = (Join-Path $OutputDirectory "$captureName.png") `
-                    -replace '\\', '/' 
+                $observed = Wait-VariantState -Process $session.process -State $state
+                $captureRecordPath = if ($capturePath.StartsWith($recordRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                    $capturePath.Substring($recordRoot.Length)
+                } else {
+                    $capturePath
+                }
                 $null = & (Join-Path $PSScriptRoot "capture-window.ps1") `
                     -ProcessId $session.process.Id `
                     -OutputPath $capturePath `
@@ -183,22 +220,27 @@ try {
                     experimental = $false
                     state = $state
                     applicationVersion = $version
-                    executable = $resolvedExecutable
+                    executable = $binary.executable
+                    executableSha256 = $binary.executableSha256
+                    architecture = $binary.architecture
+                    observedText = $observed
                     capturedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
-                    png = $captureRecordPath
+                    png = $captureRecordPath -replace '\\', '/'
                     sha256 = $sha256
                 }
                 Write-Host "Captured $captureName"
             }
             finally {
-                Stop-ReactorCandidate -Session $session `
-                    -ExecutablePaths @($resolvedExecutable) -GraceSeconds 8 | Out-Null
+                $closed = Stop-ReactorCandidate -Session $session `
+                    -ExecutablePaths @($resolvedExecutable) -GraceSeconds 8
+                if (-not $closed.gracefulClose -or $closed.crashEvents.Count -ne 0) {
+                    throw "Capture '$state' did not exit cleanly."
+                }
             }
         }
     }
 
     # Merge into variants.json
-    $variantsPath = Get-AbsolutePath -Path $VariantsJson
     $document = if (Test-Path -LiteralPath $variantsPath) {
         Get-Content -LiteralPath $variantsPath -Raw | ConvertFrom-Json
     }

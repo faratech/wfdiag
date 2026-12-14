@@ -258,43 +258,6 @@ pub(crate) fn fixture_system_stats() -> SystemStats {
 }
 
 #[cfg(feature = "validation")]
-pub(crate) fn fixture_monitor_empty_stats() -> SystemStats {
-    SystemStats {
-        cpu_utilization: 71.2,
-        per_cpu_utilization: vec![71.2; 12],
-        cpu_frequency: 2_980,
-        memory_total_gb: 63.5,
-        memory_used_gb: 51.8,
-        memory_available_gb: 11.7,
-        memory_utilization: 81.6,
-        swap_total_gb: 8.0,
-        swap_used_gb: 1.0,
-        swap_utilization: 12.5,
-        storage_used_percent: 0.0,
-        disk_utilization: 0.0,
-        disk_read_bytes: 0,
-        disk_write_bytes: 0,
-        disks: Vec::new(),
-        network_upload_kb: 0.0,
-        network_download_kb: 0.0,
-        gpu_available: true,
-        gpu_name: Some("Adreno 741".to_string()),
-        gpu_utilization: Some(0.0),
-        gpu_memory_used_mb: 2.21 * 1024.0,
-        gpu_memory_total_mb: 8.12 * 1024.0,
-        npu_available: true,
-        npu_name: Some(
-            "Snapdragon(R) X Elite - X1E80100 - Qualcomm(R) Hexagon(TM) NPU".to_string(),
-        ),
-        npu_utilization: Some(0.0),
-        npu_memory_used_mb: 0.0,
-        npu_memory_total_mb: 0.0,
-        top_processes: Vec::new(),
-        timestamp: 0,
-    }
-}
-
-#[cfg(feature = "validation")]
 #[derive(Clone, Copy)]
 pub(crate) struct ProcessFixture258 {
     pub(crate) name: &'static str,
