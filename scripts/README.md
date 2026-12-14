@@ -70,7 +70,7 @@ Windows App Runtime/WinUI DLLs and any app-local AI DLLs are rejected before and
 packing. The script has no sign, install, registration,
 upload, or publishing operation. See `docs/REACTOR_STORE_PROBE.md`.
 
-`python3 -m unittest scripts/test_build_reactor_msix_probe.py` runs in CI (`store-identity`).
+`python3 -m unittest discover -s scripts -p 'test_*.py'` runs in CI (`store-identity`).
 
 `crates/wfdiag-native-phi/src/windows_ai_bindings.rs` is reviewed, tracked generated
 source, and ordinary builds never rewrite it. The old `build-cross.py generate-bindings`

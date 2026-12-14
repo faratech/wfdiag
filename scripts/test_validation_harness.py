@@ -56,7 +56,12 @@ class ValidationHarnessContractTest(unittest.TestCase):
             source,
         )
         self.assertEqual(source.count("-VariantsJson $visualManifest"), 2)
-        self.assertIn("--manifest $visualManifest --json", source)
+        self.assertRegex(
+            source,
+            r'Invoke-ReactorPython\s+-Script\s+\(Join-Path \$PSScriptRoot "check-variants\.py"\)'
+            r'\s*`?\s*-ScriptArguments\s+@\("--manifest",\s*\$visualManifest,\s*"--json"\)',
+        )
+        self.assertIn("& $python.Source $Script @ScriptArguments", source)
 
     def test_reduced_motion_snapshots_and_always_restores(self):
         source = _source("capture-reactor-variants.ps1")

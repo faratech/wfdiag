@@ -35,7 +35,7 @@ jobs:
       - run: python3 scripts/check-version-sync.py
       - run: python3 scripts/check-store-identity.py
       - run: python3 scripts/check-aion-bindings.py
-      - run: python3 -m unittest scripts/test_build_reactor_msix_probe.py -v
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
   rust-portable:
     if: github.event_name != 'schedule'
