@@ -798,3 +798,114 @@ fn two_different_collector_errors_are_a_change_with_explainable_history_details(
     assert!(details.previous_output.is_empty() && details.current_output.is_empty());
     h.shutdown(Duration::from_secs(2));
 }
+
+fn open_upgraded_profile(directory: &support::TempDir, id: &str) -> support::Harness {
+    use serde_json::json;
+    use wfdiag_app::ports::mock::MockPorts;
+    use wfdiag_native_settings::CloudFallbackPolicy;
+    let ports = MockPorts::new();
+    ports.settings_storage.seed(
+        serde_json::to_vec(&json!({
+            "scanOnStartup":false, "autoSave":true, "retainHistory":true, "historyLimit":15,
+            "networkTestsEnabled":false, "networkGroundingEnabled":false,
+            "autoFixSafeIssues":false, "assistantMayRunSafeFixes":false,
+            "aiEnabled":false, "cloudFallbackPolicy":"never", "theme":"dark"
+        }))
+        .unwrap(),
+    );
+    let mut h = support::start_with("upgrade_check", ports, |c| {
+        c.with_history_dir(directory.path())
+    });
+    h.service.dispatch(AppCommand::Start { startup_scan: true });
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            !s.settings_loading
+                && s.system_info.is_some()
+                && !s.guidance.recent.is_empty()
+                && !s.guidance.reference_pending
+        },
+        "open legacy history",
+    );
+    reload(&mut h);
+    let s = h.service.snapshot();
+    assert!(!s.settings.auto_fix_safe_issues && !s.settings.assistant_may_run_safe_fixes);
+    assert!(!s.settings.network_grounding_enabled && !s.settings.network_tests_enabled);
+    assert!(
+        !s.settings.proactive_monitoring && !s.settings.scan_on_startup && !s.settings.ai_enabled
+    );
+    assert_eq!(s.settings.cloud_fallback_policy, CloudFallbackPolicy::Never);
+    assert_eq!(s.settings.history_limit, 15);
+    assert!(s.history.summaries.iter().any(|r| r.id == id
+        && r.tags == ["Quick Scan", "working"]
+        && r.label.as_deref() == Some("Before upgrade")));
+    assert!(h.mocks.executor.executed().is_empty() && h.mocks.ai.actions.executed().is_empty());
+    assert!(h.mocks.ai.chat.requests().is_empty());
+    h
+}
+
+#[test]
+fn previous_262_data_survives_startup_and_a_damaged_neighbor_without_enabling_work() {
+    use serde_json::json;
+    use wfdiag_native_history::EncryptedStorage;
+
+    // v2.6.2 wrote a ScanRecord with labels and tags but no case field.
+    // Write that exact shape through the shared envelope (real DPAPI on
+    // Windows). No machine data or installed WFDiag profile is involved.
+    let directory = support::TempDir::new("upgrade_262");
+    let store = EncryptedStorage::new(directory.path().to_owned()).unwrap();
+    let id = "scan_262_original";
+    let old = json!({
+        "id":id,"timestamp":"2026-01-10T13:05:10Z",
+        "computer_name":"TEST-PC","os_version":"Windows 11","is_admin":false,
+        "results":{"logical_disk":{"success":true, "duration_ms":7, "error": null,
+            "output": r#"[{"Name":"C:","Size":"100000","FreeSpace":"80000"}]"#}},
+        "task_count":1,"success_count":1,"failure_count":0,"duration_ms":7,
+        "label":"Before upgrade","tags":["Quick Scan","working"]
+    });
+    store.store(id, &old).unwrap();
+    let damaged = directory.path().join("scan_damaged.enc");
+    std::fs::write(&damaged, b"unreadable").unwrap();
+    let mut h = open_upgraded_profile(&directory, id);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 1);
+    assert!(
+        h.service
+            .dispatch(AppCommand::SetKnownGood {
+                session_id: Some(id.into())
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.known_good.is_some(),
+        "choose legacy known good",
+    );
+    // Notes and known-good references first became available in 2.6.3.
+    h.commit_scan();
+    let session_id = h.service.snapshot().scan.session_id.clone().unwrap();
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: session_id.clone(),
+                note: "Upgrade check".into(),
+                resolved: false
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "save new note",
+    );
+    h.shutdown(Duration::from_secs(2));
+    let next = open_upgraded_profile(&directory, id);
+    let guidance = &next.service.snapshot().guidance;
+    assert_eq!(guidance.known_good.as_ref().unwrap().session_id, id);
+    assert!(
+        guidance
+            .recent
+            .iter()
+            .any(|c| c.session_id == session_id && c.note == "Upgrade check")
+    );
+    assert_eq!(store.load::<serde_json::Value>(id).unwrap(), old);
+    assert_eq!(std::fs::read(damaged).unwrap(), b"unreadable");
+    next.shutdown(Duration::from_secs(2));
+}

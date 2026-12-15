@@ -45,7 +45,7 @@ Track [#519](https://github.com/faratech/wfdiag/issues/519) and
 | Capabilities | The installed manifest matches the canonical capability set, including `runFullTrust` and `systemAIModels`. |
 | Runtime | Loaded XAML belongs to a registered Windows App Runtime satisfying the pinned dependency. Check Application Error and Windows Error Reporting for crashes. |
 | Live flows | Live system details, chat, report generation, regeneration and repair review pass on the same binary. |
-| Upgrade | Upgrade from 2.6.2 with synthetic encrypted history, a known-good reference, labels, local notes and disabled connection tests, web searches and automatic fixes. Confirm that data remains accessible, permissions stay off and an unreadable test record leaves the others usable. Check that no new scan, repair or probe starts without authorization. Compare startup and scan durations on the same machine before and after upgrade. |
+| Upgrade | Upgrade from 2.6.2 with synthetic encrypted scans, labels, tags and disabled connection tests, web searches and automatic fixes. In 2.6.3 choose an upgraded scan as known good, add a local note to a new case and relaunch. Confirm that data remains accessible, permissions stay off and an unreadable test record leaves the others usable. Check that no new scan, repair or probe starts without authorization. Compare startup and scan durations on the same machine before and after upgrade. |
 | Removal | Removal succeeds and credential retention follows the documented policy. |
 | Certification | Record the submission, package hashes, result, date and any outstanding notes. |
 
