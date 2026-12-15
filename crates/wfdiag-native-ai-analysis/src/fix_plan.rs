@@ -20,14 +20,16 @@ use wfdiag_native_ai_provider::{
     AIProvider, AIProviderPreference, AUTO_FALLBACK_ORDER, CompatConfigPorts,
     FoundryEndpointSource, OllamaSource, ProcessSubscriptionCliStatusSource, ProviderAvailability,
     ResolvedProviderConfig, SettingsProviderKeySource, SubscriptionCliStatusSource,
-    SubscriptionConfigPorts, next_auto_route, resolve_compat_config, resolve_subscription_config,
+    SubscriptionConfigPorts, resolve_compat_config, resolve_subscription_config,
+    wide_workload_provider,
 };
 use wfdiag_native_issues::{
     Issue, build_fix_plan_prompt, catalog as issue_catalog, parse_fix_plan, remediation_catalog,
 };
 use wfdiag_native_settings::SettingsService;
 
-use crate::{WakeHandler, one_shot_data_budget, reap_worker, send_event};
+use crate::analysis::PreparedConfig;
+use crate::{WakeHandler, reap_worker, send_event};
 
 pub use wfdiag_native_issues::FixPlanEntry;
 
@@ -62,17 +64,12 @@ pub fn initial_fix_plan_route(
     active_provider: AIProvider,
     availability: ProviderAvailability,
 ) -> FixPlanRoute {
-    let provider =
-        if preference == AIProviderPreference::Auto && active_provider == AIProvider::PhiSilica {
-            next_auto_route(
-                preference,
-                &[AIProvider::AionInstruct, active_provider],
-                availability,
-            )
-            .unwrap_or(active_provider)
-        } else {
-            active_provider
-        };
+    let provider = wide_workload_provider(
+        preference,
+        active_provider,
+        availability,
+        wfdiag_native_phi::retail_context_budget_chars(),
+    );
     FixPlanRoute {
         preference,
         provider,
@@ -313,7 +310,7 @@ impl WorkerState {
         let resolved = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = self.config.resolve(generation.route.provider) => Some(result),
+            result = PreparedConfig::load(generation.route.provider, self.config.resolve(generation.route.provider)) => Some(result),
         };
         let Some(resolved) = resolved else {
             self.cancelled(request_id, provider_use);
@@ -326,7 +323,7 @@ impl WorkerState {
                 return;
             }
         };
-        provider_use = provider_use.with_requested_model(cfg.model.as_deref());
+        cfg.attribute(&mut provider_use);
         self.emit(FixPlanWorkerEvent::Ack {
             request_id,
             provider_use: provider_use.clone(),
@@ -350,12 +347,11 @@ impl WorkerState {
             return;
         }
 
-        let budget = one_shot_data_budget(generation.route.provider);
-        let prompt = build_fix_plan_prompt(&detected, remediation_catalog(), budget);
+        let render = |budget| build_fix_plan_prompt(&detected, remediation_catalog(), budget);
         let generated = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = crate::analysis::one_shot(generation.route.provider, &cfg, PLAN_SYSTEM, PLAN_SYSTEM, "PLAN TASK", &prompt, cancel.clone()) => Some(result),
+            result = crate::analysis::one_shot(&cfg, PLAN_SYSTEM, PLAN_SYSTEM, "PLAN TASK", cfg.budget(), render, cancel.clone()) => Some(result),
         };
         let Some(generated) = generated else {
             self.cancelled(request_id, provider_use);

@@ -78,11 +78,64 @@ pub fn json_to_readable_text(output: &str, max_chars: usize) -> String {
         && let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed)
     {
         let text = render_json_value(&json, 0);
-        return truncate_output(&text, max_chars);
+        return fit_records(&text, max_chars);
     }
 
-    // Not JSON (or too large to parse), just truncate the raw text
-    truncate_output(output, max_chars)
+    if output.contains('\n') {
+        fit_records(output, max_chars)
+    } else {
+        truncate_output(output, max_chars)
+    }
+}
+
+/// Never split structured evidence at a budget boundary.
+fn fit_records(text: &str, limit: usize) -> String {
+    const OMITTED: &str = "[additional records omitted]";
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    if limit < OMITTED.len() {
+        return String::new();
+    }
+    let mut remaining = limit - OMITTED.len();
+    let mut result = String::new();
+    for line in text.lines() {
+        let cost = line.chars().count() + 1;
+        if cost <= remaining {
+            result.push_str(line);
+            result.push('\n');
+            remaining -= cost;
+        }
+    }
+    result.push_str(OMITTED);
+    result
+}
+
+/// Issue data comes from the app's committed projection. Reuse its severity
+/// and cause ordering and never let raw metadata displace the issue itself.
+fn ranked_issues(issues_data: &str, limit: usize) -> String {
+    use wfdiag_native_issues::{Issue, next_steps::do_this_first, projection::project_issues};
+    let Ok(issues) = serde_json::from_str::<Vec<Issue>>(issues_data) else {
+        return json_to_readable_text(issues_data, limit);
+    };
+    let records = do_this_first(&project_issues(&issues), usize::MAX)
+        .into_iter()
+        .filter_map(|step| {
+            let issue = issues.iter().find(|i| i.id == step.issue_id)?;
+            let summary = format!("[{:?}] {} | {}", issue.severity, issue.id, issue.title);
+            let full = format!(
+                "{summary} | {}",
+                issue.description.replace(['\n', '\r'], " ")
+            );
+            Some(if full.chars().count() > limit / 3 {
+                summary
+            } else {
+                full
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fit_records(&records, limit)
 }
 
 /// Render a JSON value as readable text
@@ -324,7 +377,7 @@ Provide:
 /// Generate prompt for issue prioritization
 #[must_use]
 pub fn issue_prioritization_prompt(issues_data: &str, max_data_chars: usize) -> String {
-    let readable_data = json_to_readable_text(issues_data, max_data_chars);
+    let readable_data = ranked_issues(issues_data, max_data_chars);
     let length_hint = if max_data_chars <= COMPACT_BUDGET_CHARS {
         "Under 100 words."
     } else {
@@ -371,6 +424,28 @@ pub fn truncate_output(output: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_boundaries_keep_complete_values_and_prioritize_critical_issues() {
+        let row = "device: ✅";
+        let text = format!("{row}\n{}\nstate: bad", "oversized 🪟".repeat(200));
+        let bounded = fit_records(&text, 64);
+        assert!(bounded.starts_with(row));
+        assert!(bounded.contains("state: bad"));
+        assert!(!bounded.contains("oversized"));
+        assert!(bounded.chars().count() <= 64);
+        let mut input = Vec::new();
+        for index in 0..30 {
+            let severity = if index == 29 { "Critical" } else { "Info" };
+            input.push(serde_json::json!({
+                "id": format!("issue-{index}"), "category":"disk", "severity":severity, "status":"detected",
+                "title":"Disk full", "detected":true, "description":"Measured 1% free", "recommendation":"Back up files"
+            }));
+        }
+        let prompt = issue_prioritization_prompt(&serde_json::to_string(&input).unwrap(), 320);
+        assert!(prompt.contains("[Critical] issue-29 | Disk full | Measured 1% free"));
+        assert!(prompt.contains("additional records omitted"));
+    }
 
     #[test]
     fn test_truncate_output() {

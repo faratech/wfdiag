@@ -199,6 +199,26 @@ pub const fn route_provider(
     AIProvider::None
 }
 
+/// Reports, issue ranking, analysis and fix plans historically move away
+/// from a compact Windows model in Auto (#395). Once a larger window has
+/// actually been measured, retain the on-device provider for these tasks.
+#[must_use]
+pub fn wide_workload_provider(
+    preference: AIProviderPreference,
+    active: AIProvider,
+    available: ProviderAvailability,
+    windows_budget: usize,
+) -> AIProvider {
+    if preference == AIProviderPreference::Auto
+        && active == AIProvider::PhiSilica
+        && windows_budget <= 4_000
+    {
+        next_auto_route(preference, &[active], available).unwrap_or(active)
+    } else {
+        active
+    }
+}
+
 /// Next Auto candidate from the full fallback order — cloud included, with
 /// no consent gate. Owner decision 2026-09-24 (#395): reports and fix plans
 /// fall through to configured cloud keys without asking, because their
@@ -220,6 +240,29 @@ pub fn next_auto_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_small_windows_models_can_reroute_wide_workloads_in_auto() {
+        for (preference, budget, expected) in [
+            (AIProviderPreference::Auto, 2_500, AIProvider::FoundryLocal),
+            (AIProviderPreference::Auto, 12_000, AIProvider::PhiSilica),
+            (
+                AIProviderPreference::PhiSilica,
+                2_500,
+                AIProvider::PhiSilica,
+            ),
+            (
+                AIProviderPreference::PhiSilica,
+                12_000,
+                AIProvider::PhiSilica,
+            ),
+        ] {
+            assert_eq!(
+                wide_workload_provider(preference, AIProvider::PhiSilica, ALL_AVAILABLE, budget),
+                expected
+            );
+        }
+    }
 
     const ALL_AVAILABLE: ProviderAvailability = ProviderAvailability {
         aion: true,

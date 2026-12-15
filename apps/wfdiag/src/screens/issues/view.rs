@@ -1145,7 +1145,10 @@ pub(crate) fn issue_prioritization_panel(
             .provider_use
             .as_ref()
             .map_or_else(String::new, |provider_use| {
-                let mut text = format!("Provider: {}", provider_use.provider_id);
+                let mut text = report_provider_attribution(
+                    Some(&provider_use.provider_id),
+                    Some(provider_use),
+                );
                 if prioritization.cached {
                     text.push_str(" · cached");
                 }

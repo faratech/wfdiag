@@ -483,9 +483,17 @@ pub(crate) fn diagnostic_analysis_panel(
             let fallback = provider
                 .fallback_from
                 .as_deref()
-                .map(|source| format!(" · fallback from {source}"))
+                .map(|source| {
+                    format!(
+                        " · fallback from {}",
+                        crate::app::policy::provider_display_name_from_wire(source)
+                    )
+                })
                 .unwrap_or_default();
-            format!("AI Analysis · {}{model}{fallback}", provider.provider_id)
+            format!(
+                "AI Analysis · {}{model}{fallback}",
+                crate::app::policy::provider_display_name_from_wire(&provider.provider_id)
+            )
         },
     );
     let grounding: View = analysis

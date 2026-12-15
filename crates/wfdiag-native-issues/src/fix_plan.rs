@@ -39,7 +39,8 @@ pub fn build_fix_plan_prompt(
     catalog: &[RemediationMetadata],
     max_data_chars: usize,
 ) -> String {
-    let detected: Vec<&Issue> = issues.iter().filter(|issue| issue.detected).collect();
+    let mut detected: Vec<&Issue> = issues.iter().filter(|issue| issue.detected).collect();
+    detected.sort_by_key(|issue| crate::next_steps::severity_rank(issue.severity));
     let issue_lines = detected
         .iter()
         .map(|issue| {
@@ -90,15 +91,7 @@ pub fn build_fix_plan_prompt(
         })
         .collect::<Vec<_>>();
 
-    let data = truncate_to_chars(
-        &format!(
-            "DETECTED ISSUES (each lists the one remediation id allowed for it):\n{}\n\n\
-             REMEDIATION CATALOG (for context/descriptions only — not a free menu):\n{}",
-            issue_lines.join("\n"),
-            remediation_lines.join("\n")
-        ),
-        max_data_chars,
-    );
+    let data = plan_records(&detected, &issue_lines, &remediation_lines, max_data_chars);
 
     format!(
         "You are planning repairs for a Windows PC using ONLY this app's vetted remediations.\n\n\
@@ -197,26 +190,68 @@ fn unusable_plan() -> ParsedFixPlan {
     }
 }
 
-fn truncate_to_chars(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return text.to_string();
+/// Preserve the issue and its allowed action as a unit. Prefer a compact
+/// whole mapping over a description that would split the next mapping.
+fn plan_records(
+    detected: &[&Issue],
+    issues: &[String],
+    catalog: &[String],
+    limit: usize,
+) -> String {
+    const HEADER: &str = "DETECTED ISSUES (each lists the one remediation id allowed for it):";
+    const CATALOG: &str =
+        "\n\nREMEDIATION CATALOG (for context/descriptions only — not a free menu):";
+    const OMITTED: &str = "\n[truncated: additional records omitted]";
+    if limit < HEADER.len() + OMITTED.len() {
+        return if limit >= OMITTED.len() {
+            OMITTED.trim().into()
+        } else {
+            String::new()
+        };
     }
-    if max_chars == 0 {
-        return String::new();
+    let mut data = HEADER.to_owned();
+    let mut remaining = limit - HEADER.len() - OMITTED.len();
+    let mut skipped = false;
+    for (issue, line) in detected.iter().zip(issues) {
+        let compact;
+        let text = if line.chars().count() < remaining {
+            line
+        } else {
+            let action = issue.remediation.as_ref().map_or_else(
+                || "none".to_string(),
+                |r| format!("allowed remediation id: {}", r.id),
+            );
+            compact = format!(
+                "- {} [{:?}] {} ({action})",
+                issue.id, issue.severity, issue.title
+            );
+            &compact
+        };
+        let cost = text.chars().count() + 1;
+        if cost <= remaining {
+            data.push('\n');
+            data.push_str(text);
+            remaining -= cost;
+        } else {
+            skipped = true;
+        }
     }
-
-    let suffix = format!("… [truncated from {total} chars]");
-    let suffix_chars = suffix.chars().count();
-    if suffix_chars >= max_chars {
-        return suffix.chars().take(max_chars).collect();
+    for (index, line) in catalog.iter().enumerate() {
+        let prefix = if index == 0 { CATALOG } else { "" };
+        let cost = line.chars().count() + 1 + prefix.chars().count();
+        if cost > remaining {
+            skipped = true;
+            break;
+        }
+        data.push_str(prefix);
+        data.push('\n');
+        data.push_str(line);
+        remaining -= cost;
     }
-    let mut bounded = text
-        .chars()
-        .take(max_chars - suffix_chars)
-        .collect::<String>();
-    bounded.push_str(&suffix);
-    bounded
+    if skipped {
+        data.push_str(OMITTED);
+    }
+    data
 }
 
 #[cfg(test)]
@@ -264,6 +299,19 @@ mod tests {
             .next()
             .expect("prompt has a data prefix");
         assert!(data.contains("truncated"));
+    }
+
+    #[test]
+    fn compact_plan_preserves_critical_mapping_before_lower_priority_records() {
+        let mut high = issue("critical_disk", Some("open_disk_cleanup"));
+        high.severity = IssueSeverity::Critical;
+        high.description = "long value ".repeat(2_000);
+        let low = issue("warning_dns", Some("flush_dns"));
+        let prompt = build_fix_plan_prompt(&[low, high], remediation_catalog(), 240);
+        assert!(prompt.contains("critical_disk (allowed remediation id: open_disk_cleanup)"));
+        assert!(!prompt.contains("long value"));
+        assert!(!prompt.contains("warning_dns"));
+        assert!(prompt.contains("additional records omitted"));
     }
 
     #[test]

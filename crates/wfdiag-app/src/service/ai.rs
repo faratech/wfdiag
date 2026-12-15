@@ -66,8 +66,8 @@ use wfdiag_native_ai_chat::{
 };
 use wfdiag_native_ai_chat::{SubscriptionAuthState, auth_status_from_probe};
 use wfdiag_native_ai_provider::{
-    AIProvider, AIProviderPreference, AIProviderStatus, ModelCatalogRequest, next_auto_route,
-    parse_provider_preference,
+    AIProvider, AIProviderPreference, AIProviderStatus, ModelCatalogRequest,
+    parse_provider_preference, wide_workload_provider,
 };
 use wfdiag_native_ai_provider::{ProviderCacheControl, SubscriptionProbes};
 use wfdiag_native_ai_report::{ReportGeneration, ReportScan, ReportWorkerEvent};
@@ -1210,10 +1210,11 @@ impl AppService {
         };
         let provider = self.effective_ai_provider(&status);
         let preference = parse_provider_preference(&self.snapshot.settings.preferred_ai_provider);
-        let actual = wfdiag_native_ai_report::choose_report_provider(
+        let actual = wide_workload_provider(
             preference,
             provider,
-            next_auto_route(preference, &[provider], status.availability()),
+            status.availability(),
+            wfdiag_native_phi::retail_context_budget_chars(),
         );
         if let Some(outcome) =
             self.review_request(super::review::Work::Report(force_refresh), actual)
@@ -1225,7 +1226,8 @@ impl AppService {
                 session_id: session_id.clone(),
                 results: self.scan.snapshot().evidence(),
             },
-            provider,
+            provider: actual,
+            fallback_from: (actual != provider).then_some(provider),
             availability: status.availability(),
             comparison: None,
             force_refresh,
@@ -1237,7 +1239,7 @@ impl AppService {
             // Attribution from dispatch, not from the first Ack: a failure
             // before streaming must still say which provider failed
             // (R4-F4-3).
-            provider: Some(provider.to_string()),
+            provider: Some(actual.to_string()),
             ..crate::snapshot_ai::ReportSnapshot::default()
         };
         // The "Changed since last scan" section needs the newest stored scan.
@@ -1353,26 +1355,12 @@ impl AppService {
         };
         let preference = parse_provider_preference(&self.snapshot.settings.preferred_ai_provider);
         let active = self.effective_ai_provider(status);
-        // Workload routing, mirroring the fix-plan policy (fix_plan.rs
-        // initial_fix_plan_route): in `Auto`, a compact analysis moves from
-        // Phi to the next available private local model when one exists.
-        // Recorded in `fallback_from` so attribution stays transparent and a
-        // later retry cannot route back to the deliberately bypassed Phi.
-        // Without this, an Auto user on a Copilot+ PC where Phi probes ready
-        // but generation persistently fails could never complete an
-        // interpretation that an explicit-Foundry user gets on the same
-        // machine.
-        let provider =
-            if preference == AIProviderPreference::Auto && active == AIProvider::PhiSilica {
-                next_auto_route(
-                    preference,
-                    &[AIProvider::AionInstruct, active],
-                    status.availability(),
-                )
-                .unwrap_or(active)
-            } else {
-                active
-            };
+        let provider = wide_workload_provider(
+            preference,
+            active,
+            status.availability(),
+            wfdiag_native_phi::retail_context_budget_chars(),
+        );
         Ok(AnalysisRoute {
             preference,
             provider,
@@ -2766,6 +2754,46 @@ impl AppService {
             queue.wake();
         });
         DispatchOutcome::accepted_request(request)
+    }
+
+    /// Keep an update to the Windows model from relabelling old answers.
+    /// First discovery is not a replacement, even if a cold model just loaded.
+    pub(super) fn adopt_provider_status(&mut self, status: &AIProviderStatus) {
+        let changed = self
+            .snapshot
+            .provider_status
+            .as_ref()
+            .is_some_and(|previous| {
+                (previous.phi_silica_ready && !status.phi_silica_ready)
+                    || (previous.windows_model().is_some()
+                        && previous.windows_model() != status.windows_model())
+            });
+        self.snapshot.provider_status = Some(status.clone());
+        if !changed {
+            return;
+        }
+        let retail = |usage: &wfdiag_native_ai_chat::ProviderUse| usage.provider_id == "phi_silica";
+        let ai = &self.snapshot.ai;
+        let clear_chat = ai.chat.provider.as_deref() == Some("phi_silica");
+        let stale = Invalidation {
+            report: ai.report.provider.as_deref() == Some("phi_silica"),
+            analyses: ai
+                .analyses
+                .values()
+                .any(|entry| entry.provider_use.as_ref().is_some_and(retail)),
+            prioritization: ai.prioritization.provider_use.as_ref().is_some_and(retail),
+            fix_plan: ai
+                .fix_plan
+                .plan
+                .as_ref()
+                .is_some_and(|plan| retail(&plan.provider_use)),
+        };
+        if clear_chat {
+            let _ = self.chat_cancel();
+            let _ = self.chat_reset();
+        }
+        self.apply_derived_invalidation(stale);
+        self.ports.ai.cache.clear(None);
     }
 
     fn invalidate_chatgpt_context(&mut self) {

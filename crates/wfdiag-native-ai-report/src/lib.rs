@@ -20,9 +20,7 @@ use wfdiag_native_ai_chat::{
     ChatEmitter, ChatMessage, ChatRole, DeltaPayload, DonePayload, ErrorPayload, ProviderUse,
     ToolExecutor, ToolFuture, ToolPayload, TurnStatus, run_chat_turn,
 };
-use wfdiag_native_ai_provider::{
-    AIProvider, AIProviderPreference, ProviderCaps, SharedAiCache, capabilities,
-};
+use wfdiag_native_ai_provider::{AIProvider, AIProviderPreference, ProviderCaps, SharedAiCache};
 use wfdiag_native_history::ComparisonResult;
 use wfdiag_native_issues::{
     DetectCtx, Issue, SharedScanEvidence, TaskResult, Timestamp, detect_all_with,
@@ -115,9 +113,18 @@ pub struct ReportScan {
     pub results: SharedScanEvidence,
 }
 
+/// A route approved before the asynchronous history comparison began.
+/// Never re-read settings and select a different provider after review.
+#[derive(Debug, Clone, Copy)]
+pub struct ReportRoute {
+    pub provider: AIProvider,
+    pub fallback_from: Option<AIProvider>,
+}
+
 /// All shell-independent data needed to prepare one report.
 #[derive(Debug, Clone)]
 pub struct ReportRequest {
+    pub reviewed_route: Option<ReportRoute>,
     pub scan: ReportScan,
     pub comparison: Option<ComparisonResult>,
     pub force_refresh: bool,
@@ -138,11 +145,8 @@ pub type ReportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// reroute) back to the core.
 pub use wfdiag_native_ai_chat::ResolvedChatProvider as ResolvedReportProvider;
 
-/// Provider routing/configuration boundary. The report core owns the policy:
-/// Auto may move a Phi-wide report to the next available candidate in the
-/// full fallback order — cloud included, per the owner decision on #395
-/// (2026-09-24); there is no consent flow on this path, the fall-through is
-/// silent by ruling.
+/// Standalone report routing and configuration. The application worker
+/// instead submits the exact route bound during the interactive review.
 pub trait ReportProviderResolver: Send + Sync + 'static {
     fn preference(&self) -> AIProviderPreference;
 
@@ -227,7 +231,10 @@ impl ReportService {
             );
         }
 
-        match self.prepare(&request, resolver.as_ref()).await? {
+        match self
+            .prepare(&request, resolver.as_ref(), emitter.as_ref())
+            .await?
+        {
             PreparedReport::Cached(ack) => Ok(ack),
             PreparedReport::Streaming {
                 provider,
@@ -254,21 +261,13 @@ impl ReportService {
         &self,
         request: &ReportRequest,
         resolver: &dyn ReportProviderResolver,
+        emitter: &dyn ReportEmitter,
     ) -> Result<PreparedReport, String> {
-        let preference = resolver.preference();
-        let initial_provider = resolver.determine_active(preference).await;
-        let provider = choose_report_provider(
-            preference,
-            initial_provider,
-            if preference == AIProviderPreference::Auto && initial_provider == AIProvider::PhiSilica
-            {
-                resolver
-                    .next_auto_local(preference, &[initial_provider])
-                    .await
-            } else {
-                None
-            },
-        );
+        let route = match request.reviewed_route {
+            Some(route) => route,
+            None => resolve_route(resolver).await,
+        };
+        let provider = route.provider;
         if provider == AIProvider::None {
             return Err(
                 "No AI provider available. Add an API key (OpenAI, Anthropic or Gemini) in Settings, sign in with a ChatGPT or Claude subscription, or install Foundry Local or Ollama for local AI."
@@ -277,6 +276,13 @@ impl ReportService {
         }
 
         let concrete = resolver.resolve(provider).await?;
+        concrete
+            .load_ondevice(provider, CancellationToken::new(), |label| {
+                emitter.preparing(label);
+            })
+            .await?;
+        let profile = concrete.chat.ondevice_context();
+        let fingerprint = profile.map(|model| model.fingerprint(&concrete.config_fingerprint));
         let previous_scan_id = request
             .comparison
             .as_ref()
@@ -284,15 +290,18 @@ impl ReportService {
         let cache_hash = report_cache_hash(
             &request.scan.results,
             previous_scan_id,
-            &concrete.config_fingerprint,
+            fingerprint
+                .as_deref()
+                .unwrap_or(&concrete.config_fingerprint),
         );
-        let provider_use = ProviderUse::for_provider(
-            provider,
-            (provider != initial_provider).then_some(initial_provider),
-        )
-        .with_requested_model(concrete.requested_model.as_deref());
+        let mut provider_use = ProviderUse::for_provider(provider, route.fallback_from)
+            .with_requested_model(concrete.requested_model.as_deref());
+        if let Some(model) = profile {
+            model.attribute(&mut provider_use);
+        }
         let cache_key = format!("report:{provider}:{cache_hash}");
-        if !request.force_refresh
+        if concrete.cache_allowed()
+            && !request.force_refresh
             && let Some(cached) = self.cache.get(&cache_key)
         {
             return Ok(PreparedReport::Cached(ReportAck {
@@ -304,33 +313,8 @@ impl ReportService {
             }));
         }
 
-        let caps = capabilities(provider);
-        let compact = caps.context_budget_chars <= 4_000;
-        let data_budget = if compact {
-            800
-        } else {
-            (caps.context_budget_chars / 2).min(20_000)
-        };
-        let detect_ctx = DetectCtx {
-            parsed_cache: std::cell::RefCell::new(HashMap::new()),
-            results: request.scan.results.as_ref(),
-            now: request.detection_now,
-            temp_file_count: None,
-        };
-        let issues = detect_all_with(&detect_ctx, &|_| None);
-        let context = build_report_context(
-            &request.scan.results,
-            &issues,
-            request.comparison.as_ref(),
-            data_budget,
-        )?;
-        let system = if compact {
-            format!("{REPORT_SYSTEM}{REPORT_SYSTEM_COMPACT_SUFFIX}")
-        } else {
-            REPORT_SYSTEM.to_string()
-        };
-        let prompt = format!("Scan data:\n\n{context}");
-
+        let caps = concrete.caps(provider);
+        let (system, prompt) = report_prompt(request, caps, &concrete).await?;
         Ok(PreparedReport::Streaming {
             provider,
             cache_key,
@@ -426,6 +410,82 @@ impl ReportService {
     }
 }
 
+async fn resolve_route(resolver: &dyn ReportProviderResolver) -> ReportRoute {
+    let preference = resolver.preference();
+    let initial_provider = resolver.determine_active(preference).await;
+    let provider = choose_report_provider(
+        preference,
+        initial_provider,
+        if preference == AIProviderPreference::Auto && initial_provider == AIProvider::PhiSilica {
+            resolver
+                .next_auto_local(preference, &[initial_provider])
+                .await
+        } else {
+            None
+        },
+    );
+    ReportRoute {
+        provider,
+        fallback_from: (provider != initial_provider).then_some(initial_provider),
+    }
+}
+
+async fn report_prompt(
+    request: &ReportRequest,
+    caps: ProviderCaps,
+    concrete: &ResolvedReportProvider,
+) -> Result<(String, String), String> {
+    let compact = caps.context_budget_chars <= 4_000;
+    let mut budget = if compact {
+        800
+    } else {
+        (caps.context_budget_chars / 2).min(20_000)
+    };
+    let issues = {
+        let detect_ctx = DetectCtx {
+            parsed_cache: std::cell::RefCell::new(HashMap::new()),
+            results: request.scan.results.as_ref(),
+            now: request.detection_now,
+            temp_file_count: None,
+        };
+        detect_all_with(&detect_ctx, &|_| None)
+    };
+    let system = if compact {
+        format!("{REPORT_SYSTEM}{REPORT_SYSTEM_COMPACT_SUFFIX}")
+    } else {
+        REPORT_SYSTEM.to_string()
+    };
+    let prompt = loop {
+        let context = build_report_context(
+            &request.scan.results,
+            &issues,
+            request.comparison.as_ref(),
+            budget,
+        )?;
+        let prompt = format!("Scan data:\n\n{context}");
+        if concrete.chat.ondevice_context().is_none()
+            || concrete
+                .chat
+                .prompt_fits(&wfdiag_native_ai_chat::ChatRequest {
+                    system: Some(system.clone()),
+                    messages: vec![ChatMessage::user(prompt.clone())],
+                    tools: vec![],
+                    max_tokens: None,
+                })
+                .await?
+        {
+            break prompt;
+        }
+        if budget <= 400 {
+            return Err("The report's required evidence exceeds the Windows AI context. Try a targeted scan.".into());
+        }
+        // Rebuild the packet, preserving provenance and whole records.
+        budget = (budget * 3 / 4).max(400);
+    };
+
+    Ok((system, prompt))
+}
+
 struct ReportTask {
     service: ReportService,
     cache_key: String,
@@ -471,7 +531,8 @@ impl ReportTask {
         )
         .await;
 
-        if matches!(outcome, Ok(TurnStatus::Completed { ref finish_reason }) if finish_reason == "stop")
+        if self.concrete.cache_allowed()
+            && matches!(outcome, Ok(TurnStatus::Completed { ref finish_reason }) if finish_reason == "stop")
             && let Some(last) = self.messages.last()
             && matches!(last.role, ChatRole::Assistant)
             && !last.content.is_empty()
@@ -825,11 +886,15 @@ mod tests {
     }
 
     struct FixedProvider {
+        model: Option<wfdiag_native_ai_chat::OnDeviceContext>,
         delay: bool,
         calls: AtomicUsize,
     }
 
     impl ChatProvider for FixedProvider {
+        fn ondevice_context(&self) -> Option<&wfdiag_native_ai_chat::OnDeviceContext> {
+            self.model.as_ref()
+        }
         fn stream<'a>(
             &'a self,
             _request: &'a ChatRequest,
@@ -911,6 +976,7 @@ mod tests {
 
     fn request() -> ReportRequest {
         ReportRequest {
+            reviewed_route: None,
             scan: ReportScan {
                 session_id: "scan_1".to_string(),
                 results: Arc::new(HashMap::from([(
@@ -925,10 +991,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reviewed_windows_route_and_version_control_cache_reuse_and_attribution() {
+        let service = ReportService::new(SharedAiCache::new(10));
+        for (revision, cached) in [
+            (Some("1"), false),
+            (Some("1"), true),
+            (Some("2"), false),
+            (None, false),
+            (None, false),
+        ] {
+            let model = wfdiag_native_ai_chat::OnDeviceContext {
+                label: revision.map(|r| format!("Model {r}")),
+                cache_identity: revision.map(str::to_owned),
+                budget_chars: 12_000,
+            };
+            let resolver = Arc::new(FixedResolver {
+                provider: Arc::new(FixedProvider {
+                    model: Some(model.clone()),
+                    delay: false,
+                    calls: AtomicUsize::new(0),
+                }),
+            });
+            let mut scan = request();
+            // The resolver would independently choose the cloud. The worker
+            // must honor the on-device route that was already reviewed.
+            scan.reviewed_route = Some(ReportRoute {
+                provider: AIProvider::PhiSilica,
+                fallback_from: None,
+            });
+            let ack = service
+                .generate(
+                    scan,
+                    resolver.clone(),
+                    Arc::new(RecordingEmitter::default()),
+                )
+                .await
+                .unwrap();
+            while service.is_in_flight(&ack.report_id) {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(ack.provider, "phi_silica");
+            assert_eq!(ack.cached, cached);
+            assert_eq!(
+                ack.provider_use.actual_models,
+                model.label.into_iter().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                resolver.provider.calls.load(Ordering::SeqCst),
+                usize::from(!cached)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn completed_report_streams_then_hits_shared_cache() {
         let cache = SharedAiCache::new(10);
         let service = ReportService::new(cache);
         let provider = Arc::new(FixedProvider {
+            model: None,
             delay: false,
             calls: AtomicUsize::new(0),
         });
@@ -957,6 +1077,7 @@ mod tests {
     async fn duplicate_generation_is_rejected_and_cancel_waits_for_cleanup() {
         let service = ReportService::new(SharedAiCache::new(10));
         let provider = Arc::new(FixedProvider {
+            model: None,
             delay: true,
             calls: AtomicUsize::new(0),
         });

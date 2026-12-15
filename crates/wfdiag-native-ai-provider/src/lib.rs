@@ -64,7 +64,7 @@ pub use credential_store::{
 pub use fallback::{
     AUTO_FALLBACK_ORDER, FallbackCandidate, ProviderTrustZone, crosses_local_to_cloud,
     next_auto_route, next_fallback_candidate, provider_fallback_plan, provider_trust_zone,
-    route_provider,
+    route_provider, wide_workload_provider,
 };
 pub use local_probes::{
     FoundryCliEndpointSource, ProcessSubscriptionCliStatusSource, SUBSCRIPTION_OVERRIDE_ENV_VARS,
@@ -405,6 +405,20 @@ pub struct AIProviderStatus {
 }
 
 impl AIProviderStatus {
+    /// A named retail model comes from the actual Windows runtime. A blank
+    /// row or an unavailable provider cannot identify a model.
+    #[must_use]
+    pub fn windows_model(&self) -> Option<&str> {
+        if !self.phi_silica_ready {
+            return None;
+        }
+        self.providers
+            .iter()
+            .find(|p| p.id == AIProvider::PhiSilica)
+            .and_then(|row| row.model.as_deref())
+            .filter(|s| !s.trim().is_empty())
+    }
+
     /// Project the public status rows back into the pure routing snapshot.
     ///
     /// Current status payloads always contain every provider row, and those

@@ -26,8 +26,8 @@ mod ondevice;
 #[cfg(any(windows, test))]
 mod stream;
 pub use ondevice::{
-    OnDeviceSetupBackend, PreparationProgress, PreparationStage, generate_ondevice_response,
-    prepare_ondevice,
+    OnDeviceSetupBackend, PreparationProgress, PreparationStage, generate_loaded_response,
+    generate_ondevice_response, prepare_ondevice,
 };
 
 // WinRT/COM work lives here; unsafe is scoped to this module and the
@@ -44,9 +44,30 @@ pub use runtime::{
 };
 
 use wfdiag_native_ai_chat::{
-    ChatProvider, ChatRequest, ChatTurn, FinishReason, flatten_chat_request,
+    ChatProvider, ChatRequest, ChatTurn, FinishReason, OnDeviceContext, flatten_chat_request,
 };
 use wfdiag_native_ai_provider::{BackendFuture, PhiStatusSnapshot, PhiStatusSource};
+
+/// Prepare before sizing the evidence and before looking up a cached result.
+pub async fn prepare_model_context(
+    engine: OnDeviceModelEngine,
+    cancel: impl Fn() -> bool + Send + 'static,
+) -> Result<OnDeviceContext, String> {
+    prepare_ondevice(engine, cancel).await?;
+    match engine {
+        OnDeviceModelEngine::PhiSilica => runtime::retail_context()
+            .ok_or_else(|| "The Windows AI model changed. Try again.".into()),
+        OnDeviceModelEngine::AionInstruct => Ok(OnDeviceContext {
+            label: Some("Aion Instruct Preview".into()),
+            // The developer framework does not expose a verifiable revision.
+            cache_identity: None,
+            budget_chars: wfdiag_native_ai_provider::capabilities(
+                wfdiag_native_ai_provider::AIProvider::AionInstruct,
+            )
+            .context_budget_chars,
+        }),
+    }
+}
 
 /// Chat adapter for an explicitly selected on-device backend.
 ///
@@ -59,6 +80,7 @@ use wfdiag_native_ai_provider::{BackendFuture, PhiStatusSnapshot, PhiStatusSourc
 #[derive(Clone)]
 pub struct PhiChatProvider {
     engine: OnDeviceModelEngine,
+    loaded: std::sync::OnceLock<OnDeviceContext>,
     is_cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -72,6 +94,7 @@ impl Default for PhiChatProvider {
     fn default() -> Self {
         Self {
             engine: OnDeviceModelEngine::PhiSilica,
+            loaded: std::sync::OnceLock::new(),
             is_cancelled: std::sync::Arc::new(|| false),
         }
     }
@@ -85,14 +108,8 @@ impl PhiChatProvider {
     ) -> Self {
         Self {
             engine,
+            loaded: std::sync::OnceLock::new(),
             is_cancelled: std::sync::Arc::new(is_cancelled),
-        }
-    }
-
-    fn model_label(&self) -> Option<String> {
-        match self.engine {
-            OnDeviceModelEngine::AionInstruct => Some("Aion Instruct Preview".into()),
-            OnDeviceModelEngine::PhiSilica => retail_model_identity().map(|id| id.label()),
         }
     }
 
@@ -100,12 +117,31 @@ impl PhiChatProvider {
     pub fn new(is_cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
             engine: OnDeviceModelEngine::PhiSilica,
+            loaded: std::sync::OnceLock::new(),
             is_cancelled: std::sync::Arc::new(is_cancelled),
         }
     }
 }
 
 impl ChatProvider for PhiChatProvider {
+    fn ondevice_context(&self) -> Option<&OnDeviceContext> {
+        self.loaded.get()
+    }
+
+    fn prompt_fits<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+    ) -> BackendFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            if self.engine != OnDeviceModelEngine::PhiSilica {
+                return Ok(true);
+            }
+            Ok(measure_prompt_fit(&flatten_chat_request(request))
+                .await?
+                .fits)
+        })
+    }
+
     fn preparation_label(&self) -> Option<&str> {
         Some(match self.engine {
             OnDeviceModelEngine::PhiSilica => "Loading Windows AI on this device…",
@@ -118,9 +154,16 @@ impl ChatProvider for PhiChatProvider {
         cancel: tokio_util::sync::CancellationToken,
     ) -> BackendFuture<'_, Result<String, String>> {
         Box::pin(async move {
+            if let Some(loaded) = self.loaded.get() {
+                return Ok(loaded.label.clone().unwrap_or_default());
+            }
             let external = self.is_cancelled.clone();
-            prepare_ondevice(self.engine, move || cancel.is_cancelled() || external()).await?;
-            Ok(self.model_label().unwrap_or_default())
+            let context =
+                prepare_model_context(self.engine, move || cancel.is_cancelled() || external())
+                    .await?;
+            let label = context.label.clone().unwrap_or_default();
+            let _ = self.loaded.set(context);
+            Ok(label)
         })
     }
 
@@ -135,6 +178,7 @@ impl ChatProvider for PhiChatProvider {
             let result = ondevice::generate_prepared(
                 self.engine,
                 &flatten_chat_request(request),
+                self.loaded.get().cloned(),
                 move || is_cancelled(),
                 Some(tx),
             )
@@ -148,7 +192,12 @@ impl ChatProvider for PhiChatProvider {
                 text,
                 tool_calls: Vec::new(),
                 finished,
-                actual_models: self.model_label().into_iter().collect(),
+                actual_models: self
+                    .loaded
+                    .get()
+                    .and_then(|model| model.label.clone())
+                    .into_iter()
+                    .collect(),
                 provider_replay: None,
             })
         })

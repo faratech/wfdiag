@@ -53,6 +53,24 @@ pub struct PhiPromptFit {
     pub fits: bool,
 }
 
+impl PhiPromptFit {
+    /// Bound retries even when the runtime supplies no useful estimate.
+    /// Never treat a UTF-16 offset as a UTF-8 slicing index.
+    #[must_use]
+    pub fn reduced_budget(self, budget: usize, minimum: usize) -> Option<usize> {
+        if self.fits || budget <= minimum {
+            return None;
+        }
+        let excess = self
+            .input_utf16_units
+            .saturating_sub(self.usable_utf16_units);
+        let reduction = usize::try_from(excess)
+            .unwrap_or(usize::MAX)
+            .max(budget.div_ceil(4));
+        Some(budget.saturating_sub(reduction).max(minimum))
+    }
+}
+
 /// Response from Windows AI analysis
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhiSilicaAnalysisResponse {
@@ -422,16 +440,45 @@ impl RetailModelIdentity {
     }
 }
 
-static RETAIL_IDENTITY: std::sync::Mutex<Option<RetailModelIdentity>> = std::sync::Mutex::new(None);
+#[derive(Clone)]
+struct RetailModel {
+    identity: Option<RetailModelIdentity>,
+    units: Option<u64>,
+}
 
-/// Returns only metadata supplied by the live runtime. The SDK version, build
-/// number, processor and prompt capacity cannot identify a Windows AI model.
-#[must_use]
-pub fn retail_model_identity() -> Option<RetailModelIdentity> {
-    RETAIL_IDENTITY
+impl RetailModel {
+    fn context(&self) -> wfdiag_native_ai_chat::OnDeviceContext {
+        let identity = self.identity.as_ref();
+        wfdiag_native_ai_chat::OnDeviceContext {
+            label: identity.map(RetailModelIdentity::label),
+            cache_identity: identity.and_then(|id| {
+                id.version
+                    .as_ref()
+                    .map(|version| format!("{:?}:{version:?}", id.name))
+            }),
+            budget_chars: context_budget_from_usable_units(self.units),
+        }
+    }
+}
+
+static RETAIL_MODEL: std::sync::Mutex<Option<RetailModel>> = std::sync::Mutex::new(None);
+
+fn retail_model() -> std::sync::MutexGuard<'static, Option<RetailModel>> {
+    RETAIL_MODEL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+}
+
+/// Only the live runtime can name the model.
+#[must_use]
+pub fn retail_model_identity() -> Option<RetailModelIdentity> {
+    retail_model()
+        .as_ref()
+        .and_then(|model| model.identity.clone())
+}
+
+pub(super) fn retail_context() -> Option<wfdiag_native_ai_chat::OnDeviceContext> {
+    retail_model().as_ref().map(RetailModel::context)
 }
 
 #[cfg(windows)]
@@ -453,22 +500,14 @@ fn create_language_model(
         model.ModelName().ok().map(|s| s.to_string_lossy()),
         model.ModelVersion().ok().map(|s| s.to_string_lossy()),
     );
-    *RETAIL_IDENTITY
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = identity;
+    // Never publish one model's identity next to another model's capacity.
+    let units = measure_retail_capacity(&model);
+    if is_cancelled() {
+        return Err("Windows AI model loading cancelled.".into());
+    }
+    *retail_model() = Some(RetailModel { identity, units });
     Ok(model)
 }
-
-/// Cached usable prompt capacity (in UTF-16 code units) measured on the active
-/// retail `Microsoft.Windows.AI.Text.LanguageModel`. Zero means unmeasured.
-static RETAIL_USABLE_PROMPT_UNITS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// Probe length used with `GetUsablePromptLength` to detect expanded-context
-/// retail models (e.g. retail Aion 1.0's 32K-token window) without allocating
-/// an excessive temporary string.
-#[cfg(windows)]
-const RETAIL_CAPACITY_PROBE_LEN: usize = 65_536;
 
 /// Minimum usable UTF-16 units required before treating the retail
 /// `LanguageModel` as an expanded-context model (12,000-char budget) instead
@@ -491,8 +530,7 @@ pub const fn context_budget_from_usable_units(usable_units: Option<u64>) -> usiz
 /// `Microsoft.Windows.AI.Text.LanguageModel`, or `None` if not yet loaded.
 #[must_use]
 pub fn retail_usable_prompt_units() -> Option<u64> {
-    let units = RETAIL_USABLE_PROMPT_UNITS.load(std::sync::atomic::Ordering::Relaxed);
-    (units > 0).then_some(units)
+    retail_model().as_ref().and_then(|model| model.units)
 }
 
 /// Returns the prompt character budget for the retail `LanguageModel` based on
@@ -503,27 +541,25 @@ pub fn retail_context_budget_chars() -> usize {
 }
 
 #[cfg(windows)]
-fn record_retail_capacity(model: &crate::windows_ai_bindings::LanguageModel) {
-    use windows_core::HSTRING;
-
-    let probe = HSTRING::from("a".repeat(RETAIL_CAPACITY_PROBE_LEN));
-    match model.GetUsablePromptLength(&probe) {
-        Ok(units) if units > 0 => {
-            RETAIL_USABLE_PROMPT_UNITS.store(units, std::sync::atomic::Ordering::Relaxed);
-            log_phi_silica(&format!(
-                "Measured retail LanguageModel usable prompt capacity: {units} UTF-16 units (budget={} chars)",
-                context_budget_from_usable_units(Some(units))
-            ));
-        }
-        Ok(_) => {}
-        Err(error) => {
-            log_phi_silica(&format!(
-                "Could not probe retail LanguageModel capacity: 0x{:08X}: {}",
-                error.code().0.cast_unsigned(),
-                error.message()
-            ));
-        }
+fn measure_retail_capacity(model: &crate::windows_ai_bindings::LanguageModel) -> Option<u64> {
+    use std::fmt::Write as _;
+    // A run of one letter compresses into very few tokens. Measure a fixed,
+    // synthetic mix of diagnostic labels, symbols, numbers and Unicode.
+    // This estimate chooses the budget. Every actual prompt is measured too.
+    let mut sample = String::with_capacity(36_000);
+    for index in 0..512 {
+        let _ = writeln!(
+            sample,
+            "disk_{index}: free={} MiB | status=warning | Δ={} | check #{index}",
+            index * 73,
+            index % 17
+        );
     }
+    let probe = windows_core::HSTRING::from(sample);
+    model
+        .GetUsablePromptLength(&probe)
+        .ok()
+        .filter(|&units| units > 0)
 }
 
 #[cfg(windows)]
@@ -533,7 +569,6 @@ fn ensure_cached_model_locked(
 ) -> Result<(), String> {
     if cached.is_none() {
         let model = create_language_model(is_cancelled)?;
-        record_retail_capacity(&model);
         *cached = Some(model);
     }
     Ok(())
@@ -541,10 +576,7 @@ fn ensure_cached_model_locked(
 
 #[cfg(windows)]
 fn invalidate_cached_model_locked(cached: &mut Option<crate::windows_ai_bindings::LanguageModel>) {
-    *RETAIL_IDENTITY
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    RETAIL_USABLE_PROMPT_UNITS.store(0, std::sync::atomic::Ordering::Relaxed);
+    *retail_model() = None;
     if let Some(model) = cached.take() {
         use windows_core::Interface;
         let _ = model
@@ -1104,7 +1136,7 @@ pub async fn ensure_phi_silica_ready() -> Result<(), String> {
     crate::prepare_ondevice(OnDeviceModelEngine::PhiSilica, || false).await
 }
 
-/// Ask the installed Phi runtime how much of this exact prompt fits. This is
+/// Ask the installed Windows AI runtime how much of this exact prompt fits. This is
 /// useful to callers assembling an evidence packet: if `fits` is false they
 /// can rebuild it with fewer whole records instead of chopping off the latest
 /// user question.
@@ -1252,7 +1284,7 @@ fn generate_with_model(
     let fit = prompt_fit_for_model(model, prompt).map_err(GenerationFailure::runtime)?;
     if !fit.fits {
         return Err(GenerationFailure::request(format!(
-            "Windows AI prompt does not fit the runtime context: {} of {} UTF-16 units are usable. Rebuild the evidence packet with fewer complete records; do not truncate the current question.",
+            "Windows AI can use {} of {} input units. Try a shorter question or a targeted scan.",
             fit.usable_utf16_units, fit.input_utf16_units
         )));
     }
@@ -1377,6 +1409,7 @@ fn complete_generation_response(
 #[cfg(windows)]
 pub(crate) async fn generate_response_streaming(
     prompt: &str,
+    expected: Option<wfdiag_native_ai_chat::OnDeviceContext>,
     is_cancelled: impl Fn() -> bool + Send + 'static,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<String, GenerationFailure> {
@@ -1388,6 +1421,13 @@ pub(crate) async fn generate_response_streaming(
         // generation call below.
         let _apartment = prepare_phi_runtime(&is_cancelled, None)?;
         ensure_cached_model_locked(&mut cached, &is_cancelled)?;
+        if let Some(expected) = expected
+            && retail_context().as_ref() != Some(&expected)
+        {
+            return Err(GenerationFailure::request(
+                "The Windows AI model changed. Refresh the provider and try again.",
+            ));
+        }
         let Some(model) = cached.as_ref() else {
             return Err(GenerationFailure::runtime(
                 "Windows AI model was unavailable after preparation",
@@ -1408,7 +1448,7 @@ pub async fn generate_response(
     prompt: &str,
     is_cancelled: impl Fn() -> bool + Send + 'static,
 ) -> Result<String, String> {
-    generate_response_streaming(prompt, is_cancelled, None)
+    generate_response_streaming(prompt, None, is_cancelled, None)
         .await
         .map_err(GenerationFailure::into_message)
 }
@@ -1459,6 +1499,57 @@ mod tests {
                 Err(GenerationFailure::Runtime(_))
             ));
         }
+    }
+
+    #[test]
+    fn reassembly_reduces_the_budget_until_the_minimum_without_cutting_strings() {
+        let fit = PhiPromptFit {
+            input_utf16_units: 1_000,
+            usable_utf16_units: 999,
+            fits: false,
+        };
+        assert_eq!(fit.reduced_budget(800, 320), Some(600));
+        assert_eq!(fit.reduced_budget(321, 320), Some(320));
+        assert_eq!(fit.reduced_budget(320, 320), None);
+        assert_eq!(
+            PhiPromptFit { fits: true, ..fit }.reduced_budget(800, 320),
+            None
+        );
+    }
+
+    #[test]
+    fn a_runtime_revision_partitions_caches_and_capacity_never_invents_a_name() {
+        let profile = |version: Option<&str>| {
+            RetailModel {
+                identity: Some(RetailModelIdentity {
+                    name: "Test model".into(),
+                    version: version.map(str::to_owned),
+                }),
+                units: Some(25_000),
+            }
+            .context()
+        };
+        let model = profile(Some("1.0"));
+        assert_eq!(model.budget_chars, 12_000);
+        assert_ne!(
+            model.fingerprint("same"),
+            profile(Some("2.0")).fingerprint("same")
+        );
+        assert_eq!(profile(None).label.as_deref(), Some("Test model"));
+        assert!(profile(None).cache_identity.is_none());
+        let unknown = RetailModel {
+            identity: None,
+            units: Some(30_000),
+        }
+        .context();
+        assert!(unknown.label.is_none());
+        assert!(unknown.cache_identity.is_none());
+        let mut usage = wfdiag_native_ai_chat::ProviderUse::for_provider(
+            wfdiag_native_ai_provider::AIProvider::PhiSilica,
+            None,
+        );
+        model.attribute(&mut usage);
+        assert_eq!(usage.actual_models, ["Test model (1.0)"]);
     }
 
     #[test]

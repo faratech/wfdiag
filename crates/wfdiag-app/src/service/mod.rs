@@ -2478,7 +2478,7 @@ impl AppService {
                 self.snapshot.provider_loading = false;
                 match status {
                     Ok(status) => {
-                        self.snapshot.provider_status = Some((*status).clone());
+                        self.adopt_provider_status(&status);
                         self.queue
                             .push(AppEvent::Provider(ProviderEvent::Status(status.clone())));
                         let preference = parse_provider_preference(
@@ -2521,7 +2521,7 @@ impl AppService {
                 self.snapshot.provider_loading = false;
                 match status {
                     Ok(status) => {
-                        self.snapshot.provider_status = Some((*status).clone());
+                        self.adopt_provider_status(&status);
                         // Keep the snapshot's settings in sync with the applied
                         // preference and persist it when the preference was
                         // changed outside a full SaveSettings round-trip.

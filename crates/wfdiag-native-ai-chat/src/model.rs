@@ -2,6 +2,29 @@ use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 use wfdiag_native_ai_provider::AIProvider;
 
+/// Metadata from one loaded on-device model. A readable name alone cannot
+/// distinguish model updates, so only a verified revision permits cache reuse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnDeviceContext {
+    pub label: Option<String>,
+    pub cache_identity: Option<String>,
+    pub budget_chars: usize,
+}
+
+impl OnDeviceContext {
+    #[must_use]
+    pub fn fingerprint(&self, base: &str) -> String {
+        format!(
+            "{base}|windows-ai-v2|{:?}|{}",
+            self.cache_identity, self.budget_chars
+        )
+    }
+
+    pub fn attribute(&self, usage: &mut ProviderUse) {
+        usage.set_actual_models(self.label.iter().cloned());
+    }
+}
+
 /// Role in the provider-neutral canonical conversation history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -35,6 +35,7 @@ use crate::{
 pub struct ReportGeneration {
     pub scan: ReportScan,
     pub provider: AIProvider,
+    pub fallback_from: Option<AIProvider>,
     pub availability: ProviderAvailability,
     pub comparison: Option<ComparisonResult>,
     pub force_refresh: bool,
@@ -224,14 +225,11 @@ impl ReportEmitter for WorkerReportEmitter {
             request_id: self.request_id,
             message: message.into(),
         };
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.terminal_sent {
-            return;
-        }
-        if state.acknowledged {
+        // Model loading now precedes the cache lookup and acknowledgement.
+        // Publish its status immediately, even on a cold first request.
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.terminal_sent {
             self.publish(event);
-        } else {
-            state.pending_events.push(event);
         }
     }
 
@@ -308,6 +306,7 @@ fn service_request(
     force_refresh: bool,
 ) -> ReportRequest {
     ReportRequest {
+        reviewed_route: None,
         scan,
         comparison,
         force_refresh,
@@ -325,6 +324,7 @@ impl WorkerState {
         let ReportGeneration {
             scan,
             provider,
+            fallback_from,
             availability,
             comparison,
             force_refresh,
@@ -335,7 +335,11 @@ impl WorkerState {
             Arc::clone(&self.wake),
             self.active.clone(),
         ));
-        let request = service_request(scan, comparison, force_refresh);
+        let mut request = service_request(scan, comparison, force_refresh);
+        request.reviewed_route = Some(crate::ReportRoute {
+            provider,
+            fallback_from,
+        });
         if cancel.is_cancelled() {
             emitter.cancel_once();
             return;
@@ -802,6 +806,7 @@ mod tests {
                     results: SharedScanEvidence::default(),
                 },
                 provider: AIProvider::OpenAI,
+                fallback_from: None,
                 availability: ProviderAvailability::default(),
                 comparison: None,
                 force_refresh: false,

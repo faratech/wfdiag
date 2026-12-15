@@ -229,7 +229,7 @@ pub(crate) enum OnboardingAction {
     SignIn(&'static str),
     /// Continue in Settings (local servers need an endpoint or model).
     OpenSettings,
-    /// Make on-device AI (Aion Instruct or Windows AI) the preference; the payload is the wire id.
+    /// Make Windows AI the preference; the payload is the wire id.
     PreferOnDevice(&'static str),
 }
 
@@ -1025,7 +1025,7 @@ impl PackageIdentitySource for ReactorPackageIdentitySource {
 pub(crate) fn provider_display_name(provider: AIProvider) -> &'static str {
     match provider {
         AIProvider::None => "No provider",
-        AIProvider::AionInstruct => "Aion Instruct",
+        AIProvider::AionInstruct => "Aion Instruct Preview",
         AIProvider::PhiSilica => "Windows AI",
         AIProvider::FoundryLocal => "Foundry Local",
         AIProvider::Ollama => "Ollama",

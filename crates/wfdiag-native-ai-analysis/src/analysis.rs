@@ -307,6 +307,75 @@ impl AnalysisConfigSource {
     }
 }
 
+/// All three one-shot workers share one model snapshot from resolution
+/// through evidence sizing, cache lookup, inference and attribution.
+pub(crate) struct PreparedConfig {
+    provider: AIProvider,
+    transport: ResolvedProviderConfig,
+    model: Option<wfdiag_native_ai_chat::OnDeviceContext>,
+}
+
+impl PreparedConfig {
+    pub(crate) async fn load(
+        provider: AIProvider,
+        resolved: impl std::future::Future<Output = Result<ResolvedProviderConfig, String>>,
+    ) -> Result<Self, String> {
+        let transport = resolved.await?;
+        let model = if let Some(engine) = ondevice_engine(provider) {
+            // The calling select! drops this future on cancellation. The
+            // native guard propagates that to the blocking WinRT operation.
+            Some(wfdiag_native_phi::prepare_model_context(engine, || false).await?)
+        } else {
+            None
+        };
+        Ok(Self {
+            provider,
+            transport,
+            model,
+        })
+    }
+
+    pub(crate) fn attribute(&self, usage: &mut ProviderUse) {
+        if let Some(model) = &self.model {
+            model.attribute(usage);
+        } else {
+            *usage = usage
+                .clone()
+                .with_requested_model(self.transport.model.as_deref());
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        let base = provider_config_fingerprint(self.provider, &self.transport);
+        match &self.model {
+            Some(model) => model.fingerprint(&base),
+            None => base,
+        }
+    }
+
+    fn cache_allowed(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_none_or(|model| model.cache_identity.is_some())
+    }
+
+    pub(crate) fn budget(&self) -> usize {
+        self.model.as_ref().map_or_else(
+            || one_shot_data_budget(self.provider),
+            |model| (model.budget_chars / 2).clamp(800, 20_000),
+        )
+    }
+}
+
+fn ondevice_engine(provider: AIProvider) -> Option<wfdiag_native_phi::OnDeviceModelEngine> {
+    use wfdiag_native_phi::OnDeviceModelEngine;
+    match provider {
+        AIProvider::PhiSilica => Some(OnDeviceModelEngine::PhiSilica),
+        AIProvider::AionInstruct => Some(OnDeviceModelEngine::AionInstruct),
+        _ => None,
+    }
+}
+
 struct WorkerState {
     config: AnalysisConfigSource,
     cache: SharedAiCache,
@@ -354,7 +423,7 @@ impl WorkerState {
         let resolved = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = self.config.resolve(provider) => Some(result),
+            result = PreparedConfig::load(provider, self.config.resolve(provider)) => Some(result),
         };
         let Some(resolved) = resolved else {
             self.cancelled(request_id, None, provider_use, None);
@@ -375,9 +444,9 @@ impl WorkerState {
                 return;
             }
         };
-        provider_use = provider_use.with_requested_model(cfg.model.as_deref());
-        let config_fingerprint = provider_config_fingerprint(provider, &cfg);
-        let base_data_budget = one_shot_data_budget(provider);
+        cfg.attribute(&mut provider_use);
+        let config_fingerprint = cfg.fingerprint();
+        let base_data_budget = cfg.budget();
 
         let Ok(grounding) = resolve_grounding(
             &generation.task_name,
@@ -406,7 +475,7 @@ impl WorkerState {
             self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
             return;
         }
-        let cached = if generation.force_refresh {
+        let cached = if generation.force_refresh || !cfg.cache_allowed() {
             None
         } else {
             self.cache.get(&identity.cache_key)
@@ -436,16 +505,20 @@ impl WorkerState {
 
         let data_budget =
             one_shot_effective_data_budget(provider, base_data_budget, grounding_context);
-        let prompt = prompts::diagnostic_interpretation_prompt(
-            &generation.task_name,
-            &generation.diagnostic_result.output,
-            data_budget,
-        );
-        let prompt = prompts::attach_grounding(prompt, grounding_context);
+        let render = |budget| {
+            prompts::attach_grounding(
+                prompts::diagnostic_interpretation_prompt(
+                    &generation.task_name,
+                    &generation.diagnostic_result.output,
+                    budget,
+                ),
+                grounding_context,
+            )
+        };
         let generated = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = one_shot(provider, &cfg, SYSTEM_PROMPT, PHI_ONE_SHOT_POLICY, "ANALYSIS TASK", &prompt, cancel.clone()) => Some(result),
+            result = one_shot(&cfg, SYSTEM_PROMPT, PHI_ONE_SHOT_POLICY, "ANALYSIS TASK", data_budget, render, cancel.clone()) => Some(result),
         };
         let Some(generated) = generated else {
             self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
@@ -457,8 +530,10 @@ impl WorkerState {
                     self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
                     return;
                 }
-                self.cache
-                    .insert(identity.cache_key.clone(), interpretation.clone());
+                if cfg.cache_allowed() {
+                    self.cache
+                        .insert(identity.cache_key.clone(), interpretation.clone());
+                }
                 self.done(
                     request_id,
                     identity,
@@ -523,7 +598,7 @@ impl WorkerState {
         let resolved = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = self.config.resolve(provider) => Some(result),
+            result = PreparedConfig::load(provider, self.config.resolve(provider)) => Some(result),
         };
         let Some(resolved) = resolved else {
             self.cancelled(request_id, None, provider_use, None);
@@ -536,9 +611,9 @@ impl WorkerState {
                 return;
             }
         };
-        provider_use = provider_use.with_requested_model(cfg.model.as_deref());
-        let config_fingerprint = provider_config_fingerprint(provider, &cfg);
-        let base_data_budget = one_shot_data_budget(provider);
+        cfg.attribute(&mut provider_use);
+        let config_fingerprint = cfg.fingerprint();
+        let base_data_budget = cfg.budget();
 
         // Issue prioritization participates in the same narrowly-gated live
         // grounding policy as the shipping one-shot service. Only the
@@ -571,7 +646,7 @@ impl WorkerState {
             self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
             return;
         }
-        let cached = if generation.force_refresh {
+        let cached = if generation.force_refresh || !cfg.cache_allowed() {
             None
         } else {
             self.cache.get(&identity.cache_key)
@@ -601,12 +676,16 @@ impl WorkerState {
 
         let data_budget =
             one_shot_effective_data_budget(provider, base_data_budget, grounding_context);
-        let prompt = prompts::issue_prioritization_prompt(&generation.issues_data, data_budget);
-        let prompt = prompts::attach_grounding(prompt, grounding_context);
+        let render = |budget| {
+            prompts::attach_grounding(
+                prompts::issue_prioritization_prompt(&generation.issues_data, budget),
+                grounding_context,
+            )
+        };
         let generated = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = one_shot(provider, &cfg, SYSTEM_PROMPT, PHI_ONE_SHOT_POLICY, "ANALYSIS TASK", &prompt, cancel.clone()) => Some(result),
+            result = one_shot(&cfg, SYSTEM_PROMPT, PHI_ONE_SHOT_POLICY, "ANALYSIS TASK", data_budget, render, cancel.clone()) => Some(result),
         };
         let Some(generated) = generated else {
             self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
@@ -618,8 +697,10 @@ impl WorkerState {
                     self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
                     return;
                 }
-                self.cache
-                    .insert(identity.cache_key.clone(), interpretation.clone());
+                if cfg.cache_allowed() {
+                    self.cache
+                        .insert(identity.cache_key.clone(), interpretation.clone());
+                }
                 self.done(
                     request_id,
                     identity,
@@ -941,11 +1022,8 @@ fn validate_route(route: &AnalysisRoute) -> Result<(), String> {
     Ok(())
 }
 
-/// How many characters of diagnostic DATA a one-shot prompt may embed for a
-/// provider — roughly half its whole-request budget (the rest is template,
-/// system prompt and output headroom). Phi Silica lands at ~1,250, close to
-/// its long-proven 1,200, and its hard 2,500-char prompt clamp still applies
-/// as the final guard; cloud providers get the full 20k data window.
+/// Unmeasured default data budget. Prepared requests use the live model's
+/// budget, leaving half of the context for instructions, grounding and output.
 #[must_use]
 pub fn one_shot_data_budget(provider: AIProvider) -> usize {
     let budget = capabilities(provider).context_budget_chars;
@@ -955,22 +1033,21 @@ pub fn one_shot_data_budget(provider: AIProvider) -> usize {
 /// Characters of live grounding evidence a one-shot prompt may carry.
 #[must_use]
 pub fn one_shot_grounding_budget(provider: AIProvider, data_budget: usize) -> usize {
-    if provider == AIProvider::PhiSilica {
+    if provider == AIProvider::PhiSilica && data_budget <= 1_250 {
         650
     } else {
         (data_budget / 3).clamp(1_200, 5_000)
     }
 }
 
-/// Phi Silica cannot hold both a full data window and live evidence, so the
-/// data half shrinks once grounding is present.
+/// Keep room for live evidence on small Windows AI models.
 #[must_use]
 pub fn one_shot_effective_data_budget(
     provider: AIProvider,
     data_budget: usize,
     grounding: Option<&str>,
 ) -> usize {
-    if provider == AIProvider::PhiSilica && grounding.is_some() {
+    if provider == AIProvider::PhiSilica && data_budget <= 1_250 && grounding.is_some() {
         800
     } else {
         data_budget
@@ -1057,34 +1134,52 @@ impl From<wfdiag_native_phi::GenerationFailure> for OneShotFailure {
 /// Dispatch one provider through the same UI-neutral clients used by native
 /// chat. Unlike chat, this builds no tools and returns only a completed answer.
 pub(crate) async fn one_shot(
-    provider: AIProvider,
-    cfg: &ResolvedProviderConfig,
+    prepared: &PreparedConfig,
     system: &str,
     ondevice_system: &str,
     task: &str,
-    prompt: &str,
+    mut budget: usize,
+    render: impl Fn(usize) -> String,
     cancel: CancellationToken,
 ) -> Result<String, OneShotFailure> {
+    let provider = prepared.provider;
+    let cfg = &prepared.transport;
+    if let (Some(engine), Some(model)) = (ondevice_engine(provider), &prepared.model) {
+        let prompt = loop {
+            let prompt = format!("{ondevice_system}\n\n{task}\n{}", render(budget));
+            if provider == AIProvider::AionInstruct {
+                break prompt;
+            }
+            let fit = wfdiag_native_phi::measure_prompt_fit(&prompt)
+                .await
+                .map_err(|message| OneShotFailure {
+                    message,
+                    retryable: true,
+                })?;
+            if fit.fits {
+                break prompt;
+            }
+            // Re-render using complete records. Never clip the instructions,
+            // grounding provenance, catalog mapping or question.
+            let Some(reduced) = fit.reduced_budget(budget, 320) else {
+                return Err(OneShotFailure { message:"Windows AI cannot fit the required evidence. Choose a larger model or run a targeted scan.".into(), retryable:false });
+            };
+            budget = reduced;
+        };
+        return wfdiag_native_phi::generate_loaded_response(engine, model, &prompt, move || {
+            cancel.is_cancelled()
+        })
+        .await
+        .map_err(OneShotFailure::from);
+    }
+    let rendered = render(budget);
+    let prompt = rendered.as_str();
     match provider {
         AIProvider::ChatGPT => {
             wfdiag_native_ai_chat::providers::chatgpt::one_shot(cfg, system, prompt).await
         }
-        AIProvider::None => Err("No AI provider available".to_string()),
-        AIProvider::PhiSilica | AIProvider::AionInstruct => {
-            return wfdiag_native_phi::generate_ondevice_response(
-                if provider == AIProvider::AionInstruct {
-                    wfdiag_native_phi::OnDeviceModelEngine::AionInstruct
-                } else {
-                    wfdiag_native_phi::OnDeviceModelEngine::PhiSilica
-                },
-                &format!("{ondevice_system}\n\n{task}\n{prompt}"),
-                {
-                    let cancel = cancel.clone();
-                    move || cancel.is_cancelled()
-                },
-            )
-            .await
-            .map_err(OneShotFailure::from);
+        AIProvider::None | AIProvider::PhiSilica | AIProvider::AionInstruct => {
+            Err("No AI provider available".to_string())
         }
         AIProvider::OpenAI
         | AIProvider::FoundryLocal
@@ -1181,6 +1276,37 @@ mod tests {
             network_grounding_enabled: true,
             force_refresh: false,
         }
+    }
+
+    #[test]
+    fn measured_context_and_revision_apply_to_analysis_prioritization_and_fix_plans() {
+        let prepared = |revision: Option<&str>, budget| PreparedConfig {
+            provider: AIProvider::PhiSilica,
+            transport: ResolvedProviderConfig::default(),
+            model: Some(wfdiag_native_ai_chat::OnDeviceContext {
+                label: revision.map(|r| format!("Windows model ({r})")),
+                cache_identity: revision.map(str::to_owned),
+                budget_chars: budget,
+            }),
+        };
+        let legacy = prepared(None, 2_500);
+        assert_eq!(legacy.budget(), 1_250);
+        assert!(!legacy.cache_allowed());
+        let newer = prepared(Some("2.0"), 12_000);
+        assert!(newer.cache_allowed());
+        assert_eq!(newer.budget(), 6_000);
+        assert_ne!(
+            newer.fingerprint(),
+            prepared(Some("1.0"), 12_000).fingerprint()
+        );
+        assert_eq!(
+            one_shot_effective_data_budget(AIProvider::PhiSilica, newer.budget(), Some("sources")),
+            6_000
+        );
+        let mut usage = ProviderUse::for_provider(AIProvider::PhiSilica, None);
+        newer.attribute(&mut usage);
+        assert_eq!(usage.actual_models, ["Windows model (2.0)"]);
+        assert!(usage.requested_model.is_none());
     }
 
     #[test]

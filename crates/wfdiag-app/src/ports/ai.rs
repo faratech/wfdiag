@@ -922,7 +922,7 @@ mod ondevice_tests {
             Some("Aion Instruct Preview")
         );
         assert!(phi.requested_model.is_none());
-        assert!(aion.chat.preparation_label().unwrap().contains("Aion"));
-        assert!(phi.chat.preparation_label().is_none());
+        assert!(aion.chat.preparation_label().unwrap().contains("developer"));
+        assert!(phi.chat.preparation_label().unwrap().contains("Windows AI"));
     }
 }

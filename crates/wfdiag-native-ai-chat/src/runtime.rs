@@ -56,6 +56,47 @@ pub struct ResolvedChatProvider {
     pub requested_model: Option<String>,
 }
 
+impl ResolvedChatProvider {
+    /// Prime the on-device runtime before measuring the prompt or consulting
+    /// a cache. Dropping this wait cancels the native load. The adapter keeps
+    /// the resulting metadata on this single request.
+    pub async fn load_ondevice(
+        &self,
+        provider: AIProvider,
+        cancel: CancellationToken,
+        preparing: impl FnOnce(&str),
+    ) -> Result<(), String> {
+        if !matches!(provider, AIProvider::PhiSilica | AIProvider::AionInstruct) {
+            return Ok(());
+        }
+        if let Some(label) = self.chat.preparation_label() {
+            preparing(label);
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err("Model preparation cancelled".into()),
+            result = tokio::time::timeout(Duration::from_secs(crate::PREPARATION_TIMEOUT_SECS), self.chat.prepare(cancel.clone())) =>
+                result.map_err(|_| "Model preparation timed out".to_string())?.map(|_| ()),
+        }
+    }
+
+    #[must_use]
+    pub fn caps(&self, provider: AIProvider) -> wfdiag_native_ai_provider::ProviderCaps {
+        let mut caps = compat_caps(provider);
+        if let Some(model) = self.chat.ondevice_context() {
+            caps.context_budget_chars = model.budget_chars;
+        }
+        caps
+    }
+
+    #[must_use]
+    pub fn cache_allowed(&self) -> bool {
+        self.chat
+            .ondevice_context()
+            .is_none_or(|model| model.cache_identity.is_some())
+    }
+}
+
 impl std::fmt::Debug for ResolvedChatProvider {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -102,6 +143,22 @@ pub trait ChatTurnTools: Send + 'static {
 
     /// Bounded evidence text for providers that cannot call tools.
     fn prompt_evidence(&self, evidence: &Self::Evidence) -> String;
+
+    /// Local models need complete evidence records, with room reserved for
+    /// the current question. The shipping port ranks scan data by severity.
+    fn ondevice_evidence(
+        &self,
+        evidence: &Self::Evidence,
+        _question: &str,
+        max_chars: usize,
+    ) -> String {
+        let text = self.prompt_evidence(evidence);
+        if text.chars().count() <= max_chars {
+            text
+        } else {
+            String::new()
+        }
+    }
 
     /// Whether the user has enabled live network grounding.
     fn network_grounding_enabled(&self, evidence: &Self::Evidence) -> bool;
@@ -703,21 +760,11 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         else {
             return;
         };
-        let caps = compat_caps(provider);
+        let caps = resolved.caps(provider);
         let plan = plan_context(caps.context_budget_chars);
         let summary_only = self.tools.summary_only(&evidence);
         let tools_enabled = caps.supports_tools && !summary_only;
-        let scan_evidence = if tools_enabled || summary_only {
-            None
-        } else {
-            Some(self.tools.prompt_evidence(&evidence))
-        };
-        let system = build_system_prompt(
-            tools_enabled,
-            self.tools.network_grounding_enabled(&evidence),
-            scan_evidence.as_deref(),
-            &plan,
-        );
+        let system = self.system_for_turn(&evidence, &prompt, &resolved, caps, summary_only);
         let message_id = format!("chat_{}", emitter.request_id);
         let mut provider_use = ProviderUse::for_provider(provider, fallback_from)
             .with_requested_model(resolved.requested_model.as_deref());
@@ -792,6 +839,36 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         self.trim_completed_history();
     }
 
+    fn system_for_turn(
+        &self,
+        evidence: &T::Evidence,
+        prompt: &str,
+        resolved: &ResolvedChatProvider,
+        caps: wfdiag_native_ai_provider::ProviderCaps,
+        summary_only: bool,
+    ) -> String {
+        let mut plan = plan_context(caps.context_budget_chars);
+        let tools = caps.supports_tools && !summary_only;
+        let records = if tools || summary_only {
+            None
+        } else if resolved.chat.ondevice_context().is_some() {
+            plan.tool_data_chars =
+                crate::engine::ondevice_evidence_budget(caps.context_budget_chars, prompt, &plan);
+            Some(
+                self.tools
+                    .ondevice_evidence(evidence, prompt, plan.tool_data_chars),
+            )
+        } else {
+            Some(self.tools.prompt_evidence(evidence))
+        };
+        build_system_prompt(
+            tools,
+            self.tools.network_grounding_enabled(evidence),
+            records.as_deref(),
+            &plan,
+        )
+    }
+
     /// Resolve the turn's transport, or stage the one terminal event a
     /// failed resolution earns: cancellation wins over a clean failure, and a
     /// clean failure is retryable only while fallback is still allowed.
@@ -803,7 +880,14 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         cancel: &CancellationToken,
         emitter: &WorkerEmitter,
     ) -> Option<ResolvedChatProvider> {
-        match self.resolver.resolve(provider, cancel.clone()).await {
+        let resolve = async {
+            let resolved = self.resolver.resolve(provider, cancel.clone()).await?;
+            resolved
+                .load_ondevice(provider, cancel.clone(), |label| emitter.preparing(label))
+                .await?;
+            Ok::<_, String>(resolved)
+        };
+        match resolve.await {
             Ok(resolved) => Some(resolved),
             Err(message) => {
                 if cancel.is_cancelled() {

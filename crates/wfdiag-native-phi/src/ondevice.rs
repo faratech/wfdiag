@@ -101,14 +101,25 @@ pub async fn generate_ondevice_response(
 ) -> Result<String, GenerationFailure> {
     let cancel = std::sync::Arc::new(cancel);
     let preparation_cancel = cancel.clone();
-    prepare_ondevice(engine, move || preparation_cancel()).await?;
-    generate_prepared(engine, prompt, move || cancel(), None).await
+    let model = crate::prepare_model_context(engine, move || preparation_cancel()).await?;
+    generate_loaded_response(engine, &model, prompt, move || cancel()).await
+}
+
+/// Generate against the same model used to build the evidence and cache key.
+pub async fn generate_loaded_response(
+    engine: OnDeviceModelEngine,
+    context: &wfdiag_native_ai_chat::OnDeviceContext,
+    prompt: &str,
+    cancel: impl Fn() -> bool + Send + 'static,
+) -> Result<String, GenerationFailure> {
+    generate_prepared(engine, prompt, Some(context.clone()), cancel, None).await
 }
 
 #[cfg_attr(not(windows), allow(clippy::unused_async))] // Same async API on unsupported hosts.
 pub(crate) async fn generate_prepared(
     engine: OnDeviceModelEngine,
     prompt: &str,
+    expected: Option<wfdiag_native_ai_chat::OnDeviceContext>,
     cancel: impl Fn() -> bool + Send + 'static,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<String, GenerationFailure> {
@@ -135,6 +146,7 @@ pub(crate) async fn generate_prepared(
         }
         crate::runtime::generate_response_streaming(
             prompt,
+            expected,
             move || cancel() || dropped.load(std::sync::atomic::Ordering::Relaxed),
             tx,
         )
@@ -142,7 +154,7 @@ pub(crate) async fn generate_prepared(
     }
     #[cfg(not(windows))]
     {
-        let _ = (engine, prompt, cancel, tx);
+        let _ = (engine, prompt, expected, cancel, tx);
         Err("On-device AI requires Windows".into())
     }
 }

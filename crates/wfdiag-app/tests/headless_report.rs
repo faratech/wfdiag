@@ -204,6 +204,67 @@ fn a_new_scan_invalidates_the_report_it_described() {
     harness.shutdown(Duration::from_secs(2));
 }
 
+#[test]
+fn changing_the_reported_windows_revision_invalidates_the_previous_report_and_cache() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks.provider_backend.set_package_identity(true);
+    let ready = |version: &str| wfdiag_native_ai_provider::ProviderProbeSnapshot {
+        phi_silica_available: true,
+        phi_silica_ready: true,
+        phi_model_name: Some(format!("Test model ({version})")),
+        ..Default::default()
+    };
+    mocks.provider_backend.set_probes(ready("1.0"));
+    mocks.ai.report.chat.script(
+        AIProvider::PhiSilica,
+        vec![
+            ScriptedTurn::text(BODY),
+            ScriptedTurn::text("New model answer"),
+        ],
+    );
+    let mut h = support::boot_ai_with("windows_model_change", mocks);
+    h.commit_scan();
+    let generate = || AppCommand::GenerateReport {
+        force_refresh: false,
+    };
+    assert!(h.service.dispatch(generate()).is_accepted());
+    h.pump_for("initial report", |event| {
+        matches!(event, AppEvent::Report(ReportEvent::Done { .. }))
+    });
+    assert_eq!(h.service.snapshot().ai.report.text.as_deref(), Some(BODY));
+    for (version, stale) in [("1.0", false), ("2.0", true)] {
+        h.mocks.provider_backend.set_probes(ready(version));
+        assert!(
+            h.service
+                .dispatch(AppCommand::RequestProviderStatus)
+                .is_accepted()
+        );
+        let events = h.pump_for("refreshed version", |event| {
+            matches!(
+                event,
+                AppEvent::Provider(wfdiag_app::ProviderEvent::Status(_))
+            )
+        });
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, AppEvent::Report(ReportEvent::Invalidated))),
+            stale
+        );
+        assert_eq!(h.service.snapshot().ai.report.text.is_none(), stale);
+    }
+    assert!(h.service.dispatch(generate()).is_accepted());
+    h.pump_for("fresh report", |event| {
+        matches!(event, AppEvent::Report(ReportEvent::Done { .. }))
+    });
+    assert!(!h.service.snapshot().ai.report.cached);
+    assert_eq!(
+        h.service.snapshot().ai.report.text.as_deref(),
+        Some("New model answer")
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
 #[cfg(feature = "validation")]
 #[test]
 fn explicit_preview_report_stays_ondevice_with_foundry_available() {

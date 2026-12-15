@@ -176,6 +176,15 @@ impl ChatTurnTools for AppChatTools {
         )
     }
 
+    fn ondevice_evidence(
+        &self,
+        evidence: &Self::Evidence,
+        question: &str,
+        max_chars: usize,
+    ) -> String {
+        ondevice_evidence(evidence, question, max_chars)
+    }
+
     fn network_grounding_enabled(&self, evidence: &Self::Evidence) -> bool {
         evidence.network_grounding_enabled
     }
@@ -405,6 +414,98 @@ fn scan_text(scan: &ChatScanSnapshot) -> ScanText<'_> {
     }
 }
 
+/// Use the same prioritization and complete evidence records as scan
+/// reports. The question is already in the chat history, so include it only
+/// in selection and omit its JSON copy from the system evidence.
+fn ondevice_evidence(snapshot: &ChatToolSnapshot, question: &str, limit: usize) -> String {
+    use wfdiag_native_ai_report::evidence::{
+        EvidencePolicy, EvidenceRequest, build_compact_evidence,
+    };
+    let scan = snapshot.scan.as_ref();
+    let scope = scan.map_or_else(
+        || "SCAN_SCOPE kind=none state=empty".into(),
+        |scan| {
+            let kind = match scan.scan_kind {
+                ScanKind::Quick => "quick",
+                ScanKind::Full => "full",
+                ScanKind::Guided(_) | ScanKind::Targeted => "targeted",
+            };
+            let state = if scan.running { "running" } else { "complete" };
+            format!(
+                "SCAN_SCOPE kind={kind} state={state} selected={} completed={}",
+                scan.selected_tasks.len(),
+                scan.results.len()
+            )
+        },
+    );
+    if limit < scope.chars().count() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut left = limit;
+    let mut add = |record: &str| {
+        let cost = record.chars().count() + usize::from(!out.is_empty());
+        if cost <= left {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(record);
+            left -= cost;
+        }
+    };
+    add(&scope);
+    let results = scan
+        .into_iter()
+        .flat_map(|scan| &scan.results)
+        .map(|task| (task.task_id.clone(), task.result.clone()))
+        .collect();
+    let question_cost = serde_json::to_string(question).map_or(0, |json| json.chars().count());
+    let budget = limit
+        .saturating_sub(scope.chars().count() + 1)
+        .saturating_add(question_cost + "EVIDENCE v1\nQUESTION_JSON \n".len());
+    let mut policy = EvidencePolicy::compact(budget);
+    policy.max_record_chars = (limit / 5).clamp(72, 360);
+    let packet = build_compact_evidence(
+        EvidenceRequest {
+            question,
+            scan_id: None,
+            captured_at: None,
+            age_minutes: None,
+            results: &results,
+            issues: &snapshot.issues,
+            comparison: None,
+            preferred_source_ids: &[],
+        },
+        policy,
+    );
+    if let Ok(evidence) = packet
+        && !evidence.packet.records.is_empty()
+    {
+        for record in evidence.rendered.lines().skip(2) {
+            add(record);
+        }
+    } else {
+        // Even if the metadata alone fills a compact model's allowance, a
+        // complete finding ID and title are more useful than a cut-off value.
+        for issue in issue_texts(&snapshot.issues)
+            .into_iter()
+            .filter(|i| matches!(i.status, IssueTextStatus::Detected))
+        {
+            add(&format!(
+                "Detected {} | {} | {}",
+                issue.id,
+                issue.severity.as_str(),
+                issue.title
+            ));
+        }
+        add("Limited evidence. Some checks may be omitted.");
+    }
+    if let Some(overview) = snapshot.system_overview.as_deref() {
+        add(overview);
+    }
+    out
+}
+
 fn snapshot_scan_summary_text(snapshot: &ChatToolSnapshot) -> String {
     let scan = snapshot.scan.as_ref().map(scan_text);
     scan_summary_text(snapshot.system_overview.as_deref(), scan.as_ref())
@@ -558,4 +659,61 @@ fn remediation_list_text(remediations: &[RemediationSummary]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod windows_evidence_tests {
+    use super::*;
+    use wfdiag_native_issues::TaskResult;
+
+    #[test]
+    fn long_scans_preserve_whole_critical_findings_before_collected_data() {
+        let mut issues: Vec<_> = (0..30)
+            .map(|i| Issue {
+                id: format!("finding-{i}"),
+                title: format!("Finding {i}"),
+                severity: IssueSeverity::Info,
+                category: "Storage".into(),
+                description: "Check storage.".into(),
+                recommendation: "Read the details.".into(),
+                detected: true,
+                status: IssueStatus::Detected,
+                source_tasks: None,
+                remediation: None,
+            })
+            .collect();
+        let highest = issues.last_mut().unwrap();
+        highest.title = "Disk space critical 🪟".into();
+        highest.severity = IssueSeverity::Critical;
+        let snapshot = ChatToolSnapshot {
+            issues,
+            scan: Some(ChatScanSnapshot {
+                scan_kind: ScanKind::Quick,
+                session_id: "test".into(),
+                started_at: SystemTime::now(),
+                running: false,
+                selected_tasks: vec!["storage".into()],
+                results: vec![DiagnosticTaskResult::new(
+                    "test",
+                    "storage",
+                    Arc::new(TaskResult {
+                        output: "low priority ".repeat(20_000),
+                        success: true,
+                        error: None,
+                        duration_ms: 1,
+                    }),
+                )],
+            }),
+            ..Default::default()
+        };
+        for budget in [405, 4_680] {
+            let packet = ondevice_evidence(&snapshot, "Which disk is full?", budget);
+            assert!(packet.starts_with("SCAN_SCOPE kind=quick"));
+            assert!(packet.contains("Disk space critical 🪟"), "{packet}");
+            assert!(packet.contains("finding-29"));
+            assert!(packet.chars().count() <= budget);
+            assert!(!packet.contains("QUESTION_JSON"));
+        }
+        assert_eq!(ondevice_evidence(&snapshot, "question", 0), "");
+    }
 }
