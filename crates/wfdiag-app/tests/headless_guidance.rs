@@ -1844,3 +1844,123 @@ fn resuming_an_unsaved_case_cannot_move_its_note_into_history() {
         h.shutdown(Duration::from_secs(2));
     }
 }
+
+fn brief(h: &Harness) -> wfdiag_app::domain::health::HealthBrief<'_> {
+    use wfdiag_app::ports::EnvironmentPort;
+    let s = h.service.snapshot();
+    s.guidance
+        .health_brief(
+            s.scan_overview.as_deref().unwrap(),
+            h.mocks.environment.now(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn the_health_lead_uses_the_measured_rule_and_a_failed_check_is_historical() {
+    use wfdiag_app::domain::health::HealthAction;
+    use wfdiag_native_issues::guidance::Confidence;
+    let mut h = boot_with("timed_health", setup());
+    assert!(
+        h.service
+            .snapshot()
+            .guidance
+            .health_brief(
+                &wfdiag_native_issues::overview::ScanOverview::default(),
+                wfdiag_native_issues::Timestamp::from_secs(0)
+            )
+            .is_none()
+    );
+    scan(&mut h, start(Symptom::Space));
+    let initial = brief(&h);
+    assert!(initial.title.contains("Low Disk Space"), "{initial:?}");
+    assert_eq!(initial.confidence, Confidence::Observed);
+    assert!(initial.evidence.contains("less than a minute"));
+    assert!(
+        matches!(initial.next, HealthAction::Recommendation(step) if step.issue_id == "low_disk_space")
+    );
+    h.mocks.environment.advance(2_820_000);
+    let rerun = |task: &str| AppCommand::StartTargetedScan {
+        task_ids: vec![task.into()],
+    };
+    scan(&mut h, rerun("os_info"));
+    assert!(brief(&h).evidence.contains("47 min ago"));
+    h.mocks
+        .executor
+        .script("logical_disk", TaskScript::failed("missing drive"));
+    scan(&mut h, rerun("logical_disk"));
+    let missing = brief(&h);
+    assert_eq!(missing.confidence, Confidence::Missing);
+    assert!(
+        missing
+            .evidence
+            .contains("Previous reading only · 47 min ago"),
+        "{missing:?}"
+    );
+    assert!(missing.coverage.contains("Failed · 1"));
+    assert!(
+        matches!(missing.next,HealthAction::FollowUp(offer) if offer.label.contains("Recheck"))
+    );
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","FreeSpace":100,"Size":100000}]"#),
+    );
+    scan(&mut h, rerun("logical_disk"));
+    assert!(brief(&h).evidence.contains("less than a minute"));
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_wifi_brief_distinguishes_opted_out_from_failed_and_keeps_unrelated_critical_findings() {
+    use wfdiag_app::domain::{follow_up::CheckChoice, health::HealthAction};
+    use wfdiag_native_issues::guidance::Confidence;
+    let mut h = boot_with("wifi_health", setup());
+    scan(&mut h, start(Symptom::Internet));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec!["logical_disk".into()],
+        },
+    );
+    let info = brief(&h);
+    assert!(
+        info.title.contains("Internet") || info.title.contains("Router"),
+        "{info:?}"
+    );
+    assert_eq!(info.confidence, Confidence::Missing);
+    assert!(info.other_critical.contains(&"Low Disk Space"));
+    assert!(info.coverage.contains("Outside this scan"));
+    assert!(info.coverage.contains("Failed · 0"));
+    assert!(info.coverage.contains("Connectivity tests off"));
+    let HealthAction::FollowUp(offer) = info.next else {
+        panic!("one-time approval expected")
+    };
+    assert_eq!(offer.choice, CheckChoice::ConnectivityOnce);
+    assert_eq!(offer.label, "Test connection once");
+    assert!(offer.detail.contains("1.1.1.1") && offer.detail.contains("8.8.8.8"));
+    let session_id = offer.session_id.clone();
+    assert!(
+        !h.mocks
+            .executor
+            .executed()
+            .contains(&"network_path".to_string())
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::AnswerFollowUp {
+                session_id,
+                choice: CheckChoice::Decline
+            })
+            .is_accepted()
+    );
+    h.service.drain();
+    assert!(!matches!(brief(&h).next, HealthAction::FollowUp(_)));
+    assert!(!h.service.snapshot().settings.network_tests_enabled);
+    assert!(
+        !h.mocks
+            .executor
+            .executed()
+            .contains(&"network_path".to_string())
+    );
+    h.shutdown(Duration::from_secs(2));
+}

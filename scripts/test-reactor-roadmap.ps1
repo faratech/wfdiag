@@ -259,6 +259,10 @@ try {
     $null = Wait-RoadmapText "Advanced view"
     Invoke-RoadmapButton "Simplified"
     $null = Wait-RoadmapText "Simplified view"
+    $null = Wait-RoadmapText "YOUR ASSESSMENT"
+    $null = Wait-RoadmapText "NEXT STEP"
+    $null = Wait-RoadmapText "Tasks collected"
+    $report.features += "Focused health summary and next step"
     $report.features += "Simplified and advanced views"
     Invoke-RoadmapButton "Check Performance"
     $null = Wait-RoadmapText "LAST RECHECK" 90

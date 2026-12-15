@@ -132,6 +132,55 @@ fn icon(symptom: Symptom) -> FaIcon {
     }
 }
 
+fn follow_up_rows(
+    p: Palette,
+    offer: &wfdiag_app::domain::follow_up::Suggestion,
+    vc: &mut ViewContext<WfdiagShell>,
+) -> Vec<View> {
+    let decide = |choice| Message::Diagnostics(Msg::FollowUp(offer.session_id.clone(), choice));
+    vec![
+        pair(p, offer.question, &offer.detail),
+        button(p, &offer.label, vc.message(decide(offer.choice))),
+        button(
+            p,
+            offer.decline,
+            vc.message(decide(wfdiag_app::domain::follow_up::CheckChoice::Decline)),
+        ),
+    ]
+}
+
+fn recommendation_rows(
+    p: Palette,
+    step: &wfdiag_native_issues::next_steps::NextStep,
+    vc: &mut ViewContext<WfdiagShell>,
+) -> Vec<View> {
+    use crate::screens::issues::state::IssuesMsg;
+    let mut rows = vec![];
+    if let Some(action) = &step.remediation {
+        let request = wfdiag_native_remediation::broker::ActionRequest {
+            remediation_id: action.id.clone(),
+            issue_id: Some(step.issue_id.clone()),
+        };
+        rows.push(
+            text(p, guidance::risk(&action.id))
+                .font_size(CAPTION)
+                .into(),
+        );
+        rows.push(button(
+            p,
+            &format!("Review · {}", action.label),
+            vc.message(Message::Issues(IssuesMsg::RunRemediation(request))),
+        ));
+    } else if let Some(in_app) = step.in_app {
+        rows.push(button(
+            p,
+            in_app.label(),
+            vc.message(Message::Issues(IssuesMsg::ShowProcesses(in_app))),
+        ));
+    }
+    rows
+}
+
 impl DiagnosticsScreen {
     pub(crate) fn guide_active(&self, env: &ShellEnv<'_>) -> bool {
         !self.busy()
@@ -253,21 +302,14 @@ impl DiagnosticsScreen {
                 button(p, "Remind me next launch", vc.message(Message::Diagnostics(Msg::RestartCheck(None)))),
             ]));
         }
-        if let Some(offer) = &self.guidance.suggestion {
-            let decide =
-                |choice| Message::Diagnostics(Msg::FollowUp(offer.session_id.clone(), choice));
-            views.push(panel(
-                p,
-                vec![
-                    pair(p, offer.question, &offer.detail),
-                    button(p, &offer.label, vc.message(decide(offer.choice))),
-                    button(
-                        p,
-                        offer.decline,
-                        vc.message(decide(wfdiag_app::domain::follow_up::CheckChoice::Decline)),
-                    ),
-                ],
-            ));
+        let brief_visible = tab == Tab::Health
+            && !env.settings.advanced_diagnostics
+            && self.active_case().is_some()
+            && env.scan.overview.is_some();
+        if let Some(offer) = &self.guidance.suggestion
+            && !brief_visible
+        {
+            views.push(panel(p, follow_up_rows(p, offer, vc)));
         }
         if let Some(error) = &self.guidance.error {
             views.push(
@@ -427,6 +469,61 @@ impl DiagnosticsScreen {
         })
     }
 
+    fn brief_view(
+        &self,
+        p: Palette,
+        brief: wfdiag_app::domain::health::HealthBrief<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        views: &mut Vec<View>,
+    ) {
+        use wfdiag_app::domain::health::HealthAction;
+        let mut rows = vec![
+            section_label(p, "Your assessment").into(),
+            title(p, &brief.title)
+                .automation_heading_level(AutomationHeadingLevel::Level2)
+                .into(),
+            text(
+                p,
+                format!("{} · {}", brief.confidence.label(), brief.evidence),
+            )
+            .font_size(CAPTION)
+            .foreground(p.accent)
+            .into(),
+            text(p, &brief.reason).into(),
+        ];
+        let other_warnings = !brief.other_critical.is_empty();
+        for issue in brief.other_critical {
+            rows.push(
+                text(p, format!("Also critical · {issue}"))
+                    .foreground(p.err)
+                    .into(),
+            );
+        }
+        rows.push(section_label(p, "Next step").into());
+        let using_offer = matches!(&brief.next, HealthAction::FollowUp(_));
+        let links_to_issues = matches!(&brief.next, HealthAction::ReviewIssues);
+        match brief.next {
+            HealthAction::Recommendation(step) => rows.extend(recommendation_rows(p, step, vc)),
+            HealthAction::FollowUp(offer) => rows.extend(follow_up_rows(p, offer, vc)),
+            HealthAction::Advice(advice) => rows.push(text(p, advice).into()),
+            HealthAction::ReviewIssues => {
+                rows.push(button(p, "Review issues", navigate(vc, Page::Issues)))
+            }
+        }
+        rows.push(text(p, brief.coverage).font_size(CAPTION).into());
+        if other_warnings && !links_to_issues {
+            rows.push(button(
+                p,
+                "Review all critical findings",
+                navigate(vc, Page::Issues),
+            ));
+        }
+        views.push(panel(p, rows));
+        if !using_offer && let Some(offer) = &self.guidance.suggestion {
+            views.push(panel(p, follow_up_rows(p, offer, vc)));
+        }
+    }
+
     fn health_view(
         &self,
         env: &ShellEnv<'_>,
@@ -476,12 +573,19 @@ impl DiagnosticsScreen {
                 ))
                 .into(),
         );
-        views.push(
-            Border::new()
-                .margin(Thickness::new(0.0, 16.0, 0.0, -16.0))
-                .content(overview_band(env, overview, vc))
-                .into(),
-        );
+        if advanced {
+            views.push(
+                Border::new()
+                    .margin(Thickness::new(0.0, 16.0, 0.0, -16.0))
+                    .content(overview_band(env, overview, vc))
+                    .into(),
+            );
+        } else if let Some(brief) = self
+            .guidance
+            .health_brief(overview, wfdiag_native_issues::Timestamp::now())
+        {
+            self.brief_view(p, brief, vc, views);
+        }
         if let Some(advice) = case.device_advice() {
             let mut content = vec![section_label(p, "Affected device").into()];
             let choices = case.devices();
@@ -525,38 +629,16 @@ impl DiagnosticsScreen {
                 ],
             ));
         }
-        if let Some(advice) = case.recurrence_advice() {
+        if advanced && let Some(advice) = case.recurrence_advice() {
             views.push(panel(p, vec![pair(p, "Before trying that again", advice)]));
         }
-        if let Some(step) = &self.guidance.recommendation {
-            use crate::screens::issues::state::IssuesMsg;
+        if advanced && let Some(step) = &self.guidance.recommendation {
             let mut rows = vec![pair(
                 p,
                 format!("Suggested next step · {}", step.title),
                 guidance::explain(&step.issue_id),
             )];
-            if let Some(action) = &step.remediation {
-                let request = wfdiag_native_remediation::broker::ActionRequest {
-                    remediation_id: action.id.clone(),
-                    issue_id: Some(step.issue_id.clone()),
-                };
-                rows.push(
-                    text(p, guidance::risk(&action.id))
-                        .font_size(CAPTION)
-                        .into(),
-                );
-                rows.push(button(
-                    p,
-                    &format!("Review · {}", action.label),
-                    vc.message(Message::Issues(IssuesMsg::RunRemediation(request))),
-                ));
-            } else if let Some(in_app) = step.in_app {
-                rows.push(button(
-                    p,
-                    in_app.label(),
-                    vc.message(Message::Issues(IssuesMsg::ShowProcesses(in_app))),
-                ));
-            }
+            rows.extend(recommendation_rows(p, step, vc));
             views.push(panel(p, rows));
         }
         if let Some(symptom) = case.symptom {
@@ -585,7 +667,8 @@ impl DiagnosticsScreen {
                     ))),
                 ));
             }
-            if self.guidance.recommendation.is_none()
+            if advanced
+                && self.guidance.recommendation.is_none()
                 && self.guidance.suggestion.is_none()
                 && case.device_advice().is_none()
                 && !case.symptom_resolved

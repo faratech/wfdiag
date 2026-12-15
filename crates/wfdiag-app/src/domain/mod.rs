@@ -15,6 +15,7 @@ pub mod checklist;
 pub mod consent;
 pub mod dropout;
 pub mod follow_up;
+pub mod health;
 pub mod history;
 pub mod invalidation;
 pub mod issues;
