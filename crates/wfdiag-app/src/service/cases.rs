@@ -48,6 +48,13 @@ impl AppService {
         scan.session_id.as_deref() == Some(id) && (scan.private || !self.snapshot.guidance.retained)
     }
 
+    /// A continuation is a read-only check. Record that decision in the
+    /// scan itself because the user can forget the parent while it runs.
+    fn continue_case(&mut self, previous: Arc<Case>) {
+        self.scan.disarm_fixes();
+        self.cases.continuing = Some(previous);
+    }
+
     pub(super) fn check_after_restart(&mut self, id: &str) -> DispatchOutcome {
         let view = &self.snapshot.guidance;
         let Some(old) = view
@@ -66,7 +73,7 @@ impl AppService {
         let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
         let result = self.start_scan(kind, Some(tasks));
         if result.is_accepted() {
-            self.cases.continuing = Some(old);
+            self.continue_case(old);
         }
         result
     }
@@ -563,7 +570,7 @@ impl AppService {
         };
         let result = self.start_scan(scope, None);
         if result.is_accepted() {
-            self.cases.continuing = Some(old);
+            self.continue_case(old);
         }
         result
     }
@@ -863,7 +870,7 @@ impl AppService {
                 if outcome.is_accepted()
                     && let Some(old) = restart
                 {
-                    self.cases.continuing = Some(old);
+                    self.continue_case(old);
                 }
                 outcome
             }
@@ -879,7 +886,7 @@ impl AppService {
                     let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
                     let outcome = self.start_scan(kind, Some(vec![offer.task]));
                     if outcome.is_accepted() {
-                        self.cases.continuing = Some(old);
+                        self.continue_case(old);
                     }
                     outcome
                 } else {

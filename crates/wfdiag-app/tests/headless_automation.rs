@@ -658,3 +658,55 @@ fn assert_verified_case(harness: &support::Harness) {
         wfdiag_native_issues::guidance::Outcome::Cleared
     );
 }
+
+#[test]
+fn forgetting_history_during_a_resumed_check_cannot_enable_after_scan_fixes() {
+    let mut h = boot_with_findings("resume_disable_retention", STALE_DEFENDER, HEALTHY_DISK);
+    enable(&mut h, SettingsUpdate::AutoFixSafeIssues(true));
+    let id = h
+        .service
+        .snapshot()
+        .guidance
+        .current
+        .as_ref()
+        .unwrap()
+        .session_id
+        .clone();
+    assert!(h.service.snapshot().guidance.retained);
+    let started = h.mocks.executor.hold("defender_health");
+    assert!(
+        h.service
+            .dispatch(AppCommand::ResumeCase { session_id: id })
+            .is_accepted()
+    );
+    h.pump_until(|_, _| started.try_recv().is_ok(), "held resumed check");
+    let mut next = h.service.snapshot().settings.clone();
+    next.retain_history = false;
+    assert!(
+        h.service
+            .dispatch(AppCommand::SaveSettings(Box::new(next)))
+            .is_accepted()
+    );
+    h.pump_for("history retention disabled", |ev| {
+        matches!(ev, AppEvent::Settings(SettingsEvent::Saved { .. }))
+    });
+    h.mocks.executor.release();
+    let mut events = h.pump_until(
+        |h, events| {
+            !h.service.snapshot().scan_busy()
+                && events
+                    .iter()
+                    .any(|e| matches!(e, AppEvent::Issues(IssuesEvent::Updated { .. })))
+        },
+        "resumed results",
+    );
+    events.extend(h.pump_briefly());
+    assert!(h.service.snapshot().settings.auto_fix_safe_issues);
+    assert!(
+        h.mocks.ai.actions.executed().is_empty(),
+        "a resumed check must stay read-only"
+    );
+    assert!(planned(&events).is_none());
+    assert!(!h.service.snapshot().guidance.retained);
+    h.shutdown(Duration::from_secs(2));
+}
