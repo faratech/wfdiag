@@ -52,12 +52,19 @@ impl Timestamp {
     /// Create a timestamp for the current time
     #[must_use]
     pub fn now() -> Self {
-        let duration = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Self {
-            secs: duration.as_secs().cast_signed(),
-        }
+        Self::from_system_time(SystemTime::now())
+    }
+
+    fn from_system_time(time: SystemTime) -> Self {
+        let secs = match time.duration_since(UNIX_EPOCH) {
+            Ok(elapsed) => i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
+            Err(error) => {
+                let before = error.duration();
+                let whole = i64::try_from(before.as_secs()).unwrap_or(i64::MAX);
+                (-whole).saturating_sub(i64::from(before.subsec_nanos() != 0))
+            }
+        };
+        Self { secs }
     }
 
     /// Create a timestamp from Unix epoch seconds
@@ -77,8 +84,8 @@ impl Timestamp {
     #[must_use]
     pub fn format(&self, fmt: &str) -> String {
         let secs = self.secs;
-        let days = secs / 86_400;
-        let remaining = secs % 86_400;
+        let days = secs.div_euclid(86_400);
+        let remaining = secs.rem_euclid(86_400);
 
         let hours = (remaining / 3600) % 24;
         let minutes = (remaining % 3600) / 60;
@@ -103,8 +110,8 @@ impl Timestamp {
 
         // Calculate date/time components from Unix timestamp
         // Days since Unix epoch
-        let days = secs / 86_400;
-        let remaining = secs % 86_400;
+        let days = secs.div_euclid(86_400);
+        let remaining = secs.rem_euclid(86_400);
 
         let hours = (remaining / 3600) % 24;
         let minutes = (remaining % 3600) / 60;
@@ -133,14 +140,25 @@ impl Timestamp {
 
         // Remove trailing Z, then split off a trailing timezone offset.
         let s = s.trim_end_matches('Z');
-        let (s, offset_seconds) = split_utc_offset(s);
+        let (s, offset_seconds) =
+            split_utc_offset(s).ok_or_else(|| DiagError::internal("Invalid UTC offset"))?;
 
         // Parse components. Fields are cut from the byte view so a multi-byte
         // character in the input becomes the documented `Err` instead of a
         // char-boundary slicing panic: this deserializer runs on persisted
         // documents, and the release profile aborts on panic.
         let bytes = s.as_bytes();
-        if bytes.len() < 19 {
+        if bytes.len() < 19
+            || bytes[..19]
+                .iter()
+                .enumerate()
+                .any(|(index, &c)| match index {
+                    4 | 7 => c != b'-',
+                    10 => !matches!(c, b'T' | b't' | b' '),
+                    13 | 16 => c != b':',
+                    _ => !c.is_ascii_digit(),
+                })
+        {
             return Err(DiagError::internal(format!("Invalid ISO 8601 format: {s}")).into());
         }
 
@@ -187,22 +205,23 @@ impl Timestamp {
 /// Split a trailing numeric UTC offset (`[+-]HH:MM`, `[+-]HHMM` or `[+-]HH`)
 /// off an ISO timestamp, returning the input without it and the offset in
 /// seconds. A '-' at or before index 10 is the date separator, not an offset
-/// delimiter. A sign that introduces something else is still stripped — the
-/// fields are read by position, so that trailing text never mattered — but it
-/// contributes no shift.
-fn split_utc_offset(s: &str) -> (&str, i64) {
-    let Some(idx) = s.rfind(['+', '-']) else {
-        return (s, 0);
+/// delimiter. Retain compatibility with ignored nonnumeric trailing
+/// annotations. A numeric offset must identify a real time of day.
+fn split_utc_offset(s: &str) -> Option<(&str, i64)> {
+    let Some(idx) = s.rfind(['+', '-']).filter(|&idx| idx >= 19) else {
+        return Some((s, 0));
     };
     let sign_byte = s.as_bytes()[idx];
-    if sign_byte == b'-' && idx <= 10 {
-        return (s, 0);
-    }
     let (kept, tail) = s.split_at(idx);
     // The sign rides through: `-05:00` means the local clock is five hours
     // BEHIND UTC, so the stored instant is local minus (-5h).
     let sign = if sign_byte == b'-' { -1 } else { 1 };
-    (kept, sign * offset_seconds(&tail[1..]).unwrap_or_default())
+    let body = &tail[1..];
+    if body.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        Some((kept, sign * offset_seconds(body)?))
+    } else {
+        Some((kept, 0))
+    }
 }
 
 /// Seconds in an offset body without its sign: `HH`, `HH:MM` or `HHMM`.
@@ -219,7 +238,8 @@ fn offset_seconds(body: &str) -> Option<i64> {
             .all(u8::is_ascii_digit)
             .then(|| i64::from(digits[0] - b'0') * 10 + i64::from(digits[1] - b'0'))
     };
-    Some(pair(hours)? * 3600 + pair(minutes)? * 60)
+    let (h, m) = (pair(hours)?, pair(minutes)?);
+    (h < 24 && m < 60).then_some(h * 3600 + m * 60)
 }
 
 /// Convert year/month/day to days since Unix epoch
@@ -281,42 +301,52 @@ impl<'de> Deserialize<'de> for Timestamp {
     }
 }
 
-/// Format a `SystemTime` as a local date-time string (for display)
+/// Format a system time in UTC for the diagnostic log.
 #[must_use]
 pub fn format_local_datetime(time: SystemTime) -> String {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = duration.as_secs().cast_signed();
-
-    // Note: This is UTC, not local time. For proper local time we'd need
-    // platform-specific code, but for log timestamps UTC is fine.
-    let days = secs / 86_400;
-    let remaining = secs % 86_400;
-
-    let hours = (remaining / 3600) % 24;
-    let minutes = (remaining % 3600) / 60;
-    let seconds = remaining % 60;
-
-    let (year, month, day) = days_to_ymd(days);
-
-    format!("{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}:{seconds:02}")
+    Timestamp::from_system_time(time).format("%Y-%m-%d %H:%M:%S")
 }
 
-/// Format just the time portion (HH:MM:SS)
+/// Format just the UTC time portion (HH:MM:SS).
 #[must_use]
 pub fn format_time(time: SystemTime) -> String {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = duration.as_secs();
-
-    let hours = (secs / 3600) % 24;
-    let minutes = (secs % 3600) / 60;
-    let seconds = secs % 60;
-
-    format!("{hours:02}:{minutes:02}:{seconds:02}")
+    Timestamp::from_system_time(time).format("%H:%M:%S")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn before_epoch_converts_the_date_and_time_as_one_instant() {
+        let subsecond = UNIX_EPOCH - Duration::from_millis(1);
+        assert_eq!(format_local_datetime(subsecond), "1969-12-31 23:59:59");
+        assert_eq!(format_time(subsecond), "23:59:59");
+        let one = Timestamp::from_secs(-1);
+        assert_eq!(one.to_iso_string(), "1969-12-31T23:59:59Z");
+        assert_eq!(one.format("%Y-%m-%d %H:%M:%S"), "1969-12-31 23:59:59");
+        let offset = Timestamp::from_iso_string("1970-01-01T00:59:59+01:00").unwrap();
+        assert_eq!(offset, one);
+        let driver = parse_wmi_datetime("19680718120000.000000+000").unwrap();
+        assert_eq!(driver.to_iso_string(), "1968-07-18T12:00:00Z");
+        assert_eq!(
+            Timestamp::from_iso_string(&driver.to_iso_string()).unwrap(),
+            driver
+        );
+    }
+
+    #[test]
+    fn invalid_separators_and_out_of_range_numeric_offsets_cannot_shift_evidence() {
+        for text in [
+            "2026x02x28T00.00.00Z",
+            "2026-02-28X00:00:00Z",
+            "2026-02-28T00:00:00+25:00",
+            "2026-02-28T00:00:00-0360",
+            "2026-02-28T00:00:00+99",
+        ] {
+            assert!(Timestamp::from_iso_string(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn test_timestamp_roundtrip() {
