@@ -99,7 +99,9 @@ try {
                     "Targeted recheck", "Recheck symptom feedback", "Private note and symptom state", "Reliability timeline",
                     "Incident time filters", "Redacted forum reply", "Marked incident lookup",
                     "Edited forum draft preview", "Review and cancel public and support sharing",
-                    "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts")
+                    "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts",
+                    "Running app assessment", "Checklist review and local-only run", "Private scan and selective deletion",
+                    "Pinned incident time", "Dropout consent and local mark")
                 complete = $true
                 gracefulClose = $true
                 crashCount = 0
@@ -113,6 +115,8 @@ try {
                 @("applicationVersion", "0.0.0", "match the candidate"),
                 @("theme", "wrong", "requested layout"),
                 @("profileRuns", @(), "profile timing evidence"),
+                @("features", @($mock.features | Where-Object { $_ -ne "Private scan and selective deletion" }), "coverage is incomplete"),
+                @("features", @($mock.features | Where-Object { $_ -ne "Dropout consent and local mark" }), "coverage is incomplete"),
                 @("features", @("Targeted recheck"), "coverage is incomplete"),
                 @("binary", [pscustomobject]@{architecture=$arch; executableSha256="bad"}, "match the candidate")
             )) {

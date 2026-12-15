@@ -109,7 +109,119 @@ function Wait-RoadmapText([string]$Prefix, [int]$Seconds = 15) {
     throw "Missing expected text '$Prefix'."
 }
 
+function Test-IsolatedChecklists {
+    # The validation-only settings location also redirects the whole history
+    # worker. Refuse to run a scan unless its new, empty store exists.
+    $folder = Join-Path ([IO.Path]::GetTempPath()) ("wfdiag-reviewed-" + [guid]::NewGuid().ToString("N"))
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $settings = Join-Path $folder "review.json"
+    $store = [IO.Path]::ChangeExtension($settings, "history")
+    $session = $null
+    try {
+        [IO.File]::WriteAllText($settings, (@{
+            autoSave = $true
+            retainHistory = $true
+            scanOnStartup = $false
+            autoFixSafeIssues = $false
+            assistantMayRunSafeFixes = $false
+            networkTestsEnabled = $false
+            networkGroundingEnabled = $false
+            cloudFallbackPolicy = "never"
+            aiEnabled = $false
+            theme = $Theme
+            showNotifications = $false
+        } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+        $session = Start-ReactorCandidate -Executable $target.Executable -Seconds 20 -Variables @{
+            WFDIAG_REACTOR_SETTINGS_TEST_PATH = $settings
+            WFDIAG_REACTOR_WIDTH = $Width
+            WFDIAG_REACTOR_HEIGHT = $Height
+            WFDIAG_NO_TRAY = "1"
+        }
+        $root = Get-ReactorUiaRoot -Process $session.process
+        Assert-NoWebViewModules -Process $session.process
+        $null = Find-RoadmapButton "WindowsForum checklist"
+        if (-not (Test-Path -LiteralPath $store -PathType Container) -or
+            @(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc").Count -ne 0) {
+            throw "The private validation history directory is unavailable or already contains scans."
+        }
+
+        # Only the current validation executable is inspected. Never expose or
+        # save a process listing or another application's identity.
+        Invoke-RoadmapButton "Troubleshoot this app"
+        $null = Find-RoadmapButton "Collect Windows application events"
+        Invoke-RoadmapButton "Choose a running app in Processes"
+        $image = [IO.Path]::GetFileName($target.Executable)
+        $null = Set-UiaTextValue -Root $root -AutomationName "Filter processes" -Value $image -Deadline (Get-Date).AddSeconds(20)
+        Invoke-RoadmapButton "$image PID $($session.process.Id)" 30
+        Invoke-RoadmapButton "Troubleshoot this app"
+        $null = Wait-RoadmapText "Process snapshot"
+        $null = Wait-RoadmapText "No matching evidence yet"
+        $report.features += "Running app assessment"
+
+        Invoke-RoadmapButton "Troubleshoot"
+        $choice = Wait-RoadmapText "Keep the next scan out of History"
+        $pattern = [Windows.Automation.TogglePattern]$choice.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($pattern.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw "Private scan unexpectedly selected." }
+        $pattern.Toggle()
+        $null = Wait-RoadmapText "This choice affects History only"
+        Invoke-RoadmapButton "WindowsForum checklist"
+        $null = Set-UiaTextValue -Root $root -AutomationName "Checklist text" -Value "WFDIAG/1 environment" -Deadline (Get-Date).AddSeconds(15)
+        Invoke-RoadmapButton "Review checklist"
+        $null = Wait-RoadmapText "Unknown or empty check"
+        Invoke-RoadmapButton "Clear checklist"
+        $null = Set-UiaTextValue -Root $root -AutomationName "Checklist text" -Value "WFDIAG/1 os_info,network_path" -Deadline (Get-Date).AddSeconds(15)
+        Invoke-RoadmapButton "Review checklist"
+        $null = Wait-RoadmapText "This new scan will stay out of History"
+        $null = Find-RoadmapButton "Copy checklist"
+        $null = Find-RoadmapButton "Run with one connection test"
+        $disclosure = Wait-RoadmapText "Optional connection test"
+        if ($disclosure.Current.Name -notmatch '1\.1\.1\.1:443.*8\.8\.8\.8:443.*www\.msftconnecttest\.com') {
+            throw "Incomplete checklist connection disclosure."
+        }
+        Invoke-RoadmapButton "Run local checks only"
+        $null = Wait-RoadmapText "Only the approved checks ran" 90
+        $null = Wait-RoadmapText "This scan and its rechecks stay out of History"
+        Invoke-RoadmapButton "Recheck"
+        $null = Wait-RoadmapText "LAST RECHECK" 90
+        if (@(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc").Count -ne 0) {
+            throw "The private scan or its recheck was saved."
+        }
+        $report.features += "Checklist review and local-only run"
+        Invoke-RoadmapButton "Review this checklist again"
+        $null = Wait-RoadmapText "This new scan will be saved in local History"
+        $code = Wait-RoadmapText "WFDIAG/1 os_info"
+        if ($code.Current.Name -cne "WFDIAG/1 os_info") { throw "The local checklist retained a skipped check." }
+        Invoke-RoadmapButton "Run local checks only"
+        $null = Wait-RoadmapText "Only the approved checks ran" 90
+        Invoke-RoadmapButton "Session notes"
+        $null = Wait-RoadmapText "Saved with encrypted scan history" 30
+        Invoke-RoadmapButton "Choose in History"
+        $row = Wait-RoadmapText "Compare scan " 20
+        $files = @(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc")
+        if ($files.Count -ne 1) { throw "Expected exactly one new validation scan." }
+        Invoke-UiaButtonElement -Element $row
+        Invoke-RoadmapButton "Delete this session"
+        $null = Wait-RoadmapText "Delete the saved session from"
+        Invoke-RoadmapButton "Cancel deletion"
+        if (-not (Test-Path -LiteralPath $files[0].FullName)) { throw "Cancellation removed a session." }
+        Invoke-RoadmapButton "Delete this session"
+        Invoke-RoadmapButton "Confirm deleting this session"
+        $null = Wait-RoadmapText "No saved scans yet" 20
+        if (Test-Path -LiteralPath $files[0].FullName) { throw "Deleted session is still retained." }
+        $report.features += "Private scan and selective deletion"
+    } finally {
+        if ($null -ne $session) {
+            $stopped = Stop-ReactorCandidate -Session $session -ExecutablePaths @($target.Executable) -GraceSeconds 12
+        }
+        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop
+        if ($null -ne $session -and (-not $stopped.gracefulClose -or @($stopped.crashEvents).Count -ne 0)) {
+            throw "The isolated checklist validation did not close cleanly."
+        }
+    }
+}
+
 try {
+    Test-IsolatedChecklists
     $session = Start-ReactorCandidate -Executable $target.Executable -Seconds 20 -Variables @{
         WFDIAG_REACTOR_SETTINGS_TEST_PATH = $settingsPath
         WFDIAG_REACTOR_WIDTH = $Width
@@ -218,6 +330,8 @@ try {
     $report.features += "Recording and mark linked to case"
     Invoke-RoadmapButton "Show this mark on the timeline"
     $null = Wait-RoadmapText "Slowdown marked"
+    $null = Wait-RoadmapText "Selected time"
+    $report.features += "Pinned incident time"
     $report.features += "Marked incident lookup"
     Invoke-RoadmapButton "PC health"
     Invoke-RoadmapButton "Record a slowdown"
@@ -226,6 +340,22 @@ try {
     Invoke-RoadmapButton "Turn off pressure alerts"
     $null = Find-RoadmapButton "Enable pressure alerts"
     $report.features += "Opt-in and opt-out pressure alerts"
+    Invoke-RoadmapButton "Review repeated tests"
+    $disclosure = Wait-RoadmapText "For this recording only"
+    if ($disclosure.Current.Name -notmatch '12 rounds.*1\.1\.1\.1:443.*8\.8\.8\.8:443.*www\.msftconnecttest\.com') {
+        throw "Incomplete repeated connection disclosure."
+    }
+    $null = Find-RoadmapButton "Allow for this recording"
+    Invoke-RoadmapButton "Cancel review"
+    Invoke-RoadmapButton "Record locally"
+    $null = Wait-RoadmapText "Local adapters only"
+    Invoke-RoadmapButton "Mark interruption"
+    Invoke-RoadmapButton "Finish dropout recording"
+    $null = Wait-RoadmapText "Interruption at"
+    $null = Wait-RoadmapText "Recording stopped"
+    Invoke-RoadmapButton "Discard dropout recording"
+    $null = Find-RoadmapButton "Record locally"
+    $report.features += "Dropout consent and local mark"
     $report.complete = $true
 } finally {
     if ($null -ne $session) {
@@ -234,6 +364,10 @@ try {
         $report.crashCount = @($stopped.crashEvents).Count
     }
     Remove-Item -LiteralPath $settingsPath -Force -ErrorAction SilentlyContinue
+    $scratchHistory = [IO.Path]::ChangeExtension($settingsPath, "history")
+    if (Test-Path -LiteralPath $scratchHistory -PathType Container) {
+        Remove-Item -LiteralPath $scratchHistory -Recurse -Force -ErrorAction Stop
+    }
     $report.completedAtUtc = [datetime]::UtcNow.ToString("o")
     Write-JsonFile -Value $report -Path (Join-Path $directory "roadmap-$Theme-$Width.json")
 }

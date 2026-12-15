@@ -22,6 +22,17 @@ use wfdiag_native_remediation::runtime::ActionRunSummary;
 use wfdiag_native_settings::AppSettings;
 use wfdiag_native_system::{ArchitectureSnapshot, SystemInfo};
 
+/// Validation instances must never read or mutate the user's real history.
+/// Bind their entire store to the same isolated file as settings.
+fn history_directory() -> Result<std::path::PathBuf, String> {
+    #[cfg(feature = "settings-test-path")]
+    if let Some(path) = crate::fixtures::knobs::settings_test_path().filter(|path| !path.is_empty())
+    {
+        return Ok(std::path::PathBuf::from(path).with_extension("history"));
+    }
+    ScanStorage::default_storage_directory()
+}
+
 /// Relaunching this process elevated, as the engine's [`ElevationPort`].
 ///
 /// The UAC prompt and its COM call block; the facade already runs this on its
@@ -85,7 +96,7 @@ pub(crate) fn start_application_service(
     // History is optional evidence: a host with no resolvable storage
     // directory still scans, exports and chats, and every history command is
     // then refused with a typed reason instead of hanging.
-    if let Ok(directory) = ScanStorage::default_storage_directory() {
+    if let Ok(directory) = history_directory() {
         config = config.with_history_dir(directory);
     }
     AppService::start(config, ports).map_err(|error| error.to_string())

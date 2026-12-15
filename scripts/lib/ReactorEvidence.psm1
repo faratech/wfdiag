@@ -210,7 +210,9 @@ function Assert-WfdiagRoadmapEvidence {
         "Targeted recheck", "Recheck symptom feedback", "Private note and symptom state", "Reliability timeline",
         "Incident time filters", "Redacted forum reply", "Marked incident lookup",
         "Edited forum draft preview", "Review and cancel public and support sharing",
-        "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts")
+        "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts",
+        "Running app assessment", "Checklist review and local-only run", "Private scan and selective deletion",
+        "Pinned incident time", "Dropout consent and local mark")
     if ($report.profileRuns.Count -ne $profiles.Count) { throw "Missing profile timing evidence." }
     foreach ($choiceName in $profiles) {
         $run = @($report.profileRuns | Where-Object { $_.name -ceq $choiceName })

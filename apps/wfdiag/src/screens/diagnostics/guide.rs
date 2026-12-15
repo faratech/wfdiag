@@ -1169,7 +1169,14 @@ impl DiagnosticsScreen {
                 8.0,
                 HorizontalAlignment::Left,
             ));
-            let status = if !self.guidance.retained {
+            let status = if self.private_scan {
+                "This session is in memory only. You chose to keep this scan out of History."
+            } else if !self.guidance.retained
+                && env.settings.retain_history
+                && env.settings.auto_save
+            {
+                "This session is in memory only. There is no saved copy in History."
+            } else if !self.guidance.retained {
                 "This session is in memory only. Turn on history and automatic saving for future scans."
             } else if self.guidance.saving {
                 "Saving session with scan history…"
