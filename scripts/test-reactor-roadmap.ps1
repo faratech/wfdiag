@@ -151,6 +151,9 @@ try {
     Invoke-RoadmapButton "Check Performance"
     $null = Wait-RoadmapText "LAST RECHECK" 90
     $report.features += "Targeted recheck"
+    Invoke-RoadmapButton "Same"
+    $null = Wait-RoadmapText "You reported Same"
+    $report.features += "Recheck symptom feedback"
     Invoke-RoadmapButton "Session notes"
     Set-UiaTextValue -Root $root -AutomationName "Local session note" -Value "Private validation note" -Deadline (Get-Date).AddSeconds(10)
     Invoke-RoadmapButton "Save note"
@@ -161,6 +164,11 @@ try {
     Invoke-RoadmapButton "Timeline"
     $null = Wait-RoadmapText "Reliability timeline"
     $null = Wait-RoadmapText "Rechecked"
+    Invoke-RoadmapButton "Last 15 minutes"
+    $null = Wait-RoadmapText "Rechecked"
+    Invoke-RoadmapButton "All events"
+    $null = Find-RoadmapButton "Find events"
+    $report.features += "Incident time filters"
     $report.features += "Reliability timeline"
     Invoke-RoadmapButton "Results"
     Invoke-RoadmapButton "PC health"
@@ -182,6 +190,14 @@ try {
     if ($preview.Current.Name -match 'Private validation note|\nFindings\s*\n') {
         throw "The report leaked an excluded section or local note."
     }
+    Invoke-RoadmapButton "Preview forum update"
+    $null = Find-RoadmapButton "Copy forum update"
+    $reply = Wait-RoadmapText "[B]Troubleshooting update[/B]"
+    if ($reply.Current.Name -notmatch 'Symptom . Same' -or
+        $reply.Current.Name -match 'Private validation note|Sample forum question|System basics|Diagnostic codes') {
+        throw "The forum reply must contain only the selected update."
+    }
+    $report.features += "Redacted forum reply"
     Invoke-RoadmapButton "Cancel report"
     $report.features += "Review and cancel public and support sharing"
     foreach ($label in @("Explain simply", "Investigate")) {
@@ -200,6 +216,11 @@ try {
     $null = Find-RoadmapButton "Record again" 35
     $null = Wait-RoadmapText "Summary linked"
     $report.features += "Recording and mark linked to case"
+    Invoke-RoadmapButton "Show this mark on the timeline"
+    $null = Wait-RoadmapText "Slowdown marked"
+    $report.features += "Marked incident lookup"
+    Invoke-RoadmapButton "PC health"
+    Invoke-RoadmapButton "Record a slowdown"
     Invoke-RoadmapButton "Discard recording"
     Invoke-RoadmapButton "Enable pressure alerts"
     Invoke-RoadmapButton "Turn off pressure alerts"

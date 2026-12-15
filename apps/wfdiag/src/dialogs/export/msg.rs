@@ -19,6 +19,7 @@ pub(crate) enum ExportMsg {
     Profile(wfdiag_native_export::sharing::Privacy),
     Toggle(wfdiag_native_export::sharing::Section),
     Preview(wfdiag_native_export::sharing::PreviewPosition),
+    PreviewLatestUpdate,
     EditForum,
     ForumField(wfdiag_native_export::sharing::forum::ForumEdit),
     PreviewForum,

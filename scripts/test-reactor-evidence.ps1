@@ -96,7 +96,8 @@ try {
                 })
                 health = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
                 features = @("13 choices plus quick and full actions", "Simplified and advanced views",
-                    "Targeted recheck", "Private note and symptom state", "Reliability timeline",
+                    "Targeted recheck", "Recheck symptom feedback", "Private note and symptom state", "Reliability timeline",
+                    "Incident time filters", "Redacted forum reply", "Marked incident lookup",
                     "Edited forum draft preview", "Review and cancel public and support sharing",
                     "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts")
                 complete = $true

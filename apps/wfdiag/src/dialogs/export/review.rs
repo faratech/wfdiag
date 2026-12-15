@@ -55,6 +55,28 @@ impl WfdiagShell {
         self.refresh_preview();
     }
 
+    /// A shortcut to the most recent checkpoint. The editor still exposes
+    /// every retained recheck, and a fresh preview always precedes copying.
+    pub(super) fn preview_latest_update(&mut self) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        let Some(draft) = self
+            .export
+            .review
+            .as_mut()
+            .filter(|r| !r.editing && r.payload.is_some())
+            .and_then(|r| r.forum.as_mut())
+        else {
+            return;
+        };
+        if draft.is_reply() || !draft.has_checkpoints() {
+            return;
+        }
+        draft.edit(ForumEdit::ReplySince(1));
+        self.refresh_preview();
+    }
+
     pub(super) fn edit_forum(&mut self) {
         if self.export.pending.is_none()
             && let Some(review) = self.export.review.as_mut().filter(|r| r.forum.is_some())
@@ -262,9 +284,18 @@ impl ExportState {
             rows = editor(env, vc, draft, selection);
         } else if let Some(payload) = &review.payload {
             if let Some(draft) = &review.forum {
-                if draft.reply_choices().len() > 1 {
+                if draft.has_checkpoints() && !review.reply() {
+                    rows.push(
+                        popup_button(p, false)
+                            .automation_name("Preview forum update")
+                            .content("Preview forum update")
+                            .on_click(vc.message(message(ExportMsg::PreviewLatestUpdate)))
+                            .into(),
+                    );
+                }
+                if draft.has_checkpoints() {
                     rows.push(TextBlock::new().font_size(CAPTION)
-                        .text(if review.reply() { "Reply preview · copy and paste into your thread. Only the selected public sections are included." } else { "Already posted? Choose Edit forum post to copy an update since a recheck." })
+                        .text(if review.reply() { "Reply preview · copy and paste into your thread. Only the selected public sections are included." } else { "Preview a reply since the last recheck. Use Edit forum post to choose an earlier checkpoint." })
                         .text_wrapping(TextWrapping::Wrap).into());
                 }
                 rows.push(

@@ -22,6 +22,7 @@ impl WfdiagShell {
                     review.position = position;
                 }
             }
+            ExportMsg::PreviewLatestUpdate => self.preview_latest_update(),
             ExportMsg::EditForum => self.edit_forum(),
             ExportMsg::ForumField(change) => self.update_forum(change),
             ExportMsg::PreviewForum => self.preview_forum(),

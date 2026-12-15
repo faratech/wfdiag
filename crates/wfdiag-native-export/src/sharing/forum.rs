@@ -132,6 +132,11 @@ impl ForumDraft {
     }
 
     #[must_use]
+    pub fn has_checkpoints(&self) -> bool {
+        !self.checkpoints.is_empty()
+    }
+
+    #[must_use]
     pub fn reply_choices(&self) -> Vec<String> {
         std::iter::once("New forum post".to_owned())
             .chain(
