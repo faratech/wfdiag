@@ -548,3 +548,53 @@ fn successful_but_incomplete_log_lookups_cannot_claim_a_quiet_recording() {
     assert!(text.contains("incomplete") || text.contains("unavailable"));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_late_burst_cannot_push_events_away_from_their_own_slowdown_mark() {
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&["event_logs"]);
+    let start = mocks.environment.now().secs;
+    let row = |t: i64, name: &str| serde_json::json!({"LogFile":"Application","SourceName":"Application Hang","EventCode":1002,"TimeGenerated":start+t,"EventData":{"AppName":name}});
+    let mut events = vec![
+        row(1, "first.exe"),
+        row(70, "second.exe"),
+        row(69, "before.exe"),
+        row(71, "after.exe"),
+    ];
+    for i in 1..=12 {
+        events.push(row(71 + i, &format!("later{i}.exe")));
+    }
+    mocks.executor.script(
+        "event_logs",
+        TaskScript::ok(serde_json::Value::Array(events).to_string()),
+    );
+    let mut h = boot_with("near_marks", mocks);
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    publish(&mut h, 10.);
+    assert!(h.service.dispatch(AppCommand::MarkSlowdown).is_accepted());
+    h.mocks.environment.advance(69_000);
+    assert!(h.service.dispatch(AppCommand::MarkSlowdown).is_accepted());
+    h.mocks.environment.advance(20_000);
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_for("event lookup", |e| {
+        matches!(e, AppEvent::Monitor(MonitorEvent::RecordingFinished))
+    });
+    let clip = h
+        .service
+        .snapshot()
+        .monitor
+        .performance
+        .report
+        .as_ref()
+        .unwrap();
+    let first = clip.mark_detail(0).unwrap();
+    assert!(first.contains("first.exe"), "{first}");
+    let second = clip.mark_detail(1).unwrap();
+    assert!(!second.contains("first.exe"));
+    for name in ["second.exe", "before.exe", "after.exe"] {
+        assert!(second.contains(name), "{second}");
+    }
+    assert!(second.matches("Nearby ·").count() <= 8);
+    assert!(clip.nearby.len() <= 16);
+    h.shutdown(Duration::from_secs(2));
+}

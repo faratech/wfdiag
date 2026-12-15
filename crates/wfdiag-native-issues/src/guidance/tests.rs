@@ -723,3 +723,47 @@ fn rolling_off_older_rechecks_keeps_the_actual_log_collection_time() {
         IncidentNext::Record
     );
 }
+
+#[test]
+fn overlapping_marks_keep_each_event_once_with_bounded_details() {
+    let t = Timestamp::from_secs;
+    let mut events = (30..=60)
+        .rev()
+        .map(|i| TimelineItem {
+            at: t(i),
+            source: TimelineSource::Application,
+            title: format!("hang {i}"),
+            detail: String::new(),
+        })
+        .collect::<Vec<_>>();
+    for i in 0..30 {
+        events.push(TimelineItem {
+            at: t(45),
+            source: TimelineSource::Display,
+            title: format!("burst {i}"),
+            detail: String::new(),
+        });
+    }
+    let marks = vec![t(45), t(46), t(48)];
+    let nearby = RecordingNote::nearby_events(t(0), t(120), &marks, events);
+    let distinct = nearby
+        .iter()
+        .map(|e| &e.title)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(nearby.len(), distinct.len());
+    assert!(nearby.len() <= 24);
+    let clip = RecordingNote {
+        at: t(120),
+        marks,
+        nearby,
+        windows: vec!["window".into(); 3],
+        summary: String::new(),
+        app_leads: vec![],
+        pressure: None,
+    };
+    let detail = clip.mark_detail(0).unwrap();
+    assert_eq!(detail.matches("Nearby ·").count(), 8);
+    for expected in ["hang 44", "hang 45", "hang 46"] {
+        assert!(detail.contains(expected), "{detail}");
+    }
+}

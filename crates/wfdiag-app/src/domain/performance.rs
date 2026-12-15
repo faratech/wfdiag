@@ -4,7 +4,7 @@ use std::sync::Arc;
 use wfdiag_native_issues::guidance::applications::{MarkLead, image_name};
 use wfdiag_native_issues::{
     Timestamp,
-    guidance::{PressureRecord, RecordingNote, TimelineItem},
+    guidance::{PressureRecord, RecordingNote},
     issue_detector::HIGH_USAGE_PERCENT,
 };
 use wfdiag_ui_core::SystemStats;
@@ -12,7 +12,7 @@ use wfdiag_ui_core::SystemStats;
 /// The maximum length of one recording, including time spent paused.
 pub const RECORD_SECONDS: usize = 120;
 /// The maximum number of distinct markers in a recording.
-pub const MAX_MARKS: usize = 12;
+pub const MAX_MARKS: usize = RecordingNote::MAX_MARKS;
 const ALERT_SECONDS: u8 = 15;
 const ALERT_COOLDOWN: i64 = 600;
 
@@ -462,26 +462,3 @@ impl Recorder {
 
 mod windows;
 use windows::{mark_window, missing_samples, pressure_record};
-
-/// Retain only events within a short window of this recording or its marks.
-pub(crate) fn nearby_events(
-    start: Timestamp,
-    end: Timestamp,
-    marks: &[Timestamp],
-    events: Vec<TimelineItem>,
-) -> Vec<TimelineItem> {
-    events
-        .into_iter()
-        .filter(|event| {
-            if marks.is_empty() {
-                event.at.secs >= start.secs.saturating_sub(30)
-                    && event.at.secs <= end.secs.saturating_add(30)
-            } else {
-                marks
-                    .iter()
-                    .any(|mark| mark.secs.abs_diff(event.at.secs) <= 30)
-            }
-        })
-        .take(8)
-        .collect()
-}

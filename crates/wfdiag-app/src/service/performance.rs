@@ -7,7 +7,7 @@ use crate::{
     SnapshotChanges,
     domain::performance::{
         MAX_MARKS, MinimizedRecording, MonitorWindow, RECORD_SECONDS, Recorder,
-        TrayRecordingAction, Watcher, nearby_events,
+        TrayRecordingAction, Watcher,
     },
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -314,7 +314,7 @@ impl AppService {
                 let insights = Insights::collect(&ctx);
                 let complete = insights.covers_recording_logs(&ctx, start.secs.saturating_sub(30));
                 Some(Correlation {
-                    events: nearby_events(start, end, &marks, insights.events),
+                    events: RecordingNote::nearby_events(start, end, &marks, insights.events),
                     complete,
                 })
             };

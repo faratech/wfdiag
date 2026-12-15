@@ -163,15 +163,65 @@ pub struct PressureRecord {
 }
 
 impl RecordingNote {
+    /// Maximum number of user marks in a slowdown recording.
+    pub const MAX_MARKS: usize = 12;
+    const MAX_NEARBY: usize = 8;
+
+    /// Reserve the exact instant and the closest event on each side before
+    /// filling a mark's remaining slots. Input is already newest first.
+    fn closest(events: &[TimelineItem], at: Timestamp) -> Vec<usize> {
+        let mut eligible = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| (event.at.secs.abs_diff(at.secs) <= 30).then_some(index))
+            .collect::<Vec<_>>();
+        eligible.sort_by_key(|&i| events[i].at.secs.abs_diff(at.secs));
+        let before = eligible.iter().copied().find(|&i| events[i].at < at);
+        let after = eligible.iter().copied().find(|&i| events[i].at > at);
+        let exact = eligible.first().copied().filter(|&i| events[i].at == at);
+        eligible.sort_by_key(|&i| ![exact, before, after].contains(&Some(i)));
+        eligible.truncate(Self::MAX_NEARBY);
+        eligible
+    }
+
+    /// Retain the union of the per-mark selections, in original order. A
+    /// shared event belongs to both views but is stored only once.
+    #[must_use]
+    pub fn nearby_events(
+        start: Timestamp,
+        end: Timestamp,
+        marks: &[Timestamp],
+        events: Vec<TimelineItem>,
+    ) -> Vec<TimelineItem> {
+        if marks.is_empty() {
+            return events
+                .into_iter()
+                .filter(|event| {
+                    event.at.secs >= start.secs.saturating_sub(30)
+                        && event.at.secs <= end.secs.saturating_add(30)
+                })
+                .take(Self::MAX_NEARBY)
+                .collect();
+        }
+        let mut keep = vec![false; events.len()];
+        for &mark in marks.iter().take(Self::MAX_MARKS) {
+            for index in Self::closest(&events, mark) {
+                keep[index] = true;
+            }
+        }
+        events
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(event, include)| include.then_some(event))
+            .collect()
+    }
+
     #[must_use]
     pub fn mark_detail(&self, index: usize) -> Option<String> {
         let at = *self.marks.get(index)?;
         let mut text = self.windows.get(index)?.clone();
-        for event in self
-            .nearby
-            .iter()
-            .filter(|e| at.secs.abs_diff(e.at.secs) <= 30)
-        {
+        for event_index in Self::closest(&self.nearby, at) {
+            let event = &self.nearby[event_index];
             let _ = write!(
                 text,
                 "\nNearby · {} UTC · {} · {}",
