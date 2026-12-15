@@ -18,6 +18,7 @@ Pick a symptom to run focused checks. **Quick Scan** is a general first look. **
 | Missing sound or a disconnected accessory | Audio or Bluetooth | Windows Audio, Bluetooth Support and individual device problem codes |
 | Stuck or missing print jobs | Printer problems | Print Spooler, offline queues and device errors |
 | A protection warning | Security concerns | Defender mode, signature age, real-time protection and firewall checks |
+| An unexpected wake or apparent failure to sleep | Sleep and unexpected wake-ups | Last confirmed sleep and return, duration, Windows-reported source and any restart or gap in the log |
 | A long delay before the desktop is ready | Slow startup | Startup entries, recent boot durations and delays Windows attributed to specific programs or services |
 
 **Administrator access** is needed for some evidence, including boot performance, the battery report and crash-dump decoding. A missing log or an unsupported counter can leave a check unverified even with administrator access. A desktop PC may have no battery. A high startup entry count alone cannot tell you how long a program took.
@@ -42,7 +43,15 @@ For printer, audio or Bluetooth problems, choose the **Affected device** when se
 
 Select a health area to rerun its source checks. The other results stay in place. **Results** opens the individual tasks, including their raw output and errors. Review these locally before deciding what to share.
 
-**Timeline** combines observations from the current scan and recent saved sessions, including update events, crashes, recorded slowdowns and action results. Times use UTC. An application installation date can have day-level precision. A driver version difference tells you it changed *between observations*. A nearby event or module name cannot prove the cause of a crash.
+### Find a problem by time
+
+Open **Timeline**. Choose the day, hour and minute of the incident in **Local** or **UTC**, then select **Find events**. The view includes the 15 minutes on either side. **Last 15 minutes** and **Last hour** look back from the moment you click. **All events** clears the filter. Switch to UTC to share an unambiguous time with support. On clock changes, a repeated local time shows both windows and a skipped time asks you to pick another value.
+
+**View source** opens the corresponding result for an event in the active scan. A date-only app installation or a driver version difference between observations has its own section. Timing alone cannot identify the cause. If the logs do not cover the selected period, a blank list cannot rule out a problem.
+
+### Check an unexpected wake
+
+Choose **Sleep and unexpected wake-ups** and look under **What we checked**. The guide reads recent Windows power events and distinguishes a confirmed return from a restart or an incomplete interval. Times in the interval summary are UTC. Choose **Show wake on timeline** to see nearby events in local time. Where available, Windows may identify a device or timer. An unknown source stays unknown. Note when you request sleep, then recheck after waking to see whether there was a short sleep or no confirmed entry. The guide makes no changes to power settings, device permissions or scheduled tasks.
 
 Windows Update checks the System and Operational logs over a 30-day window. A later success needs to match the failed update. Earlier saved scans with only an aggregate success count have less evidence. Use Windows Update in Settings to check current availability.
 
@@ -56,6 +65,8 @@ Windows Update checks the System and Operational logs over a 30-day window. A la
 
 **Last recheck** distinguishes collected, failed, skipped and inconclusive tasks. A failed reading can display its previous value and timestamp. Treat that reading as historical. Use **Retry disk check** or the corresponding retry button for fresh evidence. Only comparable checks can show a recovery.
 
+**Did that help?** records how the original task went after the last recheck. Choose **Fixed**, **Better**, **Same**, **Worse**, **Came back** or **Haven’t tried yet**. View dated answers in **Sessions**. The answer leaves the measured result and any pending restart intact. You can mark the session resolved separately. **Came back** reopens a previously resolved symptom. Review the suggested observation before repeating a change.
+
 With automatic scan saving and history retention enabled, the session is stored with the scan under current-user Windows encryption. Rechecks keep the original scan evidence for comparison. Resuming creates a fresh scan and carries forward the saved note, previous attempts and linked recording. The Sessions view lists recent scans. History retains the full set allowed by your retention limit. Clearing History also clears those stored sessions.
 
 ## Compare with a working PC state
@@ -66,11 +77,17 @@ New assessments use the known-good reference or the most recent comparable scan.
 
 **Timeline** shows typical startup times when there are six distinct measured boots. Battery trends compare daily readings with the same design capacity. Recurring pressure compares separate recordings for each measured resource. A recording carried across resumed sessions counts once. Select the symptom again if there is too little evidence.
 
+### Where did my free space go?
+
+Run **Low disk space** with a previous saved scan or known-good reference. The storage comparison ranks categories by growth on a matching drive and capacity. It skips missing, inaccessible and partial measurements. **Review storage breakdown** opens the collected result. Categories can overlap, and measured growth can include files you want to keep. The comparison deletes nothing.
+
 ## Record an intermittent slowdown
 
 Open **Live Monitor** and choose **Record a slowdown**. Reproduce the problem in the other app while leaving the WFDiag window visible. Return to WFDiag and select **Mark slowdown** when you notice the delay. You can add up to 12 distinct marks. Select **Finish recording** or let it finish after two minutes.
 
-The summary includes peaks, available process readings and any nearby incidents found in the checked Windows logs. Under **Around the slowdown**, select a mark. Compare averages from up to ten seconds before and after it with the rest of the recording. A negative peak offset means the spike happened before your click. Sampling gaps stay visible and interrupt consecutive high readings. Repeat the task to check a possible link. Disk busy time and transfer latency measure activity. The storage percentage in the main graph measures occupied capacity. Pausing monitoring, minimizing or hiding the window stops sampling. The two-minute limit still applies.
+If available, **Record while minimized** grants permission for just this two-minute recording. Minimize the window to the taskbar and reproduce the delay. Right-click the WFDiag notification-area icon to mark, stop or discard. A red dot means recording and amber bars indicate a pause. Hiding the window to the tray, locking the PC, disconnecting the session or suspending Windows pauses sampling. Losing tray controls ends the minimized permission. The time limit continues across gaps. If tray controls or session notifications are unavailable, keep the window visible instead.
+
+The summary includes peaks, available process readings and any nearby incidents found in the checked Windows logs. Under **Around the slowdown**, select a mark. Compare averages from up to ten seconds before and after it with the rest of the recording. A negative peak offset means the spike happened before your click. Sampling gaps stay visible and interrupt consecutive high readings. Repeat the task to check a possible link. Disk busy time and transfer latency measure activity. The storage percentage in the main graph measures occupied capacity. Choose **Show this mark on the timeline** to inspect nearby events. The regular recording pauses on minimize. Both recording modes respect an explicit monitoring pause.
 
 Raw samples stay in memory. The summary, including relevant process names and marked times, can be saved with a session. If you started without a scan, run one and choose **Attach to session** in Live Monitor. **Discard recording** removes the current recording and its link to the active session.
 
@@ -88,6 +105,8 @@ Use **Review sharing** or **Share to Forum**. Uncheck sections you want to omit.
 
 Choose **Edit forum post** to enter a short title, optionally select when the problem started and how often it happens, and choose individual steps or verified changes. The draft suggests a question for your symptom. Removing the Symptom section removes the custom title, timing and symptom-specific question. The text you type in the title will be shared, so leave out identifying information. **Update preview** lets you check the final text.
 
+**Reply to a thread.** After a recheck, choose **Preview forum update** to prepare a short reply from the latest checkpoint. To compare against an earlier recheck in the same session, choose **Edit forum post**, select the checkpoint and **Update preview**. Only selected public sections contribute new attempts, verified findings, limits on the evidence and your symptom feedback. Excluding Symptom also excludes the answer. The title, local note, private values and AI conversations stay out. **Copy forum update** puts the reviewed text on the clipboard. Paste it into the existing thread yourself. This action never posts or opens the browser.
+
 The preview shows the content prepared for the destination. For a package or email use **Next document** to inspect each part. Longer files have additional pages. The forum action copies the reviewed post and opens the new-thread page. Email opens a draft and copies the report for pasting. You still decide whether to post or send. Cancelling the review writes nothing.
 
 ## Optional assistant
@@ -95,6 +114,10 @@ The preview shows the content prepared for the destination. For a package or ema
 Without a provider, both dashboard help buttons give a local explanation based on the completed checks. With AI configured, **Explain simply** asks for a plain-language explanation. **Investigate** asks the assistant to separate observations from possible causes and suggest a way to test them. Review the proposed question before sending. These options start a fresh conversation using only the reviewed summary, built-in instructions and subsequent messages. They leave out previous chat, local notes, process names, raw diagnostics and recording contents. Diagnostic tools and web searches stay off for that conversation. **New conversation** returns to ordinary chat.
 
 Ordinary chat can use read-only tools to retrieve diagnostic data, including local identifiers. Remote chat, reports, issue ranking, fix plans and individual interpretations have a review step that describes the provider and the data categories involved. Provider usage can incur charges. Auto retries still follow the separate saved cloud fallback policy. A user-configured server can forward data elsewhere.
+
+### Test the installed Windows AI model
+
+In the signed Store app, open **Settings → Providers → Windows AI (on device)**. Prepare the model if Windows asks. **Test Windows AI locally** uses a fixed arithmetic question, even when another provider is preferred. It records the reported model, time to first text and total time including loading. If the model delivers only a final response, the first-text time can equal the total. You can cancel. The test cannot provision components or use another provider. It reads no chat, scan or response cache. A success confirms this request only. If Windows does not identify the model, the app cannot establish that Aion supplied the answer.
 
 ### Set up a local model
 

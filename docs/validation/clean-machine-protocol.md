@@ -148,6 +148,18 @@ negative-case evidence to [#520](https://github.com/faratech/wfdiag/issues/520).
 Keep the [standalone preview tests](../AION_PREVIEW_SETUP.md) separate, with
 Microsoft's sample as a control on supported Snapdragon, Intel or AMD systems.
 
+## 2.6.3 troubleshooting additions
+
+Retain device sign-off separately for the following three features. Keep other release criteria in place. Use a dedicated test account. Do not publish raw logs, process names, timer paths or hardware identifiers.
+
+| Issue | Test on native x64 and ARM64 | Required evidence |
+| --- | --- | --- |
+| [#578](https://github.com/faratech/wfdiag/issues/578) | Start both recorder modes, minimize and restore. Use the tray to mark, stop and discard. Try pause, close-to-tray, lock, disconnect, sleep beyond expiry, Explorer restart and exit. | The exception is opt-in for one recording. Tray state matches sampling. Pauses produce gaps. Expiry, lost controls and exit do not leave background capture running. |
+| [#582](https://github.com/faratech/wfdiag/issues/582) | With the signed, prepared app offline on eligible Copilot+ devices, run **Test Windows AI locally** twice and cancel another attempt. Check a missing model and the identity-free build. | Fresh response, reported model or explicit unknown, first-text and total time, no change of provider, no provisioning and no network fallback. Continue the full [#520](https://github.com/faratech/wfdiag/issues/520) procedure separately. |
+| [#583](https://github.com/faratech/wfdiag/issues/583) | Compare a normal sleep, an unexpected wake, a reboot and unreadable or partial logs with Windows Event Viewer. Check Modern Standby when supported. | No interval across a restart, no invented wake source, correct elapsed time and timeline link. No settings or scheduled tasks changed. |
+
+For offline UI checks, try a remembered time on both sides of midnight and a clock change. Compare saved storage categories, including an incomplete reading. Mark an unchanged symptom after recheck, then preview a reply and compare its contents with the expected public changes. Check keyboard access, screen-reader labels and compact layout. The automated desktop suite never copies the post or runs a repair.
+
 ## 4. Visual and service evidence
 
 ### Signed reference capture

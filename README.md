@@ -16,7 +16,7 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 - **52 Diagnostic Tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance, and debugging
 - **Guided checks** for eleven common symptoms, plus a complete inventory
 - **PC health** with seven areas, simplified and advanced views, confidence labels and a suggested next check
-- **Live Monitor** with a two-minute recorder, comparisons around each slowdown mark and optional pressure alerts
+- **Live Monitor** with two-minute recordings, optional capture while minimized, comparisons around each slowdown mark and optional pressure alerts
 - **Encrypted Scan History** protected for the current Windows user with DPAPI
 - **37 Deterministic Issue Rules** with explicit verified, detected, and unknown outcomes
 - **Tiered Remediation** with backend-enforced confirmation for repair operations
@@ -32,7 +32,7 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 1. Choose a symptom in **Diagnostics**, run **Quick Scan** for a general check, or choose **Check everything** for a full scan. Your administrator permissions and connectivity preferences apply throughout.
 2. Open **PC health** to see what needs attention. Switch between Simplified and Advanced. Each area shows how many checks have evidence. Select an area to recheck it. **Results** shows the underlying task output.
 3. Use **Sessions** to record what you tried and whether the symptom went away. A recheck verifies a specific finding. The app distinguishes a successful command, a tool handoff, a required restart and a verified result.
-4. For an intermittent problem, choose **Record a slowdown** in **Live Monitor**, reproduce the problem and mark the moment. Compare the summary with the **Timeline** and previous scans in **History**.
+4. For an intermittent problem, choose **Record a slowdown** or **Record while minimized** in **Live Monitor**. Mark the moment you notice the delay, then open that mark on the timeline. You can also look up an incident by local time or UTC.
 5. Use **Review sharing** to prepare a forum post. Edit the forum title, timing and attempted steps, then review the exact report before copying or opening a draft. Public and Support summaries exclude raw output and local notes. **Private file** includes raw diagnostic data and should stay on your device.
 
 See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
@@ -57,7 +57,7 @@ See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy d
 
 ## 📋 Diagnostic Categories
 
-The [diagnostic task catalog](crates/wfdiag-native-diagnostics/src/catalog.rs) contains 52 checks. A single task can supply evidence for several of the 37 issue rules.
+The [diagnostic task catalog](crates/wfdiag-native-diagnostics/src/catalog.rs) contains 53 checks. A single task can supply evidence for several of the 37 issue rules.
 
 ## 🛠️ Architecture
 
@@ -151,7 +151,9 @@ If components are missing, select **Prepare on-device AI** and review the possib
 You can cancel and retry. Preparation leaves your preferred provider unchanged.
 When Windows reports readiness, choose **Use as active provider** and save.
 A runtime that reports its model can identify Phi Silica or Aion Instruct.
-Otherwise the app displays Windows AI.
+Otherwise the app displays Windows AI. Choose **Test Windows AI locally** to check
+the prepared model with a fixed question. The test shows first-text and
+completion times without sending a scan or using cloud fallback.
 
 **Auto** tries Windows AI, Foundry Local, Ollama, ChatGPT plan, the custom endpoint,
 Codex CLI, Claude Code, OpenAI, Anthropic, Gemini and DeepSeek in that order.
@@ -167,6 +169,8 @@ testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 ## 🔄 Version History
 
 ### **v2.6.3 (Current) - Release candidate**
+- Find events near a remembered time, review a marked slowdown, or investigate an unexpected wake from Windows power events.
+- See which measured storage categories grew since a comparable scan. Record how a symptom changed after a recheck and preview a short forum reply.
 - Prepare Windows AI from Settings, see the model when available and keep high-priority findings in small model contexts.
 - Start from a symptom, review PC health, keep a troubleshooting session and recheck the results of a repair.
 - Offer a one-time connection check, device selection and follow-up measurements after a restart. Failed rechecks preserve the last trustworthy reading as historical evidence.
