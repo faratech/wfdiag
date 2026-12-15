@@ -1,5 +1,5 @@
 //! Aggregate short, contiguous windows. Never interpolate a missed sample.
-use super::{PressureRecord, Resource, Sample, Timestamp};
+use super::{PressureRecord, Resource, Sample, Timestamp, consecutive};
 
 const WINDOW: i64 = 10;
 
@@ -8,7 +8,7 @@ pub(super) fn pressure_record(rows: &[Sample]) -> PressureRecord {
     let mut run = [0_u16; 4];
     let mut previous = None;
     for row in rows {
-        if previous.is_some_and(|at| row.at.saturating_sub(at) != 1) {
+        if previous.is_some_and(|at| !consecutive(at, row.at)) {
             run.fill(0);
         }
         previous = Some(row.at);

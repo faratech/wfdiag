@@ -14,6 +14,17 @@ pub const MAX_MARKS: usize = 12;
 const ALERT_SECONDS: u8 = 15;
 const ALERT_COOLDOWN: i64 = 600;
 
+fn consecutive(previous: i64, current: i64) -> bool {
+    current.checked_sub(previous) == Some(1)
+}
+
+fn usable(s: &SystemStats) -> bool {
+    s.memory_total_gb.is_finite()
+        && s.memory_total_gb > 0.0
+        && s.cpu_utilization.is_finite()
+        && s.memory_utilization.is_finite()
+}
+
 /// The small projection the UI observes. Per-second rows are not cloned or
 /// retained in scan history.
 #[derive(Debug, Default, Clone)]
@@ -71,10 +82,14 @@ impl Resource {
         match self {
             Self::Cpu => s.cpu_utilization >= 90.0,
             Self::Ram => s.memory_utilization >= 90.0,
-            Self::Gpu => s.gpu_utilization.is_some_and(|v| v >= 95.0),
+            Self::Gpu => s
+                .gpu_utilization
+                .is_some_and(|v| v.is_finite() && v >= 95.0),
             Self::Disk => {
-                s.disk_busy_percent.is_some_and(|v| v >= 90.0)
-                    || s.disk_latency_ms.is_some_and(|v| v >= 50.0)
+                s.disk_busy_percent
+                    .is_some_and(|v| v.is_finite() && v >= 90.0)
+                    || s.disk_latency_ms
+                        .is_some_and(|v| v.is_finite() && v >= 50.0)
             }
         }
     }
@@ -99,9 +114,14 @@ impl Watcher {
         if self.last == Some(s.timestamp) {
             return None;
         }
+        if !usable(s) {
+            self.reset_samples();
+            view.pressure = None;
+            return None;
+        }
         if self
             .last
-            .is_some_and(|last| !(1..=2).contains(&s.timestamp.saturating_sub(last)))
+            .is_some_and(|last| !consecutive(last, s.timestamp))
         {
             self.reset_samples();
         }
@@ -241,10 +261,7 @@ impl Recorder {
                 .samples
                 .last()
                 .is_some_and(|last| last.at >= s.timestamp)
-            || !s.memory_total_gb.is_finite()
-            || s.memory_total_gb <= 0.0
-            || !s.cpu_utilization.is_finite()
-            || !s.memory_utilization.is_finite()
+            || !usable(s)
         {
             return;
         }

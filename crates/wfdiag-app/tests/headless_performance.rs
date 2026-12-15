@@ -252,3 +252,97 @@ fn late_mark_catches_a_spike_and_the_gap_breaks_the_streak() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn live_and_recorded_cpu_pressure_agree_across_sampling_gaps() {
+    for (extra_ms, longest) in [(0, 15), (1000, 1), (3000, 1)] {
+        let mut h = boot("pressure_intervals");
+        assert!(
+            h.service
+                .dispatch(AppCommand::UpdateSetting(
+                    SettingsUpdate::ProactiveMonitoring(true)
+                ))
+                .is_accepted()
+        );
+        h.pump_for("opt in", |e| {
+            matches!(e, AppEvent::Settings(SettingsEvent::Updated { .. }))
+        });
+        assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+        let mut alerts = 0;
+        for i in 0..15 {
+            if i > 0 {
+                // publish already advances the clock by one second.
+                h.mocks.environment.advance(extra_ms);
+            }
+            alerts += publish(&mut h, 99.0)
+                .iter()
+                .filter(|e| matches!(e, AppEvent::Monitor(MonitorEvent::Pressure(_))))
+                .count();
+        }
+        assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+        let view = &h.service.snapshot().monitor.performance;
+        let report = view.report.as_ref().unwrap();
+        let pressure = report.pressure.as_ref().unwrap();
+        let uninterrupted = extra_ms == 0;
+        assert_eq!(pressure.observed[0], 15);
+        assert_eq!(pressure.longest[0], longest);
+        assert_eq!(alerts, usize::from(uninterrupted));
+        assert_eq!(view.pressure.is_some(), uninterrupted);
+        assert_eq!(
+            report.summary.contains("CPU pressure lasted 15"),
+            uninterrupted
+        );
+        assert_eq!(report.summary.contains("Sampling gap"), !uninterrupted);
+        h.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn unusable_samples_cannot_extend_a_pressure_alert() {
+    let mut h = boot("pressure_missing");
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateSetting(
+                SettingsUpdate::ProactiveMonitoring(true)
+            ))
+            .is_accepted()
+    );
+    h.pump_for("opt in", |e| {
+        matches!(e, AppEvent::Settings(SettingsEvent::Updated { .. }))
+    });
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    for _ in 0..14 {
+        publish(&mut h, 99.0);
+    }
+    let invalid = SystemStats {
+        timestamp: h.mocks.environment.now().secs,
+        cpu_utilization: 99.0,
+        memory_utilization: f32::NAN,
+        memory_total_gb: 16.0,
+        ..SystemStats::default()
+    };
+    assert!(h.mocks.monitor.publish(invalid));
+    assert!(
+        !h.service
+            .drain()
+            .iter()
+            .any(|e| matches!(e, AppEvent::Monitor(MonitorEvent::Pressure(_))))
+    );
+    h.mocks.environment.advance(1000);
+    publish(&mut h, 99.0);
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    let view = &h.service.snapshot().monitor.performance;
+    assert!(view.pressure.is_none());
+    assert_eq!(view.samples, 15);
+    assert_eq!(
+        view.report
+            .as_ref()
+            .unwrap()
+            .pressure
+            .as_ref()
+            .unwrap()
+            .longest[0],
+        14
+    );
+    h.shutdown(Duration::from_secs(2));
+}
