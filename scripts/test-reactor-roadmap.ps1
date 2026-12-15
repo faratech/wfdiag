@@ -42,6 +42,7 @@ $report = [ordered]@{
     viewport = @($Width, $Height)
     theme = $Theme
     profiles = @()
+    profileRuns = @()
     health = @()
     features = @()
     gracefulClose = $false
@@ -59,6 +60,45 @@ function Invoke-RoadmapButton([string]$Label, [int]$Seconds = 15) {
     Invoke-UiaButtonElement -Element $button
     Start-Sleep -Milliseconds 240
 }
+function Wait-RoadmapAssessment([string]$ChoiceName) {
+    # A full scan can queue behind other collectors. DISM alone has a
+    # 330-second deadline. Allow for both collection and the UI projection.
+    $seconds = if ($ChoiceName -eq "Check everything") { 660 } else { 360 }
+    $run = [ordered]@{ name = $ChoiceName; budgetSeconds = $seconds; elapsedSeconds = 0; complete = $false }
+    $report.profileRuns += $run
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, "Recheck")
+    try {
+        # Search by name on the UIA server while the busy page is changing.
+        # Reading properties on every running task in a tight loop can stall
+        # the UI on a small hosted worker. Still require a unique button.
+        while ($timer.Elapsed.TotalSeconds -lt $seconds) {
+            $session.process.Refresh()
+            if ($session.process.HasExited) { throw "Candidate exited during '$ChoiceName'." }
+            $present = $null
+            try {
+                $present = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+            } catch [System.Management.Automation.MethodInvocationException] {
+                # A WinUI redraw can replace the element during the search.
+                $present = $null
+            }
+            if ($null -ne $present) {
+                $null = Find-RoadmapButton "Recheck" 10
+                $expected = if ($ChoiceName -eq "Check everything") { "Full Scan" } else { $ChoiceName }
+                $null = Wait-RoadmapText $expected
+                $run.complete = $true
+                return
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        throw "No completed assessment for '$ChoiceName' within $seconds seconds."
+    } finally {
+        $timer.Stop()
+        $run.elapsedSeconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+    }
+}
+
 function Wait-RoadmapText([string]$Prefix, [int]$Seconds = 15) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     do {
@@ -95,9 +135,7 @@ try {
         }
         Write-Host "Checking '$label'"
         Invoke-RoadmapButton $label
-        $null = Find-RoadmapButton "Recheck" 240
-        $expected = if ($label -eq "Check everything") { "Full Scan" } else { $label }
-        $null = Wait-RoadmapText $expected
+        Wait-RoadmapAssessment $label
         $report.profiles += $label
     }
 

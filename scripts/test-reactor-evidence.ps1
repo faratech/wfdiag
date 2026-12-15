@@ -91,6 +91,9 @@ try {
                 viewport = @($layout.width, $layout.height)
                 theme = $layout.theme
                 profiles = $profiles
+                profileRuns = @($profiles | ForEach-Object {
+                    [ordered]@{name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=660}
+                })
                 health = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
                 features = @("12 choices plus quick and full actions", "Simplified and advanced views",
                     "Targeted recheck", "Private note and symptom state", "Reliability timeline",
@@ -108,6 +111,7 @@ try {
                 @("gracefulClose", $false, "incomplete or did not close"),
                 @("applicationVersion", "0.0.0", "match the candidate"),
                 @("theme", "wrong", "requested layout"),
+                @("profileRuns", @(), "profile timing evidence"),
                 @("features", @("Targeted recheck"), "coverage is incomplete"),
                 @("binary", [pscustomobject]@{architecture=$arch; executableSha256="bad"}, "match the candidate")
             )) {

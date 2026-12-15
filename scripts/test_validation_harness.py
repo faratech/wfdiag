@@ -145,6 +145,16 @@ class ValidationHarnessContractTest(unittest.TestCase):
                         keyboard.index("[Windows.Forms.SendKeys]::SendWait("))
         self.assertIn('$focused.Current.ProcessId -ne $Process.Id', keyboard)
 
+    def test_roadmap_allows_the_slowest_collector_to_finish(self):
+        deadlines = (SCRIPTS.parent / "crates/wfdiag-native-diagnostics/src/deadlines.rs").read_text()
+        scan = _source("test-reactor-roadmap.ps1")
+        slowest = max(int(seconds) for seconds in re.findall(r'\("[a-z_]+", (\d+)\)', deadlines))
+        full = re.search(r'if \(\$ChoiceName -eq "Check everything"\) \{ (\d+) \}', scan)
+        self.assertGreater(int(full.group(1)), slowest)
+        self.assertIn('Find-RoadmapButton "Recheck" 10', scan)
+        self.assertIn('Wait-RoadmapAssessment $label', scan)
+        self.assertIn('$report.profileRuns', _source("lib/ReactorEvidence.psm1"))
+
     def test_visual_validation_uses_only_report_local_manifest(self):
         source = _source("validate-reactor.ps1")
         self.assertIn(

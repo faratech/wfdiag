@@ -187,7 +187,7 @@ function Assert-WfdiagRoadmapEvidence {
     }
     if ($report.complete -isnot [bool] -or -not $report.complete -or
         $report.gracefulClose -isnot [bool] -or -not $report.gracefulClose -or
-        $report.crashCount -isnot [int] -and $report.crashCount -isnot [long] -or
+        ($report.crashCount -isnot [int] -and $report.crashCount -isnot [long]) -or
         $report.crashCount -ne 0) {
         throw "Guided validation was incomplete or did not close cleanly."
     }
@@ -202,6 +202,15 @@ function Assert-WfdiagRoadmapEvidence {
         "Targeted recheck", "Private note and symptom state", "Reliability timeline",
         "Edited forum draft preview", "Review and cancel public and support sharing",
         "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts")
+    if ($report.profileRuns.Count -ne $profiles.Count) { throw "Missing profile timing evidence." }
+    foreach ($choiceName in $profiles) {
+        $run = @($report.profileRuns | Where-Object { $_.name -ceq $choiceName })
+        if ($run.Count -ne 1 -or $run[0].complete -isnot [bool] -or -not $run[0].complete -or
+            $null -eq $run[0].elapsedSeconds -or $run[0].elapsedSeconds -lt 0 -or
+            $run[0].budgetSeconds -le 0) {
+            throw "Missing or incomplete profile timing evidence for '$choiceName'."
+        }
+    }
     if ($report.profiles.Count -ne $profiles.Count -or $report.health.Count -ne $areas.Count -or
         @($profiles | Where-Object { $_ -cnotin $report.profiles }).Count -ne 0 -or
         @($areas | Where-Object { $_ -cnotin $report.health }).Count -ne 0 -or
