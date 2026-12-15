@@ -88,12 +88,14 @@ pub enum IncidentAction {
 
 #[derive(Clone, Copy, Debug)]
 struct Window {
+    focus: Option<i64>,
     start: i64,
     end: i64,
 }
 impl Window {
     fn around(second: i64) -> Self {
         Self {
+            focus: Some(second),
             start: second.saturating_sub(900),
             end: second.saturating_add(900),
         }
@@ -129,6 +131,13 @@ pub struct IncidentRow {
     pub inspect: Option<&'static str>,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum IncidentNext {
+    Guide(Symptom),
+    CollectLogs,
+    Record,
+}
+
 #[derive(Debug)]
 pub struct IncidentReport {
     pub summary: String,
@@ -136,7 +145,8 @@ pub struct IncidentReport {
     pub events: Vec<IncidentRow>,
     pub uncertain: Vec<IncidentRow>,
     pub more: bool,
-    pub suggestion: Symptom,
+    pub suggestion: IncidentNext,
+    pub selected: Option<String>,
 }
 
 impl IncidentBrowser {
@@ -245,6 +255,7 @@ impl IncidentBrowser {
                     900
                 };
                 self.windows = vec![Window {
+                    focus: None,
                     start: now.secs.saturating_sub(seconds),
                     end: now.secs,
                 }];
@@ -339,21 +350,176 @@ impl IncidentBrowser {
         }
     }
 
-    fn next_check(&self, precise: &[&TimelineItem]) -> Symptom {
-        precise
+    fn next_check(&self, visible: &[&TimelineItem], covered: bool) -> IncidentNext {
+        let choice = visible
             .iter()
-            .filter_map(|e| {
-                let guide = e.source.guide()?;
+            .filter_map(|event| {
+                let guide = event.source.guide()?;
                 let distance = self
                     .windows
                     .iter()
-                    .map(|w| e.at.secs.abs_diff(i64::midpoint(w.start, w.end)))
+                    .filter_map(|w| w.focus)
+                    .map(|t| event.at.secs.abs_diff(t))
                     .min()
                     .unwrap_or(0);
                 Some(((guide == Symptom::Slow, distance), guide))
             })
-            .min_by_key(|(score, _)| *score)
-            .map_or(Symptom::Crash, |(_, guide)| guide)
+            .min_by_key(|(score, _)| *score);
+        match choice {
+            Some((_, guide)) => IncidentNext::Guide(guide),
+            None if covered => IncidentNext::Record,
+            None => IncidentNext::CollectLogs,
+        }
+    }
+
+    /// Keep exact marks first and reserve the closest observation on either
+    /// side of every selected time, including both occurrences of a DST fold.
+    /// Recent-period queries retain their usual newest-first order.
+    fn order_around_selection(&self, precise: &mut [&TimelineItem]) -> Option<String> {
+        let centers: Vec<_> = self.windows.iter().filter_map(|w| w.focus).collect();
+        if centers.is_empty() {
+            return None;
+        }
+        let mut nearest = Vec::new();
+        for &t in &centers {
+            let mut before = None;
+            let mut after = None;
+            for item in precise.iter() {
+                let at = item.at.secs;
+                if at < t && at.abs_diff(t) <= 900 {
+                    before = Some(at.max(before.unwrap_or(at)));
+                }
+                if at > t && at.abs_diff(t) <= 900 {
+                    after = Some(at.min(after.unwrap_or(at)));
+                }
+            }
+            nearest.extend(before);
+            nearest.extend(after);
+        }
+        let mut pinned = std::collections::BTreeSet::new();
+        precise.sort_by_key(|e| {
+            let distance = centers
+                .iter()
+                .map(|t| t.abs_diff(e.at.secs))
+                .min()
+                .unwrap_or(0);
+            let tier = if distance == 0 && e.source == TimelineSource::Mark {
+                0
+            } else if distance == 0 {
+                1
+            } else if nearest.contains(&e.at.secs) {
+                2
+            } else {
+                3
+            };
+            (tier, distance)
+        });
+        // Reserve one row at each boundary even under a burst of events
+        // stamped in the same second.
+        let mut preferred = Vec::new();
+        for (index, item) in precise.iter().enumerate() {
+            if (centers.contains(&item.at.secs) || nearest.contains(&item.at.secs))
+                && pinned.insert(item.at.secs)
+            {
+                preferred.push(index);
+            }
+        }
+        for (to, from) in preferred.into_iter().enumerate() {
+            precise[to..=from].rotate_right(1);
+        }
+        Some(
+            centers
+                .into_iter()
+                .map(|t| self.wall(t))
+                .collect::<Vec<_>>()
+                .join(" or "),
+        )
+    }
+
+    /// Group identical consecutive events on the same side of the selected
+    /// instant in the short view. Expanded results keep individual timestamps.
+    fn visible_events(
+        &self,
+        items: &[&TimelineItem],
+        current: Option<&Case>,
+        limit: usize,
+        expanded: bool,
+    ) -> Vec<IncidentRow> {
+        let mut rows: Vec<IncidentRow> = Vec::new();
+        let mut previous: Option<&TimelineItem> = None;
+        let mut repeated = 1;
+        for &item in items {
+            if !expanded
+                && let Some(old) = previous
+                && {
+                    old.source == item.source
+                        && old.title == item.title
+                        && old.detail == item.detail
+                        && old.at.secs.abs_diff(item.at.secs) <= 60
+                        && matches!(
+                            item.source,
+                            TimelineSource::Application
+                                | TimelineSource::Display
+                                | TimelineSource::Update
+                                | TimelineSource::Critical
+                        )
+                        && self
+                            .windows
+                            .iter()
+                            .filter_map(|w| w.focus)
+                            .all(|at| old.at.secs.cmp(&at) == item.at.secs.cmp(&at))
+                }
+                && let Some(last) = rows.last_mut()
+            {
+                repeated += 1;
+                last.title = format!("{} · {repeated} occurrences", item.title);
+                last.time = format!(
+                    "{} – {}",
+                    self.wall(old.at.secs.min(item.at.secs)),
+                    self.wall(old.at.secs.max(item.at.secs))
+                );
+                continue;
+            }
+            if rows.len() >= limit {
+                break;
+            }
+            repeated = 1;
+            rows.push(self.row(item, current));
+            previous = Some(item);
+        }
+        rows
+    }
+
+    fn log_coverage(&self, current: Option<&Case>, recent: &[std::sync::Arc<Case>]) -> bool {
+        if self.windows.is_empty() {
+            current
+                .into_iter()
+                .chain(recent.iter().map(AsRef::as_ref))
+                .any(|c| c.insights.error_log_checked)
+        } else {
+            self.windows.iter().all(|window| {
+                current
+                    .into_iter()
+                    .chain(recent.iter().map(AsRef::as_ref))
+                    .any(|c| {
+                        if !c.insights.error_log_checked {
+                            return false;
+                        }
+                        let end = c
+                            .rechecks
+                            .iter()
+                            .rev()
+                            .find(|r| {
+                                r.coverage
+                                    .as_ref()
+                                    .is_some_and(|s| s.collected.iter().any(|i| i == "event_logs"))
+                            })
+                            .map_or(c.at, |r| r.at)
+                            .secs;
+                        window.start >= end.saturating_sub(7 * 86400) && window.end <= end
+                    })
+            })
+        }
     }
 
     /// Include nearby Windows events from a still-unattached recording.
@@ -395,49 +561,33 @@ impl IncidentBrowser {
                 .then(a.detail.cmp(&b.detail))
         });
         matched.dedup_by(|a, b| a.at == b.at && a.title == b.title && a.detail == b.detail);
-        let (precise, uncertain): (Vec<_>, Vec<_>) = matched.into_iter().partition(|item| {
+        let (mut precise, uncertain): (Vec<_>, Vec<_>) = matched.into_iter().partition(|item| {
             !matches!(
                 item.source,
                 TimelineSource::Between(_) | TimelineSource::InstallDate | TimelineSource::Legacy
             )
         });
-        let covered = self.windows.iter().all(|window| {
-            current
-                .into_iter()
-                .chain(recent.iter().map(AsRef::as_ref))
-                .any(|c| {
-                    if !c.insights.error_log_checked {
-                        return false;
-                    }
-                    let end = c
-                        .rechecks
-                        .iter()
-                        .rev()
-                        .find(|r| {
-                            r.coverage
-                                .as_ref()
-                                .is_some_and(|s| s.collected.iter().any(|i| i == "event_logs"))
-                        })
-                        .map_or(c.at, |r| r.at)
-                        .secs;
-                    window.start >= end.saturating_sub(7 * 86400) && window.end <= end
-                })
-        });
+        let covered = self.log_coverage(current, recent);
         let coverage = if !covered {
             "The checked Windows error logs do not cover the entire selected period. Missing evidence cannot rule out a problem."
         } else if precise.is_empty() {
-            if self.windows.is_empty() {
-                "Run a scan to collect timeline evidence."
-            } else {
-                "No matching events in the checked period."
-            }
+            "No matching events in the checked period."
         } else {
             "Nearby events are clues. Timing alone cannot establish the cause."
         };
-        let suggestion = self.next_check(&precise);
+        let selected = self.order_around_selection(&mut precise);
         let total = precise.len() + uncertain.len();
         let limit = if expanded { 120 } else { 16 };
         let direct = precise.len().min(limit);
+        let suggestion = self.next_check(&precise[..direct], covered);
+        let events = self.visible_events(&precise[..direct], current, limit, expanded);
+        let more = total > 16
+            || events.len() < direct
+            || (expanded
+                && self
+                    .visible_events(&precise[..direct], current, limit, false)
+                    .len()
+                    < direct);
         IncidentReport {
             summary: if total > 120 {
                 format!(
@@ -449,17 +599,14 @@ impl IncidentBrowser {
             },
             coverage: coverage.into(),
             suggestion,
-            events: precise
-                .into_iter()
-                .take(direct)
-                .map(|i| self.row(i, current))
-                .collect(),
+            events,
+            selected,
             uncertain: uncertain
                 .into_iter()
                 .take(limit - direct)
                 .map(|i| self.row(i, current))
                 .collect(),
-            more: total > 16,
+            more,
         }
     }
 }
@@ -525,7 +672,7 @@ mod tests {
         browser.apply(IncidentAction::Around(at), at);
         let report = browser.project(&[event(3_590), event(1)], None, &[], Some(&clip), false);
         assert_eq!(report.events.len(), 3);
-        assert_eq!(report.suggestion, Symptom::Gaming);
+        assert_eq!(report.suggestion, IncidentNext::Guide(Symptom::Gaming));
         assert!(
             report
                 .events
@@ -545,6 +692,72 @@ mod tests {
     }
 
     #[test]
+    fn selected_mark_and_both_neighbors_survive_both_caps_and_bursts() {
+        let t = Timestamp::from_secs(5000);
+        let mut browser = IncidentBrowser::with_zone(Some(TimeZone::UTC));
+        browser.apply(IncidentAction::Around(t), t);
+        let mut mark = event(t.secs);
+        mark.source = TimelineSource::Mark;
+        mark.title = "Selected".into();
+        let mut items = vec![event(4999), event(4700), mark];
+        items.extend((5001..=5200).map(event));
+        for i in 0..150 {
+            let mut same = event(5001);
+            same.detail = i.to_string();
+            items.push(same);
+        }
+        for expanded in [false, true] {
+            let report = browser.project(&items, None, &[], None, expanded);
+            assert_eq!(report.events[0].title, "Selected");
+            assert!(report.selected.is_some());
+            assert!(
+                report.events[..3]
+                    .iter()
+                    .any(|e| e.time.contains("01:23:19"))
+            );
+            assert!(
+                report.events[..3]
+                    .iter()
+                    .any(|e| e.time.contains("01:23:21"))
+            );
+            assert!(report.events.len() <= if expanded { 120 } else { 16 });
+        }
+        let short = browser.project(
+            &[event(5001), event(5002), event(5003)],
+            None,
+            &[],
+            None,
+            false,
+        );
+        assert!(short.events[0].title.contains("3 occurrences"));
+        assert!(short.more);
+    }
+    #[test]
+    fn no_crash_advice_when_the_window_has_no_incident() {
+        let mut browser = IncidentBrowser::with_zone(Some(TimeZone::UTC));
+        let t = Timestamp::from_secs(4000);
+        browser.apply(IncidentAction::Around(t), t);
+        assert_eq!(
+            browser.project(&[], None, &[], None, false).suggestion,
+            IncidentNext::CollectLogs
+        );
+        let mut case = Case::new(
+            "case".into(),
+            Timestamp::from_secs(5000),
+            None,
+            &[],
+            super::super::Insights::default(),
+        );
+        case.insights.error_log_checked = true;
+        assert_eq!(
+            browser
+                .project(&[], Some(&case), &[], None, false)
+                .suggestion,
+            IncidentNext::Record
+        );
+    }
+
+    #[test]
     fn before_display_limit_across_midnight_and_deduplicated() {
         let b = pick("2026-12-15T12:00:00Z", 0, 3);
         let s = "2026-12-15T04:58:00Z"
@@ -558,7 +771,7 @@ mod tests {
         let r = b.project(&rows, None, &[], None, false);
         assert_eq!(r.events.len(), 1);
         assert_eq!(r.uncertain.len(), 1);
-        assert_eq!(r.suggestion, Symptom::Gaming);
+        assert_eq!(r.suggestion, IncidentNext::Guide(Symptom::Gaming));
         assert!(r.coverage.contains("do not cover"));
         let mut c = Case::new(
             "case".into(),

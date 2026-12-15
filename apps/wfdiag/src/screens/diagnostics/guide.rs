@@ -837,14 +837,29 @@ impl DiagnosticsScreen {
             self.recent_clip.as_deref(),
             self.more_timeline,
         );
+        if let Some(selected) = report.selected {
+            views.push(pair(p, "Selected time", selected));
+        }
         views.push(pair(p, report.summary, report.coverage));
-        let check = report.suggestion;
-        let prompt = format!("Check · {}", check.guide().label);
-        views.push(button(
-            p,
-            &prompt,
-            vc.message(Message::Diagnostics(Msg::CheckSymptom(check))),
-        ));
+        let (prompt, action) = match report.suggestion {
+            guidance::IncidentNext::Guide(check) => (
+                format!("Check · {}", check.guide().label),
+                vc.message(Message::Diagnostics(Msg::CheckSymptom(check))),
+            ),
+            guidance::IncidentNext::CollectLogs => (
+                "Check Windows error logs".into(),
+                vc.message(Message::Issues(
+                    crate::screens::issues::state::IssuesMsg::RunMissingChecks(vec![
+                        "event_logs".into(),
+                    ]),
+                )),
+            ),
+            guidance::IncidentNext::Record => (
+                "Record the next slowdown".into(),
+                navigate(vc, Page::Monitor),
+            ),
+        };
+        views.push(button(p, &prompt, action));
         for (items, approximate) in [(&report.events, false), (&report.uncertain, true)] {
             if approximate && !items.is_empty() {
                 views.push(

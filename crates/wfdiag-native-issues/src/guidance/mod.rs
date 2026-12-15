@@ -12,7 +12,9 @@ pub use feedback::{Checkpoint, SymptomAnswer, SymptomFeedback};
 mod focus;
 pub use focus::{DeviceKey, DeviceKind, FocusEvidence};
 mod incidents;
-pub use incidents::{IncidentAction, IncidentBrowser, IncidentReport, IncidentRow, TimelineSource};
+pub use incidents::{
+    IncidentAction, IncidentBrowser, IncidentNext, IncidentReport, IncidentRow, TimelineSource,
+};
 mod rechecks;
 mod sessions;
 mod storage;
