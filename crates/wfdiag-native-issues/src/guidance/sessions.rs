@@ -656,25 +656,14 @@ fn append_comparison(previous: &Case, current: &Case, items: &mut Vec<TimelineIt
 
 fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
     for recheck in &current.rechecks {
+        let count = recheck.changes.len();
+        let noun = if count == 1 { "change" } else { "changes" };
         items.push(TimelineItem {
             at: recheck.at,
             title: "Rechecked".into(),
             detail: recheck.coverage.as_ref().map_or_else(
-                || {
-                    format!(
-                        "{} · {} comparable changes",
-                        current.title(),
-                        recheck.changes.len()
-                    )
-                },
-                |c| {
-                    format!(
-                        "{} · {} · {} changes",
-                        current.title(),
-                        c.summary(),
-                        recheck.changes.len()
-                    )
-                },
+                || format!("{} · {count} comparable {noun}", current.title()),
+                |c| format!("{} · {} · {count} {noun}", current.title(), c.summary()),
             ),
         });
         for delta in &recheck.changes {
@@ -727,7 +716,8 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
             at: current.at,
             title: current.title().into(),
             detail: if current.rechecks.is_empty() {
-                format!("Scan · {findings} findings")
+                let noun = if findings == 1 { "finding" } else { "findings" };
+                format!("Scan · {findings} {noun}")
             } else {
                 "Original scan · see later rechecks for changes".into()
             },

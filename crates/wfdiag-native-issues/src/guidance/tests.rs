@@ -534,3 +534,28 @@ fn connection_only_evidence_is_visible_and_skipped_targets_are_unverified() {
             .any(|d| d.symptom == Symptom::Internet)
     );
 }
+
+#[test]
+fn timeline_uses_singular_counts_for_scans_and_saved_rechecks() {
+    let mut case = example();
+    assert!(
+        timeline(&[&case])
+            .iter()
+            .any(|e| e.detail == "Scan · 1 finding")
+    );
+    let change = Change {
+        rule: Some("low_disk_space".into()),
+        kind: ChangeKind::Resolved,
+        text: "Low Disk Space".into(),
+    };
+    for coverage in [None, Some(Coverage::default())] {
+        case.rechecks = vec![Recheck {
+            at: case.at,
+            changes: vec![change.clone()],
+            coverage,
+        }];
+        let items = timeline(&[&case]);
+        let row = items.iter().find(|item| item.title == "Rechecked").unwrap();
+        assert!(row.detail.ends_with(" change"), "{}", row.detail);
+    }
+}

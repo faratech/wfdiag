@@ -49,6 +49,15 @@ pub struct CaseSnapshot {
     pub error: Option<String>,
 }
 
+fn comparison_result(shared: usize, changes: usize) -> String {
+    let reading = if shared == 1 { "reading" } else { "readings" };
+    match changes {
+        0 => format!("No change across {shared} comparable {reading}."),
+        1 => format!("1 change across {shared} comparable {reading}."),
+        _ => format!("{changes} changes across {shared} comparable {reading}."),
+    }
+}
+
 impl CaseSnapshot {
     fn project_comparison(&mut self) {
         self.changes.clear();
@@ -87,14 +96,7 @@ impl CaseSnapshot {
             "No verified readings in common.".to_owned()
         } else {
             self.changes = comparison(old, current);
-            if self.changes.is_empty() {
-                format!("No change across {shared} comparable readings.")
-            } else {
-                format!(
-                    "{} changes across {shared} comparable readings.",
-                    self.changes.len()
-                )
-            }
+            comparison_result(shared, self.changes.len())
         };
         self.comparison_label = Some(format!(
             "{label} · {}\nCurrent · {}\n{result}",
@@ -143,5 +145,30 @@ impl CaseSnapshot {
             .collect();
         self.trends = wfdiag_native_issues::guidance::trends(&records);
         self.timeline = Arc::new(timeline(&records));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::comparison_result;
+
+    #[test]
+    fn comparison_labels_count_readings_and_changes_independently() {
+        assert_eq!(
+            comparison_result(1, 0),
+            "No change across 1 comparable reading."
+        );
+        assert_eq!(
+            comparison_result(1, 1),
+            "1 change across 1 comparable reading."
+        );
+        assert_eq!(
+            comparison_result(2, 1),
+            "1 change across 2 comparable readings."
+        );
+        assert_eq!(
+            comparison_result(3, 2),
+            "2 changes across 3 comparable readings."
+        );
     }
 }
