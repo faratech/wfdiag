@@ -13,8 +13,10 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 ## 🚀 Key Features
 
 ### **Core Capabilities**
-- **49 Diagnostic Tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance, and debugging
-- **Real-time System Monitoring** with live CPU, memory, disk, and network visualization (Non-blocking)
+- **52 Diagnostic Tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance, and debugging
+- **Guided checks** for eleven common symptoms, plus a complete inventory
+- **PC health** with seven areas, evidence coverage, changes and a recommended next step
+- **Live Monitor** with a two-minute performance recorder, slowdown markers and optional pressure alerts
 - **Encrypted Scan History** protected for the current Windows user with DPAPI
 - **37 Deterministic Issue Rules** with explicit verified, detected, and unknown outcomes
 - **Tiered Remediation** with backend-enforced confirmation for repair operations
@@ -27,11 +29,13 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 
 ### Troubleshoot your PC without setting up AI
 
-1. Run **Quick Scan**. A collected task means that Windows returned data. The summary above the results shows what WFDiag found in that data and which issue to review first.
-2. Choose **Review issues** to see recommendations. **Run additional checks** covers sources outside the scan. Checks that need administrator access or optional connectivity tests appear separately.
-3. If a task failed, select its row and choose **Retry check**. WFDiag keeps the other results. When a step opens a Windows tool, finish the work there and use **Recheck** in Diagnostics.
-4. Compare saved scans in **History**. The comparison identifies checks that both scans ran and those present in only one.
-5. To ask for help, **Share to Forum** prepares a clipboard summary with finding titles, severity and coverage. Review the computer name and report before posting. **Copy Report** and raw file exports include detailed diagnostic output.
+1. Choose a symptom in **Diagnostics**, run **Quick Scan** for a general check, or choose **Check everything** for a full scan. Your administrator permissions and connectivity preferences apply throughout.
+2. Open **PC health** to see what needs attention. Each area shows how many checks have evidence. Select an area to recheck it. **Results** shows the underlying task output.
+3. Use **Sessions** to record what you tried and whether the symptom went away. A recheck verifies a specific finding. The app distinguishes a successful command, a tool handoff, a required restart and a verified result.
+4. For an intermittent problem, choose **Record a slowdown** in **Live Monitor**, reproduce the problem and mark the moment. Compare the summary with the **Timeline** and previous scans in **History**.
+5. Use **Review sharing** to prepare a forum post. Review the exact report and remove sections before copying or opening a draft. Public and Support summaries exclude raw output and local notes. **Private file** includes raw diagnostic data and should stay on your device.
+
+See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
 
 ### **Optional AI Assistant** 🧠
 - **Local/self-hosted options:** Phi Silica in the Microsoft Store build, Foundry Local, Ollama, and custom OpenAI-compatible servers
@@ -39,7 +43,9 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 - **Subscription bridges:** Codex CLI and Claude Code CLI use their own installed sign-in; the CLI bridges do not extract or store the CLIs’ subscription tokens
 - **Cloud APIs:** OpenAI, Anthropic, Gemini, and DeepSeek with per-provider keys stored outside `settings.json`
 - **Privacy controls:** WindowsForum network grounding is opt-in, and local-to-cloud fallback follows the saved Ask/Allow/Never policy
-- **Two focused views:** Assistant conversation and Scan Report; provider configuration stays in Settings
+- **Explain simply** and **Investigate** start a new conversation with a reviewed case summary. Diagnostic tools, raw evidence and previous messages stay out of that conversation.
+- **Set up Ollama** checks resources, asks before installation or download and tests a small local model before selecting it. Switching back leaves installed files intact.
+- **Review before sending** shows the provider and data categories for remote chat, reports, task analysis, issue ranking and fix plans.
 
 ### **Security Architecture** 🔒
 - Diagnostic subprocesses use a closed command allowlist, validated arguments, hidden windows, and timeouts
@@ -51,7 +57,7 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 
 ## 📋 Diagnostic Categories
 
-The registry currently contains 49 checks. `crates/wfdiag-native-diagnostics/src/catalog.rs` is the authoritative task catalog; both shells derive their category counts from that registry instead of maintaining a second list.
+The [diagnostic task catalog](crates/wfdiag-native-diagnostics/src/catalog.rs) contains 52 checks. A single task can supply evidence for several of the 37 issue rules.
 
 ## 🛠️ Architecture
 
@@ -145,7 +151,9 @@ Auto routing is local-first: Aion Instruct → Phi Silica → Foundry Local → 
 ## 🔄 Version History
 
 ### **v2.6.3 (Current) - Release candidate**
-- Review ranked findings and coverage gaps after a scan. Retry failed checks, see what a repair verified, and share assessed results.
+- Start from a symptom, review PC health, keep a troubleshooting session and recheck the results of a repair.
+- Record slowdowns, inspect nearby incidents, and review Windows Update failures, crash codes, startup delays and battery capacity.
+- Preview selected report sections, choose how much to share with the assistant, and optionally set up a local model.
 - This is the source version under validation. See [published releases](https://github.com/faratech/wfdiag/releases) for downloadable builds.
 
 ### **v2.6.2 - Starts on Clean Windows Installs**

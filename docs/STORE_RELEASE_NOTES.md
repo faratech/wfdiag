@@ -1,5 +1,16 @@
 # Microsoft Store Release Notes
 
+## Version 2.6.3
+
+- Pick a symptom or check everything. PC health shows which checks ran, what changed and which step to try next.
+- Keep private notes and review repair results in a troubleshooting session. Compare crashes, updates and other events on the timeline.
+- Record up to two minutes of performance data, mark slowdowns and optionally turn on sustained resource alerts.
+- Review startup timing and battery capacity where Windows provides them.
+- Preview a report before sharing and choose which sections it includes.
+- Ask for a simple explanation or a deeper investigation from a reviewed summary. Optional local Ollama setup is available on supported PCs.
+
+---
+
 ## Version 2.5.0
 
 ### What's New

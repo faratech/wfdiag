@@ -39,7 +39,7 @@ with `[lints] workspace = true`, release/dev profiles at the root, one `Cargo.lo
 | `wfdiag-remediation-catalog` | read-only remediation metadata (`REMEDIATION_COUNT = 29`, tiers `OpenTool`/`AutoSafe`/`Repair`, 11 `maintenance` entries) | yes |
 | `wfdiag-native-issues` | issue catalog (37 `IssueSpec`s), pure detectors, UI projection, `next_steps` ranking, `auto_fix` safe-fix planner, `correlation` (root cause before symptom), fix-plan validation, worker runtime | yes |
 | `wfdiag-native-remediation` | remediation engine + `broker::ActionBroker` — the **only** execution path | yes |
-| `wfdiag-native-diagnostics` | task catalog (49 tasks), Windows collectors, scan orchestration runtime | yes |
+| `wfdiag-native-diagnostics` | task catalog (52 tasks), Windows collectors, scan orchestration runtime | yes |
 | `wfdiag-native-monitor` | live CPU/memory/disk/network/GPU/NPU telemetry, process inventory. `#![cfg(windows)]` — empty library elsewhere | Windows only |
 | `wfdiag-native-history` | encrypted scan history (DPAPI envelope `VERSION = 2`), comparison, tags, trends | yes |
 | `wfdiag-native-export` | report renderers, `src/path_policy.rs` (save-destination policy), `src/external.rs` (closed URL set) | yes |

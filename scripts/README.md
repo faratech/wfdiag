@@ -189,6 +189,18 @@ not need a live AI account. The live-provider suites stay enabled by default.
 The mock provider stays on loopback, checks the ten-tool
 contract and returns a fingerprint of the scan evidence for report comparison.
 
+## Guided troubleshooting and sharing checks
+
+Run these on an interactive Windows desktop with the self-contained validation build. Use a fresh output directory. The first command covers all symptom choices. The compact run uses one focused check to exercise the same controls.
+
+```powershell
+.\scripts\test-reactor-roadmap.ps1 -Executable $exe -AllProfiles -Theme light -Width 1360 -Height 950
+.\scripts\test-reactor-roadmap.ps1 -Executable $exe -Theme dark -Width 780 -Height 720
+.\scripts\test-reactor-ai-flows.ps1 -Executable $exe
+```
+
+The roadmap suite disables history, automatic fixes, AI and external connectivity tests in a temporary settings file. It checks health navigation, recheck, private notes, timeline, sharing exclusions, offline assistance, recording and pressure alert controls. It cancels before delivery. The AI suite additionally declines one disclosure, then checks a summary-only conversation with a local mock server. Never approve a real installation, external provider transmission or repair during this test.
+
 ## Native Reactor visual capture
 
 The [fixture review](../reactor-baselines/README.md) and the signed Store set are
