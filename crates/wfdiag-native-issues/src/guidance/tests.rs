@@ -551,6 +551,7 @@ fn timeline_uses_singular_counts_for_scans_and_saved_rechecks() {
     };
     for coverage in [None, Some(Coverage::default())] {
         case.rechecks = vec![Recheck {
+            observation_starts: vec![],
             attempt_offset: None,
             at: case.at,
             changes: vec![change.clone()],
@@ -766,4 +767,82 @@ fn overlapping_marks_keep_each_event_once_with_bounded_details() {
     for expected in ["hang 44", "hang 45", "hang 46"] {
         assert!(detail.contains(expected), "{detail}");
     }
+}
+
+fn disk_observation(free: &str) -> Insights {
+    Insights {
+        observations: vec![Observation {
+            source: "logical_disk".into(),
+            key: "Free space".into(),
+            value: free.into(),
+        }],
+        ..Insights::default()
+    }
+}
+
+#[test]
+fn comparison_interval_starts_at_prior_measurement_not_an_unrelated_recheck() {
+    let t = Timestamp::from_secs;
+    let mut earlier = Case::new("base".into(), t(100), None, &[], disk_observation("40 GB"));
+    earlier.recheck(
+        t(500),
+        &[],
+        disk_observation("40 GB"),
+        Coverage {
+            collected: vec!["performance".into()],
+            ..Coverage::default()
+        },
+    );
+    let current = Case::new(
+        "current".into(),
+        t(900),
+        None,
+        &[],
+        disk_observation("23 GB"),
+    );
+    let rows = timeline_entries(&[&current, &earlier]);
+    let change = rows
+        .iter()
+        .find(|e| e.title == "Change observed at scan")
+        .unwrap();
+    assert_eq!(change.at, t(900));
+    assert_eq!(change.source, TimelineSource::Between(t(100)));
+}
+
+#[test]
+fn the_next_change_starts_at_the_last_measurement_even_after_history_rolls_off() {
+    let t = Timestamp::from_secs;
+    let mut c = Case::new("case".into(), t(100), None, &[], disk_observation("40 GB"));
+    let check = |task: &str| Coverage {
+        collected: vec![task.into()],
+        ..Coverage::default()
+    };
+    c.recheck(
+        t(200),
+        &[],
+        disk_observation("30 GB"),
+        check("logical_disk"),
+    );
+    for i in 0..13 {
+        c.recheck(
+            t(301 + i),
+            &[],
+            disk_observation("30 GB"),
+            check("performance"),
+        );
+    }
+    c.recheck(
+        t(700),
+        &[],
+        disk_observation("20 GB"),
+        check("logical_disk"),
+    );
+    let persisted: Case = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    let rows = timeline_entries(&[&persisted]);
+    let change = rows
+        .iter()
+        .find(|e| e.title == "Changed on recheck")
+        .unwrap();
+    assert_eq!(change.at, t(700));
+    assert_eq!(change.source, TimelineSource::Between(t(200)));
 }

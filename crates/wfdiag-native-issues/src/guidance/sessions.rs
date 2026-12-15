@@ -321,16 +321,25 @@ impl Case {
             at,
             &coverage,
         );
+        // Bind each interval to the last sample before replacing that
+        // sample. The previous recheck may have measured a different task.
+        let mut observation_starts = Vec::new();
+        let mut changes = Vec::new();
+        for (change, source) in
+            compare_states(known_pairs(&previous, &self.rules), &old, self).take(12)
+        {
+            if change.kind == ChangeKind::Updated {
+                observation_starts.push((changes.len(), self.observed_at(&change, source)));
+            }
+            changes.push(change);
+        }
         self.record_readings(at, &mut coverage);
-        let changes = compare_states(known_pairs(&previous, &self.rules), &old, self)
-            .map(|(change, _)| change)
-            .take(12)
-            .collect();
         self.recheck_sequence = self
             .recheck_sequence
             .max(self.rechecks.len() as u64)
             .saturating_add(1);
         self.rechecks.push(Recheck {
+            observation_starts,
             attempt_offset: Some(self.attempts.len()),
             at,
             changes,
@@ -338,6 +347,17 @@ impl Case {
         });
         let oldest = self.rechecks.len().saturating_sub(12);
         self.rechecks.drain(..oldest);
+    }
+
+    fn observed_at(&self, change: &Change, source: Option<&str>) -> Timestamp {
+        self.last_readings
+            .iter()
+            .rev()
+            .find(|row| match &change.rule {
+                Some(rule) => row.states.iter().any(|(id, _)| id == rule),
+                None => source == Some(row.source.as_str()),
+            })
+            .map_or(self.at, |row| row.at)
     }
 
     fn shared_rules<'a>(
@@ -652,6 +672,10 @@ impl Case {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recheck {
+    /// Previous observation time by index into this recheck's bounded changes.
+    /// Old records lack the detail and keep the wider original scan interval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observation_starts: Vec<(usize, Timestamp)>,
     /// First later attempt, including actions performed in this same second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_offset: Option<usize>,
@@ -760,22 +784,15 @@ fn append_comparison(previous: &Case, current: &Case, items: &mut Vec<TimelineIt
         if current.rechecks.iter().any(|r| r.changes.contains(&delta)) {
             continue;
         }
-        let at = current
-            .last_readings
-            .iter()
-            .rev()
-            .find(|row| match &delta.rule {
-                Some(rule) => row.states.iter().any(|(id, _)| id == rule),
-                None => source == Some(row.source.as_str()),
-            })
-            .map_or(current.at, |row| row.at);
+        let at = current.observed_at(&delta, source);
+        let since = previous.observed_at(&delta, source);
         let label = match delta.kind {
             ChangeKind::New => "New finding",
             ChangeKind::Resolved => "Verified clear",
             ChangeKind::Updated => "Change observed at scan",
         };
         items.push(TimelineItem {
-            source: TimelineSource::Between(previous.rechecks.last().map_or(previous.at, |r| r.at)),
+            source: TimelineSource::Between(since),
             at,
             title: label.into(),
             detail: delta.text,
@@ -796,7 +813,7 @@ fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
                 |c| format!("{} · {} · {count} {noun}", current.title(), c.summary()),
             ),
         });
-        for delta in &recheck.changes {
+        for (index, delta) in recheck.changes.iter().enumerate() {
             let what = match delta.kind {
                 ChangeKind::New => "Detected on recheck",
                 ChangeKind::Resolved => "Verified clear on recheck",
@@ -804,7 +821,12 @@ fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
             };
             items.push(TimelineItem {
                 source: if delta.kind == ChangeKind::Updated {
-                    TimelineSource::Between(current.at)
+                    let start = recheck
+                        .observation_starts
+                        .iter()
+                        .find(|(i, _)| *i == index)
+                        .map_or(current.at, |(_, at)| *at);
+                    TimelineSource::Between(start)
                 } else {
                     TimelineSource::Recheck
                 },

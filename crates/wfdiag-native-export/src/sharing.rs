@@ -498,6 +498,7 @@ mod tests {
         );
         case.note = "PRIVATE".into();
         case.rechecks.push(Recheck {
+            observation_starts: vec![],
             attempt_offset: None,
             at: case.at,
             changes: vec![],
