@@ -1099,6 +1099,7 @@ impl AppService {
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
+        self.retire_scan_reviews();
         self.snapshot.checklist.review = None;
         self.cases.skipped = skipped;
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
@@ -1273,6 +1274,7 @@ impl AppService {
                 detail,
             });
         }
+        self.retire_scan_reviews();
         self.snapshot.issue_error = None;
         Ok(())
     }
@@ -1874,6 +1876,7 @@ impl AppService {
     }
 
     fn retire_history_views(&mut self) {
+        self.retire_scan_reviews();
         // A read started before a destructive write may arrive after it, even
         // though operations on the worker itself are strictly serialized.
         self.history_latest

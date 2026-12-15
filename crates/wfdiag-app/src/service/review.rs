@@ -264,6 +264,32 @@ impl AppService {
         Some(DispatchOutcome::accepted())
     }
 
+    /// Discard just the disclosure addressed by an explicit cancellation.
+    /// An ordinary Chat reset must leave unrelated requests alone.
+    pub(super) fn retire_review(&mut self, matches: impl FnOnce(&Work) -> bool) -> bool {
+        if !self
+            .ai_review
+            .pending
+            .as_ref()
+            .is_some_and(|review| matches(&review.work))
+        {
+            return false;
+        }
+        self.decide_ai_request(false).is_accepted()
+    }
+
+    pub(super) fn retire_chat_review(&mut self) -> bool {
+        let waiting = self.ai_review.waiting_case.take().is_some();
+        self.retire_review(|work| matches!(work, Work::Chat(_) | Work::Case { .. })) || waiting
+    }
+
+    /// Retire a disclosure at the start of a revision. The evidence
+    /// generation changes only once the worker has finished.
+    pub(super) fn retire_scan_reviews(&mut self) {
+        self.ai_review.waiting_case = None;
+        self.retire_review(|_| true);
+    }
+
     pub(super) fn decide_ai_request(&mut self, accepted: bool) -> DispatchOutcome {
         let Some(pending) = self.ai_review.pending.take() else {
             return DispatchOutcome::Ignored {
@@ -275,7 +301,9 @@ impl AppService {
         let chat = matches!(pending.work, Work::Chat(_));
         let outcome = if !accepted {
             DispatchOutcome::accepted()
-        } else if pending.provider == AIProvider::None
+        } else if self.scan.is_busy()
+            || self.issues.pending().is_some()
+            || pending.provider == AIProvider::None
             || pending.generation != self.evidence_generation
             || pending.settings != self.snapshot.settings
             || pending.summary_only != self.snapshot.ai.summary_only

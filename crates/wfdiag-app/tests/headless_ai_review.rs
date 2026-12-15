@@ -363,3 +363,88 @@ fn check_app_mark(h: &Harness) {
     assert_eq!(observations.marks.len(), 1);
     assert!(observations.marks[0].contains("CPU"));
 }
+
+#[test]
+fn cloud_approval_cannot_follow_a_replaced_or_in_flight_scan() {
+    let mut h = cloud();
+    h.commit_scan();
+    let ask = || AppCommand::ChatSend {
+        prompt: "Explain my computer's scan".into(),
+    };
+    assert!(h.service.dispatch(ask()).is_accepted());
+    assert!(h.service.snapshot().ai.review.is_some());
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: wfdiag_native_diagnostics::ScanKind::Full
+            })
+            .is_accepted()
+    );
+    assert!(!decide(&mut h, true), "the replacement has already begun");
+    h.pump_until(
+        |h, _| !h.service.snapshot().scan_busy() && h.service.snapshot().scan_overview.is_some(),
+        "replacement",
+    );
+    assert!(h.service.dispatch(ask()).is_accepted());
+    assert!(h.service.dispatch(AppCommand::RefreshIssues).is_accepted());
+    assert!(!decide(&mut h, true), "the assessment is still pending");
+    h.pump_briefly();
+    assert_eq!(h.mocks.ai.chat.resolved().len(), 0);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_new_conversation_retires_even_an_ordinary_pending_review() {
+    let mut h = cloud();
+    h.commit_scan();
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Review this PC".into()
+            })
+            .is_accepted()
+    );
+    assert!(h.service.snapshot().ai.review.is_some());
+    assert!(h.service.dispatch(AppCommand::ChatReset).is_accepted());
+    assert!(!decide(&mut h, true));
+    h.pump_briefly();
+    assert_eq!(h.mocks.ai.chat.resolved().len(), 0);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn each_cancellation_also_retires_its_own_unapproved_work() {
+    let mut h = cloud();
+    h.commit_scan();
+    for (begin, cancel) in [
+        (
+            AppCommand::ChatSend {
+                prompt: "Review my PC".into(),
+            },
+            AppCommand::ChatCancel,
+        ),
+        (
+            AppCommand::GenerateReport {
+                force_refresh: true,
+            },
+            AppCommand::CancelReport,
+        ),
+        (AppCommand::GenerateFixPlan, AppCommand::CancelFixPlan),
+        (
+            AppCommand::PrioritizeIssues {
+                force_refresh: true,
+            },
+            AppCommand::CancelAnalysis,
+        ),
+    ] {
+        assert!(h.service.dispatch(begin).is_accepted());
+        assert!(h.service.snapshot().ai.review.is_some());
+        assert!(h.service.dispatch(cancel).is_accepted());
+        assert!(h.service.snapshot().ai.review.is_none());
+        assert!(!decide(&mut h, true));
+    }
+    assert_eq!(h.mocks.ai.chat.requests().len(), 0);
+    assert_eq!(h.mocks.ai.report.chat.requests().len(), 0);
+    assert_eq!(h.mocks.ai.fix_plan.requests(), 0);
+    h.shutdown(Duration::from_secs(2));
+}

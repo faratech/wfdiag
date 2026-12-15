@@ -884,6 +884,9 @@ impl AppService {
     }
 
     pub(super) fn chat_cancel(&mut self) -> DispatchOutcome {
+        if self.retire_chat_review() {
+            return DispatchOutcome::accepted();
+        }
         if let Some(write) = self.chat_policy_write.take() {
             self.finish_chat_cancelled();
             drop(write);
@@ -929,6 +932,7 @@ impl AppService {
         if !runtime.new_session() {
             return DispatchOutcome::Rejected(unavailable("chat", self.workers.ai_error("chat")));
         }
+        self.retire_chat_review();
         self.chat_pending = None;
         self.chat_attempt = None;
         self.chat_consent = None;
@@ -1347,6 +1351,9 @@ impl AppService {
     }
 
     pub(super) fn cancel_report(&mut self) -> DispatchOutcome {
+        if self.retire_review(|work| matches!(work, super::review::Work::Report(_))) {
+            return DispatchOutcome::accepted();
+        }
         if self
             .pending_intent
             .as_ref()
@@ -1476,6 +1483,14 @@ impl AppService {
     }
 
     pub(super) fn cancel_analysis(&mut self) -> DispatchOutcome {
+        if self.retire_review(|work| {
+            matches!(
+                work,
+                super::review::Work::Task(..) | super::review::Work::Prioritize(_)
+            )
+        }) {
+            return DispatchOutcome::accepted();
+        }
         if let Some(pending) = self.analysis_pending.as_ref() {
             let request = pending.request;
             let cancelled = self
@@ -1654,6 +1669,9 @@ impl AppService {
     }
 
     pub(super) fn cancel_fix_plan(&mut self) -> DispatchOutcome {
+        if self.retire_review(|work| matches!(work, super::review::Work::Plan)) {
+            return DispatchOutcome::accepted();
+        }
         let Some(request) = self.fix_plan_pending else {
             return DispatchOutcome::Ignored {
                 detail: "no fix plan is being generated",
