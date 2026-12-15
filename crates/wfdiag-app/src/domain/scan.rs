@@ -364,6 +364,8 @@ pub enum ScanPhase {
 pub struct ScanPolicy {
     /// One-shot privacy captured at the start of a new session.
     pub private: bool,
+    /// A new scan can only schedule fixes when enabled at its start.
+    pub after_scan_fixes: bool,
     /// Whether the completed scan should be written to history.
     pub auto_save: bool,
     /// Executor concurrency for this run.
@@ -657,12 +659,20 @@ impl ScanState {
         true
     }
 
+    /// Once revoked, this scan can never arm a new automatic run.
+    pub(crate) fn disarm_fixes(&mut self) {
+        if let Some(policy) = &mut self.policy {
+            policy.after_scan_fixes = false;
+        }
+    }
+
     /// Record that the user asked to stop.
     ///
     /// Returns `true` when the caller should send a cancel request to the
     /// runtime; a scan that is still starting only records the intent and
     /// cancels once its session exists.
     pub fn request_cancel(&mut self) -> bool {
+        self.disarm_fixes();
         match self.phase {
             ScanPhase::Starting => {
                 self.cancel_requested = true;
@@ -905,6 +915,7 @@ mod tests {
 
     fn policy() -> ScanPolicy {
         ScanPolicy {
+            after_scan_fixes: true,
             private: false,
             auto_save: true,
             max_concurrent_tasks: 5,

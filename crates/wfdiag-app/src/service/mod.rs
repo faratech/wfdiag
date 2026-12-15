@@ -1089,6 +1089,9 @@ impl AppService {
             kind == ScanKind::Targeted && self.scan.snapshot().session_id.is_some();
         let policy = ScanPolicy {
             private: !targeted_rerun && self.snapshot.next_scan_private,
+            after_scan_fixes: !targeted_rerun
+                && kind != ScanKind::Checklist
+                && self.snapshot.settings.auto_fix_safe_issues,
             auto_save: auto_save_allowed(self.snapshot.settings.auto_save, targeted_rerun),
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
@@ -1177,7 +1180,8 @@ impl AppService {
                 detail: "no scan is running",
             };
         }
-        self.end_deferred_scan_work(true);
+        self.after_scan_pending = None;
+        self.abandon_scan_dependents(true);
         if !self.scan.request_cancel() {
             // Starting or already cancelling: the intent is recorded and acted
             // on as soon as the session exists.
@@ -2332,6 +2336,10 @@ impl AppService {
     }
 
     fn apply_loaded_settings(&mut self, settings: AppSettings) {
+        if !settings.auto_fix_safe_issues {
+            self.scan.disarm_fixes();
+            self.after_scan_pending = None;
+        }
         self.workers.set_retention(RetentionPolicy::from(&settings));
         self.startup_gate.apply_preference(settings.scan_on_startup);
         if self.snapshot.settings.network_tests_enabled != settings.network_tests_enabled {
@@ -2929,6 +2937,10 @@ impl AppService {
         // Every event was accepted before `run_session` returned; take them
         // here too so the final counters never depend on thread ordering.
         self.drain_diagnostic_events();
+        let allow_fixes = self.scan.policy().is_some_and(|p| p.after_scan_fixes)
+            && self.cases.continuing.is_none()
+            && self.verification.is_none()
+            && !self.automation.active();
         let outcome = self
             .scan
             .finish_run(session_id, cancelled, evidence, &self.snapshot.catalog);
@@ -3002,6 +3014,16 @@ impl AppService {
                     auto_save,
                 }));
                 self.commit_scan_evidence(session_id.clone(), evidence);
+                // The completed session is the only place that can arm
+                // automation. A projection or refresh by itself cannot.
+                if allow_fixes
+                    && self
+                        .issues
+                        .pending()
+                        .is_some_and(|p| p.session_id == session_id)
+                {
+                    self.after_scan_pending = self.issues.committed_epoch();
+                }
                 if auto_save {
                     self.begin_history_auto_save(session_id);
                 } else {
@@ -3017,6 +3039,7 @@ impl AppService {
     /// End AI work that required this evidence. A verification rerun
     /// that could not commit must also release the automation session.
     fn abandon_scan_dependents(&mut self, cancelled: bool) {
+        self.after_scan_pending = None;
         self.end_deferred_scan_work(cancelled);
         if let Some(mut pending) = self.verification.take() {
             pending.evidence_ready = false;
@@ -3495,14 +3518,12 @@ impl AppService {
                 newly_critical(&self.snapshot.issues, &completion.issues)
             };
             self.snapshot.issues.clone_from(&completion.issues);
-            let resuming = self.cases.continuing.is_some();
             self.project_case(&pending.session_id, completion.insights);
             self.snapshot.issue_error = None;
             self.snapshot.derived_invalidated = Invalidation::on_issue_projection();
             self.apply_derived_invalidation(Invalidation::on_issue_projection());
             self.advance_evidence_generation();
             self.reconcile_staged_reviews();
-            let new_session = previous_session.as_deref() != Some(pending.session_id.as_str());
             self.queue.push(AppEvent::Issues(IssuesEvent::Updated {
                 session_id: pending.session_id.clone(),
                 issues: completion.issues,
@@ -3527,8 +3548,7 @@ impl AppService {
                 self.publish_verification(&pending);
             }
             // The automation layer: continue a session that waited for this
-            // projection, or start one after a new scan when the user asked
-            // for that. A refresh of the same scan never starts one. A
+            // projection. New sessions are armed at commit time only. A
             // session whose verification is still mid-rerun keeps waiting.
             if self.automation.await_projection
                 && self
@@ -3538,13 +3558,6 @@ impl AppService {
             {
                 self.automation.await_projection = false;
                 self.continue_automation();
-            } else if new_session
-                && self.scan.snapshot().scan_kind != Some(ScanKind::Checklist)
-                && !resuming
-                && self.snapshot.settings.auto_fix_safe_issues
-                && !self.automation.active()
-            {
-                self.after_scan_pending = Some(pending.epoch);
             }
         }
         if hit_limit && !stopped {
@@ -3967,6 +3980,62 @@ mod pending_death_tests {
     fn started_service() -> AppService {
         let (service, _) = AppService::start(AppConfig::default(), AppPorts::mock()).unwrap();
         service
+    }
+
+    #[test]
+    fn natural_completion_racing_stop_must_not_schedule_automatic_repairs() {
+        use wfdiag_native_issues::TaskResult;
+        for stop in [false, true] {
+            let mut service = started_service();
+            service.snapshot.settings.auto_fix_safe_issues = true;
+            let kind = ScanKind::Quick;
+            let id = "race";
+            let policy = ScanPolicy {
+                private: false,
+                after_scan_fixes: true,
+                auto_save: false,
+                max_concurrent_tasks: 1,
+                history_tag: "test".into(),
+            };
+            assert!(
+                service
+                    .scan
+                    .begin(kind, vec!["defender_health".into()], policy)
+            );
+            assert!(service.scan.session_started(id.into(), kind, 1));
+            if stop {
+                assert!(service.dispatch(AppCommand::CancelScan).is_accepted());
+            }
+            // The native runner already finished but the host has not yet
+            // applied its queued message. Reproduce that exact ordering.
+            let evidence = HashMap::from([(
+                "defender_health".to_owned(),
+                Arc::new(TaskResult {
+                    success: true,
+                    output: r#"{"defender":{"AMRunningMode":"Normal","AntivirusSignatureAge":91}}"#
+                        .into(),
+                    error: None,
+                    duration_ms: 1,
+                }),
+            )]);
+            service.apply_scan_finished(id, false, Ok(Arc::new(evidence)));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while service.issues.pending().is_some() {
+                service.drain_issue_replies();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(service.scan.snapshot().session_id.as_deref(), Some(id));
+            assert!(
+                service
+                    .snapshot
+                    .issues
+                    .iter()
+                    .any(|r| r.detected && r.id == "defender_definitions_stale")
+            );
+            assert_eq!(service.after_scan_pending.is_some(), !stop);
+            let _ = service.shutdown(Duration::from_secs(2));
+        }
     }
 
     #[test]
