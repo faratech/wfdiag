@@ -428,7 +428,12 @@ impl Case {
             lines.push("The completed checks did not pinpoint the cause. The problem may be intermittent or involve an unchecked area.".into());
         }
         for row in findings.iter().take(if beginner { 1 } else { 4 }) {
-            lines.push(format!("{}\n{}", row.title(), super::explain(&row.id)));
+            lines.push(format!(
+                "{} · {}\n{}",
+                super::confidence(&row.id, row.status).label(),
+                row.title(),
+                self.evidence_reason(&row.id)
+            ));
         }
         if let Some(advice) = self.device_advice() {
             lines.push(advice);
@@ -478,7 +483,11 @@ impl Case {
             .filter(|r| r.status == IssueStatus::Detected && self.relevant(&r.id))
             .take(8)
         {
-            parts.push(format!("Detected {}.", issue.title()));
+            parts.push(format!(
+                "Detected {}. {}.",
+                issue.title(),
+                super::confidence(&issue.id, issue.status).label()
+            ));
         }
         let checked = self
             .rules

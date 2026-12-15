@@ -19,6 +19,8 @@ pub struct CaseSnapshot {
     pub recent: Vec<Arc<Case>>,
     /// One relevant step; unresolved attempts are never recommended again.
     pub recommendation: Option<wfdiag_native_issues::next_steps::NextStep>,
+    /// Each conclusion is labeled separately from its severity.
+    pub conclusions: Vec<wfdiag_native_issues::guidance::Conclusion>,
     /// Evidence coverage and findings by area.
     pub health: Vec<AreaStatus>,
     /// The original saved assessment selected by the user, while retained.

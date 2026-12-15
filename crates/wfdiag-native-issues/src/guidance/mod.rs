@@ -4,6 +4,8 @@
 use crate::{Issue, IssueSeverity, IssueStatus, RemediationTier, catalog};
 use serde::{Deserialize, Serialize};
 
+mod confidence;
+pub use confidence::{Conclusion, Confidence, confidence};
 mod evidence;
 mod focus;
 pub use focus::{DeviceKey, DeviceKind, FocusEvidence};

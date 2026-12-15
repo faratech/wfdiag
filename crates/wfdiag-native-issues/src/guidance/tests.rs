@@ -411,3 +411,50 @@ fn trends_use_independent_measurements_and_never_combine_different_design_capaci
     assert!(rows[2].attention && rows[2].detail.contains("CPU · 2 of 2"));
     assert!(!rows[2].detail.contains("GPU"));
 }
+
+#[test]
+fn evidence_labels_separate_conditions_from_explanations_and_incomplete_sources() {
+    use crate::overview::{CheckGap, ScanOverview};
+    let results = evidence(&[
+        (
+            "logical_disk",
+            json!([{"Name":"C:","Size":100_000,"FreeSpace":2500}]),
+        ),
+        (
+            "performance",
+            json!({"cpu_performance":{"LoadPercentage":98}}),
+        ),
+    ]);
+    let context = ctx(&results);
+    let issues = crate::detect_all_with(&context, &|_| None);
+    let case = Case::new(
+        "observed".into(),
+        context.now,
+        None,
+        &issues,
+        Insights::collect(&context),
+    );
+    let overview = ScanOverview::new(&issues, 2, 0, |source| match source {
+        "network_path" => CheckGap::ConnectivityOff,
+        "dism_health" => CheckGap::Administrator,
+        "performance" => CheckGap::Inconclusive,
+        _ => CheckGap::NotRun,
+    });
+    let rows = case.conclusions(&overview);
+    let lookup = |id: &str| rows.iter().find(|r| r.issue_id == id).unwrap();
+    assert!(lookup("low_disk_space").critical);
+    assert_eq!(lookup("low_disk_space").confidence, Confidence::Observed);
+    assert_eq!(lookup("high_cpu_usage").confidence, Confidence::Possible);
+    assert!(
+        lookup("high_cpu_usage")
+            .reason
+            .contains("Record a slowdown")
+    );
+    assert_eq!(lookup("no_internet").confidence, Confidence::Missing);
+    assert!(lookup("no_internet").reason.contains("permission"));
+    assert!(
+        case.local_explanation(false)
+            .contains("Possible contributor")
+    );
+    assert!(!case.investigation(false).contains("C:"));
+}

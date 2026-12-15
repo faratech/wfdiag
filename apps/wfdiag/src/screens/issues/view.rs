@@ -344,7 +344,12 @@ pub(crate) fn issues_page(
                     }
                     None => issue.recommendation.clone(),
                 };
-                let mut tags = vec![issue.category.clone()];
+                let mut tags = vec![
+                    issue.category.clone(),
+                    wfdiag_native_issues::guidance::confidence(&issue.id, issue.status)
+                        .label()
+                        .to_owned(),
+                ];
                 if let Some(remediation) = issue.remediation.as_ref() {
                     tags.push(tier_tag(remediation.tier).to_string());
                     if remediation.admin_required {

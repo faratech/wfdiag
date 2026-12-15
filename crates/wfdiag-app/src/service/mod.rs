@@ -1207,6 +1207,13 @@ impl AppService {
                         .collect(),
                 );
             }
+            self.snapshot.guidance.conclusions = self
+                .snapshot
+                .guidance
+                .current
+                .as_ref()
+                .map_or_else(Vec::new, |case| case.conclusions(&overview));
+            self.queue.mark_changes(SnapshotChanges::HISTORY);
             self.snapshot.scan_overview = Some(Arc::new(overview));
             self.queue.mark_changes(SnapshotChanges::ISSUES);
         }

@@ -562,10 +562,14 @@ impl DiagnosticsScreen {
                 1
             },
         ));
-        if !overview.findings.is_empty() {
-            views.push(section_label(p, "What the findings mean").into());
-            for row in overview.findings.iter().take(6) {
-                views.push(pair(p, &row.title, guidance::explain(&row.issue_id)));
+        if !self.guidance.conclusions.is_empty() {
+            views.push(section_label(p, "What the evidence shows").into());
+            for row in &self.guidance.conclusions {
+                views.push(pair(
+                    p,
+                    format!("{} · {}", row.confidence.label(), row.title),
+                    &row.reason,
+                ));
             }
         }
         if case.symptom.is_none() && !case.insights.details.is_empty() {
