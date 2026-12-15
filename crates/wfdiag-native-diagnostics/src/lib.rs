@@ -18,6 +18,9 @@ pub mod bugcheck;
 pub mod deadlines;
 
 #[cfg(any(windows, test))]
+mod dump_files;
+
+#[cfg(any(windows, test))]
 mod event_record;
 
 #[cfg(any(windows, test))]

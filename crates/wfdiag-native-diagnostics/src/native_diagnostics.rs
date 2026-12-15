@@ -1715,27 +1715,20 @@ impl NativeDiagnostics {
     }
 
     pub fn get_minidumps(&self) -> Result<Value> {
-        let minidump_path = Path::new("C:\\Windows\\Minidump");
-
-        if !minidump_path.exists() {
+        const DUMP_LIMIT: usize = 10;
+        let Some(inventory) =
+            crate::dump_files::inventory(&wfdiag_native_core::security::windows_root())?
+        else {
             return Ok(json!({
                 "dumps": [],
                 "message": "No minidump directory found",
                 "can_copy": false
             }));
-        }
+        };
 
         let mut dumps = Vec::new();
-        let entries = fs::read_dir(minidump_path)
-            .map_err(|error| anyhow::anyhow!("Failed to read minidump directory: {error}"))?;
         let mut candidates = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|error| {
-                anyhow::anyhow!("Failed to enumerate minidump directory: {error}")
-            })?;
-            if entry.path().extension().and_then(|value| value.to_str()) != Some("dmp") {
-                continue;
-            }
+        for entry in inventory.files {
             let metadata = entry.metadata().map_err(|error| {
                 anyhow::anyhow!(
                     "Failed to read metadata for {}: {error}",
@@ -1754,9 +1747,10 @@ impl NativeDiagnostics {
 
         // Ten newest dumps, within a small budget: the check must never hold
         // the scan for a slow disk.
+        let truncated = candidates.len() > DUMP_LIMIT;
         let decode_budget = std::time::Duration::from_secs(5);
         let started = std::time::Instant::now();
-        for (entry, metadata, modified) in candidates.into_iter().take(10) {
+        for (entry, metadata, modified) in candidates.into_iter().take(DUMP_LIMIT) {
             let (bugcheck, decode_error) = if started.elapsed() < decode_budget {
                 Self::decode_minidump(&entry.path())
             } else {
@@ -1787,7 +1781,8 @@ impl NativeDiagnostics {
         Ok(json!({
             "dumps": dumps,
             "count": dumps.len(),
-            "path": minidump_path.to_string_lossy(),
+            "truncated": truncated,
+            "path": inventory.directory.to_string_lossy(),
             "can_copy": !dumps.is_empty(),
             "desktop_path": desktop_minidumps.map(|p| p.to_string_lossy().to_string()),
             "desktop_path_exists": desktop_minidumps_exists
@@ -1803,15 +1798,15 @@ impl NativeDiagnostics {
 
     /// Copy minidumps to Desktop\Minidumps for easy sharing on forums
     pub fn copy_minidumps_to_desktop(&self) -> Result<Value> {
-        let minidump_path = Path::new("C:\\Windows\\Minidump");
-
-        if !minidump_path.exists() {
+        let Some(inventory) =
+            crate::dump_files::inventory(&wfdiag_native_core::security::windows_root())?
+        else {
             return Ok(json!({
                 "success": false,
                 "message": "No minidump directory found",
                 "copied_files": []
             }));
-        }
+        };
 
         // Get Desktop\Minidumps path
         let Some(desktop_minidumps) = self.get_desktop_minidumps_path() else {
@@ -1837,32 +1832,27 @@ impl NativeDiagnostics {
         let mut errors = Vec::new();
         let mut total_copied = 0;
 
-        // Copy all .dmp files
-        if let Ok(entries) = fs::read_dir(minidump_path) {
-            for entry in entries.filter_map(Result::ok) {
-                if entry.path().extension().and_then(|s| s.to_str()) == Some("dmp") {
-                    let source_file = entry.path();
-                    let filename = entry.file_name();
-                    let dest_file = desktop_minidumps.join(&filename);
+        for entry in inventory.files {
+            let source_file = entry.path();
+            let filename = entry.file_name();
+            let dest_file = desktop_minidumps.join(&filename);
 
-                    match fs::copy(&source_file, &dest_file) {
-                        Ok(bytes_copied) => {
-                            total_copied += 1;
-                            copied_files.push(json!({
-                                "filename": filename.to_string_lossy(),
-                                "source": source_file.to_string_lossy(),
-                                "destination": dest_file.to_string_lossy(),
-                                "size": bytes_copied
-                            }));
-                        }
-                        Err(e) => {
-                            errors.push(format!(
-                                "Failed to copy {}: {}",
-                                filename.to_string_lossy(),
-                                e
-                            ));
-                        }
-                    }
+            match fs::copy(&source_file, &dest_file) {
+                Ok(bytes_copied) => {
+                    total_copied += 1;
+                    copied_files.push(json!({
+                        "filename": filename.to_string_lossy(),
+                        "source": source_file.to_string_lossy(),
+                        "destination": dest_file.to_string_lossy(),
+                        "size": bytes_copied
+                    }));
+                }
+                Err(e) => {
+                    errors.push(format!(
+                        "Failed to copy {}: {}",
+                        filename.to_string_lossy(),
+                        e
+                    ));
                 }
             }
         }

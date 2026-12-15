@@ -810,11 +810,12 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
                 det::battery_capacity_percent(summary).is_some() || det::no_battery(ctx, summary)
             }),
         "bsod_recent" => ctx.cached_task_json("minidump").is_some_and(|report| {
-            report["dumps"].as_array().is_some_and(|dumps| {
-                dumps
-                    .iter()
-                    .all(|dump| det::dump_time(dump, ctx.now).is_some())
-            })
+            report.get("truncated").is_none_or(|flag| flag == false)
+                && report["dumps"].as_array().is_some_and(|dumps| {
+                    dumps
+                        .iter()
+                        .all(|dump| det::dump_time(dump, ctx.now).is_some())
+                })
         }),
         "windows_update_failing" => {
             ctx.cached_task_json("windows_update_events")
@@ -1615,6 +1616,18 @@ mod tests {
                 expected,
                 "{payload}"
             );
+        }
+    }
+
+    #[test]
+    fn a_capped_inventory_can_report_a_crash_but_not_certify_a_clean_month() {
+        for (created, status) in [
+            (1, IssueStatus::Unknown),
+            (test_support::fixed_now().secs, IssueStatus::Detected),
+        ] {
+            let data = serde_json::json!({"truncated":true,"dumps":[{"created":created}]});
+            let rows = HashMap::from([("minidump".into(), evidence_row(&data.to_string()))]);
+            assert_eq!(issue_for(&rows, "bsod_recent").status, status);
         }
     }
 

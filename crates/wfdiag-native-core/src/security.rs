@@ -553,8 +553,10 @@ fn program_files() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
 }
 
+/// Absolute Windows installation directory used for system file lookups.
 #[cfg(windows)]
-fn windows_root() -> PathBuf {
+#[must_use]
+pub fn windows_root() -> PathBuf {
     std::env::var_os("SystemRoot")
         .or_else(|| std::env::var_os("WINDIR"))
         .map(PathBuf::from)
