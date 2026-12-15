@@ -360,6 +360,12 @@ fn failed_malformed_and_unavailable_rechecks_never_report_a_fix() {
     for script in [
         Some(TaskScript::failed("timed out")),
         Some(TaskScript::ok("{}")),
+        Some(TaskScript::ok(
+            r#"{"defender":{"AMRunningMode":"Passive Mode","AntivirusSignatureAge":91}}"#,
+        )),
+        Some(TaskScript::ok(
+            r#"{"defender":{"AMRunningMode":"Normal","AntivirusSignatureAge":70000}}"#,
+        )),
         None,
     ] {
         let mut harness = boot_with_findings("unverified", STALE_DEFENDER, HEALTHY_DISK);

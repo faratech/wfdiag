@@ -564,7 +564,7 @@ pub fn catalog() -> &'static [IssueSpec] {
             default_severity: IssueSeverity::Critical,
             title: "Real-Time Protection Is Off",
             ok_title: "Real-Time Protection",
-            ok_description: "Microsoft Defender's real-time protection is on, or another antivirus product is in charge.",
+            ok_description: "Microsoft Defender reports that real-time protection is on.",
             recommendation: "Turn real-time protection back on in Windows Security; if it keeps turning off, run a full scan — some malware disables it.",
             source_tasks: &["defender_health"],
             remediation_id: Some("open_security_center"),
@@ -730,6 +730,8 @@ pub fn detect_all_with(
                 description: format!("Couldn't verify this check: {}", reason),
                 recommendation: if spec.id == "pending_windows_updates" {
                     "Open Windows Update in Settings to check what is pending.".into()
+                } else if spec.source_tasks==["defender_health"] {
+                    "Check the active antivirus and its status in Windows Security.".into()
                 } else {
                     "Retry the required diagnostic tasks, or restart as administrator for access-restricted checks.".into()
                 },
@@ -886,23 +888,14 @@ fn source_tasks_for_issue(spec: &IssueSpec) -> Option<Vec<String>> {
     }
 }
 
-/// The Defender health row must name its running mode and carry the field a
-/// rule reads, in a usable shape.
-fn defender_health_field(
-    health: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    usable: impl Fn(&serde_json::Value) -> bool,
-) -> bool {
-    health
-        .get("defender")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|defender| {
-            defender
-                .get("AMRunningMode")
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-                && defender.get(field).is_some_and(usable)
-        })
+/// A change of active antivirus product cannot verify a Defender repair.
+fn active_defender(health: &serde_json::Value) -> Result<&serde_json::Value, String> {
+    let defender = &health["defender"];
+    if det::defender_is_active(defender) {
+        Ok(defender)
+    } else {
+        Err("Windows did not confirm Microsoft Defender as the active antivirus".into())
+    }
 }
 
 fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
@@ -1109,16 +1102,14 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
         "no_internet" | "gateway_unreachable" | "dns_resolution_failing" => {
             network_conclusive(spec.id, object("network_path")?)
         }
-        "realtime_protection_off" => defender_health_field(
-            object("defender_health")?,
-            "RealTimeProtectionEnabled",
-            |value| value.as_bool().is_some(),
-        ),
+        "realtime_protection_off" => {
+            active_defender(source("defender_health")?)?["RealTimeProtectionEnabled"].is_boolean()
+        }
         "defender_definitions_stale" => {
-            defender_health_field(object("defender_health")?, "AntivirusSignatureAge", numeric)
+            det::definition_age(active_defender(source("defender_health")?)?).is_some()
         }
         "defender_quick_scan_overdue" => {
-            defender_health_field(object("defender_health")?, "QuickScanAge", numeric)
+            det::last_defender_scan(active_defender(source("defender_health")?)?).is_some()
         }
         "firewall_disabled" | "defender_disabled" => nonempty_array(spec.source_tasks[0])?
             .iter()
@@ -1524,6 +1515,62 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn defender_health_requires_the_active_engine_and_interprets_unrecorded_ages() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let evaluate = |defender: serde_json::Value| {
+            let rows = HashMap::from([(
+                "defender_health".into(),
+                evidence_row(&json!({"defender":defender}).to_string()),
+            )]);
+            [
+                "realtime_protection_off",
+                "defender_definitions_stale",
+                "defender_quick_scan_overdue",
+            ]
+            .map(|id| issue_for(&rows, id))
+        };
+        for mode in [
+            "Passive Mode",
+            "SxS Passive Mode",
+            "EDR Block Mode",
+            "",
+            "unknown",
+        ] {
+            let rules = evaluate(
+                json!({"AMRunningMode":mode,"RealTimeProtectionEnabled":false,"AntivirusSignatureAge":42,"QuickScanAge":100,"FullScanAge":70}),
+            );
+            assert_eq!(rules.map(|r| r.status), [Unknown; 3], "{mode}");
+        }
+        let rows = evaluate(
+            json!({"AMRunningMode":"Normal","AMServiceEnabled":false,"RealTimeProtectionEnabled":true,"AntivirusSignatureAge":1,"QuickScanAge":2,"FullScanAge":10}),
+        );
+        assert_eq!(rows.map(|r| r.status), [Unknown; 3]);
+        let rows = evaluate(
+            json!({"AMRunningMode":"Normal","RealTimeProtectionEnabled":true,"AntivirusSignatureAge":65535,"QuickScanAge":4294967295_u64,"FullScanAge":65535}),
+        );
+        assert!(!rows[1].description.contains("65535"));
+        assert!(
+            !rows[2].description.contains("4294967295") && !rows[2].description.contains("65535")
+        );
+        assert_eq!(rows.map(|r| r.status), [Ok, Detected, Detected]);
+        for (quick, full, status) in [
+            (json!(36), json!(null), Unknown),
+            (json!(null), json!(1), Ok),
+            (json!(65535), json!(10), Ok),
+            (json!(45), json!(4294967295_u64), Detected),
+            (json!(70000), json!(90), Unknown),
+            (json!("30"), json!("missing"), Ok),
+        ] {
+            let rows = evaluate(
+                json!({"AMRunningMode":"Normal","AntivirusSignatureAge":70000,"QuickScanAge":quick,"FullScanAge":full}),
+            );
+            assert_eq!(rows[1].status, Unknown);
+            assert_eq!(rows[2].status, status, "quick={quick} full={full}");
         }
     }
 

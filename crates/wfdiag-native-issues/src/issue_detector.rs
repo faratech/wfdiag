@@ -911,10 +911,51 @@ pub fn detect_defender_disabled(ctx: &DetectCtx) -> Option<Detection> {
 
 /// Defender is the active engine only in "Normal" mode; in Passive or EDR
 /// Block mode another product owns real-time protection.
-fn defender_is_active(defender: &Value) -> bool {
+pub(crate) fn defender_is_active(defender: &Value) -> bool {
     defender["AMRunningMode"]
         .as_str()
         .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("Normal"))
+        && ["AMServiceEnabled", "AntivirusEnabled"]
+            .into_iter()
+            .all(|key| defender.get(key).is_none_or(|v| v == true))
+}
+
+/// Windows reports sentinel ages when a scan or signature update has no
+/// recorded date. Never print them as elapsed days.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DefenderAge {
+    Days(u64),
+    Unrecorded,
+}
+
+pub(crate) fn definition_age(defender: &Value) -> Option<DefenderAge> {
+    match json_u64(&defender["AntivirusSignatureAge"])? {
+        n @ 0..=65_534 => Some(DefenderAge::Days(n)),
+        65_535 => Some(DefenderAge::Unrecorded),
+        _ => None,
+    }
+}
+
+const SCAN_AGE_DAYS: u64 = 30;
+
+pub(crate) fn last_defender_scan(defender: &Value) -> Option<DefenderAge> {
+    let age = |field: &str| match json_u64(&defender[field])? {
+        n @ 0..=65_534 => Some(DefenderAge::Days(n)),
+        65_535 | 4_294_967_295 => Some(DefenderAge::Unrecorded),
+        _ => None,
+    };
+    let (quick, full) = (age("QuickScanAge"), age("FullScanAge"));
+    // One recent scan is sufficient. With only one old reading the other
+    // scan could have been recent, so retain an inconclusive verdict.
+    match (quick, full) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(DefenderAge::Days(n)), None) | (None, Some(DefenderAge::Days(n)))
+            if n <= SCAN_AGE_DAYS =>
+        {
+            Some(DefenderAge::Days(n))
+        }
+        _ => None,
+    }
 }
 
 fn defender_row(ctx: &DetectCtx) -> Option<Value> {
@@ -940,28 +981,32 @@ pub fn detect_defender_definitions_stale(ctx: &DetectCtx) -> Option<Detection> {
     if !defender_is_active(&defender) {
         return None;
     }
-    let age = json_u64(&defender["AntivirusSignatureAge"])?;
+    let DefenderAge::Days(age) = definition_age(&defender)? else {
+        return Some(Detection::new(
+            "Microsoft Defender reports no previous security intelligence update.",
+        ));
+    };
     (age > MAX_AGE_DAYS).then(|| {
         Detection::new(format!(
-            "Microsoft Defender's security intelligence is {age} days old; new threats from the last week are not recognised."
+            "Microsoft Defender's security intelligence is {age} days old. Check Windows Security for updates."
         ))
     })
 }
 
 pub fn detect_defender_quick_scan_overdue(ctx: &DetectCtx) -> Option<Detection> {
-    const MAX_AGE_DAYS: u64 = 30;
     let defender = defender_row(ctx)?;
     if !defender_is_active(&defender) {
         return None;
     }
-    let quick = json_u64(&defender["QuickScanAge"])?;
-    let full = json_u64(&defender["FullScanAge"]).unwrap_or(u64::MAX);
-    (quick.min(full) > MAX_AGE_DAYS).then(|| {
-        Detection::new(format!(
-            "The last Microsoft Defender scan was {} days ago.",
-            quick.min(full)
-        ))
-    })
+    match last_defender_scan(&defender)? {
+        DefenderAge::Days(days) if days > SCAN_AGE_DAYS => Some(Detection::new(format!(
+            "The last Microsoft Defender scan was {days} days ago."
+        ))),
+        DefenderAge::Unrecorded => Some(Detection::new(
+            "Microsoft Defender reports no recorded quick or full scan.",
+        )),
+        DefenderAge::Days(_) => None,
+    }
 }
 
 pub fn detect_pending_reboot(ctx: &DetectCtx) -> Option<Detection> {

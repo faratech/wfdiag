@@ -4,7 +4,7 @@
 use super::Symptom;
 use super::TimelineSource;
 use crate::evidence::windows_update::{decode_hresult, format_code, parse_error_code};
-use crate::issue_detector::{disk_free_percent, json_u64};
+use crate::issue_detector::{DefenderAge, definition_age, disk_free_percent, json_u64};
 use crate::{DetectCtx, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -267,9 +267,12 @@ impl Insights {
                 Some(false) => "off",
                 None => "unknown",
             };
-            let age = json_u64(&defender["AntivirusSignatureAge"])
-                .filter(|v| *v < 65_535)
-                .map_or_else(|| "unknown".to_owned(), |days| format!("{days} days"));
+            let age = match definition_age(defender) {
+                Some(DefenderAge::Days(1)) => "1 day".into(),
+                Some(DefenderAge::Days(n)) => format!("{n} days"),
+                Some(DefenderAge::Unrecorded) => "unavailable (no update recorded)".into(),
+                None => "unknown".into(),
+            };
             self.detail(Symptom::Security,"Microsoft Defender",format!("{mode} · real-time protection {realtime} · definition age {age}. Check for another active antivirus if Defender is passive."));
         }
         if let Some(value) = ctx.cached_task_json("defender_status")
