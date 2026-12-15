@@ -103,6 +103,7 @@ impl AppService {
             || self.ai_review.waiting_case.is_some()
             || self.chat_pending.is_some()
             || self.chat_consent.is_some()
+            || self.chat_policy_write.is_some()
             || self.pending_intent.is_some()
         {
             return DispatchOutcome::Rejected(RejectReason::Busy {
@@ -431,6 +432,7 @@ impl AppService {
                     || self.question(&subject).as_ref() != Some(&question)
                     || self.chat_pending.is_some()
                     || self.chat_consent.is_some()
+                    || self.chat_policy_write.is_some()
                 {
                     return stale();
                 }

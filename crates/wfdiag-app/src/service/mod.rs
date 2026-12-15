@@ -2371,7 +2371,24 @@ impl AppService {
             self.scan.disarm_fixes();
             self.after_scan_pending = None;
         }
+        if (self.chat_consent.is_some() || self.chat_policy_write.is_some())
+            && (!settings.ai_enabled
+                || self.snapshot.settings.preferred_ai_provider != settings.preferred_ai_provider
+                || Self::provider_models_changed(&self.snapshot.settings, &settings)
+                || self.snapshot.settings.custom_endpoint != settings.custom_endpoint
+                || self.snapshot.settings.local_ai_endpoint != settings.local_ai_endpoint
+                || (self.chat_consent.is_some()
+                    && self.snapshot.settings.cloud_fallback_policy
+                        != settings.cloud_fallback_policy))
+        {
+            self.retire_cloud_retry();
+        }
         if !settings.ai_enabled && self.snapshot.settings.ai_enabled {
+            self.retire_scan_reviews();
+            let _ = self.chat_cancel();
+            let _ = self.cancel_report();
+            let _ = self.cancel_analysis();
+            let _ = self.cancel_fix_plan();
             // A delayed probe or earlier provider selection must not replace
             // an assistant choice just restored with AI disabled.
             self.provider_status_request = None;
@@ -2808,6 +2825,7 @@ impl AppService {
                         // preference and persist it when the preference was
                         // changed outside a full SaveSettings round-trip.
                         if self.snapshot.settings.preferred_ai_provider != preference {
+                            self.retire_cloud_retry();
                             self.snapshot
                                 .settings
                                 .preferred_ai_provider

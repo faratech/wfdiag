@@ -607,3 +607,150 @@ fn local_ollama_fallback_still_works_with_cloud_disabled() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_settings_change_can_retire_a_cloud_fallback_prompt() {
+    for change in ["disable", "never", "switch"] {
+        let mut h = boot_ai("stale_fallback_prompt");
+        h.mocks.ai.chat.script(
+            AIProvider::Ollama,
+            vec![ScriptedTurn::failure("local not ready")],
+        );
+        h.mocks
+            .ai
+            .chat
+            .script(AIProvider::OpenAI, vec![ScriptedTurn::text("unexpected")]);
+        h.commit_scan();
+        assert!(
+            h.service
+                .dispatch(AppCommand::ChatSend {
+                    prompt: "Why is my computer slow?".into()
+                })
+                .is_accepted()
+        );
+        h.pump_for("cloud approval", |ev| {
+            matches!(ev, AppEvent::Chat(ChatEvent::CloudFallbackRequired { .. }))
+        });
+        let mut settings = h.service.snapshot().settings.clone();
+        match change {
+            "disable" => settings.ai_enabled = false,
+            "never" => settings.cloud_fallback_policy = CloudFallbackPolicy::Never,
+            _ => settings.preferred_ai_provider = "ollama".into(),
+        }
+        assert!(
+            h.service
+                .dispatch(AppCommand::SaveSettings(Box::new(settings)))
+                .is_accepted()
+        );
+        let events = h.pump_for("changed settings", |e| {
+            matches!(
+                e,
+                AppEvent::Settings(wfdiag_app::SettingsEvent::Saved { .. })
+            )
+        });
+        let stale = h
+            .service
+            .dispatch(AppCommand::CloudFallbackDecision { allow: true });
+        h.pump_briefly();
+        assert!(!stale.is_accepted(), "accepted stale prompt after {change}");
+        assert_eq!(h.mocks.ai.chat.resolved(), [AIProvider::Ollama]);
+        assert!(h.service.snapshot().ai.chat.cloud_fallback.is_none());
+        assert_eq!(terminals(&events), 1);
+        assert_ne!(
+            h.service.snapshot().settings.cloud_fallback_policy,
+            CloudFallbackPolicy::Allow
+        );
+        h.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn the_old_retry_cannot_overtake_a_pending_write_but_a_theme_change_keeps_it() {
+    use wfdiag_native_settings::SettingsUpdate;
+    let mut h = boot_ai("pending_retry_settings");
+    h.mocks
+        .ai
+        .chat
+        .script(AIProvider::Ollama, vec![ScriptedTurn::failure("offline")]);
+    h.commit_scan();
+    h.service.dispatch(AppCommand::ChatSend {
+        prompt: "Explain this scan".into(),
+    });
+    h.pump_for("consent", |e| {
+        matches!(e, AppEvent::Chat(ChatEvent::CloudFallbackRequired { .. }))
+    });
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateSetting(SettingsUpdate::Theme(
+                "light".into()
+            )))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::CloudFallbackDecision { allow: true })
+            .is_accepted()
+    );
+    h.pump_for("theme", |ev| {
+        matches!(
+            ev,
+            AppEvent::Settings(wfdiag_app::SettingsEvent::Updated { .. })
+        )
+    });
+    assert!(h.service.snapshot().ai.chat.cloud_fallback.is_some());
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateSetting(
+                SettingsUpdate::CloudFallbackPolicy(CloudFallbackPolicy::Never)
+            ))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::CloudFallbackDecision { allow: true })
+            .is_accepted()
+    );
+    h.pump_for("retry cancelled", |ev| {
+        matches!(ev, AppEvent::Chat(ChatEvent::Cancelled))
+    });
+    assert!(h.service.snapshot().ai.chat.cloud_fallback.is_none());
+    assert_eq!(
+        h.service.snapshot().settings.cloud_fallback_policy,
+        CloudFallbackPolicy::Never
+    );
+    assert_eq!(h.mocks.ai.chat.resolved(), [AIProvider::Ollama]);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn disabling_ai_stops_a_stream_once_without_erasing_received_text() {
+    let mut h = boot_ai("disable_during_chat");
+    h.mocks
+        .ai
+        .chat
+        .script(AIProvider::Ollama, vec![ScriptedTurn::text("Useful part")]);
+    let hold = h.mocks.ai.chat.hold();
+    h.commit_scan();
+    h.service.dispatch(AppCommand::ChatSend {
+        prompt: "Explain this scan".into(),
+    });
+    h.pump_for("partial reply", |ev| {
+        matches!(ev, AppEvent::Chat(ChatEvent::Delta { .. }))
+    });
+    let mut settings = h.service.snapshot().settings.clone();
+    settings.ai_enabled = false;
+    assert!(
+        h.service
+            .dispatch(AppCommand::SaveSettings(Box::new(settings)))
+            .is_accepted()
+    );
+    let mut events = h.pump_for("stopped", |ev| {
+        matches!(ev, AppEvent::Chat(ChatEvent::Cancelled))
+    });
+    hold.cancel();
+    events.extend(h.pump_briefly());
+    assert_eq!(terminals(&events), 1);
+    assert!(!h.service.snapshot().ai.chat.streaming);
+    assert!(h.service.snapshot().ai.chat.text.contains("Useful"));
+    h.shutdown(Duration::from_secs(2));
+}

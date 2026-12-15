@@ -953,7 +953,23 @@ impl AppService {
         DispatchOutcome::accepted()
     }
 
+    /// A consent applies to one retry under the previously shown route.
+    /// A new policy chosen in Settings takes precedence over an old prompt.
+    pub(super) fn retire_cloud_retry(&mut self) {
+        if self.chat_consent.is_some() || self.chat_policy_write.is_some() {
+            self.chat_policy_write = None;
+            self.finish_chat_cancelled();
+        }
+    }
+
     pub(super) fn cloud_fallback_decision(&mut self, allow: bool) -> DispatchOutcome {
+        if self.chat_consent.is_some()
+            && (self.provider_preference_request.is_some() || !self.settings_requests.is_empty())
+        {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Wait for the current settings change before answering.".into(),
+            });
+        }
         let Some(consent) = self.chat_consent.take() else {
             return DispatchOutcome::Ignored {
                 detail: "no cloud-fallback prompt is open",
@@ -3201,6 +3217,15 @@ impl AppService {
             self.finish_chat_failure(message);
             return;
         };
+        // A clean failure can already be queued when the user disables
+        // AI or switches away from Auto. Never start a new provider then.
+        let settings = &self.snapshot.settings;
+        if !settings.ai_enabled
+            || attempt.preference != parse_provider_preference(&settings.preferred_ai_provider)
+        {
+            self.finish_chat_cancelled();
+            return;
+        }
         self.classify_local_endpoints(&mut attempt);
         attempt.record_failure(message);
         match decide_fallback(&attempt, self.snapshot.settings.cloud_fallback_policy) {
