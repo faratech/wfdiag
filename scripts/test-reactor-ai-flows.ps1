@@ -372,8 +372,16 @@ function Send-ComposerText {
     $null = Invoke-UiaButtonByName -Root $root -Name "Diagnostics" -Deadline (Get-Date).AddSeconds(15)
     $explain = Wait-UniqueUiaButton -Root $root -Name "Explain simply" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $explain.element
+    $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Built-in explanation"
+    $reviewQuestion = Wait-UniqueUiaButton -Root $root -Name "Review AI question" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
+    $posts = @(Select-String -LiteralPath $mockStdout -Pattern '^POST /v1/chat/completions ').Count
+    if ($posts -ne $postsAfterRegenerate) { throw "The built-in explanation sent a provider request." }
+    Invoke-UiaButtonElement -Element $reviewQuestion.element
+    $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Custom server on this PC"
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Explain in everyday language"
     $null = Invoke-UiaButtonByName -Root $root -Name "Cancel AI request" -Deadline (Get-Date).AddSeconds(10)
+    $back = Wait-UniqueUiaButton -Root $root -Name "Back to PC health" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
+    Invoke-UiaButtonElement -Element $back.element
     $investigate = Wait-UniqueUiaButton -Root $root -Name "Investigate" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $investigate.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Investigate this Windows problem"

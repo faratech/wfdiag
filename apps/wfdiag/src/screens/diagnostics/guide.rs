@@ -272,7 +272,7 @@ impl DiagnosticsScreen {
     ) -> View {
         let p = env.palette;
         let tab = match self.tab {
-            Tab::Health | Tab::Details if self.results.is_empty() => Tab::Start,
+            Tab::Health | Tab::Details | Tab::Explanation if self.results.is_empty() => Tab::Start,
             t => t,
         };
         let meta = if self.results.is_empty() {
@@ -290,7 +290,8 @@ impl DiagnosticsScreen {
         if !env.deterministic_visual {
             views.push(self.privacy_choice(env, vc));
         }
-        if let Some(case) = &self.guidance.restart_offer
+        if tab != Tab::Explanation
+            && let Some(case) = &self.guidance.restart_offer
             && self.guidance.suggestion.is_none()
         {
             views.push(panel(p, vec![
@@ -308,6 +309,7 @@ impl DiagnosticsScreen {
             && env.scan.overview.is_some();
         if let Some(offer) = &self.guidance.suggestion
             && !brief_visible
+            && tab != Tab::Explanation
         {
             views.push(panel(p, follow_up_rows(p, offer, vc)));
         }
@@ -389,6 +391,7 @@ impl DiagnosticsScreen {
                 }
             }
             Tab::Health => self.health_view(env, vc, &mut views),
+            Tab::Explanation => self.explanation_view(p, vc, &mut views),
             Tab::Timeline => self.timeline_view(env, vc, &mut views),
             Tab::Cases => self.sessions_view(env, vc, &mut views),
             Tab::Checklist => self.checklist_view(env, vc, &mut views),
@@ -397,6 +400,44 @@ impl DiagnosticsScreen {
         StackPanel::new()
             .children((header, StackPanel::new().spacing(14.0).children(views)))
             .into()
+    }
+
+    /// A read-only view over the current case. A provider is consulted
+    /// only after the user asks to review a separate question.
+    fn explanation_view(
+        &self,
+        p: Palette,
+        vc: &mut ViewContext<WfdiagShell>,
+        views: &mut Vec<View>,
+    ) {
+        views.push(heading(p, "Built-in explanation"));
+        views.push(text(p, "This explanation uses only the checks on this PC. Your conversation stays as it was.").into());
+        if let Some(case) = self.active_case() {
+            views.push(panel(
+                p,
+                vec![
+                    text(p, case.local_explanation(true))
+                        .foreground(p.text)
+                        .is_text_selection_enabled(true)
+                        .into(),
+                ],
+            ));
+            views.push(pair(
+                p,
+                "Want a second opinion?",
+                "Review a separate summary before asking AI. Reading this page sends nothing.",
+            ));
+            views.push(button(
+                p,
+                "Review AI question",
+                vc.message(Message::Ai(crate::screens::ai::state::AiMsg::CaseHelp(
+                    true,
+                ))),
+            ));
+        } else {
+            views.push(text(p, "Waiting for the current checks.").into());
+        }
+        views.push(button(p, "Back to PC health", link(vc, Tab::Health)));
     }
 
     fn application_view(
@@ -679,13 +720,7 @@ impl DiagnosticsScreen {
         }
         let mut buttons = vec![
             (
-                button(
-                    p,
-                    "Explain simply",
-                    vc.message(Message::Ai(crate::screens::ai::state::AiMsg::CaseHelp(
-                        true,
-                    ))),
-                ),
+                button(p, "Explain simply", link(vc, Tab::Explanation)),
                 140.0,
             ),
             (

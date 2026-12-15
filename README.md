@@ -47,7 +47,7 @@ See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy d
 - **Subscription bridges:** Codex CLI and Claude Code CLI use their own installed sign-in; the CLI bridges do not extract or store the CLIs’ subscription tokens
 - **Cloud APIs:** OpenAI, Anthropic, Gemini, and DeepSeek with per-provider keys stored outside `settings.json`
 - **Privacy controls:** WindowsForum network grounding is opt-in, and local-to-cloud fallback follows the saved Ask/Allow/Never policy
-- **Explain simply** and **Investigate** start a new conversation with a reviewed case summary. Diagnostic tools, raw evidence and previous messages stay out of that conversation.
+- **Explain simply** shows the built-in answer offline. **Review AI question** and **Investigate** let you review a separate summary before sending it. Only sending starts a new conversation, with no diagnostic tools, raw evidence or previous messages.
 - **Set up Ollama** checks resources, asks before installation or download and tests a small local model before selecting it. Switching back leaves installed files intact.
 - **Review before sending** shows the provider and data categories for remote chat, reports, task analysis, issue ranking and fix plans.
 

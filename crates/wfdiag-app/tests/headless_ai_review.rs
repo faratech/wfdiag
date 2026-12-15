@@ -81,6 +81,7 @@ fn summary_turn_starts_fresh_and_only_sends_the_reviewed_prompt() {
     let view = h.service.snapshot().ai.review.as_ref().unwrap();
     assert!(view.case_help);
     assert_eq!(view.provider, AIProvider::Ollama);
+    assert_eq!(view.destination, "Local model server on this PC");
     let prompt = view.prompt.clone().unwrap();
     assert!(prompt.contains("everyday language"));
     assert_eq!(h.mocks.ai.chat.requests().len(), 1);
@@ -130,6 +131,7 @@ fn interactive_cloud_calls_wait_for_review_in_every_workflow() {
         assert!(outcome.is_accepted(), "{outcome:?}");
         let review = h.service.snapshot().ai.review.as_ref().unwrap();
         assert_eq!(review.provider, AIProvider::OpenAI);
+        assert!(review.destination.contains("outside this PC"));
         assert!(review.disclosure.contains("outside this PC"));
         assert!(!format!("{review:?}").contains("PrivateHostName"));
         assert!(decide(&mut h, false));
@@ -218,6 +220,7 @@ fn without_a_provider_the_case_offers_an_answer_and_cannot_be_sent() {
     );
     let view = h.service.snapshot().ai.review.as_ref().unwrap();
     assert_eq!(view.provider, AIProvider::None);
+    assert!(view.destination.contains("on this PC"));
     let answer = view.prompt.as_deref().unwrap();
     assert!(answer.contains("Low Disk Space") && answer.contains("working space"));
     assert!(!decide(&mut h, true));
@@ -504,9 +507,71 @@ fn a_remote_probed_endpoint_needs_review_even_without_an_override() {
         );
         let request = h.service.snapshot().ai.review.as_ref().unwrap();
         assert_eq!(request.provider, expected);
+        assert!(request.destination.contains("Remote server or cloud model"));
         assert!(request.disclosure.contains("outside this PC"));
         assert!(decide(&mut h, false));
         assert_eq!(h.mocks.ai.chat.resolved().len(), 0);
         h.shutdown(Duration::from_secs(2));
     }
+}
+
+#[test]
+fn reading_a_built_in_answer_and_declining_ai_preserves_the_existing_cloud_chat() {
+    let mut h = cloud();
+    h.commit_scan();
+    h.mocks.ai.chat.script(
+        AIProvider::OpenAI,
+        vec![
+            ScriptedTurn::text("First private answer"),
+            ScriptedTurn::text("Second answer"),
+        ],
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Earlier private question".into()
+            })
+            .is_accepted()
+    );
+    assert!(decide(&mut h, true));
+    completed(&mut h);
+    let current = h.service.snapshot().guidance.current.clone().unwrap();
+    let answer = current.local_explanation(true);
+    assert!(answer.contains("Low Disk Space"));
+    assert!(!answer.contains("Earlier private question"));
+    assert!(h.service.snapshot().ai.review.is_none());
+    assert_eq!(h.mocks.ai.chat.resolved(), [AIProvider::OpenAI]);
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareCaseHelp { beginner: true })
+            .is_accepted()
+    );
+    let review = h.service.snapshot().ai.review.as_ref().unwrap();
+    assert!(review.destination.contains("Cloud service"));
+    assert!(review.model.is_some());
+    let prompt = review.prompt.as_ref().unwrap();
+    assert_ne!(&answer, prompt);
+    assert!(!prompt.contains("Earlier private question") && !prompt.contains("PrivateHostName"));
+    assert!(decide(&mut h, false));
+    assert_eq!(h.service.snapshot().ai.chat.text, "First private answer");
+    assert!(!h.service.snapshot().ai.summary_only);
+    assert_eq!(h.mocks.ai.chat.requests().len(), 1);
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Continue".into()
+            })
+            .is_accepted()
+    );
+    assert!(decide(&mut h, true));
+    completed(&mut h);
+    let requests = h.mocks.ai.chat.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|m| m.content == "Earlier private question")
+    );
+    h.shutdown(Duration::from_secs(2));
 }

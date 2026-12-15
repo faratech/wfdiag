@@ -316,12 +316,16 @@ try {
     $report.features += "Redacted forum reply"
     Invoke-RoadmapButton "Cancel report"
     $report.features += "Review and cancel public and support sharing"
-    foreach ($label in @("Explain simply", "Investigate")) {
-        Invoke-RoadmapButton $label
-        $null = Wait-RoadmapText "Local preview only"
-        $null = Find-RoadmapButton "Open AI setup"
-        Invoke-RoadmapButton "Cancel AI request"
-    }
+    Invoke-RoadmapButton "Explain simply"
+    $null = Wait-RoadmapText "Built-in explanation"
+    $null = Find-RoadmapButton "Review AI question"
+    Invoke-RoadmapButton "Back to PC health"
+    $null = Wait-RoadmapText "YOUR ASSESSMENT"
+    $report.features += "Offline explanation without provider setup"
+    Invoke-RoadmapButton "Investigate"
+    $null = Wait-RoadmapText "Local preview only"
+    $null = Find-RoadmapButton "Open AI setup"
+    Invoke-RoadmapButton "Cancel AI request"
     $report.features += "Offline assistant review"
     Invoke-RoadmapButton "Record a slowdown"
     $null = Find-RoadmapButton "Enable pressure alerts"

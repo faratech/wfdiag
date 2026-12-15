@@ -16,6 +16,7 @@ pub(crate) enum GuideTab {
     #[default]
     Start,
     Health,
+    Explanation,
     Timeline,
     Cases,
     Applications,

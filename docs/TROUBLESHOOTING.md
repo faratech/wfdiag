@@ -148,7 +148,9 @@ The preview shows the content prepared for the destination. For a package or ema
 
 ## Optional assistant
 
-Without a provider, both dashboard help buttons give a local explanation based on the completed checks. With AI configured, **Explain simply** asks for a plain-language explanation. **Investigate** asks the assistant to separate observations from possible causes and suggest a way to test them. Review the proposed question before sending. These options start a fresh conversation using only the reviewed summary, built-in instructions and subsequent messages. They leave out previous chat, local notes, process names, raw diagnostics and recording contents. Diagnostic tools and web searches stay off for that conversation. **New conversation** returns to ordinary chat.
+**Explain simply** shows the built-in explanation on this PC, even when an AI account is connected. It does not check providers, send a request or reset your conversation. Choose **Back to PC health** to return.
+
+For a second opinion, choose **Review AI question** from the explanation or **Investigate** from PC health. The review shows the destination, provider, model when available and the proposed question. A local endpoint can use a cloud model. Cancel to keep your current conversation. **Send once** starts a new conversation with the reviewed summary and built-in instructions. Previous messages, local notes, process names, raw diagnostics and recordings stay out of the summary. Tools and web searches stay off for follow-ups. **New conversation** returns to ordinary chat.
 
 Ordinary chat can use read-only tools to retrieve diagnostic data, including local identifiers. Remote chat, reports, issue ranking, fix plans and individual interpretations have a review step that describes the provider and the data categories involved. Provider usage can incur charges. Auto retries still follow the separate saved cloud fallback policy. A user-configured server can forward data elsewhere.
 

@@ -159,6 +159,8 @@ pub struct AiSnapshot {
 /// User-visible scope of one AI request. Never contains credentials.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiReview {
+    /// Plain-language processing location. Never includes a raw endpoint.
+    pub destination: &'static str,
     /// Provider selected for this request.
     pub provider: wfdiag_native_ai_provider::AIProvider,
     /// Current model name, when reported.

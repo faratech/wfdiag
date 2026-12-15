@@ -192,6 +192,32 @@ impl AppService {
                     .any(wfdiag_native_ai_provider::ollama_cloud_model)))
     }
 
+    /// A loopback address can proxy a remote model. Keep the same trust
+    /// decision as consent and never display endpoint credentials or CLI paths.
+    fn review_destination(&self, provider: AIProvider) -> &'static str {
+        use wfdiag_native_ai_provider::is_loopback_endpoint;
+        match provider {
+            AIProvider::None => "Built-in explanation on this PC",
+            AIProvider::PhiSilica | AIProvider::AionInstruct => "Windows AI on this PC",
+            AIProvider::Ollama | AIProvider::FoundryLocal if self.needs_disclosure(provider) => {
+                "Remote server or cloud model · processing may leave this PC"
+            }
+            AIProvider::Ollama | AIProvider::FoundryLocal => "Local model server on this PC",
+            AIProvider::CustomOpenAI
+                if self
+                    .reviewed_endpoint(provider)
+                    .is_some_and(is_loopback_endpoint) =>
+            {
+                "Custom server on this PC · it may forward requests to another service"
+            }
+            AIProvider::CustomOpenAI => "Custom server · processing may leave this PC",
+            AIProvider::CodexCli | AIProvider::ClaudeCode => {
+                "Cloud service through a local command-line app"
+            }
+            _ => "Cloud service · processed outside this PC",
+        }
+    }
+
     /// Both the original plan and the current provider configuration must
     /// allow a local retry. Provider names alone do not locate a server.
     pub(super) fn classify_local_endpoints(
@@ -314,6 +340,7 @@ impl AppService {
             summary_only: self.snapshot.ai.summary_only,
         });
         self.snapshot.ai.review = Some(AiReview {
+            destination: self.review_destination(provider),
             provider,
             model,
             purpose,

@@ -24,10 +24,10 @@ impl AiScreen {
         let ready = review.provider != AIProvider::None;
         let provider = if ready {
             let name = provider_display_name(review.provider);
-            review
-                .model
-                .as_ref()
-                .map_or_else(|| name.to_owned(), |model| format!("{name} · {model}"))
+            review.model.as_ref().map_or_else(
+                || format!("{name} · model name unavailable"),
+                |model| format!("{name} · {model}"),
+            )
         } else {
             "Local preview only".to_owned()
         };
@@ -38,6 +38,13 @@ impl AiScreen {
                 .font_weight(FontWeight::SEMI_BOLD)
                 .foreground(p.accent)
                 .text_wrapping(TextWrapping::Wrap)
+                .into(),
+            TextBlock::new()
+                .text(review.destination)
+                .text_wrapping(TextWrapping::Wrap)
+                .font_size(BODY)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(p.text)
                 .into(),
             TextBlock::new()
                 .text(&review.disclosure)
