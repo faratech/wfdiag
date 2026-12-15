@@ -125,6 +125,9 @@ impl AppService {
             let c = Arc::make_mut(&mut case);
             c.attempts.clear();
             c.rechecks.clear();
+            c.resumed_from = None;
+            c.device = None;
+            c.last_readings.clear();
             c.note.clear();
             c.recording = None;
             c.symptom_resolved = false;
@@ -143,9 +146,22 @@ impl AppService {
             view.recent.insert(0, previous);
         }
         let will_save = save && self.snapshot.settings.retain_history;
-        let limit = self.snapshot.settings.history_limit.clamp(1, 12) as usize;
-        view.recent
-            .truncate(limit.saturating_sub(usize::from(will_save)));
+        let remaining =
+            (self.snapshot.settings.history_limit as usize).saturating_sub(usize::from(will_save));
+        view.resumed = self
+            .cases
+            .continuing
+            .as_ref()
+            .filter(|old| {
+                self.snapshot.settings.retain_history
+                    && view
+                        .recent
+                        .iter()
+                        .take(remaining)
+                        .any(|case| case.session_id == old.session_id)
+            })
+            .cloned();
+        view.recent.truncate(remaining.min(12));
         view.recommendation = None;
         view.retained = false;
         view.saving = false;
@@ -213,6 +229,7 @@ impl AppService {
             );
             current.full = scan.scan_kind == Some(ScanKind::Full);
             if let Some(old) = self.cases.continuing.take() {
+                current.resumed_from = Some(old.session_id.clone());
                 current.attempts.clone_from(&old.attempts);
                 current.note.clone_from(&old.note);
                 current.device.clone_from(&old.device);

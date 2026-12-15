@@ -546,3 +546,47 @@ fn printer_and_audio_advice_tracks_the_service_and_selected_device() {
     assert!(!h.service.dispatch(select(0)).is_accepted());
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn resume_compares_against_selected_disk_session_even_after_a_network_scan() {
+    use wfdiag_native_issues::guidance::ChangeKind;
+    let mut h = boot_with("correct_baseline", setup());
+    let source = scan(&mut h, start(Symptom::Space));
+    h.mocks.environment.advance(2500);
+    scan(&mut h, start(Symptom::Internet));
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"50000"}]"#),
+    );
+    h.mocks.environment.advance(2500);
+    scan(
+        &mut h,
+        AppCommand::ResumeCase {
+            session_id: source.clone(),
+        },
+    );
+    let view = &h.service.snapshot().guidance;
+    assert_eq!(
+        view.current.as_ref().unwrap().resumed_from.as_ref(),
+        Some(&source)
+    );
+    assert!(
+        view.comparison_label
+            .as_deref()
+            .unwrap()
+            .starts_with("Resumed session · Low disk space")
+    );
+    assert!(
+        view.changes
+            .iter()
+            .any(|r| r.kind == ChangeKind::Resolved && r.text == "Low Disk Space")
+    );
+    assert!(view.changes.iter().any(|r| r.text.contains("Free space")));
+    h.service.dispatch(AppCommand::ClearHistory);
+    h.pump_for("clear", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Cleared))
+    });
+    let view = &h.service.snapshot().guidance;
+    assert!(view.changes.is_empty() && view.comparison_label.is_none());
+    h.shutdown(Duration::from_secs(2));
+}

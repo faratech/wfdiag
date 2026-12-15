@@ -496,8 +496,9 @@ impl DiagnosticsScreen {
                 views.push(text(p, format!("{label} · {}", change.text)).into());
             }
         }
-        if !self.guidance.changes.is_empty() {
-            views.push(section_label(p, "Changes since the last saved scan").into());
+        if let Some(label) = &self.guidance.comparison_label {
+            views.push(section_label(p, "Scan comparison").into());
+            views.push(text(p, label).into());
             for change in self.guidance.changes.iter().take(6) {
                 let label = match change.kind {
                     ChangeKind::New => "New finding",

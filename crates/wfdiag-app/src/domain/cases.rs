@@ -21,6 +21,10 @@ pub struct CaseSnapshot {
     pub recommendation: Option<wfdiag_native_issues::next_steps::NextStep>,
     /// Evidence coverage and findings by area.
     pub health: Vec<AreaStatus>,
+    /// Comparison choice and observation time on each side, or why it is missing.
+    pub comparison_label: Option<String>,
+    /// Selected session may be just outside the recent display window.
+    pub(crate) resumed: Option<Arc<Case>>,
     /// Differences between comparable checks.
     pub changes: Vec<Change>,
     /// Local incidents and changes, in reverse time order.
@@ -34,6 +38,44 @@ pub struct CaseSnapshot {
 }
 
 impl CaseSnapshot {
+    fn project_comparison(&mut self) {
+        self.changes.clear();
+        self.comparison_label = None;
+        let Some(current) = &self.current else { return };
+        let reference =
+            current.reference(self.resumed.iter().chain(&self.recent).map(AsRef::as_ref));
+        let Some(old) = reference else {
+            if current.resumed_from.is_some() {
+                self.comparison_label=Some("The selected session is no longer retained. Its earlier evidence is unavailable.".into());
+            }
+            return;
+        };
+        let label = if current.resumed_from.is_some() {
+            "Resumed session"
+        } else {
+            "Last comparable scan"
+        };
+        let shared = current.shared_readings(old);
+        let result = if shared == 0 {
+            "No verified readings in common.".to_owned()
+        } else {
+            self.changes = comparison(old, current);
+            if self.changes.is_empty() {
+                format!("No change across {shared} comparable readings.")
+            } else {
+                format!(
+                    "{} changes across {shared} comparable readings.",
+                    self.changes.len()
+                )
+            }
+        };
+        self.comparison_label = Some(format!(
+            "{label} · {}\nCurrent · {}\n{result}",
+            old.caption(),
+            current.caption()
+        ));
+    }
+
     pub(crate) fn project(&mut self) {
         self.restart_offer = {
             let mut seen = std::collections::HashSet::new();
@@ -65,11 +107,7 @@ impl CaseSnapshot {
             .current
             .as_ref()
             .map_or_else(Vec::new, |case| health(&case.rules));
-        self.changes = self
-            .current
-            .as_ref()
-            .zip(self.recent.first())
-            .map_or_else(Vec::new, |(case, old)| comparison(old, case));
+        self.project_comparison();
         let records: Vec<_> = self
             .current
             .iter()

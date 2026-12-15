@@ -91,6 +91,9 @@ impl Attempt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Case {
     pub session_id: String,
+    /// Identity only. Retention of the original always belongs to History.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
     pub at: Timestamp,
     pub symptom: Option<Symptom>,
     #[serde(default)]
@@ -136,6 +139,7 @@ impl Case {
     ) -> Self {
         let mut case = Self {
             session_id,
+            resumed_from: None,
             at,
             symptom,
             device: None,
@@ -190,6 +194,55 @@ impl Case {
         });
         let oldest = self.rechecks.len().saturating_sub(12);
         self.rechecks.drain(..oldest);
+    }
+
+    /// Count like-for-like observations and assessed rules. Ambient checks
+    /// with no source do not make two unrelated scans comparable.
+    #[must_use]
+    pub fn shared_readings(&self, previous: &Self) -> usize {
+        let known =
+            |rule: &RuleState| matches!(rule.status, IssueStatus::Ok | IssueStatus::Detected);
+        let rules = self
+            .rules
+            .iter()
+            .filter(|r| {
+                known(r)
+                    && self.relevant(&r.id)
+                    && crate::catalog()
+                        .iter()
+                        .any(|s| s.id == r.id && !s.source_tasks.is_empty())
+                    && previous.rules.iter().any(|p| p.id == r.id && known(p))
+            })
+            .count();
+        rules
+            + self
+                .insights
+                .observations
+                .iter()
+                .filter(|a| {
+                    previous
+                        .insights
+                        .observations
+                        .iter()
+                        .any(|b| b.key == a.key)
+                })
+                .count()
+    }
+
+    /// Explicit choices never fall back to a different scan.
+    pub fn reference<'a>(&self, previous: impl IntoIterator<Item = &'a Self>) -> Option<&'a Self> {
+        previous.into_iter().find(|case| {
+            self.resumed_from.as_ref().map_or_else(
+                || self.shared_readings(case) > 0,
+                |id| *id == case.session_id,
+            )
+        })
+    }
+
+    #[must_use]
+    pub fn caption(&self) -> String {
+        let at = self.rechecks.last().map_or(self.at, |r| r.at);
+        format!("{} · {} UTC", self.title(), at.format("%Y-%m-%d %H:%M:%S"))
     }
 
     pub fn log(&mut self, step: Attempt) {
@@ -557,7 +610,7 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
                 detail: attempt.outcome.label().into(),
             });
         }
-        if let Some(previous) = cases.get(i + 1) {
+        if let Some(previous) = current.reference(cases[i + 1..].iter().copied()) {
             for delta in comparison(previous, current) {
                 let label = match delta.kind {
                     ChangeKind::New => "New finding",
