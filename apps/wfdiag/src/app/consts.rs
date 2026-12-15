@@ -138,7 +138,7 @@ pub(crate) const AI_PROVIDER_LABELS: [&str; AI_PROVIDER_COUNT] = [
     "Auto",
     #[cfg(feature = "validation")]
     "Aion Instruct Preview (developer only)",
-    "Phi Silica (on-device)",
+    "Windows AI (on device)",
     "Foundry Local (local server)",
     "Ollama (local server)",
     "Custom endpoint",

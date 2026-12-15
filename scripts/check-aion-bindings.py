@@ -21,9 +21,23 @@ WINDOWS = {
     "Microsoft.Windows.AI.Foundation.winmd": "cdecf51a7e43fc5e293a29ee87aa58526901373b4da629a645fa001f5127d0f4",
 }
 BINDINGS = {
+    "retail": ("windows_ai_bindings.rs", "20f65400ecac0ae080f3ebf7ce61fda723806538023e994800bea4c34dd3b42d"),
     "preview": ("aion_bindings.rs", "3bf47944c7efb2f16210ac145fb44d7ab19ff8b84edadbf2e35849fcdacf47ed"),
 }
 CONTRACT = {
+    "retail": (
+        "0x8f18f9af_6095_553b_8d9d_6bcc98026546",
+        "0xd58f4b08_f3fb_5f50_905b_d23f7866d933",
+        "pub fn GetReadyState", "pub fn EnsureReadyAsync", "pub fn GetUsablePromptLength",
+        "pub fn ModelName", "pub fn ModelVersion",
+        "pub const CapabilityMissing: Self = Self(4)",
+        "pub const NotCompatibleWithSystemHardware: Self = Self(5)",
+        "pub const OSUpdateNeeded: Self = Self(6)",
+        "pub const UnsupportedLanguage: Self = Self(8)",
+        "pub const LanguageMismatch: Self = Self(9)",
+        "pub const InsufficientVideoRam: Self = Self(10)",
+        "pub const BlockedByGameMode: Self = Self(11)",
+    ),
     "preview": (
         "0xf37c8314_9118_5036_8f18_4a071bf9103d",
         "0x7d0da183_e790_5291_b280_94ef38b22e42",

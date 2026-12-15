@@ -352,7 +352,6 @@ fn status_projection_matches_legacy_shape_order_and_defaults() {
             },
             {
                 "id": "phi_silica",
-                "model": "Phi Silica",
                 "available": false,
                 "configured": false,
                 "supports_tools": false,
@@ -662,7 +661,7 @@ fn ondevice_model_names_belong_only_to_the_detected_provider() {
                 input.probes.phi_model_name = name.map(str::to_string);
             }
             let status = project_provider_status(input);
-            let check = |provider, fallback: &str, detected| {
+            let check = |provider, fallback: Option<&str>, detected| {
                 let row = status
                     .providers
                     .iter()
@@ -670,12 +669,16 @@ fn ondevice_model_names_belong_only_to_the_detected_provider() {
                     .unwrap();
                 let expected = name
                     .filter(|name| detected && !name.trim().is_empty())
-                    .unwrap_or(fallback);
-                assert_eq!(row.model.as_deref(), Some(expected));
+                    .or(fallback);
+                assert_eq!(row.model.as_deref(), expected);
             };
-            check(AIProvider::PhiSilica, "Phi Silica", !aion);
+            check(AIProvider::PhiSilica, None, !aion);
             #[cfg(feature = "validation")]
-            check(AIProvider::AionInstruct, "Aion Instruct Preview", aion);
+            check(
+                AIProvider::AionInstruct,
+                Some("Aion Instruct Preview"),
+                aion,
+            );
         }
     }
 }

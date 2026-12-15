@@ -64,7 +64,7 @@ impl OnDevicePreferenceGate {
                 status.phi_silica_available,
                 status.phi_silica_ready,
                 &status.phi_silica_message,
-                "Phi Silica",
+                "Windows AI",
             )
         };
         if available && ready {

@@ -14,11 +14,9 @@ validation = ["wfdiag-native-ai-provider/validation"]
 [dependencies]
 tokio-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
 wfdiag-native-ai-chat = { workspace = true }
 wfdiag-native-ai-provider = { workspace = true }
-wfdiag-native-settings = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 dirs = { workspace = true }

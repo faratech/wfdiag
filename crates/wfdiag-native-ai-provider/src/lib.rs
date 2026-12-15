@@ -614,14 +614,7 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
             AIProvider::PhiSilica,
             probes.phi_silica_ready,
             probes.phi_silica_available,
-            Some(
-                nonempty(
-                    probes
-                        .phi_model_name
-                        .filter(|_| probes.phi_silica_available || probes.phi_silica_ready),
-                )
-                .unwrap_or_else(|| "Phi Silica".to_string()),
-            ),
+            nonempty(probes.phi_model_name.filter(|_| probes.phi_silica_ready)),
             None,
         ),
         provider_info(

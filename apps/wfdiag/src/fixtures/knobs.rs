@@ -13,8 +13,7 @@
 //! `main.rs`'s `--wfdiag-elevated-relaunch` argument check, which is real
 //! production behaviour, plus `platform/crash.rs`'s `%LOCALAPPDATA%` lookup
 //! for the crash-log directory. Engine crates own their own environment
-//! variables (`WFDIAG_LAF_TOKEN`, `WFDIAG_AI_LOG`, `WFDIAG_ACTIVATION_ORDER`,
-//! …) and are untouched by this rule.
+//! variables such as `WFDIAG_AI_LOG`.
 
 #![deny(unsafe_code)]
 

@@ -146,8 +146,6 @@ pub struct AppSettings {
     pub local_ai_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_ai_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phi_silica_laf_token: Option<String>,
     #[serde(default)]
     pub close_to_tray: bool,
 }
@@ -200,7 +198,6 @@ impl Default for AppSettings {
             quick_scan_tasks: None,
             local_ai_endpoint: None,
             local_ai_model: None,
-            phi_silica_laf_token: None,
             close_to_tray: false,
         }
     }
@@ -1156,6 +1153,18 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    #[test]
+    fn previous_windows_ai_token_is_ignored_and_never_saved_again() {
+        let mut document = serde_json::to_value(AppSettings::default()).unwrap();
+        document["phiSilicaLafToken"] = "legacy-secret".into();
+        document["preferredAIProvider"] = "phi_silica".into();
+        let loaded: AppSettings = serde_json::from_value(document).unwrap();
+        assert_eq!(loaded.preferred_ai_provider, "phi_silica");
+        let saved = serde_json::to_string(&loaded).unwrap();
+        assert!(!saved.contains("legacy-secret"));
+        assert!(!saved.contains("phiSilicaLafToken"));
+    }
 
     #[derive(Default)]
     struct MemorySettings(Mutex<Option<Vec<u8>>>);

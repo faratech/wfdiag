@@ -1,103 +1,12 @@
-//! Phi Silica integration for on-device AI inference on Copilot+ PCs.
+//! Retail Microsoft.Windows.AI.Text on packaged Copilot+ PCs.
 //!
-//! This module provides detection and wrapper for the Microsoft.Windows.AI.Text
-//! `WinRT` APIs to enable local AI analysis using Phi Silica.
-//!
-//! Note: This requires:
-//! - A Copilot+ PC with NPU hardware (40+ TOPS)
-//! - Windows 11 24H2/25H2 or later
-//! - Registered package identity (the Microsoft Store build) with the
-//!   systemAIModels capability — proven non-negotiable: even direct DLL
-//!   activation returns 0x80070005 in an unpackaged process
-//! - Limited Access Feature (LAF) token from Microsoft (bound to the Store
-//!   package family name)
-//!
-//! Loose/portable builds cannot use Phi Silica; the AI service routes them
-//! to Foundry Local or `OpenAI` instead.
-
-use serde::{Deserialize, Serialize};
+//! Windows App Runtime 2.6.4 supports token-free activation. Newer model
+//! properties are optional and queried on the actual loaded object.
 
 use crate::PhiError;
+use serde::{Deserialize, Serialize};
 
-/// LAF constants for Phi Silica access
-#[cfg(windows)]
-const LAF_FEATURE_ID: &str = "com.microsoft.windows.ai.languagemodel";
-/// Primary built-in token supplied by Microsoft. A Microsoft-issued token is
-/// tied to a specific package family; an explicit runtime override can still
-/// be supplied via the `phiSilicaLafToken` setting or the
-/// `WFDIAG_LAF_TOKEN` env var.
-#[cfg(windows)]
-const LAF_TOKEN: &str = "ZSF3bP1v81nh6EwD4DF4QQ==";
-/// Previous Microsoft-issued token. This is attempted only if the selected
-/// primary token fails, to preserve access on systems where it remains valid.
-#[cfg(windows)]
-const LEGACY_LAF_TOKEN: &str = "edibyiYSeHx+qsGpzHNoCQ==";
-/// Fallback publisher id, used only when the running package's family name is
-/// unavailable. Normally derived at runtime from the package identity.
-#[cfg(windows)]
-const LAF_PUBLISHER_ID: &str = "t6j5qexy2jpp2";
-
-/// The LAF token to use, plus which source it came from — env var first
-/// (handy for testing an approved token without editing settings), then the
-/// `phiSilicaLafToken` setting, then the primary built-in token. The source is
-/// for diagnostics only (`try_unlock_laf` logs it, never the token itself) so
-/// a stale settings override can be distinguished from the built-in token
-/// failing. The legacy built-in token is handled separately and only retried
-/// after this selected primary token fails.
-#[cfg(windows)]
-fn configured_laf_token() -> (String, &'static str) {
-    if let Ok(token) = std::env::var("WFDIAG_LAF_TOKEN") {
-        let token = token.trim().to_string();
-        if !token.is_empty() && token != LEGACY_LAF_TOKEN {
-            return (token, "env");
-        }
-        if token == LEGACY_LAF_TOKEN {
-            log_phi_silica("WFDIAG_LAF_TOKEN contains the legacy token; reserving it for fallback");
-        }
-    }
-    let setting_token = wfdiag_native_settings::shipping_settings_path()
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|content| {
-            serde_json::from_str::<wfdiag_native_settings::AppSettings>(&content).ok()
-        })
-        .and_then(|settings| settings.phi_silica_laf_token)
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .filter(|t| t != LEGACY_LAF_TOKEN);
-    if let Some(token) = setting_token {
-        return (token, "setting");
-    }
-    (LAF_TOKEN.to_string(), "built-in-primary")
-}
-
-/// Publisher id hash from the running package's family name
-/// (`<name>_<hash>`). A Microsoft-issued LAF token validates against this, so
-/// it must match the actual identity rather than a hardcoded guess.
-#[cfg(windows)]
-fn current_publisher_id() -> String {
-    windows_link::link!("kernel32.dll" "system" fn GetCurrentPackageFamilyName(package_family_name_length: *mut u32, package_family_name: *mut u16) -> u32);
-    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
-
-    let mut length = 0u32;
-    let err = unsafe { GetCurrentPackageFamilyName(&raw mut length, std::ptr::null_mut()) };
-    if err == ERROR_INSUFFICIENT_BUFFER && length > 0 {
-        let mut buffer = vec![0u16; length as usize];
-        let err = unsafe { GetCurrentPackageFamilyName(&raw mut length, buffer.as_mut_ptr()) };
-        if err == 0 {
-            let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-            if let Ok(family) = String::from_utf16(&buffer[..len])
-                && let Some(id) = family.rsplit('_').next()
-                && !id.is_empty()
-            {
-                return id.to_string();
-            }
-        }
-    }
-    LAF_PUBLISHER_ID.to_string()
-}
-
-/// Active on-device SLM engine (Phi Silica or its successor Aion Instruct).
+/// Backend identity. The original wire IDs survive Windows model updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnDeviceModelEngine {
@@ -109,13 +18,13 @@ impl OnDeviceModelEngine {
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::AionInstruct => "Aion Instruct",
-            Self::PhiSilica => "Phi Silica",
+            Self::AionInstruct => "Aion Instruct Preview",
+            Self::PhiSilica => "Windows AI (on device)",
         }
     }
 }
 
-/// Response from checking on-device AI (Aion Instruct / Phi Silica) availability
+/// Response from checking on-device AI (Aion Instruct / Windows AI) availability
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhiSilicaStatus {
     pub available: bool,
@@ -144,7 +53,7 @@ pub struct PhiPromptFit {
     pub fits: bool,
 }
 
-/// Response from Phi Silica analysis
+/// Response from Windows AI analysis
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhiSilicaAnalysisResponse {
     pub analysis: String,
@@ -167,7 +76,7 @@ fn get_windows_build() -> Option<u32> {
 }
 
 /// Get the Windows update build revision (UBR) — the number after the dot in
-/// a full build string (e.g. `26200.7309`). Microsoft's Phi Silica
+/// a full build string (e.g. `26200.7309`). Microsoft's Windows AI
 /// requirements are sometimes stated down to this revision, but
 /// `CurrentBuildNumber` alone can't distinguish an old vs. new servicing
 /// update within the same major build; this is debug-log-only, not surfaced
@@ -296,15 +205,6 @@ pub(super) fn enter_winrt_apartment() -> WinRtApartment {
 #[cfg(any(windows, test))]
 const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32.cast_signed();
 
-/// Track if bootstrapper has been initialized
-#[cfg(windows)]
-static BOOTSTRAPPER_INITIALIZED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Track if LAF has been unlocked
-#[cfg(windows)]
-static LAF_UNLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// `LanguageModel` creation is comparatively expensive and the runtime is most
 /// reliable with one generation at a time. The generated `WinRT` type is
 /// Send+Sync; the mutex serializes inference and lets us invalidate a model
@@ -350,146 +250,7 @@ fn try_cached_model_guard()
     }
 }
 
-/// Unlock the Limited Access Feature for Phi Silica
-/// Returns `(success, status_message)`
-#[cfg(windows)]
-fn try_unlock_laf() -> (bool, String) {
-    use crate::laf::{LimitedAccessFeatureStatus, LimitedAccessFeatures};
-    use std::sync::atomic::Ordering;
-
-    // Only try once
-    if LAF_UNLOCKED.load(Ordering::SeqCst) {
-        return (true, "LAF already unlocked".to_string());
-    }
-
-    let (primary_token, primary_source) = configured_laf_token();
-    let publisher_id = current_publisher_id();
-    log_phi_silica(&format!(
-        "LAF unlock: token source={primary_source}, publisher id={publisher_id}"
-    ));
-
-    let feature_id = windows_core::HSTRING::from(LAF_FEATURE_ID);
-    let attestation = windows_core::HSTRING::from(format!(
-        "{publisher_id} has registered their use of {LAF_FEATURE_ID} with Microsoft and agrees to the terms of use."
-    ));
-
-    let try_token = |token_value: &str| {
-        let token = windows_core::HSTRING::from(token_value);
-        match LimitedAccessFeatures::TryUnlockFeature(&feature_id, &token, &attestation) {
-            Ok(result) => {
-                let status = result
-                    .Status()
-                    .unwrap_or(LimitedAccessFeatureStatus::Unknown);
-                // The catch-all covers `LimitedAccessFeatureStatus::Unknown`
-                // itself as well as any value a future Windows adds; both
-                // report "Unknown", exactly as before.
-                let status_name = match status {
-                    LimitedAccessFeatureStatus::Available => "Available",
-                    LimitedAccessFeatureStatus::AvailableWithoutToken => "AvailableWithoutToken",
-                    LimitedAccessFeatureStatus::Unavailable => "Unavailable",
-                    _ => "Unknown",
-                };
-
-                if status == LimitedAccessFeatureStatus::Available
-                    || status == LimitedAccessFeatureStatus::AvailableWithoutToken
-                {
-                    (
-                        true,
-                        format!("LAF unlocked successfully (status: {status_name})"),
-                    )
-                } else {
-                    (false, format!("LAF unlock returned status: {status_name}"))
-                }
-            }
-            Err(e) => {
-                let code = e.code().0.cast_unsigned();
-                (
-                    false,
-                    format!("LAF unlock failed: 0x{code:08X}: {}", e.message()),
-                )
-            }
-        }
-    };
-
-    let (primary_success, primary_message) = try_token(&primary_token);
-    if primary_success {
-        LAF_UNLOCKED.store(true, Ordering::SeqCst);
-        return (true, primary_message);
-    }
-
-    if primary_token == LEGACY_LAF_TOKEN {
-        return (false, primary_message);
-    }
-
-    log_phi_silica(&format!(
-        "LAF unlock using token source={primary_source} failed ({primary_message}); trying legacy built-in fallback"
-    ));
-    let (fallback_success, fallback_message) = try_token(LEGACY_LAF_TOKEN);
-    if fallback_success {
-        LAF_UNLOCKED.store(true, Ordering::SeqCst);
-        return (
-            true,
-            format!("{fallback_message}; token source=legacy-built-in-fallback"),
-        );
-    }
-
-    (
-        false,
-        format!(
-            "primary token source={primary_source}: {primary_message}; legacy built-in fallback: {fallback_message}"
-        ),
-    )
-}
-
-/// `MddBootstrapInitialize2` function signature.
-#[cfg(windows)]
-type MddBootstrapInitialize2Fn = unsafe extern "system" fn(
-    major_minor_version: u32,
-    version_tag: windows_core::PCWSTR,
-    min_version: u64,
-    options: u32,
-) -> windows_core::HRESULT;
-
-#[cfg(windows)]
-#[allow(clippy::upper_case_acronyms)]
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct HMODULE(*mut std::ffi::c_void);
-#[cfg(windows)]
-unsafe impl Send for HMODULE {}
-#[cfg(windows)]
-unsafe impl Sync for HMODULE {}
-
-#[cfg(windows)]
-#[allow(dead_code)]
-impl HMODULE {
-    const NULL: Self = Self(std::ptr::null_mut());
-    fn is_invalid(self) -> bool {
-        self.0.is_null()
-    }
-}
-
-#[cfg(windows)]
-const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
-
-#[cfg(windows)]
-windows_link::link!("kernel32.dll" "system" fn LoadLibraryW(
-    filename: *const u16,
-) -> *mut std::ffi::c_void);
-
-#[cfg(windows)]
-windows_link::link!("kernel32.dll" "system" fn FreeLibrary(
-    module: *mut std::ffi::c_void,
-) -> i32);
-
-#[cfg(windows)]
-windows_link::link!("kernel32.dll" "system" fn LoadLibraryExW(
-    filename: *const u16,
-    file: *mut std::ffi::c_void,
-    flags: u32,
-) -> *mut std::ffi::c_void);
-
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 windows_link::link!("kernel32.dll" "system" fn GetProcAddress(
     module: *mut std::ffi::c_void,
     procname: *const i8,
@@ -509,277 +270,6 @@ windows_link::link!("kernel32.dll" "system" fn HeapFree(
     dwflags: u32,
     lpmem: *const std::ffi::c_void,
 ) -> i32);
-
-#[cfg(windows)]
-windows_link::link!("kernel32.dll" "system" fn GetCurrentPackageInfo(
-    flags: u32,
-    bufferlength: *mut u32,
-    buffer: *mut u8,
-    count: *mut u32,
-) -> i32);
-
-#[cfg(windows)]
-#[repr(C)]
-struct PACKAGE_INFO {
-    reserved: u32,
-    flags: u32,
-    path: *const u16,
-    package_full_name: *const u16,
-    package_family_name: *const u16,
-    package_id: [u8; 48],
-}
-
-#[cfg(windows)]
-unsafe fn pwstr_to_string(ptr: *const u16) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    let mut len = 0;
-    unsafe {
-        while *ptr.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(ptr, len);
-        String::from_utf16_lossy(slice)
-    }
-}
-
-/// Initialize Windows App SDK bootstrapper for AI APIs access
-/// This is required for unpackaged apps to access Windows App SDK features
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-fn init_windows_app_sdk() -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-
-    // Only initialize once
-    if BOOTSTRAPPER_INITIALIZED.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-
-    unsafe {
-        // Try to load the bootstrapper DLL
-        let dll_name = windows_core::w!("Microsoft.WindowsAppRuntime.Bootstrap.dll");
-        let module_ptr = LoadLibraryW(dll_name.as_ptr());
-        if module_ptr.is_null() {
-            // DLL not found - might be running as packaged app without the DLL
-            return Ok(());
-        }
-
-        // Get MddBootstrapInitialize2 function
-        let init_fn = GetProcAddress(
-            module_ptr,
-            windows_core::s!("MddBootstrapInitialize2").as_ptr().cast(),
-        );
-        if init_fn.is_null() {
-            let _ = FreeLibrary(module_ptr);
-            return Ok(()); // Function not found, skip
-        }
-
-        let init: MddBootstrapInitialize2Fn = std::mem::transmute(init_fn);
-
-        // Try multiple Windows App SDK versions (1.8, 1.7, 1.6)
-        let versions: [(u32, &str); 3] = [
-            (0x0001_0008, "1.8"),
-            (0x0001_0007, "1.7"),
-            (0x0001_0006, "1.6"),
-        ];
-
-        for (major_minor, _version_name) in versions {
-            let hr = init(major_minor, windows_core::PCWSTR::null(), 0, 0);
-            if hr.is_ok() {
-                BOOTSTRAPPER_INITIALIZED.store(true, Ordering::SeqCst);
-                return Ok(());
-            }
-            // 0x80070032 = ERROR_NOT_SUPPORTED (packaged app, bootstrapper not needed)
-            // 0x80040154 = CLASS_E_CLASSNOTREGISTERED
-            let code = hr.0.cast_unsigned();
-            if code == 0x8007_0032 {
-                // Packaged app - bootstrapper not supported and not needed;
-                // mark initialized and release our LoadLibraryW reference so
-                // subsequent probes do not leak DLL refcounts.
-                BOOTSTRAPPER_INITIALIZED.store(true, Ordering::SeqCst);
-                let _ = FreeLibrary(module_ptr);
-                return Ok(());
-            }
-            // Try next version
-        }
-        let _ = FreeLibrary(module_ptr);
-    }
-
-    Ok(())
-}
-
-/// Get the app's installation directory (where the exe and bundled DLLs are)
-#[cfg(windows)]
-fn get_app_directory() -> Option<std::path::PathBuf> {
-    std::env::current_exe()
-        .ok()?
-        .parent()
-        .map(std::path::Path::to_path_buf)
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-const DLL_ARCH: &str = "x64";
-#[cfg(all(windows, target_arch = "aarch64"))]
-const DLL_ARCH: &str = "arm64";
-#[cfg(all(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
-const DLL_ARCH: &str = "unknown";
-
-/// Install directories of the Windows App SDK framework packages this app
-/// depends on. With package identity (full MSIX or the sparse package), the
-/// framework's AI DLLs are already on disk here — so we never need to ship
-/// our own copies. Empty when the process has no identity.
-#[cfg(windows)]
-#[allow(clippy::borrow_as_ptr, clippy::cast_ptr_alignment, clippy::ptr_as_ptr)]
-fn framework_package_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    let Some((buffer, count)) =
-        crate::package_buffer::query(size_of::<PACKAGE_INFO>(), |length, buffer, count| unsafe {
-            GetCurrentPackageInfo(0, length, buffer, count).cast_unsigned()
-        })
-    else {
-        return dirs;
-    };
-
-    let ptr = buffer.as_ptr() as *const PACKAGE_INFO;
-    for i in 0..count as usize {
-        let info = unsafe { &*ptr.add(i) };
-        if info.package_full_name.is_null() || info.path.is_null() {
-            continue;
-        }
-        let full_name = unsafe { pwstr_to_string(info.package_full_name) };
-        if full_name.starts_with("Microsoft.WindowsAppRuntime") {
-            let path_str = unsafe { pwstr_to_string(info.path) };
-            if !path_str.is_empty() {
-                dirs.push(std::path::PathBuf::from(path_str));
-            }
-        }
-    }
-
-    dirs
-}
-
-/// Candidate directories for the Windows App SDK AI DLLs, in priority order.
-///
-/// The installed framework package comes FIRST: with package identity (the
-/// Store build), the package graph resolves the exact framework version the
-/// manifest declares, which is the supported configuration. Bundled copies
-/// next to the exe are the fallback for MSIX layouts that ship their own
-/// DLLs (the historically proven configuration) or machines where the
-/// framework package is missing.
-#[cfg(windows)]
-fn dll_search_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = framework_package_dirs();
-    if let Some(app_dir) = get_app_directory() {
-        dirs.push(app_dir.clone());
-        dirs.push(app_dir.join("ai-sdk-dlls").join(DLL_ARCH));
-        dirs.push(app_dir.join("ai-sdk").join(DLL_ARCH));
-    }
-    dirs
-}
-
-/// Cached state for DLL loading
-#[cfg(windows)]
-static AI_TEXT_DLL_LOADED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// HMODULE wraps a raw pointer, so it's `!Send`/`!Sync` by default even
-/// though the loaded-module handle itself is just an opaque, immutable
-/// value once stored — safe to read from any thread after `OnceLock::set`.
-#[cfg(windows)]
-struct AiTextDllHandle(HMODULE);
-#[cfg(windows)]
-unsafe impl Send for AiTextDllHandle {}
-#[cfg(windows)]
-unsafe impl Sync for AiTextDllHandle {}
-
-/// Store the loaded DLL module handle
-#[cfg(windows)]
-static AI_TEXT_DLL_MODULE: std::sync::OnceLock<AiTextDllHandle> = std::sync::OnceLock::new();
-
-/// Load a DLL by bare name first (resolves from the framework package via the
-/// package graph when the process has identity), then from each candidate
-/// directory. Returns the module handle on the first success.
-#[cfg(windows)]
-// `{path:?}` is the existing on-disk debug-log format for these lines; keep it.
-#[allow(clippy::unnecessary_debug_formatting)]
-fn load_ai_dll(dll_name: &str, search_dirs: &[std::path::PathBuf]) -> Option<HMODULE> {
-    // Bare name FIRST — with package identity this resolves from the package
-    // graph (framework package or the MSIX's own root), the supported path.
-    let wide = windows_core::HSTRING::from(dll_name);
-    let module_ptr = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if !module_ptr.is_null() {
-        log_phi_silica(&format!("Loaded {dll_name} via package graph (bare name)"));
-        return Some(HMODULE(module_ptr));
-    }
-
-    // Explicit candidate paths as fallback (framework dirs, then bundled
-    // copies next to the exe). LOAD_WITH_ALTERED_SEARCH_PATH resolves the
-    // DLL's own imports from its directory.
-    for dir in search_dirs {
-        let dll_path = dir.join(dll_name);
-        if !dll_path.exists() {
-            continue;
-        }
-        let path_wide: Vec<u16> = dll_path
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let module_ptr = unsafe {
-            LoadLibraryExW(
-                path_wide.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_WITH_ALTERED_SEARCH_PATH,
-            )
-        };
-        if module_ptr.is_null() {
-            log_phi_silica(&format!("Failed to load {dll_name} from {dll_path:?}"));
-        } else {
-            log_phi_silica(&format!("Loaded {dll_name} from {dll_path:?}"));
-            return Some(HMODULE(module_ptr));
-        }
-    }
-    None
-}
-
-/// Ensure the AI Text DLL is loaded — from the package graph / framework
-/// package or, failing that, a bundled copy next to the exe.
-#[cfg(windows)]
-fn try_direct_dll_activation() -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-
-    // Only load once (the flag is set only on success, so a DLL that becomes
-    // available later is still picked up on a subsequent attempt)
-    if AI_TEXT_DLL_LOADED.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-
-    let search_dirs = dll_search_dirs();
-    log_phi_silica(&format!("DLL search dirs: {search_dirs:?}"));
-
-    // Load WindowsAppRuntime first so the Text DLL's static import resolves
-    let _ = load_ai_dll("Microsoft.WindowsAppRuntime.dll", &search_dirs);
-
-    match load_ai_dll("Microsoft.Windows.AI.Text.dll", &search_dirs) {
-        Some(module) => {
-            // If another thread already raced us here, keep its handle — both
-            // are valid loaded-module handles for the same DLL.
-            let _ = AI_TEXT_DLL_MODULE.set(AiTextDllHandle(module));
-            AI_TEXT_DLL_LOADED.store(true, Ordering::SeqCst);
-            log_phi_silica("AI Text DLL loaded");
-            Ok(())
-        }
-        None => Err(PhiError::ai_unavailable(
-            "phi_silica",
-            format!(
-                "Microsoft.Windows.AI.Text.dll could not be loaded from the framework package, \
-                 next to the exe, or ai-sdk-dlls\\{DLL_ARCH}"
-            ),
-        )
-        .into()),
-    }
-}
 
 /// Function signatures for Windows `AppModel` Package Dependency APIs in kernelbase.dll
 #[cfg(all(windows, feature = "validation"))]
@@ -871,7 +361,7 @@ pub(super) fn attach_framework(family: &str, minimum: u64) -> Result<(), String>
 }
 
 /// Resolves an activation factory by class name via `WinRT` `RoGetActivationFactory`.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 pub(super) fn get_activation_factory_by_name<I: windows_core::Interface>(
     class_name: &str,
 ) -> windows_core::Result<I> {
@@ -901,158 +391,72 @@ pub(super) fn get_activation_factory_by_name<I: windows_core::Interface>(
     }
 }
 
-/// Resolve only the retail contract. Preview has a separate generated backend.
-#[cfg(windows)]
-fn get_language_model_statics()
--> windows_core::Result<crate::windows_ai_bindings::ILanguageModelStatics> {
-    get_activation_factory_by_name("Microsoft.Windows.AI.Text.LanguageModel")
+/// Model metadata belongs to a specific loaded object. Status reads never
+/// wait for the model lock held by a generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetailModelIdentity {
+    pub name: String,
+    pub version: Option<String>,
 }
 
-/// Query ready state from the active on-device SLM static factory.
-#[cfg(windows)]
-fn get_ready_state_retail() -> windows_core::Result<crate::windows_ai_bindings::AIFeatureReadyState>
-{
-    use windows_core::Interface;
+impl RetailModelIdentity {
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.version.as_ref().map_or_else(
+            || self.name.clone(),
+            |version| format!("{} ({version})", self.name),
+        )
+    }
 
-    let statics = get_language_model_statics()?;
-    unsafe {
-        let mut state = std::mem::zeroed();
-        let vtable = statics.as_raw()
-            as *const *const crate::windows_ai_bindings::ILanguageModelStatics_Vtbl;
-        let hr = ((**vtable).GetReadyState)(statics.as_raw(), &raw mut state);
-        hr.map(|| state)
+    #[cfg(any(windows, test))]
+    fn from_properties(name: Option<String>, version: Option<String>) -> Option<Self> {
+        fn field(value: Option<String>) -> Option<String> {
+            let value = value?.trim().to_owned();
+            (!value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control))
+                .then_some(value)
+        }
+        Some(Self {
+            name: field(name)?,
+            version: field(version),
+        })
     }
 }
 
-/// Start preparation for the active on-device SLM static factory.
-#[cfg(windows)]
-fn ensure_ready_async_retail() -> windows_core::Result<
-    windows_future::IAsyncOperationWithProgress<
-        crate::windows_ai_bindings::AIFeatureReadyResult,
-        f64,
-    >,
-> {
-    use windows_core::Interface;
+static RETAIL_IDENTITY: std::sync::Mutex<Option<RetailModelIdentity>> = std::sync::Mutex::new(None);
 
-    let statics = get_language_model_statics()?;
-    unsafe {
-        let mut result = std::mem::zeroed();
-        let vtable = statics.as_raw()
-            as *const *const crate::windows_ai_bindings::ILanguageModelStatics_Vtbl;
-        let hr = ((**vtable).EnsureReadyAsync)(statics.as_raw(), &raw mut result);
-        hr.ok()?;
-        if result.is_null() {
-            return Err(windows_core::Error::new(
-                windows_core::HRESULT(0x8000_4003_u32.cast_signed()),
-                "LanguageModel.EnsureReadyAsync returned a null operation",
-            ));
-        }
-        Ok(windows_future::IAsyncOperationWithProgress::from_raw(
-            result,
-        ))
-    }
+/// Returns only metadata supplied by the live runtime. The SDK version, build
+/// number, processor and prompt capacity cannot identify a Windows AI model.
+#[must_use]
+pub fn retail_model_identity() -> Option<RetailModelIdentity> {
+    RETAIL_IDENTITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
-/// Create the retail `LanguageModel` via standard `WinRT` activation.
-#[cfg(windows)]
-fn create_language_model_winrt(
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<crate::windows_ai_bindings::LanguageModel, String> {
-    use windows_core::Interface;
-
-    log_phi_silica("Creating retail LanguageModel via WinRT activation...");
-    let statics = get_language_model_statics().map_err(|e| {
-        format!(
-            "Failed to resolve LanguageModel activation factory: 0x{:08X} {}",
-            e.code().0.cast_unsigned(),
-            e.message()
-        )
-    })?;
-    let async_op = unsafe {
-        let mut result = std::mem::zeroed();
-        let vtable = statics.as_raw()
-            as *const *const crate::windows_ai_bindings::ILanguageModelStatics_Vtbl;
-        let hr = ((**vtable).CreateAsync)(statics.as_raw(), &raw mut result);
-        if hr.is_err() {
-            return Err(format!(
-                "CreateAsync (WinRT path) failed: 0x{:08X}",
-                hr.0.cast_unsigned()
-            ));
-        }
-        if result.is_null() {
-            return Err("CreateAsync returned S_OK with null async operation".to_string());
-        }
-        windows_future::IAsyncOperation::<crate::windows_ai_bindings::LanguageModel>::from_raw(
-            result,
-        )
-    };
-    wait_for_async_blocking(async_op, is_cancelled)
-}
-
-/// Create a `LanguageModel`, preferring the Microsoft-documented standard
-/// `WinRT` activation path (`LanguageModel::CreateAsync()` — every official
-/// sample uses only this) and falling back to a direct
-/// `DllGetActivationFactory` call if that fails.
-///
-/// Standard activation is the default as of 2026-08-23: a live test on a
-/// real Copilot+ device (pure PowerShell, zero `WFDiag` code, zero LAF
-/// unlock attempted) showed `LanguageModel::GetReadyState()` succeeding
-/// cleanly via the standard path, which updates the older finding that
-/// justified direct-DLL-first (`RoGetActivationFactory` returning
-/// `E_ACCESSDENIED` for third-party apps even with identity — see CLAUDE.md's
-/// "Audit vs. official docs" note for the full history). Both paths still
-/// require registered package identity at the API level — an unpackaged
-/// process gets 0x80070005 from either, which is why loose builds don't
-/// route here at all.
-///
-/// `WFDIAG_ACTIVATION_ORDER=direct` forces the old direct-DLL-first
-/// behavior, for comparison/debugging if standard activation ever
-/// regresses on some device.
 #[cfg(windows)]
 fn create_language_model(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::windows_ai_bindings::LanguageModel, String> {
-    let force_direct_first =
-        std::env::var("WFDIAG_ACTIVATION_ORDER").is_ok_and(|v| v.eq_ignore_ascii_case("direct"));
-
-    if force_direct_first {
-        log_phi_silica(
-            "WFDIAG_ACTIVATION_ORDER=direct set — trying direct DLL activation before standard WinRT",
-        );
-        return match create_language_model_direct(is_cancelled) {
-            Ok(model) => {
-                log_phi_silica("LanguageModel created via direct DLL activation");
-                Ok(model)
-            }
-            Err(direct_err) => {
-                log_phi_silica(&format!(
-                    "Direct DLL activation failed ({direct_err}); falling back to standard WinRT activation"
-                ));
-                create_language_model_winrt(is_cancelled).map_err(|winrt_err| {
-                    format!(
-                        "Phi Silica model creation failed. Direct DLL path: {direct_err} | WinRT path: {winrt_err}"
-                    )
-                })
-            }
-        };
+    if is_cancelled() {
+        return Err("Windows AI model loading cancelled.".into());
     }
-
-    match create_language_model_winrt(is_cancelled) {
-        Ok(model) => {
-            log_phi_silica("LanguageModel created via standard WinRT activation");
-            Ok(model)
-        }
-        Err(winrt_err) => {
-            log_phi_silica(&format!(
-                "Standard WinRT activation failed ({winrt_err}); falling back to direct DLL activation"
-            ));
-            create_language_model_direct(is_cancelled).map_err(|direct_err| {
-                format!(
-                    "Phi Silica model creation failed. WinRT path: {winrt_err} | Direct DLL path: {direct_err}"
-                )
-            })
-        }
+    let operation = crate::windows_ai_bindings::LanguageModel::CreateAsync()
+        .map_err(|e| runtime_error(e.code().0.cast_unsigned()))?;
+    let model = wait_for_async_blocking(operation, is_cancelled)?;
+    if is_cancelled() {
+        return Err("Windows AI model loading cancelled.".into());
     }
+    // Bindgen queries ILanguageModel4 for each optional property. An older
+    // Runtime 2.6.4 object simply has no such interface.
+    let identity = RetailModelIdentity::from_properties(
+        model.ModelName().ok().map(|s| s.to_string_lossy()),
+        model.ModelVersion().ok().map(|s| s.to_string_lossy()),
+    );
+    *RETAIL_IDENTITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = identity;
+    Ok(model)
 }
 
 /// Cached usable prompt capacity (in UTF-16 code units) measured on the active
@@ -1068,11 +472,11 @@ const RETAIL_CAPACITY_PROBE_LEN: usize = 65_536;
 
 /// Minimum usable UTF-16 units required before treating the retail
 /// `LanguageModel` as an expanded-context model (12,000-char budget) instead
-/// of legacy Phi Silica (2,500-char budget).
+/// of legacy Windows AI (2,500-char budget).
 const RETAIL_EXPANDED_CONTEXT_MIN_UNITS: u64 = 24_000;
 
 /// Conservative prompt character budget derived from a retail model's measured
-/// `GetUsablePromptLength` value. Legacy Phi Silica (~3.5K tokens) stays at
+/// `GetUsablePromptLength` value. Legacy Windows AI (~3.5K tokens) stays at
 /// 2,500 chars; expanded-context retail models (e.g. Aion 1.0 Instruct at 32K
 /// tokens) unlock the 12,000-char budget.
 #[must_use]
@@ -1137,9 +541,15 @@ fn ensure_cached_model_locked(
 
 #[cfg(windows)]
 fn invalidate_cached_model_locked(cached: &mut Option<crate::windows_ai_bindings::LanguageModel>) {
+    *RETAIL_IDENTITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     RETAIL_USABLE_PROMPT_UNITS.store(0, std::sync::atomic::Ordering::Relaxed);
     if let Some(model) = cached.take() {
-        let _ = model.Close();
+        use windows_core::Interface;
+        let _ = model
+            .cast::<crate::windows_ai_bindings::IClosable>()
+            .and_then(|i| i.Close());
         log_phi_silica("Invalidated cached LanguageModel after a runtime failure");
     }
 }
@@ -1155,7 +565,7 @@ fn prompt_fit_for_model(
     let prompt = HSTRING::from(prompt);
     let usable_utf16_units = model.GetUsablePromptLength(&prompt).map_err(|error| {
         format!(
-            "Phi Silica could not measure prompt fit: 0x{:08X}: {}",
+            "Windows AI could not measure prompt fit: 0x{:08X}: {}",
             error.code().0.cast_unsigned(),
             error.message()
         )
@@ -1167,119 +577,97 @@ fn prompt_fit_for_model(
     })
 }
 
-#[cfg(windows)]
-fn ensure_feature_ready(is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
-    use crate::windows_ai_bindings::{AIFeatureReadyResultState, AIFeatureReadyState};
+#[cfg(any(windows, test))]
+fn runtime_error(hr: u32) -> String {
+    let detail = match hr {
+        0x8007_0005 => {
+            "Access denied. Verify the signed Store package, systemAIModels capability and Windows AI policy."
+        }
+        0x8004_0154 | 0x8000_4002 => {
+            "Windows AI components are unavailable. Update Windows and Windows App Runtime 2, then restart the app."
+        }
+        _ => "Could not access Windows AI. Check Windows Update and the installed AI components.",
+    };
+    format!("{detail} (0x{hr:08X})")
+}
 
-    match get_ready_state_retail() {
-        Ok(state) if state == AIFeatureReadyState::Ready => Ok(()),
-        Ok(state) if state == AIFeatureReadyState::NotReady => {
-            log_phi_silica("On-device AI is not ready; starting EnsureReadyAsync");
-            let operation = ensure_ready_async_retail().map_err(|error| {
-                format!(
-                    "Could not start on-device AI preparation: 0x{:08X}: {}",
-                    error.code().0.cast_unsigned(),
-                    error.message()
-                )
-            })?;
-            // #205: a 15-minute preparation is exactly the wait a user is most
-            // likely to abandon; honour their cancellation instead of pinning
-            // the model mutex for the whole budget.
-            let result = wait_for_async_with_progress_blocking_timeout(
-                operation,
-                std::time::Duration::from_mins(15),
-                "On-device AI preparation",
-                is_cancelled,
-            )?;
-            let status = result.Status().map_err(|error| {
-                format!(
-                    "Could not read on-device AI preparation status: 0x{:08X}: {}",
-                    error.code().0.cast_unsigned(),
-                    error.message()
-                )
-            })?;
-            if status == AIFeatureReadyResultState::Success {
-                return Ok(());
-            }
-            let error = result.Error().ok();
-            let extended = result.ExtendedError().ok();
-            let display = result
-                .ErrorDisplayText()
-                .ok()
-                .map(|message| message.to_string_lossy())
-                .filter(|message| !message.trim().is_empty());
-            Err(format!(
-                "On-device AI preparation failed (status {}). error={} extended={}{}",
-                status.0,
-                format_hresult(error),
-                format_hresult(extended),
-                display
-                    .map_or_default(|message| format!(" message={message}")),
-            ))
-        }
-        Ok(state) if state == AIFeatureReadyState::DisabledByUser => {
-            Err("On-device AI is disabled by the Windows user setting".to_string())
-        }
-        Ok(state) if state == AIFeatureReadyState::NotSupportedOnCurrentSystem => Err(
-            "On-device AI is not supported on this system; a Copilot+ PC with a supported NPU is required"
-                .to_string(),
-        ),
-        Ok(state) => Err(format!("On-device AI returned unknown ready state {}", state.0)),
-        Err(error) => {
-            let code = error.code().0.cast_unsigned();
-            if code == 0x8004_0154 || code == 0x8007_0005 {
-                // Some third-party packaged configurations cannot resolve the
-                // static factory through RoGetActivationFactory even though
-                // the direct DLL activation path works. Model creation below
-                // remains the authoritative readiness proof in that case.
-                log_phi_silica(&format!(
-                    "GetReadyState unavailable through WinRT (0x{code:08X}); deferring to direct model creation"
-                ));
-                Ok(())
-            } else {
-                Err(format!(
-                    "Failed to read on-device AI ready state: 0x{:08X}: {}",
-                    code,
-                    error.message()
-                ))
-            }
-        }
+#[cfg(any(windows, test))]
+fn readiness(state: Result<i32, u32>, build: Option<u32>) -> PhiSilicaStatus {
+    let (available, name, message) = match state {
+        Ok(0) => (true, "Ready", "Windows AI is ready on this PC.".into()),
+        Ok(1) => (true, "NotReady", "In Settings > Providers, choose Windows AI and prepare the on-device model.".into()),
+        Ok(2) => (false, "NotSupportedOnCurrentSystem", "Windows AI requires a supported Copilot+ PC. Check the Windows version and NPU driver.".into()),
+        Ok(3) => (false, "DisabledByUser", "Windows AI is disabled. Check Windows AI settings or ask your administrator.".into()),
+        Ok(4) => (false, "CapabilityMissing", "This package lacks systemAIModels. Install the current Microsoft Store build.".into()),
+        Ok(5) => (false, "NotCompatibleWithSystemHardware", "This hardware cannot run Windows AI. Check the Copilot+ PC requirements and NPU driver.".into()),
+        Ok(6) => (false, "OSUpdateNeeded", "Install the latest Windows updates, restart this PC, then check Windows AI again.".into()),
+        Ok(other) => (false, "Unknown", format!("Windows AI reported readiness state {other}. Check for Windows updates.")),
+        Err(code) => (false, "Unavailable", runtime_error(code)),
+    };
+    PhiSilicaStatus {
+        available,
+        message,
+        windows_build: build,
+        ready_state: state.ok().map(|_| name.to_owned()),
+        error_code: state
+            .err()
+            .map(|code| format!("0x{code:08X}"))
+            .or_else(|| (!available).then(|| name.to_owned())),
+        engine: available.then_some(OnDeviceModelEngine::PhiSilica),
     }
 }
 
-/// Prepare the runtime and hand back the apartment membership it established.
-///
-/// The guard MUST be held by the caller for as long as it keeps calling `WinRT`
-/// on this thread (#191) — dropping it early leaves the thread outside the
-/// apartment it just joined.
 #[cfg(windows)]
-fn prepare_phi_runtime(is_cancelled: &dyn Fn() -> bool) -> Result<WinRtApartment, String> {
+fn retail_state() -> Result<crate::windows_ai_bindings::AIFeatureReadyState, u32> {
+    crate::windows_ai_bindings::LanguageModel::GetReadyState()
+        .map_err(|e| e.code().0.cast_unsigned())
+}
+
+/// Hold the apartment guard through all subsequent operations on this thread.
+/// Only an explicitly authorized preparation may start a component download.
+#[cfg(windows)]
+fn prepare_phi_runtime(
+    is_cancelled: &dyn Fn() -> bool,
+    provision: bool,
+) -> Result<WinRtApartment, String> {
+    use crate::windows_ai_bindings::{
+        AIFeatureReadyResultState, AIFeatureReadyState, LanguageModel,
+    };
     if !crate::has_package_identity() {
-        return Err(PhiError::ai_unavailable(
-            "on_device",
-            "On-device AI requires the Microsoft Store version of this app",
-        )
-        .into());
+        return Err(wfdiag_native_ai_provider::PHI_SILICA_STORE_REQUIRED.into());
     }
-    let build = get_windows_build().unwrap_or_default();
-    if build < 26100 {
-        return Err(format!(
-            "On-device AI requires Windows 11 build 26100 or later; current build is {build}"
-        ));
+    if is_cancelled() {
+        return Err("Windows AI preparation cancelled.".into());
     }
     let apartment = enter_winrt_apartment();
-    init_windows_app_sdk()?;
-    let (laf_ok, laf_message) = try_unlock_laf();
-    match ensure_feature_ready(is_cancelled) {
-        Ok(()) => {
-            log_phi_silica("On-device AI feature is ready");
-        }
-        Err(err) if !laf_ok => {
+    let mut state = retail_state().map_err(runtime_error)?;
+    if state == AIFeatureReadyState::NotReady && provision {
+        let operation = LanguageModel::EnsureReadyAsync()
+            .map_err(|e| runtime_error(e.code().0.cast_unsigned()))?;
+        let result = wait_for_async_with_progress_blocking_timeout(
+            operation,
+            std::time::Duration::from_mins(10),
+            "Windows AI preparation",
+            is_cancelled,
+        )?;
+        let status = result
+            .Status()
+            .map_err(|e| runtime_error(e.code().0.cast_unsigned()))?;
+        if status != AIFeatureReadyResultState::Success {
+            let detail = result
+                .ErrorDisplayText()
+                .ok()
+                .map_or_default(|s| s.to_string_lossy());
             return Err(format!(
-                "On-device AI feature preparation failed: {err}; LAF unlock: {laf_message}"
+                "Windows AI preparation failed. {detail} Check Windows Update and retry. ({}, {})",
+                format_hresult(result.Error().ok()),
+                format_hresult(result.ExtendedError().ok())
             ));
         }
-        Err(err) => return Err(err),
+        state = retail_state().map_err(runtime_error)?;
+    }
+    if state != AIFeatureReadyState::Ready {
+        return Err(readiness(Ok(state.0), None).message);
     }
     Ok(apartment)
 }
@@ -1292,403 +680,58 @@ fn format_hresult(value: Option<windows_core::HRESULT>) -> String {
     )
 }
 
-/// `DllGetActivationFactory` signature:
-/// `HRESULT DllGetActivationFactory(HSTRING classId, IActivationFactory** factory)`
-#[cfg(windows)]
-type DllGetActivationFactoryFn = unsafe extern "system" fn(
-    class_id: *mut std::ffi::c_void, // HSTRING (passed by value, it's a pointer)
-    factory: *mut *mut std::ffi::c_void, // IActivationFactory**
-) -> windows_core::HRESULT;
-
-/// Create `LanguageModel` using `DllGetActivationFactory` from bundled DLL
-/// This bypasses `RoGetActivationFactory` entirely, like `CsWinRT` does
-#[cfg(windows)]
-fn create_language_model_direct(
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<crate::windows_ai_bindings::LanguageModel, String> {
-    use crate::windows_ai_bindings::{ILanguageModelStatics, LanguageModel};
-    use windows_core::{HSTRING, Interface};
-
-    log_phi_silica("Creating LanguageModel via DllGetActivationFactory...");
-
-    // Ensure DLLs are loaded
-    try_direct_dll_activation()?;
-
-    let module = AI_TEXT_DLL_MODULE
-        .get()
-        .map(|handle| handle.0)
-        .ok_or_else(|| PhiError::ai_unavailable("phi_silica", "AI Text DLL not loaded"))?;
-
-    let proc = unsafe {
-        GetProcAddress(
-            module.0,
-            windows_core::s!("DllGetActivationFactory").as_ptr().cast(),
-        )
-    };
-    if proc.is_null() {
-        return Err(PhiError::ai_unavailable(
-            "phi_silica",
-            "DllGetActivationFactory not found in DLL",
-        )
-        .into());
+/// Discovery never attempts activation without package identity and never
+/// starts a download or creates a model.
+#[cfg(any(windows, test))]
+fn probe_retail(
+    packaged: bool,
+    build: Option<u32>,
+    get_state: impl FnOnce() -> Result<i32, u32>,
+) -> PhiSilicaStatus {
+    if !packaged {
+        return PhiSilicaStatus {
+            available: false,
+            message: wfdiag_native_ai_provider::PHI_SILICA_STORE_REQUIRED.to_owned(),
+            error_code: Some("NO_PACKAGE_IDENTITY".into()),
+            windows_build: build,
+            ready_state: None,
+            engine: None,
+        };
     }
-    let get_factory: DllGetActivationFactoryFn = unsafe { std::mem::transmute(proc) };
-
-    log_phi_silica("Got DllGetActivationFactory");
-
-    // Create HSTRING for the class name
-    let class_name = HSTRING::from("Microsoft.Windows.AI.Text.LanguageModel");
-
-    // Get the raw HSTRING handle - HSTRING is repr(transparent) over a pointer.
-    // This is the workspace's one deliberate crossing between the crates.io
-    // windows 0.62 type system and the pinned 0.100.0 windows-rs revision the
-    // Reactor shell uses (#213): only raw ABI (`*mut c_void`, vtable pointers)
-    // crosses, whose layout is stable across both versions. Never pass a
-    // typed HSTRING/IInspectable from one system into the other; see the
-    // type-system boundary note in docs/REACTOR_MIGRATION.md.
-    let hstring_raw: *mut std::ffi::c_void = unsafe { std::mem::transmute_copy(&class_name) };
-
-    let mut factory_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-
-    log_phi_silica(&format!(
-        "Calling DllGetActivationFactory with class: {}",
-        class_name.display()
-    ));
-
-    let hr = unsafe { get_factory(hstring_raw, &raw mut factory_ptr) };
-
-    if hr.is_err() {
-        log_phi_silica(&format!(
-            "DllGetActivationFactory failed: 0x{:08X}",
-            hr.0.cast_unsigned()
-        ));
-        return Err(PhiError::ai_unavailable(
-            "phi_silica",
-            format!(
-                "DllGetActivationFactory failed: 0x{:08X}",
-                hr.0.cast_unsigned()
-            ),
-        )
-        .into());
-    }
-
-    if factory_ptr.is_null() {
-        return Err(PhiError::ai_unavailable(
-            "phi_silica",
-            "DllGetActivationFactory returned null factory",
-        )
-        .into());
-    }
-
-    log_phi_silica("Got activation factory, querying for ILanguageModelStatics...");
-
-    // Cast to IActivationFactory and then query for ILanguageModelStatics
-    let factory: windows_core::IInspectable =
-        unsafe { windows_core::IInspectable::from_raw(factory_ptr) };
-
-    let statics: ILanguageModelStatics = factory
-        .cast()
-        .map_err(|e| format!("Failed to get ILanguageModelStatics: {}", e.message()))?;
-
-    log_phi_silica("Got ILanguageModelStatics, calling CreateAsync...");
-
-    // Call CreateAsync
-    let async_op = unsafe {
-        let mut result = std::mem::zeroed();
-        let vtable = statics.as_raw()
-            as *const *const crate::windows_ai_bindings::ILanguageModelStatics_Vtbl;
-        let hr = ((**vtable).CreateAsync)(statics.as_raw(), &raw mut result);
-        if hr.is_err() {
-            log_phi_silica(&format!(
-                "CreateAsync call failed: 0x{:08X}",
-                hr.0.cast_unsigned()
-            ));
-            return Err(PhiError::ai_unavailable(
-                "phi_silica",
-                format!("CreateAsync failed: 0x{:08X}", hr.0.cast_unsigned()),
-            )
-            .into());
-        }
-        // S_OK with a null out-parameter would become a null vtable
-        // dereference on the first cast (#190).
-        if result.is_null() {
-            log_phi_silica("CreateAsync returned S_OK with a null async operation");
-            return Err(PhiError::ai_unavailable(
-                "phi_silica",
-                "CreateAsync returned a null async operation".to_string(),
-            )
-            .into());
-        }
-        windows_future::IAsyncOperation::<LanguageModel>::from_raw(result)
-    };
-
-    log_phi_silica("CreateAsync started, waiting...");
-
-    // Wait for async operation
-    let model = wait_for_async_blocking(async_op, is_cancelled)?;
-
-    log_phi_silica("LanguageModel created successfully via direct activation!");
-
-    Ok(model)
+    readiness(get_state(), build)
 }
 
-/// Check Phi Silica availability using `GetReadyState` (like AI Dev Gallery does)
-#[cfg(windows)]
-// Returns (available, message, ready_state, error_code). ready_state carries the
-// AIFeatureReadyState on the success path; error_code carries the HRESULT/LAF string on
-// the failure path. They are kept SEPARATE so the frontend's PhiSilicaStatus.error_code
-// is populated correctly instead of error info being mislabeled into ready_state.
-/// Check on-device AI availability using `GetReadyState`
-#[cfg(windows)]
-fn check_phi_silica_safe() -> (
-    bool,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<OnDeviceModelEngine>,
-) {
-    let has_package_identity = crate::has_package_identity();
-    log_phi_silica("=== check_ondevice_ai_safe called ===");
-    check_phi_silica_safe_for_environment(has_package_identity)
-}
-
-#[cfg(windows)]
-#[allow(clippy::too_many_lines)]
-// Keep the environment facts injectable so the identity test cannot activate
-// a preview runtime installed on the Windows test host.
-fn check_phi_silica_safe_for_environment(
-    has_package_identity: bool,
-) -> (
-    bool,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<OnDeviceModelEngine>,
-) {
-    use crate::windows_ai_bindings::AIFeatureReadyState;
-
-    // Without registered package identity the retail Windows AI APIs deny access
-    // (0x80070005) on every activation path, so don't probe further — report
-    // the real reason and what to do about it.
-    if !has_package_identity {
-        log_phi_silica("No package identity — on-device AI unavailable");
-        return (
-            false,
-            "On-device AI requires the Microsoft Store version of this app (Windows AI APIs \
-             need registered package identity). For local AI in this build, install \
-             Foundry Local (winget install Microsoft.FoundryLocal)."
-                .to_string(),
-            None,
-            Some("NO_PACKAGE_IDENTITY".to_string()),
-            None,
-        );
-    }
-
-    // Join the apartment for the rest of this probe; the guard leaves it again
-    // when the function returns (#191).
-    let _apartment = enter_winrt_apartment();
-    log_phi_silica("WinRT initialized");
-
-    // Try to initialize Windows App SDK bootstrapper (may fail for packaged apps, that's OK)
-    let _ = init_windows_app_sdk();
-    log_phi_silica("Windows App SDK init attempted");
-
-    // Try to pre-load the AI DLL directly to ensure it's available for activation
-    match try_direct_dll_activation() {
-        Ok(()) => log_phi_silica("Direct DLL activation succeeded"),
-        Err(e) => log_phi_silica(&format!(
-            "Direct DLL activation failed (continuing anyway): {e}"
-        )),
-    }
-
-    let build = get_windows_build().unwrap_or(0);
-    let ubr = get_windows_ubr();
-    let ubr_text = ubr.map_or_else(|| "?".to_string(), |ubr| ubr.to_string());
-    log_phi_silica(&format!("Windows build: {build}.{ubr_text}"));
-
-    // Try to unlock Limited Access Feature (required for legacy Phi Silica, dropped in Aion Instruct)
-    let (laf_success, laf_message) = try_unlock_laf();
-    log_phi_silica(&format!(
-        "LAF unlock: success={laf_success}, msg={laf_message}"
-    ));
-
-    // Store LAF status for error reporting
-    let laf_status_str = if laf_success {
-        format!("LAF: OK ({laf_message})")
-    } else {
-        format!("LAF: FAILED ({laf_message})")
-    };
-
-    // On-device AI requires Windows 11 24H2 (build 26100+) with a Copilot+ PC
-    if build < 26100 {
-        log_phi_silica("Build too old, returning");
-        return (
-            false,
-            format!(
-                "On-device AI requires Windows 11 24H2 or later (build 26100+). Current build: {build}"
-            ),
-            None,
-            None,
-            None,
-        );
-    }
-
-    // Retail readiness can succeed even when LAF unlock did not. This does
-    // not identify a different model; preview discovery is a separate backend.
-    log_phi_silica("Calling retail LanguageModel::GetReadyState()...");
-    match get_ready_state_retail() {
-        Ok(state) => {
-            log_phi_silica(&format!("GetReadyState succeeded: state={:?}", state.0));
-            let engine = OnDeviceModelEngine::PhiSilica;
-            let name = engine.display_name();
-            if state == AIFeatureReadyState::Ready {
-                (
-                    true,
-                    format!("{name} is ready. Build: {build}"),
-                    Some("Ready".to_string()),
-                    None,
-                    Some(engine),
-                )
-            } else if state == AIFeatureReadyState::NotReady {
-                (
-                    true,
-                    format!("{name} available but not ready. Build: {build}"),
-                    Some("NotReady".to_string()),
-                    None,
-                    Some(engine),
-                )
-            } else if state == AIFeatureReadyState::DisabledByUser {
-                (
-                    false,
-                    format!("{name} disabled by user. Build: {build}"),
-                    Some("DisabledByUser".to_string()),
-                    None,
-                    Some(engine),
-                )
-            } else if state == AIFeatureReadyState::NotSupportedOnCurrentSystem {
-                (
-                    false,
-                    format!(
-                        "{name} not supported on this system (requires Copilot+ PC with NPU). Build: {build}"
-                    ),
-                    Some("NotSupportedOnCurrentSystem".to_string()),
-                    None,
-                    Some(engine),
-                )
-            } else {
-                (
-                    false,
-                    format!("{name} unknown state: {:?}. Build: {build}", state.0),
-                    Some(format!("Unknown({})", state.0)),
-                    None,
-                    Some(engine),
-                )
-            }
-        }
-        Err(e) => {
-            let code = e.code().0.cast_unsigned();
-            log_phi_silica(&format!(
-                "GetReadyState FAILED: 0x{:08X} {}",
-                code,
-                e.message()
-            ));
-
-            if code == 0x8004_0154 || code == 0x8007_0005 {
-                log_phi_silica(
-                    "GetReadyState blocked (Ro path); attempting direct DLL activation...",
-                );
-                let Some(mut cached) = try_cached_model_guard() else {
-                    let engine = OnDeviceModelEngine::PhiSilica;
-                    return (
-                        true,
-                        format!(
-                            "{} is ready but currently generating; try again shortly. \
-                             Build: {build}",
-                            engine.display_name()
-                        ),
-                        Some("Busy".to_string()),
-                        None,
-                        Some(engine),
-                    );
-                };
-                let probe_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                match ensure_cached_model_locked(&mut cached, &move || {
-                    std::time::Instant::now() > probe_deadline
-                }) {
-                    Ok(()) => {
-                        let engine = OnDeviceModelEngine::PhiSilica;
-                        log_phi_silica(
-                            "Direct DLL activation succeeded — on-device AI IS available",
-                        );
-                        return (
-                            true,
-                            format!(
-                                "{} is ready (via direct DLL activation). Build: {build}",
-                                engine.display_name()
-                            ),
-                            Some("Ready".to_string()),
-                            None,
-                            Some(engine),
-                        );
-                    }
-                    Err(direct_err) => {
-                        log_phi_silica(&format!("Direct DLL activation also failed: {direct_err}"));
-                    }
-                }
-            }
-
-            if code == 0x8004_0154 {
-                (
-                    false,
-                    format!(
-                        "On-device AI API not registered (0x{code:08X}). Build: {build}. \
-                     Requires Copilot+ PC with Windows AI features enabled."
-                    ),
-                    None,
-                    Some(format!("0x{code:08X}")),
-                    None,
-                )
-            } else if code == 0x8007_0005 && !laf_success {
-                (
-                    false,
-                    format!(
-                        "On-device AI access denied (0x80070005). {laf_status_str}. Build: {build}."
-                    ),
-                    None,
-                    Some(format!("LAF_REQUIRED ({laf_status_str})")),
-                    None,
-                )
-            } else {
-                (
-                    false,
-                    format!(
-                        "Failed to check on-device AI: 0x{code:08X}: {}. {laf_status_str}. Build: {build}",
-                        e.message()
-                    ),
-                    None,
-                    Some(format!("0x{code:08X}")),
-                    None,
-                )
-            }
-        }
-    }
-}
-
-/// Check if on-device AI (Aion Instruct / Phi Silica) is available on this device
 #[cfg(windows)]
 #[must_use]
 pub fn is_phi_silica_available() -> PhiSilicaStatus {
     let build = get_windows_build();
-    let (available, message, ready_state, error_code, engine) = check_phi_silica_safe();
-
-    PhiSilicaStatus {
-        available,
-        message,
-        error_code,
-        windows_build: build,
-        ready_state,
-        engine,
+    let mut status = probe_retail(crate::has_package_identity(), build, || {
+        let _apartment = enter_winrt_apartment();
+        log_phi_silica(&format!(
+            "Checking packaged Windows AI on Windows {build:?}.{:?}",
+            get_windows_ubr()
+        ));
+        retail_state().map(|state| state.0)
+    });
+    if status.ready_state.as_deref() == Some("Ready") {
+        match try_cached_model_guard() {
+            None => {
+                status.message = "Windows AI is busy loading a model or answering a request.".into();
+            }
+            Some(guard) if guard.is_some() => {
+                if let Some(identity) = retail_model_identity() {
+                    status.message = format!("Windows AI is ready. Loaded {}.", identity.label());
+                }
+            }
+            _ => {}
+        }
+    } else if let Some(mut cached) = try_cached_model_guard()
+        && cached.is_some()
+    {
+        let _apartment = enter_winrt_apartment();
+        invalidate_cached_model_locked(&mut cached);
     }
+    status
 }
 
 #[cfg(not(windows))]
@@ -1696,7 +739,7 @@ pub fn is_phi_silica_available() -> PhiSilicaStatus {
 pub fn is_phi_silica_available() -> PhiSilicaStatus {
     PhiSilicaStatus {
         available: false,
-        message: "Phi Silica is only available on Windows".to_string(),
+        message: "Windows AI requires Windows".to_string(),
         error_code: None,
         windows_build: None,
         ready_state: None,
@@ -1779,7 +822,7 @@ where
                     let _ = info.Cancel();
                     return Err(PhiError::ai_unavailable(
                         "phi_silica",
-                        "Phi Silica model creation was cancelled",
+                        "Windows AI model creation was cancelled",
                     )
                     .into());
                 }
@@ -1832,7 +875,7 @@ where
     wait_for_async_with_progress_blocking_timeout(
         op,
         std::time::Duration::from_secs(150),
-        "Phi Silica generation",
+        "Windows AI generation",
         is_cancelled,
     )
 }
@@ -2031,12 +1074,12 @@ fn log_phi_silica(msg: &str) {
 
 #[cfg(windows)]
 pub(super) fn prepare_cached_phi(cancel: &dyn Fn() -> bool) -> Result<(), String> {
-    let _apartment = prepare_phi_runtime(cancel)?;
+    let _apartment = prepare_phi_runtime(cancel, false)?;
     let mut cached = cached_model_guard();
     ensure_cached_model_locked(&mut cached, cancel)
 }
 
-/// Ensure the Phi Silica model is ready
+/// Ensure the Windows AI model is ready
 #[cfg(windows)]
 pub async fn ensure_phi_silica_ready() -> Result<(), String> {
     use tokio::task::spawn_blocking;
@@ -2046,9 +1089,9 @@ pub async fn ensure_phi_silica_ready() -> Result<(), String> {
         let mut cached = cached_model_guard();
         // The guard keeps this thread in the WinRT apartment until the closure
         // returns (#191).
-        let _apartment = prepare_phi_runtime(&|| false)?;
+        let _apartment = prepare_phi_runtime(&|| false, true)?;
         ensure_cached_model_locked(&mut cached, &|| false)?;
-        log_phi_silica("Phi Silica runtime and cached model are ready");
+        log_phi_silica("Windows AI runtime and cached model are ready");
         Ok(())
     })
     .await
@@ -2058,7 +1101,7 @@ pub async fn ensure_phi_silica_ready() -> Result<(), String> {
 #[cfg(not(windows))]
 pub async fn ensure_phi_silica_ready() -> Result<(), String> {
     Err(PhiError::PlatformNotSupported {
-        operation: "Phi Silica".to_string(),
+        operation: "Windows AI".to_string(),
     }
     .into())
 }
@@ -2078,7 +1121,7 @@ pub async fn measure_prompt_fit(prompt: &str) -> Result<PhiPromptFit, String> {
     let prompt = prompt.to_string();
     tokio::task::spawn_blocking(move || {
         let mut cached = cached_model_guard();
-        let _apartment = prepare_phi_runtime(&|| false)?;
+        let _apartment = prepare_phi_runtime(&|| false, false)?;
         ensure_cached_model_locked(&mut cached, &|| false)?;
         let result =
             prompt_fit_for_model(cached.as_ref().expect("cached model initialized"), &prompt);
@@ -2088,13 +1131,13 @@ pub async fn measure_prompt_fit(prompt: &str) -> Result<PhiPromptFit, String> {
         result
     })
     .await
-    .map_err(|error| format!("Phi Silica prompt-fit task failed: {error}"))?
+    .map_err(|error| format!("Windows AI prompt-fit task failed: {error}"))?
 }
 
 #[cfg(not(windows))]
 pub async fn measure_prompt_fit(_prompt: &str) -> Result<PhiPromptFit, String> {
     Err(PhiError::PlatformNotSupported {
-        operation: "Phi Silica".to_string(),
+        operation: "Windows AI".to_string(),
     }
     .into())
 }
@@ -2153,16 +1196,13 @@ fn generate_with_model(
     let fit = prompt_fit_for_model(model, prompt).map_err(GenerationFailure::runtime)?;
     if !fit.fits {
         return Err(GenerationFailure::request(format!(
-            "Phi Silica prompt does not fit the runtime context: {} of {} UTF-16 units are usable. Rebuild the evidence packet with fewer complete records; do not truncate the current question.",
+            "Windows AI prompt does not fit the runtime context: {} of {} UTF-16 units are usable. Rebuild the evidence packet with fewer complete records; do not truncate the current question.",
             fit.usable_utf16_units, fit.input_utf16_units
         )));
     }
 
     let prompt = HSTRING::from(prompt);
-    // Options are activatable through the normal WinRT factory. Some systems
-    // that require direct DLL activation for LanguageModel may still deny that
-    // secondary factory; preserve generation with runtime defaults in that
-    // case instead of turning an optional tuning feature into an outage.
+    // Unsupported tuning options use the model's defaults.
     let options = LanguageModelOptions::new().ok().and_then(|options| {
         let configured = options
             .SetTemperature(0.2)
@@ -2172,7 +1212,7 @@ fn generate_with_model(
             Ok(()) => Some(options),
             Err(error) => {
                 log_phi_silica(&format!(
-                    "Phi Silica options are unavailable; using runtime defaults: 0x{:08X}: {}",
+                    "Windows AI options are unavailable; using runtime defaults: 0x{:08X}: {}",
                     error.code().0.cast_unsigned(),
                     error.message()
                 ));
@@ -2181,7 +1221,7 @@ fn generate_with_model(
         }
     });
     if options.is_none() {
-        log_phi_silica("Phi Silica LanguageModelOptions activation unavailable; using defaults");
+        log_phi_silica("Windows AI LanguageModelOptions activation unavailable; using defaults");
     }
     let operation = match options {
         Some(options) => model.GenerateResponseAsync2(&prompt, &options),
@@ -2189,7 +1229,7 @@ fn generate_with_model(
     }
     .map_err(|error| {
         GenerationFailure::runtime(format!(
-            "Failed to start Phi Silica generation: 0x{:08X}: {}",
+            "Failed to start Windows AI generation: 0x{:08X}: {}",
             error.code().0.cast_unsigned(),
             error.message()
         ))
@@ -2259,7 +1299,7 @@ fn complete_generation_response(
 
     let status = response.Status().map_err(|error| {
         GenerationFailure::runtime(format!(
-            "Failed to read Phi Silica response status: 0x{:08X}: {}",
+            "Failed to read Windows AI response status: 0x{:08X}: {}",
             error.code().0.cast_unsigned(),
             error.message()
         ))
@@ -2270,7 +1310,7 @@ fn complete_generation_response(
             .map(|text| text.to_string_lossy())
             .map_err(|error| {
                 GenerationFailure::runtime(format!(
-                    "Failed to read Phi Silica response text: 0x{:08X}: {}",
+                    "Failed to read Windows AI response text: 0x{:08X}: {}",
                     error.code().0.cast_unsigned(),
                     error.message()
                 ))
@@ -2285,23 +1325,23 @@ fn complete_generation_response(
     );
     if status == LanguageModelResponseStatus::BlockedByPolicy {
         Err(GenerationFailure::request(format!(
-            "Phi Silica response was blocked by policy ({detail})"
+            "Windows AI response was blocked by policy ({detail})"
         )))
     } else if status == LanguageModelResponseStatus::PromptBlockedByContentModeration {
         Err(GenerationFailure::request(format!(
-            "Phi Silica prompt was blocked by content moderation ({detail})"
+            "Windows AI prompt was blocked by content moderation ({detail})"
         )))
     } else if status == LanguageModelResponseStatus::ResponseBlockedByContentModeration {
         Err(GenerationFailure::request(format!(
-            "Phi Silica response was blocked by content moderation ({detail})"
+            "Windows AI response was blocked by content moderation ({detail})"
         )))
     } else if status == LanguageModelResponseStatus::PromptLargerThanContext {
         Err(GenerationFailure::request(format!(
-            "Phi Silica rejected the prompt as larger than its context ({detail})"
+            "Windows AI rejected the prompt as larger than its context ({detail})"
         )))
     } else if status == LanguageModelResponseStatus::Error {
         Err(GenerationFailure::runtime(format!(
-            "Phi Silica generation failed ({detail})"
+            "Windows AI generation failed ({detail})"
         )))
     } else if status == LanguageModelResponseStatus::InProgress {
         Err(GenerationFailure::runtime(format!(
@@ -2318,7 +1358,7 @@ fn complete_generation_response(
     }
 }
 
-/// Generate a response using Phi Silica. `is_cancelled` lets an abandoned
+/// Generate a response using Windows AI. `is_cancelled` lets an abandoned
 /// turn release the process-wide model mutex early instead of idling out the
 /// full 150s generation budget — pass `|| false` when no external
 /// cancellation applies (e.g. the report/analysis one-shot paths). Deliberately
@@ -2339,10 +1379,10 @@ pub(crate) async fn generate_response_streaming(
         // #205: model preparation and creation can take minutes on a cold
         // runtime, so the turn's cancellation reaches them too — not just the
         // generation call below.
-        let _apartment = prepare_phi_runtime(&is_cancelled)?;
+        let _apartment = prepare_phi_runtime(&is_cancelled, false)?;
         ensure_cached_model_locked(&mut cached, &is_cancelled)?;
         let Some(model) = cached.as_ref() else {
-            return Err("Phi Silica model was unavailable after preparation".to_string());
+            return Err("Windows AI model was unavailable after preparation".to_string());
         };
         let result = generate_with_model(model, &prompt_owned, &is_cancelled, tx);
         if result
@@ -2372,26 +1412,9 @@ pub async fn generate_response(
     _is_cancelled: impl Fn() -> bool + Send + 'static,
 ) -> Result<String, String> {
     Err(PhiError::PlatformNotSupported {
-        operation: "Phi Silica".to_string(),
+        operation: "Windows AI".to_string(),
     }
     .into())
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn unpackaged_probe_without_preview_returns_before_windows_ai_activation() {
-        let (available, message, ready_state, error_code, engine) =
-            check_phi_silica_safe_for_environment(false);
-
-        assert!(!available);
-        assert!(message.contains("requires the Microsoft Store version"));
-        assert_eq!(ready_state, None);
-        assert_eq!(error_code.as_deref(), Some("NO_PACKAGE_IDENTITY"));
-        assert_eq!(engine, None);
-    }
 }
 
 /// Platform-neutral tests for the pure helpers behind the `WinRT` waits, the
@@ -2402,6 +1425,64 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    #[test]
+    fn discovery_stops_before_activation_without_package_identity() {
+        let status = probe_retail(false, Some(26_200), || panic!("no WinRT call"));
+        assert!(!status.available);
+        assert_eq!(status.error_code.as_deref(), Some("NO_PACKAGE_IDENTITY"));
+        assert!(status.message.contains("Microsoft Store"));
+        assert!(status.ready_state.is_none());
+        assert!(status.engine.is_none());
+    }
+
+    #[test]
+    fn readiness_is_authoritative_on_every_windows_build() {
+        for build in [None, Some(26_100), Some(26_300)] {
+            for (value, expected, may_prepare) in [
+                (0, "Ready", true),
+                (1, "NotReady", true),
+                (2, "NotSupportedOnCurrentSystem", false),
+                (3, "DisabledByUser", false),
+                (4, "CapabilityMissing", false),
+                (5, "NotCompatibleWithSystemHardware", false),
+                (6, "OSUpdateNeeded", false),
+                (99, "Unknown", false),
+            ] {
+                let status = probe_retail(true, build, || Ok(value));
+                assert_eq!(status.ready_state.as_deref(), Some(expected));
+                assert_eq!(status.available, may_prepare);
+                assert_eq!(status.engine.is_some(), may_prepare);
+                assert!(!status.message.contains("Aion"));
+                assert!(!status.message.contains("Phi"));
+                assert_ne!(status.message, "");
+            }
+        }
+        let denied = probe_retail(true, None, || Err(0x8007_0005));
+        assert_eq!(denied.error_code.as_deref(), Some("0x80070005"));
+        assert!(!denied.available);
+        assert!(denied.message.contains("systemAIModels"));
+        assert!(!denied.message.contains("token"));
+    }
+
+    #[test]
+    fn only_usable_live_properties_can_identify_the_retail_model() {
+        let parse = RetailModelIdentity::from_properties;
+        for name in [
+            None,
+            Some(" ".into()),
+            Some("model\nname".into()),
+            Some("a".repeat(129)),
+        ] {
+            assert!(parse(name, Some("1.0".into())).is_none());
+        }
+        assert_eq!(
+            parse(Some(" Phi Silica ".into()), None).unwrap().label(),
+            "Phi Silica"
+        );
+        let actual = parse(Some("Aion Instruct".into()), Some(" 1.0 ".into())).unwrap();
+        assert_eq!(actual.label(), "Aion Instruct (1.0)");
+    }
 
     fn test_directory(label: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};

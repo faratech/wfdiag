@@ -328,7 +328,6 @@ impl WfdiagShell {
                 let value = (!value.trim().is_empty()).then(|| value.trim().to_string());
                 let refresh_catalog = matches!(field, 1 | 3 | 5 | 11);
                 match field {
-                    0 => self.settings.draft.phi_silica_laf_token = value,
                     1 => self.settings.draft.local_ai_endpoint = value,
                     2 => self.settings.draft.local_ai_model = value,
                     3 => self.settings.draft.ollama_endpoint = value,

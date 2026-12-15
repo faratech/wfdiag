@@ -2963,12 +2963,10 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "serde",
- "serde_json",
  "tokio",
  "tokio-util",
  "wfdiag-native-ai-chat",
  "wfdiag-native-ai-provider",
- "wfdiag-native-settings",
  "windows-collections 0.101.0",
  "windows-core 0.101.0",
  "windows-future 0.101.0",

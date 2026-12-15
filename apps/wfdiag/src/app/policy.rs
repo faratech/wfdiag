@@ -93,9 +93,7 @@ pub(crate) fn configured_provider_setup_index(settings: &AppSettings) -> usize {
         }
     }
 
-    if settings.phi_silica_laf_token.is_some() {
-        0
-    } else if settings.local_ai_endpoint.is_some() {
+    if settings.local_ai_endpoint.is_some() {
         1
     } else if settings.ollama_endpoint.is_some() || settings.ollama_model.is_some() {
         2
@@ -212,7 +210,6 @@ pub(crate) fn onboarding_probe_wanted(settings: &AppSettings) -> bool {
         && !settings.custom_api_key_set
         && settings.codex_cli_path.is_none()
         && settings.claude_cli_path.is_none()
-        && settings.phi_silica_laf_token.is_none()
 }
 
 /// What the offer's card can propose, derived purely from the probed
@@ -232,7 +229,7 @@ pub(crate) enum OnboardingAction {
     SignIn(&'static str),
     /// Continue in Settings (local servers need an endpoint or model).
     OpenSettings,
-    /// Make on-device AI (Aion Instruct or Phi Silica) the preference; the payload is the wire id.
+    /// Make on-device AI (Aion Instruct or Windows AI) the preference; the payload is the wire id.
     PreferOnDevice(&'static str),
 }
 
@@ -261,7 +258,7 @@ pub(crate) fn onboarding_candidates(
             }),
             (AIProvider::PhiSilica, true, true) => candidates.push(OnboardingCandidate {
                 label: "Use on-device AI",
-                detail: "Phi Silica is ready on this PC",
+                detail: "Windows AI is ready on this PC",
                 action: OnboardingAction::PreferOnDevice("phi_silica"),
             }),
             (AIProvider::Ollama, _, true) => candidates.push(OnboardingCandidate {
@@ -588,7 +585,7 @@ impl std::fmt::Debug for ProviderCatalogDraft {
 
 /// What the selected provider needs before discovery can even be attempted.
 ///
-/// `Ok(None)` means the provider has no catalog at all (Phi Silica); `Err` is
+/// `Ok(None)` means the provider has no catalog at all (Windows AI); `Err` is
 /// the user-facing reason the Settings pane shows instead of an empty list.
 pub(crate) fn provider_catalog_draft(
     setup_index: usize,
@@ -1029,7 +1026,7 @@ pub(crate) fn provider_display_name(provider: AIProvider) -> &'static str {
     match provider {
         AIProvider::None => "No provider",
         AIProvider::AionInstruct => "Aion Instruct",
-        AIProvider::PhiSilica => "Phi Silica",
+        AIProvider::PhiSilica => "Windows AI",
         AIProvider::FoundryLocal => "Foundry Local",
         AIProvider::Ollama => "Ollama",
         AIProvider::ChatGPT => "ChatGPT plan",
@@ -1769,7 +1766,7 @@ pub(crate) mod tests {
         assert_eq!(draft.api_key.as_deref(), Some("test-anthropic-secret"));
         assert!(!format!("{draft:?}").contains("test-anthropic-secret"));
 
-        // Phi Silica has no catalog at all, which is not an error.
+        // Windows AI has no catalog at all, which is not an error.
         assert_eq!(provider_catalog_draft(0, &settings, &drafts), Ok(None));
     }
 
@@ -1852,9 +1849,9 @@ pub(crate) mod tests {
         #[cfg(not(feature = "validation"))]
         assert!(!AI_PROVIDER_IDS.contains(&"aion_instruct"));
         // Even though `status.active_provider` is Ollama (an explicit preference),
-        // Auto resolves local-first to Phi Silica.
-        assert_eq!(label("auto"), "Auto — uses Phi Silica");
-        assert_eq!(label("phi_silica"), "Phi Silica (on-device) ✓");
+        // Auto resolves local-first to Windows AI.
+        assert_eq!(label("auto"), "Auto — uses Windows AI");
+        assert_eq!(label("phi_silica"), "Windows AI (on device) ✓");
         assert_eq!(label("ollama"), "Ollama (local server) ✓");
         assert_eq!(
             label("codex_cli"),
@@ -1896,10 +1893,10 @@ pub(crate) mod tests {
             selector_row(AIProvider::PhiSilica, true, true),
             selector_row(AIProvider::OpenAI, true, true),
         ];
-        // Even when OpenAI is currently active, Auto resolves to Phi Silica.
+        // Even when OpenAI is currently active, Auto resolves to Windows AI.
         assert_eq!(
             provider_selector_caption("auto", Some(&phi_status)),
-            Some("Auto currently resolves to Phi Silica (on-device).".to_string())
+            Some("Auto currently resolves to Windows AI (on device).".to_string())
         );
 
         let mut aion_status = provider_status(AIProvider::AionInstruct);

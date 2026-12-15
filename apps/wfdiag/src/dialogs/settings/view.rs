@@ -956,14 +956,10 @@ pub(crate) fn provider_setup_fields(
     };
     match provider_setup_index {
         10 => crate::widgets::chrome::empty_view(),
-        0 => text_row(
-            "Phi Silica LAF token",
-            "Legacy setting for older Windows installations.",
-            settings.phi_silica_laf_token.as_deref(),
-            "Leave empty for the built-in token",
-            0,
-            &provider_text_changed,
-        ),
+        0 => TextBlock::new()
+            .text("Windows manages the on-device model on supported Copilot+ PCs.")
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
         1 => StackPanel::new().children((
             text_row(
                 "Foundry Local endpoint",
@@ -1510,7 +1506,7 @@ pub(crate) fn settings_content(
                 settings_row(
                     palette,
                     "Active provider",
-                    Some("Configuring a provider here does not switch away from Auto or Phi Silica until you activate it"),
+                    Some("Configuring a provider here does not switch away from Auto or Windows AI until you activate it"),
                     Button::new()
                         .tone(palette, Tone::Secondary)
                         .is_enabled(editable)

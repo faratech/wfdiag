@@ -3156,9 +3156,9 @@ fn format_npu_description(name: &str, tops: Option<u32>) -> String {
     );
 
     let copilot_status = if tops.is_some_and(|t| t >= 40) {
-        "Meets Copilot+ PC requirements (40+ TOPS). Phi Silica on-device AI available."
+        "Meets the Copilot+ NPU threshold (40+ TOPS). Check Windows AI availability in Settings."
     } else if tops.is_some() {
-        "Below Copilot+ PC threshold (40 TOPS). Phi Silica not available."
+        "Below the Copilot+ NPU threshold (40 TOPS)."
     } else {
         "Performance specifications unknown."
     };

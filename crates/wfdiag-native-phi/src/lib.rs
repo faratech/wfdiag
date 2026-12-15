@@ -1,9 +1,7 @@
-//! UI-framework-neutral Windows AI/Phi Silica runtime.
+//! Windows AI activation, model cache and generation.
 //!
-//! This crate is the single owner of `WFDiag`'s package-identity gate, Limited
-//! Access Feature handling, Windows AI activation fallback, model cache, and
-//! generation path. UI shells consume the typed provider-status adapter or
-//! the explicit runtime functions; neither path depends on Tauri or `WebView2`.
+//! Retail inference requires the package identity and systemAIModels capability.
+//! Only validation builds can activate the separate developer preview.
 
 #![allow(clippy::missing_errors_doc)]
 
@@ -14,13 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 // are silenced here at the module declaration instead of inside the file.
 #[cfg(windows)]
 #[rustfmt::skip]
-#[allow(unsafe_code)]
-#[allow(
-    clippy::borrow_as_ptr,
-    clippy::ptr_as_ptr,
-    clippy::redundant_closure_for_method_calls,
-    clippy::transmute_ptr_to_ptr
-)]
+#[allow(unsafe_code, non_snake_case, non_camel_case_types, non_upper_case_globals, dead_code, clippy::all, clippy::pedantic)]
 mod windows_ai_bindings;
 
 // Generated from the pinned preview WinMD; regenerate with scripts/aion-bindings.
@@ -32,14 +24,8 @@ mod aion_bindings;
 mod aion;
 mod ondevice;
 #[cfg(any(windows, test))]
-mod package_buffer;
-#[cfg(any(windows, test))]
 mod stream;
 pub use ondevice::{generate_ondevice_response, prepare_ondevice};
-
-#[cfg(windows)]
-#[allow(unsafe_code)]
-mod laf;
 
 // WinRT/COM work lives here; unsafe is scoped to this module and the
 // package-identity probe below.
@@ -48,9 +34,9 @@ mod runtime;
 
 pub use runtime::{
     OnDeviceAiStatus, OnDeviceModelEngine, PhiPromptFit, PhiSilicaAnalysisResponse,
-    PhiSilicaStatus, context_budget_from_usable_units, ensure_phi_silica_ready, generate_response,
-    is_phi_silica_available, measure_prompt_fit, retail_context_budget_chars,
-    retail_usable_prompt_units,
+    PhiSilicaStatus, RetailModelIdentity, context_budget_from_usable_units,
+    ensure_phi_silica_ready, generate_response, is_phi_silica_available, measure_prompt_fit,
+    retail_context_budget_chars, retail_model_identity, retail_usable_prompt_units,
 };
 
 use wfdiag_native_ai_chat::{
@@ -99,6 +85,13 @@ impl PhiChatProvider {
         }
     }
 
+    fn model_label(&self) -> Option<String> {
+        match self.engine {
+            OnDeviceModelEngine::AionInstruct => Some("Aion Instruct Preview".into()),
+            OnDeviceModelEngine::PhiSilica => retail_model_identity().map(|id| id.label()),
+        }
+    }
+
     #[must_use]
     pub fn new(is_cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
@@ -121,7 +114,7 @@ impl ChatProvider for PhiChatProvider {
         Box::pin(async move {
             let external = self.is_cancelled.clone();
             prepare_ondevice(self.engine, move || cancel.is_cancelled() || external()).await?;
-            Ok(String::new())
+            Ok(self.model_label().unwrap_or_default())
         })
     }
 
@@ -144,18 +137,14 @@ impl ChatProvider for PhiChatProvider {
                 text,
                 tool_calls: Vec::new(),
                 finished: FinishReason::Stop,
-                actual_models: if self.engine == OnDeviceModelEngine::AionInstruct {
-                    vec!["Aion Instruct Preview".into()]
-                } else {
-                    Vec::new()
-                },
+                actual_models: self.model_label().into_iter().collect(),
                 provider_replay: None,
             })
         })
     }
 }
 
-/// Real package-identity/LAF-aware status source shared by Tauri and Reactor.
+/// Status source for the packaged Windows app.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsPhiStatusSource;
 
@@ -192,8 +181,11 @@ impl PhiStatusSource for WindowsPhiStatusSource {
                     available: status.available,
                     ready: status.ready_state.as_deref() == Some("Ready"),
                     message: Some(status.message),
-                    model_name: None, // Retail API exposes no actual model/version identity.
-                    is_aion: status.engine == Some(OnDeviceModelEngine::AionInstruct),
+                    model_name: retail_model_identity()
+                        .filter(|_| status.ready_state.as_deref() == Some("Ready"))
+                        .map(|id| id.label()),
+                    // This flag distinguishes the standalone preview adapter, never a retail model name.
+                    is_aion: false,
                 },
                 Err(error) => PhiStatusSnapshot {
                     available: false,
@@ -221,9 +213,8 @@ pub async fn probe_ondevice_ai_status() -> Result<OnDeviceAiStatus, String> {
 
 /// True when the current process has registered package identity.
 ///
-/// The runtime checks this before initializing `WinRT`, loading Windows App SDK
-/// DLLs, or attempting LAF unlock. A loose executable therefore never reaches
-/// the Windows AI activation path.
+/// The runtime checks identity before initializing `WinRT`. Loose executables
+/// never reach Windows AI activation.
 #[cfg(windows)]
 #[must_use]
 #[allow(unsafe_code)] // one Win32 call: package identity probe
@@ -266,8 +257,8 @@ impl From<PhiError> for String {
             #[cfg(windows)]
             PhiError::AiUnavailable { provider, reason } => {
                 let label = match provider.as_str() {
-                    "phi_silica" => "Phi Silica",
-                    "aion_instruct" => "Aion Instruct",
+                    "phi_silica" => "Windows AI",
+                    "aion_instruct" => "Aion Instruct Preview",
                     "on_device" => "On-device AI",
                     other => other,
                 };
@@ -337,7 +328,7 @@ mod tests {
         assert!(!status.ready);
         assert_eq!(
             status.message.as_deref(),
-            Some("Phi Silica is only available on Windows")
+            Some("Windows AI requires Windows")
         );
     }
 
@@ -359,6 +350,6 @@ mod tests {
         // The error string is the user-visible chat/analysis failure text;
         // it used to be a serialized JSON envelope (R4-F4-2).
         let rendered: String = PhiError::ai_unavailable("phi_silica", "not ready").into();
-        assert_eq!(rendered, "Phi Silica is unavailable: not ready");
+        assert_eq!(rendered, "Windows AI is unavailable: not ready");
     }
 }

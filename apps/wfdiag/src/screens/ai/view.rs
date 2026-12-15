@@ -57,7 +57,7 @@ pub(crate) fn ai_provider_pill_content(
 ) -> (String, String, Option<String>, bool, bool) {
     if deterministic_visual {
         return (
-            "Phi Silica".to_string(),
+            "Windows AI".to_string(),
             "·  On device".to_string(),
             None,
             true,
@@ -101,8 +101,8 @@ pub(crate) fn ai_provider_pill_content(
         route_provider(preferred, status.availability())
     });
     let (provider, execution, cloud) = match active {
-        AIProvider::AionInstruct => ("Aion Instruct", "·  On device", false),
-        AIProvider::PhiSilica => ("Phi Silica", "·  On device", false),
+        AIProvider::AionInstruct => ("Aion Instruct Preview", "·  On device", false),
+        AIProvider::PhiSilica => ("Windows AI", "·  On device", false),
         AIProvider::FoundryLocal => ("Foundry Local", "·  Local server", false),
         AIProvider::Ollama => ("Ollama", "·  Local server", false),
         AIProvider::ChatGPT => ("Using ChatGPT plan", "·  Subscription cloud", true),
@@ -2118,7 +2118,7 @@ pub(crate) fn ai_assistant_message(palette: Palette, content: impl Into<View>) -
     StackPanel::new()
         .spacing(8.0)
         .children((
-            assistant_attribution(palette, "Phi Silica · on device"),
+            assistant_attribution(palette, "Windows AI · on device"),
             content.into(),
         ))
         .into()
@@ -2541,7 +2541,7 @@ mod tests {
         assert_eq!(
             ai_provider_pill_content("auto", true, true, None, false, None),
             (
-                "Phi Silica".to_string(),
+                "Windows AI".to_string(),
                 "·  On device".to_string(),
                 None,
                 true,
