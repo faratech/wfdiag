@@ -55,7 +55,12 @@ impl CaseSnapshot {
         self.comparison_label = None;
         let Some(current) = &self.current else { return };
         let resumed = current.resumed_from.is_some();
-        if !resumed && (self.reference_pending || self.reference_error.is_some()) {
+        // Rejecting a replacement leaves the stored reference in place. An
+        // expired or unreadable reference, however, must not fall back silently.
+        if !resumed
+            && (self.reference_pending
+                || (self.reference_error.is_some() && self.known_good.is_none()))
+        {
             self.comparison_label = self.reference_error.clone();
             return;
         }

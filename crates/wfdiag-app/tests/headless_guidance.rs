@@ -1419,3 +1419,42 @@ fn partial_performance_sample_preserves_prior_memory_for_recovery() {
     assert_eq!(case.rechecks.last().unwrap().changes, []);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn rejecting_a_replacement_keeps_the_saved_reference_and_its_comparison() {
+    let mut h = boot_with("keep_reference", setup());
+    let empty = scan(&mut h, start(Symptom::Audio));
+    h.mocks.environment.advance(2000);
+    let good = scan(&mut h, start(Symptom::Space));
+    h.mocks.environment.advance(2000);
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":100000,"FreeSpace":73000}]"#),
+    );
+    scan(&mut h, start(Symptom::Space));
+    let choose = |h: &mut Harness, session: &str| {
+        assert!(
+            h.service
+                .dispatch(AppCommand::SetKnownGood {
+                    session_id: Some(session.into()),
+                })
+                .is_accepted()
+        );
+        h.pump_until(
+            |h, _| !h.service.snapshot().guidance.reference_pending,
+            "reference settled",
+        );
+    };
+    choose(&mut h, &good);
+    let active = &h.service.snapshot().guidance;
+    let before = active.changes.clone();
+    let label = active.comparison_label.clone();
+    assert!(!before.is_empty());
+    choose(&mut h, &empty);
+    let after = &h.service.snapshot().guidance;
+    assert!(after.reference_error.is_some());
+    assert_eq!(after.known_good.as_ref().unwrap().session_id, good);
+    assert_eq!(after.changes, before);
+    assert_eq!(after.comparison_label, label);
+    h.shutdown(Duration::from_secs(2));
+}
