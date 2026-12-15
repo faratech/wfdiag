@@ -104,6 +104,10 @@ class ValidationHarnessContractTest(unittest.TestCase):
             self.assertIn(label, guided)
         check = guided.split("function Assert-RoadmapButtonFocus", 1)[1].split("function ", 1)[0]
         self.assertIn("$state.IsEnabled -and -not $state.IsOffscreen -and $state.HasKeyboardFocus", check)
+        self.assertIn("Wait-UniqueUiaButton -Root $root -Deadline $until -Name $Label", check)
+        self.assertNotIn("-AllowOffscreen", check)
+        self.assertNotIn("Find-RoadmapButton $Label", check)
+        self.assertNotIn("ScrollIntoView(", check)
         self.assertNotIn(".SetFocus(", check)
         self.assertLess(guided.index('Assert-RoadmapButtonFocus "Record a slowdown"'),
                         guided.index("$back.SetFocus()"))

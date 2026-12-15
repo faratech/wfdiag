@@ -61,13 +61,14 @@ function Invoke-RoadmapButton([string]$Label, [int]$Seconds = 15) {
     Start-Sleep -Milliseconds 240
 }
 function Assert-RoadmapButtonFocus([string]$Label) {
-    # Inspect the app's own focus. Never focus the requested button here.
+    # Find-RoadmapButton can call ScrollIntoView. Require a button the app
+    # has already made visible, without scrolling it or assigning focus.
     $until = (Get-Date).AddSeconds(12)
     $last = "no stable UIA reading"
     do {
-        $control = Find-RoadmapButton $Label
+        $match = Wait-UniqueUiaButton -Root $root -Deadline $until -Name $Label
         try {
-            $state = $control.Current
+            $state = $match.element.Current
             $last = "enabled=$($state.IsEnabled), offscreen=$($state.IsOffscreen), focused=$($state.HasKeyboardFocus)"
             if ($state.IsEnabled -and -not $state.IsOffscreen -and $state.HasKeyboardFocus) { return }
         } catch [System.Management.Automation.MethodInvocationException] {
