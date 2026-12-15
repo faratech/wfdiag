@@ -895,3 +895,62 @@ fn resumed_actions_keep_the_newest_verdict_and_preserve_real_same_second_repeats
     child.inherited_attempts = usize::MAX;
     assert_eq!(child.attempt_origin(0, &[&child, &parent]), ("child", 0));
 }
+
+#[test]
+fn application_timeline_and_app_details_agree_about_the_source_and_program() {
+    let log = |at, source: &str, code, fields| {
+        json!({
+            "TimeGenerated":at, "EventCode":code, "LogFile":"Application",
+            "SourceName":source,"EventData":fields
+        })
+    };
+    let results = evidence(&[(
+        "event_logs",
+        json!([
+            log(
+                11,
+                "Windows Error Reporting",
+                1001,
+                json!({
+                    "EventName":"APPCRASH","P1":"Editor.exe","P2":"3.4","Data1":"private bucket"
+                })
+            ),
+            log(
+                12,
+                "Windows Error Reporting",
+                1001,
+                json!({"EventName":"BlueScreen","Data1":"other bucket"})
+            ),
+            log(13, "Application Hang", 1000, json!({"AppName":"Wrong.exe"})),
+            log(
+                14,
+                "Application Error",
+                1002,
+                json!({"AppName":"Mismatch.exe"})
+            ),
+            log(
+                15,
+                "Application Hang",
+                1002,
+                json!({"ExeFileName":"Browser.exe"})
+            ),
+            log(16, "Application Error", 1000, json!({"Data1":"Viewer.exe"}))
+        ]),
+    )]);
+    let info = Insights::collect(&ctx(&results));
+    let mut names: Vec<_> = info
+        .events
+        .iter()
+        .filter(|r| r.source == TimelineSource::Application)
+        .map(|e| e.detail.to_ascii_lowercase())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["browser.exe", "editor.exe", "viewer.exe"]);
+    assert_eq!(info.applications.len(), names.len());
+    assert!(
+        info.applications
+            .iter()
+            .all(|app| names.iter().any(|name| name == app.id.name()))
+    );
+    assert!(!serde_json::to_string(&info).unwrap().contains("bucket"));
+}

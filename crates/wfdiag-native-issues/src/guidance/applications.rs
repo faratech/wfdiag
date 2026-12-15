@@ -75,7 +75,15 @@ pub struct Failure {
     pub version: Option<String>,
 }
 
-impl Failure {
+/// One interpretation shared by incident, recording and application views.
+/// A legacy application event may have a display label but no usable image.
+pub(super) struct ApplicationEvent {
+    pub title: &'static str,
+    pub display: String,
+    pub failure: Option<Failure>,
+}
+
+impl ApplicationEvent {
     pub(super) fn parse(data: &Value, source: &str, code: u64, at: Timestamp) -> Option<Self> {
         let (name, build) = match (source, code) {
             ("Application Error", 1000) | ("Application Hang", 1002) => (
@@ -104,14 +112,44 @@ impl Failure {
             }
             _ => return None,
         };
-        let image = image_name(name.as_str()?)?;
+        let title = match code {
+            1000 => "App crash",
+            1002 => "App stopped responding",
+            _ => "Windows error report",
+        };
+        let failure = name
+            .as_str()
+            .and_then(image_name)
+            .map(|image| Failure::from_image(data, image, build, code, at));
+        // A generic error report has no application identity. Neither its
+        // bucket nor an arbitrary parameter is an executable name.
+        if code == 1001 && failure.is_none() {
+            return None;
+        }
+        let display = if failure.is_some() {
+            name.as_str()?.to_owned()
+        } else {
+            super::evidence::string(&data["AppName"])
+                .filter(|label| !label.contains(['\\', '/', ':']))
+                .unwrap_or_else(|| source.to_owned())
+        };
+        Some(Self {
+            title,
+            display,
+            failure,
+        })
+    }
+}
+
+impl Failure {
+    fn from_image(data: &Value, image: String, build: &Value, code: u64, at: Timestamp) -> Self {
         let version = version(build);
         let location = ["AppPath", "ExeFilePath", "ApplicationPath", "ExeFileName"]
             .into_iter()
             .find_map(|key| data[key].as_str())
             .and_then(|p| location(&image, p));
         let isolated = location.is_none().then(|| (at, code, version.clone()));
-        Some(Self {
+        Self {
             at,
             id: Identity {
                 image,
@@ -120,7 +158,7 @@ impl Failure {
             },
             code,
             version,
-        })
+        }
     }
 
     #[must_use]
@@ -175,10 +213,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn parse_failure(data: &Value, source: &str, code: u64, at: Timestamp) -> Option<Failure> {
+        ApplicationEvent::parse(data, source, code, at)?.failure
+    }
+
     #[test]
     fn paths_split_names_and_missing_locations_stay_ungrouped() {
         let parse = |t, path: &str| {
-            Failure::parse(
+            parse_failure(
                 &json!({"AppName":"Test.EXE","AppVersion":"2.6.3.0","AppPath":path}),
                 "Application Hang",
                 1002,
@@ -208,11 +250,11 @@ mod tests {
         }
         let at = Timestamp::from_secs(1);
         let data = json!({"EventName":"APPCRASH","P1":"demo.exe","P2":"private note"});
-        let wer = Failure::parse(&data, "Windows Error Reporting", 1001, at).unwrap();
+        let wer = parse_failure(&data, "Windows Error Reporting", 1001, at).unwrap();
         assert!(wer.version.is_none() && wer.id.isolated());
-        assert!(Failure::parse(&data, "Windows Error Reporting", 1000, at).is_none());
+        assert!(parse_failure(&data, "Windows Error Reporting", 1000, at).is_none());
         assert!(
-            Failure::parse(
+            parse_failure(
                 &json!({"Data1":"other.exe"}),
                 "Windows Error Reporting",
                 1001,

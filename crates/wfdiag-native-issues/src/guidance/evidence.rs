@@ -898,34 +898,29 @@ impl Insights {
             };
             let source = string(&row["SourceName"]).unwrap_or_default();
             if row["LogFile"] == "Application"
-                && matches!(code, 1000..=1002)
-                && matches!(
-                    source.as_str(),
-                    "Application Error" | "Application Hang" | "Windows Error Reporting"
+                && let Some(entry) = super::applications::ApplicationEvent::parse(
+                    &row["EventData"],
+                    &source,
+                    code,
+                    at,
                 )
             {
-                if let Some(failure) =
-                    super::applications::Failure::parse(&row["EventData"], &source, code, at)
-                {
+                if let Some(failure) = entry.failure {
                     self.applications.push(failure);
                 }
-                let name = string(&row["EventData"]["AppName"])
-                    .or_else(|| string(&row["EventData"]["Data1"]))
-                    .unwrap_or_else(|| source.clone());
-                let event = if code == 1002 {
-                    "App stopped responding"
-                } else if code == 1000 {
-                    "App crash"
-                } else {
-                    "Windows error report"
-                };
+                let event = entry.title;
+                let name = entry.display;
                 let text = format!("{event} · {name}");
                 self.event(TimelineSource::Application, at, event, name);
                 let group = grouped.entry(text).or_default();
                 group.0 += 1;
-                group.1 = format!(
-                    "Application log event {code}. Check for an app update or repair the affected app before making system-wide changes."
-                );
+                group.1 = if code == 1001 {
+                    "Windows Error Reporting event 1001 may describe a crash or hang already shown here. Check the matching application event.".into()
+                } else {
+                    format!(
+                        "Application log event {code}. Check for an app update or repair the affected app before making system-wide changes."
+                    )
+                };
             } else if source.eq_ignore_ascii_case("Display") && code == 4101 {
                 self.event(
                     TimelineSource::Display,
