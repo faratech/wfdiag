@@ -1,6 +1,7 @@
 //! Public and support profiles construct an allowlisted document. They do
 //! not search and replace secrets in arbitrary WMI output. Private files are
 //! a separate, local-only choice and never the default.
+pub mod forum;
 use crate::{
     EmailPayload, ExportError, ExportMetadata, ExportPayload, ExportTask, ReportFormat, TaskResult,
     render_saved_report, render_support_package, renderer::html_escape,
@@ -133,6 +134,8 @@ pub struct ShareRequest {
     pub selection: Selection,
     metadata: ExportMetadata,
     case: Option<Arc<Case>>,
+    forum: Option<forum::ForumDraft>,
+    changes: Vec<wfdiag_native_issues::guidance::Change>,
 }
 impl ShareRequest {
     #[must_use]
@@ -142,8 +145,25 @@ impl ShareRequest {
             selection,
             metadata,
             case: None,
+            forum: None,
+            changes: Vec::new(),
         }
     }
+    pub fn set_forum_draft(&mut self, draft: forum::ForumDraft) {
+        if self.target == Destination::Forum {
+            self.forum = Some(draft);
+        }
+    }
+    pub fn attach_changes(&mut self, changes: &[wfdiag_native_issues::guidance::Change]) {
+        if self.target == Destination::Forum {
+            self.changes = changes
+                .iter()
+                .filter(|c| c.rule.is_some())
+                .cloned()
+                .collect();
+        }
+    }
+
     pub fn attach_case(&mut self, case: Option<Arc<Case>>) {
         self.case = case;
     }
@@ -169,7 +189,14 @@ impl ShareRequest {
         let mut sections = Vec::new();
         for &section in self.selection.privacy.sections() {
             if self.selection.includes(section) {
-                let lines = section_lines(section, self.case.as_deref(), overview, results, tasks);
+                let lines = if section == Section::Attempts
+                    && self.target == Destination::Forum
+                    && let Some(draft) = &self.forum
+                {
+                    draft.steps(self.case.as_deref())
+                } else {
+                    section_lines(section, self.case.as_deref(), overview, results, tasks)
+                };
                 sections.push((section.label(), lines));
             }
         }
@@ -202,9 +229,18 @@ impl ShareRequest {
             .map_err(|e| ExportError::Serialization(e.to_string())),
         };
         Ok(match self.target {
-            Destination::Forum => ExportPayload::WindowsForumPost(format!(
-                "[B]Help with my PC[/B]\n[CODE]\n{body}[/CODE]\n\nWhat should I try next?"
-            )),
+            Destination::Forum => {
+                let draft = self
+                    .forum
+                    .clone()
+                    .unwrap_or_else(|| forum::ForumDraft::new(self.case.as_deref()));
+                ExportPayload::WindowsForumPost(draft.post(
+                    &self.selection,
+                    self.case.as_deref(),
+                    &body,
+                    &self.changes,
+                ))
+            }
             Destination::Clipboard => ExportPayload::ForumClipboard(body),
             Destination::Email => ExportPayload::Email(EmailPayload {
                 subject: "WindowsForum Diagnostics".into(),
@@ -602,5 +638,81 @@ mod tests {
             .map(|page| PreviewPosition { document: 0, page }.show(&report).text)
             .collect::<String>();
         assert_eq!(joined, input);
+    }
+
+    #[test]
+    fn forum_edits_are_previewed_filter_attempts_and_never_copy_observation_text() {
+        use forum::{ForumDraft, ForumEdit};
+        use wfdiag_native_issues::{
+            IssueStatus,
+            guidance::{Change, ChangeKind, RuleState},
+        };
+        let mut r = request(Destination::Forum, Privacy::Public);
+        let case = Arc::make_mut(r.case.as_mut().unwrap());
+        case.rules.push(RuleState {
+            id: "low_disk_space".into(),
+            status: IssueStatus::Ok,
+            severity: IssueSeverity::Ok,
+        });
+        case.log(Attempt {
+            at: case.at,
+            boot: None,
+            action_id: "flush_dns".into(),
+            issue_id: None,
+            outcome: Outcome::Cleared,
+        });
+        let mut draft = ForumDraft::new(Some(case));
+        assert!(draft.title.contains("Windows Update"));
+        draft.edit(ForumEdit::Title("Updates fail [/B]\n[B]again".into()));
+        draft.edit(ForumEdit::ToggleAttempt(0));
+        draft.edit(ForumEdit::Onset(1));
+        draft.edit(ForumEdit::Frequency(4));
+        r.attach_changes(&[
+            Change {
+                rule: Some("low_disk_space".into()),
+                kind: ChangeKind::Resolved,
+                text: "PRIVATE".into(),
+            },
+            Change {
+                rule: None,
+                kind: ChangeKind::Updated,
+                text: "PRIVATE".into(),
+            },
+            Change {
+                rule: Some("unknown".into()),
+                kind: ChangeKind::New,
+                text: "PRIVATE".into(),
+            },
+        ]);
+        r.set_forum_draft(draft.clone());
+        let payload = render(&r).unwrap();
+        let ExportPayload::WindowsForumPost(post) = &payload else {
+            panic!()
+        };
+        let page = PreviewPosition::default().show(&payload);
+        assert_eq!(page.text, post);
+        assert_eq!(post.matches("[B]").count(), 1);
+        assert!(post.contains("Started · Today") && post.contains("Frequency · Every time"));
+        assert!(!post.contains("PRIVATE") && !post.contains("Still detected"));
+        assert!(
+            post.contains("Flush DNS cache") && post.contains("Verified clear · Low Disk Space")
+        );
+        assert!(post.ends_with("What should I verify before retrying Windows Update?"));
+        r.selection.toggle(Section::Symptom);
+        r.selection.toggle(Section::Findings);
+        let ExportPayload::WindowsForumPost(hidden) = render(&r).unwrap() else {
+            panic!()
+        };
+        assert!(!hidden.contains("Updates fail") && !hidden.contains("Started ·"));
+        assert!(!hidden.contains("Low Disk Space") && !hidden.contains("retrying Windows Update"));
+        draft.edit(ForumEdit::Title("🙂".repeat(180)));
+        assert_eq!(draft.title.chars().count(), 120);
+        draft.edit(ForumEdit::ToggleChanges);
+        r.selection = Selection::default();
+        r.set_forum_draft(draft);
+        let ExportPayload::WindowsForumPost(hidden) = render(&r).unwrap() else {
+            panic!()
+        };
+        assert!(!hidden.contains("Low Disk Space"));
     }
 }

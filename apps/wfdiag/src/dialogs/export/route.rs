@@ -22,6 +22,9 @@ impl WfdiagShell {
                     review.position = position;
                 }
             }
+            ExportMsg::EditForum => self.edit_forum(),
+            ExportMsg::ForumField(change) => self.update_forum(change),
+            ExportMsg::PreviewForum => self.preview_forum(),
             ExportMsg::Confirm => self.confirm_preview(context),
             ExportMsg::PickerFinished {
                 epoch,

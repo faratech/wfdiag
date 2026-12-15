@@ -6,9 +6,10 @@ use super::{msg::ExportMsg, state::ExportState};
 use crate::app::{WfdiagShell, message::Message, screen::ShellEnv, state::PendingExportAction};
 use crate::widgets::{
     buttons::popup_button,
-    chrome::{dialog_host, empty_view, flow_rows, segment_button, segmented},
+    chrome::{dialog_host, empty_view, filter_field, flow_rows, segment_button, segmented},
     typography::{BODY, CAPTION, MONOSPACE_FONT},
 };
+use wfdiag_native_export::sharing::forum::{FREQUENCY, ForumDraft, ForumEdit, ONSET};
 use wfdiag_native_export::{
     ExportPayload, ExportRequestKind,
     sharing::{Destination, PreviewPosition, Privacy, Section, Selection, ShareRequest},
@@ -17,6 +18,8 @@ use windows_reactor::*;
 
 pub(crate) struct Review {
     action: PendingExportAction,
+    forum: Option<ForumDraft>,
+    editing: bool,
     selection: Selection,
     payload: Option<ExportPayload>,
     pub(super) position: PreviewPosition,
@@ -35,13 +38,47 @@ impl Review {
 
 impl WfdiagShell {
     pub(super) fn review_export(&mut self, action: PendingExportAction) {
+        let forum = matches!(&action, PendingExportAction::ShareToWindowsForum)
+            .then(|| ForumDraft::new(self.diagnostics.guidance.current.as_deref()));
         self.export.review = Some(Review {
             action,
+            forum,
+            editing: false,
             selection: Selection::default(),
             payload: None,
             position: PreviewPosition::default(),
         });
         self.refresh_preview();
+    }
+
+    pub(super) fn edit_forum(&mut self) {
+        if self.export.pending.is_none()
+            && let Some(review) = self.export.review.as_mut().filter(|r| r.forum.is_some())
+        {
+            review.editing = true;
+            review.payload = None;
+        }
+    }
+
+    pub(super) fn update_forum(&mut self, change: ForumEdit) {
+        if let Some(draft) = self
+            .export
+            .review
+            .as_mut()
+            .filter(|r| r.editing)
+            .and_then(|r| r.forum.as_mut())
+        {
+            draft.edit(change);
+        }
+    }
+
+    pub(super) fn preview_forum(&mut self) {
+        if self.export.pending.is_none()
+            && let Some(review) = self.export.review.as_mut().filter(|r| r.editing)
+        {
+            review.editing = false;
+            self.refresh_preview();
+        }
     }
 
     pub(super) fn set_profile(&mut self, profile: Privacy) {
@@ -82,10 +119,14 @@ impl WfdiagShell {
         let action = review.action.clone();
         let selection = review.selection.clone();
         let target = review.target();
+        let draft = review.forum.clone();
         let Some(metadata) = self.export_metadata() else {
             return;
         };
-        let request = ShareRequest::new(target, selection, metadata);
+        let mut request = ShareRequest::new(target, selection, metadata);
+        if let Some(forum) = draft {
+            request.set_forum_draft(forum);
+        }
         if self.begin_export(action, ExportRequestKind::Review(Box::new(request))) {
             self.shell.status = "Preparing preview…".to_string();
         }
@@ -111,6 +152,14 @@ impl WfdiagShell {
 
     pub(super) fn confirm_preview(&mut self, context: &ComponentContext<Self>) {
         if self.export.pending.is_some() {
+            return;
+        }
+        if self
+            .export
+            .review
+            .as_ref()
+            .is_some_and(|r| r.editing || r.payload.is_none())
+        {
             return;
         }
         let Some(review) = self.export.review.take() else {
@@ -189,7 +238,20 @@ impl ExportState {
                 .collect();
             rows.push(flow_rows(checks, 438.0, 6.0, HorizontalAlignment::Left));
         }
-        if let Some(payload) = &review.payload {
+        if review.editing
+            && let Some(draft) = &review.forum
+        {
+            rows = editor(env, vc, draft, selection);
+        } else if let Some(payload) = &review.payload {
+            if review.forum.is_some() {
+                rows.push(
+                    popup_button(p, false)
+                        .automation_name("Edit forum post")
+                        .content("Edit forum post")
+                        .on_click(vc.message(message(ExportMsg::EditForum)))
+                        .into(),
+                );
+            }
             let position = review.position;
             let page = position.show(payload);
             let mut nav = vec![
@@ -278,11 +340,18 @@ impl ExportState {
                     .automation_name("Cancel report")
                     .content("Cancel")
                     .on_click(vc.message(message(ExportMsg::Dismiss))),
-                popup_button(p, true)
-                    .is_enabled(review.payload.is_some() && self.pending.is_none())
-                    .automation_name(target.confirm_label())
-                    .content(target.confirm_label())
-                    .on_click(vc.message(message(ExportMsg::Confirm))),
+                if review.editing {
+                    popup_button(p, true)
+                        .automation_name("Update preview")
+                        .content("Update preview")
+                        .on_click(vc.message(message(ExportMsg::PreviewForum)))
+                } else {
+                    popup_button(p, true)
+                        .is_enabled(review.payload.is_some() && self.pending.is_none())
+                        .automation_name(target.confirm_label())
+                        .content(target.confirm_label())
+                        .on_click(vc.message(message(ExportMsg::Confirm)))
+                },
             ));
         let content = StackPanel::new().width(446.0).spacing(10.0).children((
             ScrollViewer::new()
@@ -294,10 +363,96 @@ impl ExportState {
         ));
         dialog_host(
             ContentDialog::new()
-                .title("Review report")
+                .title(if review.editing {
+                    "Edit forum post"
+                } else {
+                    "Review report"
+                })
                 .is_open(true)
                 .on_closed(vc.callback(|_| Message::Export(ExportMsg::Dismiss)))
                 .content(content),
         )
     }
+}
+
+fn editor(
+    env: &ShellEnv<'_>,
+    vc: &mut ViewContext<WfdiagShell>,
+    draft: &ForumDraft,
+    selection: &Selection,
+) -> Vec<View> {
+    let p = env.palette;
+    let change = |edit| Message::Export(ExportMsg::ForumField(edit));
+    let label = |s: &str| {
+        TextBlock::new()
+            .text(s)
+            .font_size(BODY)
+            .foreground(p.secondary)
+            .text_wrapping(TextWrapping::Wrap)
+    };
+    let mut rows: Vec<View> = Vec::new();
+    if selection.includes(Section::Symptom) {
+        rows.push(label("Forum title · up to 120 characters").into());
+        let title = vc.callback(move |s: String| change(ForumEdit::Title(s)));
+        rows.push(
+            filter_field(p, "Forum title")
+                .text(draft.title.clone())
+                .on_text_changed(move |s: std::rc::Rc<str>| title.call(s.to_string()))
+                .into(),
+        );
+        rows.push(label("Your title will be shared. Leave out names, addresses, keys and paths. Review the exact text before copying.").into());
+        for (name, choices, index, edit) in [
+            (
+                "When did this start?",
+                ONSET.as_slice(),
+                draft.onset,
+                ForumEdit::Onset as fn(usize) -> ForumEdit,
+            ),
+            (
+                "How often does it happen?",
+                FREQUENCY.as_slice(),
+                draft.frequency,
+                ForumEdit::Frequency,
+            ),
+        ] {
+            rows.push(label(name).into());
+            rows.push(
+                ComboBox::new()
+                    .items_source(choices.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                    .selected_index(Some(index))
+                    .automation_name(name)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .on_selection_changed(
+                        vc.callback(move |i: Option<usize>| change(edit(i.unwrap_or(index)))),
+                    )
+                    .into(),
+            );
+        }
+    } else {
+        rows.push(label("Include Symptom in the report to add a title and timing.").into());
+    }
+    if selection.includes(Section::Attempts) && !draft.steps.is_empty() {
+        rows.push(label("Steps to include").into());
+        for (i, step) in draft.steps.iter().enumerate() {
+            rows.push(
+                CheckBox::new()
+                    .content(label(&step.label))
+                    .automation_name(format!("Include step {} · {}", i + 1, step.label))
+                    .is_checked(step.selected)
+                    .on_click(vc.message(change(ForumEdit::ToggleAttempt(i))))
+                    .into(),
+            );
+        }
+    }
+    if selection.includes(Section::Findings) {
+        rows.push(
+            CheckBox::new()
+                .content("Include verified changes")
+                .automation_name("Include verified changes")
+                .is_checked(draft.include_changes)
+                .on_click(vc.message(change(ForumEdit::ToggleChanges)))
+                .into(),
+        );
+    }
+    rows
 }

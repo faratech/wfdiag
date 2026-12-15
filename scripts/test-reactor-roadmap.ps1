@@ -130,7 +130,12 @@ try {
     $pattern = [Windows.Automation.TogglePattern]$toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     $pattern.Toggle()
     Start-Sleep -Milliseconds 400
-    $preview = Wait-RoadmapText "[B]Help with my PC"
+    $null = Wait-RoadmapText "[B]"
+    Invoke-RoadmapButton "Edit forum post"
+    Set-UiaTextValue -Root $root -AutomationName "Forum title" -Value "Sample forum question" -Deadline (Get-Date).AddSeconds(10)
+    Invoke-RoadmapButton "Update preview"
+    $preview = Wait-RoadmapText "[B]Sample forum question[/B]"
+    $report.features += "Edited forum draft preview"
     if ($preview.Current.Name -match 'Private validation note|\nFindings\s*\n') {
         throw "The report leaked an excluded section or local note."
     }

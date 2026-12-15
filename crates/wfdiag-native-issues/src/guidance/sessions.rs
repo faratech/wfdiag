@@ -531,6 +531,9 @@ pub enum ChangeKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
+    /// Typed catalog id for sharing. Observation text is always private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
     pub kind: ChangeKind,
     pub text: String,
 }
@@ -554,6 +557,7 @@ fn compare_states(rules: &[RuleState], insights: &Insights, current: &Case) -> V
             _ => continue,
         };
         result.push(Change {
+            rule: Some(new.id.clone()),
             kind,
             text: new.title().into(),
         });
@@ -563,6 +567,7 @@ fn compare_states(rules: &[RuleState], insights: &Insights, current: &Case) -> V
             && old.value != obs.value
         {
             result.push(Change {
+                rule: None,
                 kind: ChangeKind::Updated,
                 text: format!("{} · {} → {}", obs.key, old.value, obs.value),
             });

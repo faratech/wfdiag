@@ -2113,6 +2113,7 @@ impl AppService {
         let results = self.scan.snapshot().evidence();
         if let ExportRequestKind::Review(review) = &mut kind {
             review.attach_case(self.snapshot.guidance.current.clone());
+            review.attach_changes(&self.snapshot.guidance.changes);
         }
         match runtime.enqueue(ExportRequest {
             request_id: request.get(),

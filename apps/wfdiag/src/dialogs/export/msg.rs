@@ -19,6 +19,9 @@ pub(crate) enum ExportMsg {
     Profile(wfdiag_native_export::sharing::Privacy),
     Toggle(wfdiag_native_export::sharing::Section),
     Preview(wfdiag_native_export::sharing::PreviewPosition),
+    EditForum,
+    ForumField(wfdiag_native_export::sharing::forum::ForumEdit),
+    PreviewForum,
     Confirm,
     Dismiss,
     /// The off-UI-thread save picker answered (#140, #196). The epoch rejects
