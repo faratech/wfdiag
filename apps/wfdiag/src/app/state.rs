@@ -16,7 +16,7 @@ use wfdiag_native_ai_analysis::GroundingTrace;
 use wfdiag_native_ai_chat::{ChatToolHistory, ProviderUse};
 use wfdiag_native_ai_provider::AIProvider;
 use wfdiag_native_history::TaskDiffDetail;
-use wfdiag_native_projection::json_diff::{JsonDifference, find_json_differences};
+use wfdiag_native_projection::json_diff::JsonDifference;
 use wfdiag_native_remediation::broker::ActionRequest;
 use wfdiag_ui_core::SystemStats;
 
@@ -241,7 +241,7 @@ pub(crate) struct HistoryTrendBadge {
 
 impl From<TaskDiffDetail> for HistoryTaskDiffProjection {
     fn from(detail: TaskDiffDetail) -> Self {
-        let differences = find_json_differences(&detail.previous_output, &detail.current_output);
+        let differences = detail.differences();
         Self {
             detail,
             differences,

@@ -153,9 +153,84 @@ pub struct TaskDiffDetail {
     pub previous_output: String,
 }
 
+impl TaskDiffDetail {
+    /// Structured differences use the same scope as the History badge.
+    /// Stored previous and current outputs remain byte-for-byte intact.
+    #[must_use]
+    pub fn differences(&self) -> Option<Vec<wfdiag_native_projection::json_diff::JsonDifference>> {
+        task_differences(&self.task_id, &self.previous_output, &self.current_output)
+    }
+}
+
+fn comparable_json(task: &str, output: &str) -> Option<serde_json::Value> {
+    let mut value = serde_json::from_str::<serde_json::Value>(output).ok()?;
+    if task == "disk_usage"
+        && let Some(object) = value.as_object_mut()
+    {
+        object.remove("elapsed_ms");
+        object.remove("measured_at");
+    }
+    Some(value)
+}
+
+/// Map the previous inventory into the current display order only when
+/// both arrays have the same unique identities. Missing or ambiguous keys
+/// retain the ordinary positional diff.
+fn align_rows(before: &mut serde_json::Value, after: &serde_json::Value) {
+    use serde_json::Value;
+    match (before, after) {
+        (Value::Object(old), Value::Object(new)) => {
+            for (key, row) in old {
+                if let Some(next) = new.get(key) {
+                    align_rows(row, next);
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(new)) => {
+            if let Some(indices) = row_permutation(old, new) {
+                let mut original = std::mem::take(old);
+                old.extend(indices.into_iter().map(|i| original[i].take()));
+            }
+            for (left, right) in old.iter_mut().zip(new) {
+                align_rows(left, right);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn row_permutation(old: &[serde_json::Value], new: &[serde_json::Value]) -> Option<Vec<usize>> {
+    if old.len() != new.len() || old.len() < 2 {
+        return None;
+    }
+    let mut keys = std::collections::HashMap::with_capacity(old.len());
+    for (i, row) in old.iter().enumerate() {
+        if keys.insert(ScanStorage::json_identity(row)?, i).is_some() {
+            return None;
+        }
+    }
+    new.iter()
+        .map(|row| keys.remove(&ScanStorage::json_identity(row)?))
+        .collect()
+}
+
+fn task_differences(
+    task: &str,
+    previous: &str,
+    current: &str,
+) -> Option<Vec<wfdiag_native_projection::json_diff::JsonDifference>> {
+    let mut old = comparable_json(task, previous)?;
+    let new = comparable_json(task, current)?;
+    align_rows(&mut old, &new);
+    Some(wfdiag_native_projection::json_diff::compare_json_values(
+        &old, &new,
+    ))
+}
+
 impl From<TaskChange> for TaskChangeSummary {
     fn from(change: TaskChange) -> Self {
-        let changed_fields = changed_field_count(
+        let changed_fields = task_field_count(
+            &change.task_id,
             change.output_changed,
             &change.previous_output,
             &change.current_output,
@@ -176,10 +251,19 @@ impl From<TaskChange> for TaskChangeSummary {
 /// History list can say "3 fields" without loading the full diff.
 #[must_use]
 pub fn changed_field_count(output_changed: bool, previous: &str, current: &str) -> Option<usize> {
+    task_field_count("", output_changed, previous, current)
+}
+
+fn task_field_count(
+    task: &str,
+    output_changed: bool,
+    previous: &str,
+    current: &str,
+) -> Option<usize> {
     if !output_changed {
         return Some(0);
     }
-    wfdiag_native_projection::json_diff::find_json_differences(previous, current)
+    task_differences(task, previous, current)
         .map(|differences| differences.len())
         .filter(|count| *count > 0)
 }
@@ -801,7 +885,8 @@ impl ScanStorage {
                 current_result.output != previous_result.output
             };
 
-            let changed_fields = changed_field_count(
+            let changed_fields = task_field_count(
+                task_id,
                 output_changed,
                 &previous_result.output,
                 &current_result.output,
@@ -885,9 +970,9 @@ impl ScanStorage {
         }
 
         // Try to parse both as JSON for deep comparison
-        if let (Ok(json1), Ok(json2)) = (
-            serde_json::from_str::<serde_json::Value>(output1),
-            serde_json::from_str::<serde_json::Value>(output2),
+        if let (Some(json1), Some(json2)) = (
+            comparable_json(task_id, output1),
+            comparable_json(task_id, output2),
         ) {
             // Compare parsed JSON objects
             Self::json_values_equal(&json1, &json2)
@@ -1304,6 +1389,64 @@ mod tests {
         assert_eq!(cmp.new_successes.len(), 1);
         assert_eq!(cmp.new_failures.len(), 0);
         assert_eq!(cmp.total_changes, 1);
+    }
+
+    #[test]
+    fn disk_comparison_ignores_collection_time_and_counts_only_actual_value_changes() {
+        let old = r#"{"drive":"C:","elapsed_ms":55,"consumers":[{"id":"desktop","bytes":6},{"id":"downloads","bytes":1}]}"#;
+        let previous = scan("previous", vec![("disk_usage", result(true, old))]);
+        for (bytes, count) in [(1, 0), (8, 1)] {
+            let raw=serde_json::json!({"drive":"C:","elapsed_ms":96,"measured_at":"2026-12-15T00:00:00Z","consumers":[{"id":"downloads","bytes":bytes},{"id":"desktop","bytes":6}]}).to_string();
+            let current = scan("now", vec![("disk_usage", result(true, &raw))]);
+            let full = ScanStorage::compute_comparison_with_catalog(&current, &previous, &[]);
+            let summary =
+                ScanStorage::compute_comparison_summary_with_catalog(&current, &previous, &[]);
+            assert_eq!(full.total_changes, count);
+            assert_eq!(summary.total_changes, count);
+            assert_eq!(summary.status_unchanged[0].changed_fields, Some(count));
+            assert_eq!(full.status_unchanged[0].current_output, raw);
+            assert_eq!(
+                TaskChangeSummary::from(full.status_unchanged[0].clone()).changed_fields,
+                Some(count)
+            );
+        }
+    }
+
+    #[test]
+    fn reordered_device_inventory_keeps_field_counts_aligned_with_the_matched_row() {
+        let old = r#"[{"DeviceID":"A","v":1},{"DeviceID":"B","v":2}]"#;
+        let new = r#"[{"DeviceID":"B","v":3},{"DeviceID":"A","v":1}]"#;
+        let previous = scan("then", vec![("drivers_list", result(true, old))]);
+        let current = scan("now", vec![("drivers_list", result(true, new))]);
+        let summary =
+            ScanStorage::compute_comparison_summary_with_catalog(&current, &previous, &[]);
+        assert_eq!(summary.status_unchanged[0].changed_fields, Some(1));
+        let view = TaskDiffDetail {
+            task_id: "drivers_list".into(),
+            previous_output: old.into(),
+            current_output: new.into(),
+        };
+        let changes = view.differences().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].old_value, Some(serde_json::json!(2)));
+        assert_eq!(changes[0].new_value, Some(serde_json::json!(3)));
+        assert_eq!(view.previous_output, old);
+    }
+
+    #[test]
+    fn ambiguous_device_rows_and_non_disk_timestamps_remain_visible() {
+        let detail = TaskDiffDetail {
+            task_id: "other".into(),
+            previous_output: r#"{"measured_at":1,"items":[{"id":1,"v":2},{"id":1,"v":3}]}"#.into(),
+            current_output: r#"{"measured_at":2,"items":[{"id":1,"v":3},{"id":1,"v":2}]}"#.into(),
+        };
+        assert_eq!(detail.differences().unwrap().len(), 3);
+        let only_time = TaskDiffDetail {
+            task_id: "disk_usage".into(),
+            previous_output: r#"{"measured_at":1,"elapsed_ms":55,"bytes":5}"#.into(),
+            current_output: r#"{"measured_at":2,"elapsed_ms":1,"bytes":5}"#.into(),
+        };
+        assert_eq!(only_time.differences().unwrap().len(), 0);
     }
 
     #[test]
