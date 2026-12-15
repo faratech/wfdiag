@@ -17,6 +17,7 @@ impl MonitorScreen {
         env: &ShellEnv<'_>,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> View {
+        use wfdiag_app::domain::performance::MinimizedRecording;
         let p = env.palette;
         let state = &self.performance;
         let row = |s: String| {
@@ -40,6 +41,11 @@ impl MonitorScreen {
         };
         if state.recording {
             lines.push(row(format!("{} · {} samples · {} marks. Mark the moment the PC feels slow. Recording ends after two minutes.",if self.paused{"Sampling paused"}else{"Recording"},state.samples,state.marks)).foreground(p.accent).into());
+            lines.push(row(if state.minimized==MinimizedRecording::Allowed {
+                "Recording can continue while minimized. Use the tray icon to mark, stop or discard. Hiding the window or locking the PC pauses sampling."
+            } else {
+                "Keep this window visible while reproducing the problem. Minimizing pauses this recording."
+            }.into()).into());
             action(
                 "Mark slowdown",
                 MonitorMsg::Mark,
@@ -124,13 +130,26 @@ impl MonitorScreen {
             );
             action("Discard recording", MonitorMsg::Discard, Tone::Ghost, true);
         } else {
-            lines.push(row("Record for up to two minutes while you reproduce a slowdown. Keep this window visible while using other apps. The summary includes process names and nearby events and stays with the current session.".into()).into());
+            lines.push(row("Record for up to two minutes while you reproduce a slowdown. The local summary can include process names and nearby events.".into()).into());
             action(
                 "Record a slowdown",
                 MonitorMsg::Record,
                 Tone::Secondary,
                 !self.user_paused,
             );
+        }
+        if !state.recording {
+            if state.minimized == MinimizedRecording::Available {
+                lines.push(row("The regular recording pauses when minimized. To capture another app full screen, start a separate recording below. A red tray icon means recording, amber means paused.".into()).font_size(CAPTION).into());
+                action(
+                    "Record while minimized",
+                    MonitorMsg::RecordMinimized,
+                    Tone::Secondary,
+                    !self.user_paused && !state.checking_events,
+                );
+            } else {
+                lines.push(row("Keep this window visible. Recording while minimized needs Windows tray controls and session notifications.".into()).font_size(CAPTION).into());
+            }
         }
         let alerts = env.settings.proactive_monitoring;
         action(

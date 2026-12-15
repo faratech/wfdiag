@@ -197,6 +197,10 @@ impl WfdiagShell {
                 self.diagnostics
                     .recent_clip
                     .clone_from(&snapshot.monitor.performance.report);
+                window::set_tray_recording(
+                    snapshot.monitor.performance.recording,
+                    snapshot.monitor.paused,
+                );
                 self.monitor.paused = snapshot.monitor.paused;
                 self.monitor
                     .performance

@@ -15,6 +15,14 @@ impl MonitorScreen {
                     self.mark_index = index;
                 }
             }
+            MonitorMsg::RecordMinimized => {
+                self.mark_index = 0;
+                Self::request(
+                    cx,
+                    AppCommand::StartMinimizedRecording,
+                    "Recording for two minutes, including while minimized. Right-click the tray icon for controls.",
+                );
+            }
             MonitorMsg::Record => {
                 self.mark_index = 0;
                 Self::request(

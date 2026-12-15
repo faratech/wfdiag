@@ -26,10 +26,63 @@ fn usable(s: &SystemStats) -> bool {
         && (0.0..=100.0).contains(&s.memory_utilization)
 }
 
+/// A minimized window can retain the user's recording permission. Hidden
+/// windows, locked sessions and power interruptions never sample.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorWindow {
+    /// Visible on the user's desktop.
+    #[default]
+    Visible,
+    /// Minimized but still present on the taskbar.
+    Minimized,
+    /// Hidden, closed to tray, locked, disconnected or suspended.
+    Inactive,
+}
+
+impl MonitorWindow {
+    /// Project platform lifecycle facts before applying any capture policy.
+    #[must_use]
+    pub const fn from_visibility(shown: bool, minimized: bool, interrupted: bool) -> Self {
+        if !shown || interrupted {
+            Self::Inactive
+        } else if minimized {
+            Self::Minimized
+        } else {
+            Self::Visible
+        }
+    }
+}
+
+/// Per-recording permission. Never persisted or implied by alert settings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MinimizedRecording {
+    /// No reliable way to show and control the tray recording.
+    #[default]
+    Unavailable,
+    /// The user may explicitly choose it for the next recording.
+    Available,
+    /// Permitted for this recording only.
+    Allowed,
+}
+
+/// Commands from the live recording menu. A stale discard cannot delete
+/// a completed or linked report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayRecordingAction {
+    /// Insert a slowdown mark.
+    Mark,
+    /// Finish the live recording.
+    Stop,
+    /// Cancel the current recording only.
+    Discard,
+}
+
 /// The small projection the UI observes. Per-second rows are not cloned or
 /// retained in scan history.
 #[derive(Debug, Default, Clone)]
 pub struct PerformanceView {
+    /// Availability or consent for the current minimized capture.
+    pub minimized: MinimizedRecording,
     /// A bounded recording is in progress.
     pub recording: bool,
     /// Number of usable one-second samples.

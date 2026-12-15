@@ -26,11 +26,14 @@ use super::instance;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState};
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-    RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::TrackPopupMenu;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -40,6 +43,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, UnhookWindowsHookEx, WA_INACTIVE, WH_KEYBOARD,
     WM_ACTIVATE, WM_CLOSE, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIcon, DestroyIcon, HICON, MF_GRAYED, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_DESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+    WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, w};
 
@@ -51,6 +60,10 @@ pub const TRAY_COMMAND_SHOW: u8 = 1;
 pub const TRAY_COMMAND_QUICK_SCAN: u8 = 2;
 /// Tray menu: exit the application (bypasses close-to-tray).
 pub const TRAY_COMMAND_EXIT: u8 = 3;
+
+pub const TRAY_COMMAND_MARK: u8 = 4;
+pub const TRAY_COMMAND_FINISH: u8 = 5;
+pub const TRAY_COMMAND_DISCARD: u8 = 6;
 
 /// Integer resource id declared in `apps/wfdiag/app-icon.rc`.
 const APP_ICON_RESOURCE_ID: u16 = 1;
@@ -87,6 +100,14 @@ pub struct GlobalShortcutEvent {
 const MENU_SHOW: u32 = 1;
 const MENU_QUICK_SCAN: u32 = 2;
 const MENU_EXIT: u32 = 3;
+const MENU_MARK: u32 = 10;
+const MENU_FINISH: u32 = 11;
+const MENU_DISCARD: u32 = 12;
+const CAPTURE_IDLE: u8 = 0;
+const CAPTURE_ACTIVE: u8 = 1;
+const CAPTURE_PAUSED: u8 = 2;
+static TRAY_CAPTURE: AtomicU8 = AtomicU8::new(CAPTURE_IDLE);
+static SESSION_OWNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Fallback ids if `RegisterWindowMessageW` ever fails (it returns 0). Raw
 /// `WM_APP`/`WM_APP + 1` on a window we do not own is exactly the collision
@@ -131,17 +152,23 @@ fn ui_wake_message() -> u32 {
 }
 const SUBCLASS_ID: usize = 0x5754_4449; // "WTDI"
 
-const FLAG_REGISTERED: u8 = 1 << 0;
-const FLAG_VISIBLE: u8 = 1 << 1;
-const FLAG_MINIMIZED: u8 = 1 << 2;
-const FLAG_FOCUSED: u8 = 1 << 3;
-const FLAG_TRAY_PRESENT: u8 = 1 << 4;
-const FLAG_CLOSE_TO_TRAY: u8 = 1 << 5;
-const WINDOW_STATE_FLAGS: u8 = FLAG_REGISTERED | FLAG_VISIBLE | FLAG_MINIMIZED | FLAG_FOCUSED;
-const STATE_FLAGS_MASK: u64 = 0xff;
-const STATE_REVISION_SHIFT: u32 = 8;
+const FLAG_REGISTERED: u16 = 1 << 0;
+const FLAG_VISIBLE: u16 = 1 << 1;
+const FLAG_MINIMIZED: u16 = 1 << 2;
+const FLAG_FOCUSED: u16 = 1 << 3;
+const FLAG_TRAY_PRESENT: u16 = 1 << 4;
+const FLAG_CLOSE_TO_TRAY: u16 = 1 << 5;
+const FLAG_SESSION_HOOK: u16 = 1 << 6;
+const FLAG_LOCKED: u16 = 1 << 7;
+const FLAG_DISCONNECTED: u16 = 1 << 8;
+const FLAG_SLEEP: u16 = 1 << 9;
+const FLAG_INDICATOR_FAILED: u16 = 1 << 10;
+const INTERRUPT_FLAGS: u16 = FLAG_LOCKED | FLAG_DISCONNECTED | FLAG_SLEEP;
+const WINDOW_STATE_FLAGS: u16 = FLAG_REGISTERED | FLAG_VISIBLE | FLAG_MINIMIZED | FLAG_FOCUSED;
+const STATE_FLAGS_MASK: u64 = 0xffff;
+const STATE_REVISION_SHIFT: u32 = 16;
 
-/// One atomically published word: low eight bits are state flags and the
+/// One atomically published word: low sixteen bits are state flags and the
 /// remaining bits are a monotonically wrapping revision. A single word keeps
 /// readers from observing a new visibility flag with an old revision (or vice
 /// versa) while the Win32 subclass and the component watcher run on different
@@ -205,6 +232,8 @@ pub struct WindowLifecycleSnapshot {
     pub minimized: bool,
     pub focused: bool,
     pub tray_icon_present: bool,
+    pub interrupted: bool,
+    pub recording_controls: bool,
     pub close_to_tray_enabled: bool,
 }
 
@@ -318,6 +347,7 @@ fn install_core(window: HWND, tooltip: Option<&str>) -> Result<(), WindowHookIns
         UI_WAKE_PENDING.store(false, Ordering::Release);
         return Err(WindowHookInstallError::core(error));
     }
+    register_session(window);
     // Refresh only after the subclass is live. `refresh_window_state` posts a
     // wake on the first registration; posting before SetWindowSubclass would
     // leave `UI_WAKE_PENDING` stuck if subclass installation failed.
@@ -415,6 +445,124 @@ fn native_signal_pending() -> bool {
     lifecycle_snapshot().revision != 0
         || TRAY_COMMAND.load(Ordering::Acquire) != TRAY_COMMAND_NONE
         || !shortcut_events().is_empty()
+}
+
+// One notification registration per HWND. Unregister before destruction
+// and when Reactor replaces the top-level window.
+fn register_session(window: HWND) {
+    let previous = SESSION_OWNER.load(Ordering::Acquire);
+    if previous == window.0 as isize {
+        return;
+    }
+    if previous != 0 {
+        unregister_session(HWND(previous as *mut _));
+    }
+    // SAFETY: this is the live, subclassed top-level HWND on the UI thread.
+    if unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) }.is_ok() {
+        SESSION_OWNER.store(window.0 as isize, Ordering::Release);
+        set_lifecycle_flag(FLAG_SESSION_HOOK, true);
+    }
+}
+
+fn unregister_session(window: HWND) {
+    if SESSION_OWNER
+        .compare_exchange(window.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+    {
+        // SAFETY: this HWND was successfully registered exactly once.
+        let _ = unsafe { WTSUnRegisterSessionNotification(window) };
+        update_lifecycle_flags(
+            0,
+            FLAG_SESSION_HOOK | INTERRUPT_FLAGS | FLAG_INDICATOR_FAILED,
+        );
+    }
+}
+
+/// The shell copies the icon, so the temporary HICON is released immediately.
+/// A red disc means capturing, amber bars mean paused, including in high DPI.
+fn recording_icon(mode: u8) -> Option<HICON> {
+    let mut mask = [0xffu8; 32];
+    let mut pixels = [0u8; 16 * 16 * 4];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let d = (2 * x).abs_diff(15).pow(2) + (2 * y).abs_diff(15).pow(2);
+            let color = if mode == CAPTURE_PAUSED {
+                if !(2..14).contains(&y) || !matches!(x,3..=6|9..=12) {
+                    continue;
+                }
+                [0x18, 0xb1, 0xff, 0xff]
+            } else if d <= 155 {
+                [0x36, 0x33, 0xe8, 0xff]
+            } else if d <= 202 {
+                [0xff; 4]
+            } else {
+                continue;
+            };
+            mask[y * 2 + x / 8] &= !(0x80 >> (x % 8));
+            let start = (y * 16 + x) * 4;
+            pixels[start..start + 4].copy_from_slice(&color);
+        }
+    }
+    // SAFETY: 16x16 1-bpp AND and 32-bpp XOR buffers have exact scanline
+    // sizes and remain alive through this synchronous copy.
+    unsafe { CreateIcon(None, 16, 16, 1, 32, mask.as_ptr(), pixels.as_ptr()).ok() }
+}
+
+pub fn set_tray_recording(recording: bool, paused: bool) {
+    let mode = if !recording {
+        CAPTURE_IDLE
+    } else if paused {
+        CAPTURE_PAUSED
+    } else {
+        CAPTURE_ACTIVE
+    };
+    if TRAY_CAPTURE.swap(mode, Ordering::AcqRel) == mode {
+        return;
+    }
+    refresh_capture_icon(mode);
+}
+
+fn refresh_capture_icon(mode: u8) {
+    let handle = TRAY_ICON_OWNER.load(Ordering::Acquire);
+    if handle == 0 || !lifecycle_flag_is_set(FLAG_TRAY_PRESENT) {
+        return;
+    }
+    let icon = if mode == CAPTURE_IDLE {
+        None
+    } else {
+        recording_icon(mode)
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(u32::MAX),
+        hWnd: HWND(handle as *mut _),
+        uID: 1,
+        uFlags: NIF_ICON | NIF_TIP,
+        hIcon: icon.unwrap_or_else(tray_icon),
+        szTip: [0; 128],
+        ..Default::default()
+    };
+    let tooltip = match mode {
+        CAPTURE_ACTIVE => "WFDiag · Recording a slowdown · right-click for controls",
+        CAPTURE_PAUSED => "WFDiag · Recording paused · right-click to finish or discard",
+        _ => TRAY_TOOLTIP
+            .get()
+            .map_or("WindowsForum Diagnostics", String::as_str),
+    };
+    let tip = encode_tray_tooltip(tooltip, data.szTip.len());
+    data.szTip[..tip.len()].copy_from_slice(&tip);
+    // SAFETY: only the existing WFDiag tray entry is changed. Never destroy
+    // the shared normal icon. The local buffers outlive the shell call.
+    let updated = unsafe {
+        let ok = Shell_NotifyIconW(NIM_MODIFY, &data).as_bool();
+        if let Some(icon) = icon {
+            let _ = DestroyIcon(icon);
+        }
+        ok
+    };
+    set_lifecycle_flag(
+        FLAG_INDICATOR_FAILED,
+        !updated || (mode != CAPTURE_IDLE && icon.is_none()),
+    );
 }
 
 /// Remove the tray icon (called before a real exit).
@@ -780,6 +928,10 @@ fn add_tray_icon(window: HWND, tooltip: &str) -> Result<(), String> {
     if ok.as_bool() {
         TRAY_ICON_OWNER.store(window.0 as isize, std::sync::atomic::Ordering::Release);
         set_lifecycle_flag(FLAG_TRAY_PRESENT, true);
+        let mode = TRAY_CAPTURE.load(Ordering::Acquire);
+        if mode != CAPTURE_IDLE {
+            refresh_capture_icon(mode);
+        }
         Ok(())
     } else {
         Err("Windows refused the tray icon".to_string())
@@ -910,6 +1062,27 @@ unsafe extern "system" fn tray_subclass_proc(
                 return LRESULT(0);
             }
         }
+        WM_WTSSESSION_CHANGE if instance::is_registered_main_window(window) => {
+            match wparam.0 as u32 {
+                WTS_SESSION_LOCK => set_lifecycle_flag(FLAG_LOCKED, true),
+                WTS_SESSION_UNLOCK => set_lifecycle_flag(FLAG_LOCKED, false),
+                WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    set_lifecycle_flag(FLAG_DISCONNECTED, true)
+                }
+                WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                    set_lifecycle_flag(FLAG_DISCONNECTED, false)
+                }
+                _ => {}
+            }
+        }
+        WM_POWERBROADCAST if instance::is_registered_main_window(window) => match wparam.0 as u32 {
+            PBT_APMSUSPEND => set_lifecycle_flag(FLAG_SLEEP, true),
+            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => {
+                set_lifecycle_flag(FLAG_SLEEP, false)
+            }
+            _ => {}
+        },
+        WM_DESTROY => unregister_session(window),
         WM_SHOWWINDOW => {
             let shown = wparam.0 != 0;
             set_lifecycle_flag(FLAG_VISIBLE, shown);
@@ -957,6 +1130,7 @@ unsafe extern "system" fn tray_subclass_proc(
             return LRESULT(0);
         }
         WM_NCDESTROY => {
+            unregister_session(window);
             // A replaced top-level HWND can finish destroying after its
             // successor is registered. Only the current generation owns the
             // shared hook, tray, wake handler, shortcut queue, and lifecycle.
@@ -1030,6 +1204,23 @@ fn show_tray_menu(window: HWND) {
             MENU_QUICK_SCAN as usize,
             PCWSTR(quick_label.as_ptr()),
         );
+        let capture = TRAY_CAPTURE.load(Ordering::Acquire);
+        if capture != CAPTURE_IDLE {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let flags = if capture == CAPTURE_PAUSED {
+                MF_STRING | MF_GRAYED
+            } else {
+                MF_STRING
+            };
+            let _ = AppendMenuW(menu, flags, MENU_MARK as usize, w!("Mark slowdown"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_FINISH as usize, w!("Stop recording"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_DISCARD as usize,
+                w!("Discard recording"),
+            );
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -1090,6 +1281,9 @@ fn tray_command_for_menu_id(menu_id: u32) -> Option<u8> {
         MENU_SHOW => Some(TRAY_COMMAND_SHOW),
         MENU_QUICK_SCAN => Some(TRAY_COMMAND_QUICK_SCAN),
         MENU_EXIT => Some(TRAY_COMMAND_EXIT),
+        MENU_MARK => Some(TRAY_COMMAND_MARK),
+        MENU_FINISH => Some(TRAY_COMMAND_FINISH),
+        MENU_DISCARD => Some(TRAY_COMMAND_DISCARD),
         _ => None,
     }
 }
@@ -1129,11 +1323,11 @@ fn refresh_window_state(window: HWND) {
     update_lifecycle_flags(set, WINDOW_STATE_FLAGS & !set);
 }
 
-fn lifecycle_flag_is_set(flag: u8) -> bool {
-    (LIFECYCLE_STATE.load(Ordering::Acquire) as u8 & flag) != 0
+fn lifecycle_flag_is_set(flag: u16) -> bool {
+    (LIFECYCLE_STATE.load(Ordering::Acquire) as u16 & flag) != 0
 }
 
-fn set_lifecycle_flag(flag: u8, value: bool) {
+fn set_lifecycle_flag(flag: u16, value: bool) {
     if value {
         update_lifecycle_flags(flag, 0);
     } else {
@@ -1141,7 +1335,7 @@ fn set_lifecycle_flag(flag: u8, value: bool) {
     }
 }
 
-fn update_lifecycle_flags(set: u8, clear: u8) -> bool {
+fn update_lifecycle_flags(set: u16, clear: u16) -> bool {
     let mut current = LIFECYCLE_STATE.load(Ordering::Acquire);
     loop {
         let next = next_lifecycle_word(current, set, clear);
@@ -1163,8 +1357,8 @@ fn update_lifecycle_flags(set: u8, clear: u8) -> bool {
     }
 }
 
-fn next_lifecycle_word(current: u64, set: u8, clear: u8) -> u64 {
-    let current_flags = (current & STATE_FLAGS_MASK) as u8;
+fn next_lifecycle_word(current: u64, set: u16, clear: u16) -> u64 {
+    let current_flags = (current & STATE_FLAGS_MASK) as u16;
     let next_flags = (current_flags | set) & !clear;
     if next_flags == current_flags {
         return current;
@@ -1174,7 +1368,7 @@ fn next_lifecycle_word(current: u64, set: u8, clear: u8) -> u64 {
 }
 
 fn decode_lifecycle_word(word: u64) -> WindowLifecycleSnapshot {
-    let flags = (word & STATE_FLAGS_MASK) as u8;
+    let flags = (word & STATE_FLAGS_MASK) as u16;
     WindowLifecycleSnapshot {
         revision: word >> STATE_REVISION_SHIFT,
         registered: flags & FLAG_REGISTERED != 0,
@@ -1182,6 +1376,9 @@ fn decode_lifecycle_word(word: u64) -> WindowLifecycleSnapshot {
         minimized: flags & FLAG_MINIMIZED != 0,
         focused: flags & FLAG_FOCUSED != 0,
         tray_icon_present: flags & FLAG_TRAY_PRESENT != 0,
+        interrupted: flags & INTERRUPT_FLAGS != 0,
+        recording_controls: flags & (FLAG_TRAY_PRESENT | FLAG_SESSION_HOOK | FLAG_INDICATOR_FAILED)
+            == (FLAG_TRAY_PRESENT | FLAG_SESSION_HOOK),
         close_to_tray_enabled: flags & FLAG_CLOSE_TO_TRAY != 0,
     }
 }
@@ -1225,7 +1422,16 @@ mod tests {
     }
 
     #[test]
-    fn tray_menu_ids_map_to_exactly_the_three_shipping_commands() {
+    fn tray_menu_ids_map_only_to_shipping_commands() {
+        assert_eq!(tray_command_for_menu_id(MENU_MARK), Some(TRAY_COMMAND_MARK));
+        assert_eq!(
+            tray_command_for_menu_id(MENU_FINISH),
+            Some(TRAY_COMMAND_FINISH)
+        );
+        assert_eq!(
+            tray_command_for_menu_id(MENU_DISCARD),
+            Some(TRAY_COMMAND_DISCARD)
+        );
         assert_eq!(tray_command_for_menu_id(MENU_SHOW), Some(TRAY_COMMAND_SHOW));
         assert_eq!(
             tray_command_for_menu_id(MENU_QUICK_SCAN),
@@ -1237,6 +1443,21 @@ mod tests {
         for rejected in [0, 4, 0x100, 0x101, 0x102, u32::from(u16::MAX)] {
             assert_eq!(tray_command_for_menu_id(rejected), None, "{rejected}");
         }
+    }
+
+    #[test]
+    fn tray_capture_requires_notifications_and_survives_independent_interruptions() {
+        let tray = next_lifecycle_word(0, FLAG_TRAY_PRESENT, 0);
+        assert!(!decode_lifecycle_word(tray).recording_controls);
+        let ready = next_lifecycle_word(tray, FLAG_SESSION_HOOK, 0);
+        assert!(decode_lifecycle_word(ready).recording_controls);
+        let interrupted = next_lifecycle_word(ready, FLAG_SLEEP | FLAG_LOCKED, 0);
+        assert!(decode_lifecycle_word(interrupted).interrupted);
+        let awake = next_lifecycle_word(interrupted, 0, FLAG_SLEEP);
+        assert!(decode_lifecycle_word(awake).interrupted);
+        let restored = next_lifecycle_word(awake, FLAG_INDICATOR_FAILED, FLAG_LOCKED);
+        assert!(!decode_lifecycle_word(restored).interrupted);
+        assert!(!decode_lifecycle_word(restored).recording_controls);
     }
 
     #[test]

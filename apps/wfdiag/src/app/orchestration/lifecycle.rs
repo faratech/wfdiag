@@ -213,16 +213,19 @@ impl WfdiagShell {
     ) {
         self.shell.window_lifecycle_revision = snapshot.revision;
         self.shell.window_usable = window_is_usable(snapshot);
-        // Hiding the window is the single biggest idle cost the shell has, so
-        // the engine is told about visibility regardless of the current page.
-        // Passive page sampling requires focus. Explicit recording and
-        // opt-in warnings continue while the user reproduces a problem in
-        // another app, and pause when this window is hidden or minimized.
+        // Apply the power and visibility facts before resuming any passive
+        // demand. Only an explicit, current recording can run minimized.
+        let window = wfdiag_app::domain::performance::MonitorWindow::from_visibility(
+            snapshot.registered && snapshot.visible,
+            snapshot.minimized,
+            snapshot.interrupted,
+        );
+        self.dispatch(AppCommand::MonitorPresentation {
+            window,
+            tray_controls: snapshot.recording_controls,
+        });
         self.dispatch(AppCommand::SetMonitorDemand {
             active: self.shell.window_usable && self.shell.page.consumes_live_telemetry(),
-        });
-        self.dispatch(AppCommand::WindowVisibility {
-            visible: snapshot.registered && snapshot.visible && !snapshot.minimized,
         });
         if !self.shell.page.consumes_live_telemetry() {
             return;
@@ -741,6 +744,18 @@ impl WfdiagShell {
                 }
                 None => instance::activate_main_window(),
             },
+            window::TRAY_COMMAND_MARK
+            | window::TRAY_COMMAND_FINISH
+            | window::TRAY_COMMAND_DISCARD => {
+                use wfdiag_app::domain::performance::TrayRecordingAction;
+                let operation = match command {
+                    window::TRAY_COMMAND_MARK => TrayRecordingAction::Mark,
+                    window::TRAY_COMMAND_FINISH => TrayRecordingAction::Stop,
+                    _ => TrayRecordingAction::Discard,
+                };
+                let outcome = self.dispatch(AppCommand::TrayRecording(operation));
+                self.report_rejection(&outcome);
+            }
             window::TRAY_COMMAND_QUICK_SCAN => {
                 self.transition_to_page(Page::Diagnostics);
                 self.begin_diagnostic_scan(ScanKind::Quick);

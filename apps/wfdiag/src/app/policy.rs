@@ -1259,7 +1259,11 @@ pub(crate) fn machine_card_accessibility_name(
 }
 
 pub(crate) fn window_is_usable(snapshot: window::WindowLifecycleSnapshot) -> bool {
-    snapshot.registered && snapshot.visible && !snapshot.minimized && snapshot.focused
+    snapshot.registered
+        && snapshot.visible
+        && !snapshot.minimized
+        && snapshot.focused
+        && !snapshot.interrupted
 }
 
 pub(crate) fn global_shortcut_is_allowed(

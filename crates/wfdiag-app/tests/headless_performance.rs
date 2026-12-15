@@ -408,3 +408,106 @@ fn an_empty_recording_cannot_replace_a_useful_session_summary() {
     assert_eq!(linked(&h), prior);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn minimized_capture_is_a_single_visible_tray_choice_and_respects_interruptions() {
+    use wfdiag_app::domain::performance::{
+        MinimizedRecording as Permission, MonitorWindow as Window, TrayRecordingAction as Action,
+    };
+    let mut h = boot("minimized_recording");
+    let present = |window, tray_controls| AppCommand::MonitorPresentation {
+        window,
+        tray_controls,
+    };
+    let tray = |action| AppCommand::TrayRecording(action);
+    assert!(
+        !h.service
+            .dispatch(AppCommand::StartMinimizedRecording)
+            .is_accepted()
+    );
+    h.service.dispatch(present(Window::Visible, true));
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartMinimizedRecording)
+            .is_accepted()
+    );
+    h.service.dispatch(present(Window::Minimized, true));
+    assert!(!h.mocks.monitor.control().is_paused());
+    publish(&mut h, 99.);
+    assert_eq!(h.service.snapshot().monitor.performance.samples, 1);
+    assert!(h.service.dispatch(tray(Action::Mark)).is_accepted());
+    h.service
+        .dispatch(AppCommand::SetMonitorPaused { paused: true });
+    assert!(h.mocks.monitor.control().is_paused());
+    h.service
+        .dispatch(AppCommand::SetMonitorPaused { paused: false });
+    h.service.dispatch(present(Window::Inactive, true));
+    assert!(h.mocks.monitor.control().is_paused());
+    assert!(!h.service.dispatch(tray(Action::Mark)).is_accepted());
+    h.mocks.environment.advance(8_000);
+    h.service.dispatch(present(Window::Minimized, true));
+    publish(&mut h, 41.);
+    assert!(h.service.dispatch(tray(Action::Stop)).is_accepted());
+    assert!(!h.mocks.monitor.control().is_recording());
+    assert!(h.mocks.monitor.control().is_paused());
+    assert!(!h.service.dispatch(tray(Action::Discard)).is_accepted());
+    let view = &h.service.snapshot().monitor.performance;
+    assert!(
+        view.report
+            .as_ref()
+            .unwrap()
+            .summary
+            .contains("Sampling gap")
+    );
+    assert_eq!(view.minimized, Permission::Available);
+    h.service.dispatch(present(Window::Visible, true));
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    h.service.dispatch(present(Window::Minimized, true));
+    assert!(h.mocks.monitor.control().is_paused());
+    assert!(h.service.dispatch(tray(Action::Discard)).is_accepted());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn lost_tray_revokes_capture_and_a_sleep_cannot_extend_the_deadline() {
+    use wfdiag_app::domain::performance::{
+        MinimizedRecording as Permission, MonitorWindow as Window,
+    };
+    let mut h = boot("record_deadline");
+    let present = |window, tray_controls| AppCommand::MonitorPresentation {
+        window,
+        tray_controls,
+    };
+    assert_eq!(Window::from_visibility(true, true, true), Window::Inactive);
+    assert_eq!(
+        Window::from_visibility(false, true, false),
+        Window::Inactive
+    );
+    h.service.dispatch(present(Window::Visible, true));
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartMinimizedRecording)
+            .is_accepted()
+    );
+    h.service.dispatch(present(Window::Minimized, false));
+    assert!(h.mocks.monitor.control().is_paused());
+    h.service.dispatch(present(Window::Minimized, true));
+    assert_eq!(
+        h.service.snapshot().monitor.performance.minimized,
+        Permission::Available
+    );
+    assert!(h.mocks.monitor.control().is_paused());
+    h.service.dispatch(present(Window::Inactive, true));
+    h.mocks.environment.advance(125_000);
+    h.service.dispatch(present(Window::Visible, true));
+    assert!(!h.service.snapshot().monitor.performance.recording);
+    assert!(!h.mocks.monitor.control().is_recording());
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartMinimizedRecording)
+            .is_accepted()
+    );
+    h.service.dispatch(AppCommand::Shutdown);
+    assert!(!h.mocks.monitor.control().is_recording());
+    h.shutdown(Duration::from_secs(2));
+}

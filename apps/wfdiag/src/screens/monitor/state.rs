@@ -60,6 +60,7 @@ pub(crate) enum MonitorMsg {
     /// Pause or resume live sampling.
     ToggleMonitoring,
     RequestNetworkConnections,
+    RecordMinimized,
     Record,
     Mark,
     SelectMark(Option<usize>),

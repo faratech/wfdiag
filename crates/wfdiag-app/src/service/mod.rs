@@ -518,7 +518,10 @@ impl AppService {
             }
         }
         self.queue.mark_changes(match &command {
-            AppCommand::StartRecording
+            AppCommand::MonitorPresentation { .. }
+            | AppCommand::StartMinimizedRecording
+            | AppCommand::TrayRecording(_)
+            | AppCommand::StartRecording
             | AppCommand::MarkSlowdown
             | AppCommand::StopRecording
             | AppCommand::AttachRecording
@@ -647,7 +650,13 @@ impl AppService {
             AppCommand::HistoryTrends { limit } => self.history_trends(limit),
             AppCommand::ClearHistory => self.history_clear(),
 
-            AppCommand::StartRecording => self.start_recording(),
+            AppCommand::MonitorPresentation {
+                window,
+                tray_controls,
+            } => self.monitor_presentation(window, tray_controls),
+            AppCommand::StartRecording => self.start_recording(false),
+            AppCommand::StartMinimizedRecording => self.start_recording(true),
+            AppCommand::TrayRecording(action) => self.tray_recording(action),
             AppCommand::MarkSlowdown => self.mark_slowdown(),
             AppCommand::StopRecording => self.finish_recording(),
             AppCommand::AttachRecording => self.attach_recording(),
@@ -819,6 +828,7 @@ impl AppService {
         if let Some((_, cancel)) = &self.chatgpt_pending {
             cancel.cancel();
         }
+        self.cancel_live_recording();
         self.local_setup.cancel();
         self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
@@ -879,12 +889,11 @@ impl AppService {
     }
 
     fn set_window_visible(&mut self, visible: bool) -> DispatchOutcome {
-        self.snapshot.window_visible = visible;
-        // Hiding the window stops one-second sampling; it is the single
-        // biggest idle cost the shell has. A host without live monitoring
-        // still gets an acceptance: the visibility itself was recorded.
-        let _ = self.apply_monitor_activity();
-        DispatchOutcome::accepted()
+        // Compatibility with hosts that cannot distinguish minimization.
+        self.monitor_presentation(
+            crate::domain::performance::MonitorWindow::from_visibility(visible, false, false),
+            false,
+        )
     }
 
     fn begin_shutdown(&mut self) -> DispatchOutcome {
@@ -896,6 +905,7 @@ impl AppService {
         if let Some((_, cancel)) = &self.chatgpt_pending {
             cancel.cancel();
         }
+        self.cancel_live_recording();
         self.local_setup.cancel();
         self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
@@ -1757,7 +1767,7 @@ impl AppService {
             || (!self.monitor_demand
                 && !self.snapshot.monitor.performance.recording
                 && !self.snapshot.settings.proactive_monitoring)
-            || !self.snapshot.window_visible;
+            || !self.sampling_permitted();
         let Some(handle) = self.workers.monitor.as_ref() else {
             return DispatchOutcome::Ignored {
                 detail: "live monitoring is not running",

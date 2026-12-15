@@ -1,11 +1,14 @@
-//! Foreground recording lifecycle. Top processes are requested only while
+//! Time-limited recording lifecycle. Top processes are requested only while
 //! recording. A one-shot event look-up never modifies the active scan.
 use super::{
     AppEvent, AppService, DispatchOutcome, Internal, MonitorEvent, RejectReason, RequestId,
 };
 use crate::{
     SnapshotChanges,
-    domain::performance::{MAX_MARKS, RECORD_SECONDS, Recorder, Watcher, nearby_events},
+    domain::performance::{
+        MAX_MARKS, MinimizedRecording, MonitorWindow, RECORD_SECONDS, Recorder,
+        TrayRecordingAction, Watcher, nearby_events,
+    },
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use wfdiag_native_issues::{
@@ -27,6 +30,7 @@ impl Drop for Active {
 }
 #[derive(Default)]
 pub(super) struct PerformanceState {
+    window: MonitorWindow,
     active: Option<Active>,
     context: Option<RequestId>,
     session_id: Option<String>,
@@ -34,7 +38,81 @@ pub(super) struct PerformanceState {
 }
 
 impl AppService {
-    pub(super) fn start_recording(&mut self) -> DispatchOutcome {
+    pub(super) fn sampling_permitted(&self) -> bool {
+        let view = &self.snapshot.monitor.performance;
+        self.snapshot.window_visible
+            || (self.performance.window == MonitorWindow::Minimized
+                && view.recording
+                && view.minimized == MinimizedRecording::Allowed)
+    }
+
+    pub(super) fn monitor_presentation(
+        &mut self,
+        window: MonitorWindow,
+        tray_controls: bool,
+    ) -> DispatchOutcome {
+        self.performance.window = window;
+        self.snapshot.window_visible = window == MonitorWindow::Visible;
+        let view = &mut self.snapshot.monitor.performance;
+        view.minimized = match (tray_controls, view.minimized) {
+            (false, _) => MinimizedRecording::Unavailable,
+            (true, MinimizedRecording::Allowed) if view.recording => MinimizedRecording::Allowed,
+            _ => MinimizedRecording::Available,
+        };
+        // Passive pressure warnings never use the minimized-recording opt-in.
+        if !self.snapshot.window_visible {
+            self.reset_pressure();
+        }
+        self.expire_if_due(self.ports.environment.now().secs);
+        let _ = self.apply_monitor_activity();
+        DispatchOutcome::accepted()
+    }
+
+    fn expire_if_due(&mut self, now: i64) -> bool {
+        // Windows can defer timers across sleep. Check the wall-clock limit
+        // before accepting any resumed sample or mark.
+        let expired = self.performance.active.as_ref().is_some_and(|active| {
+            now.saturating_sub(active.started.secs)
+                >= i64::try_from(RECORD_SECONDS).unwrap_or(i64::MAX)
+        });
+        if expired {
+            self.finish_recording();
+        }
+        expired
+    }
+
+    pub(super) fn cancel_live_recording(&mut self) {
+        if self.performance.active.is_some() {
+            self.discard_recording();
+        }
+    }
+
+    pub(super) fn tray_recording(&mut self, action: TrayRecordingAction) -> DispatchOutcome {
+        if self.performance.active.is_none()
+            || self.expire_if_due(self.ports.environment.now().secs)
+        {
+            return DispatchOutcome::Ignored {
+                detail: "The recording has already ended.",
+            };
+        }
+        match action {
+            TrayRecordingAction::Mark => self.mark_slowdown(),
+            TrayRecordingAction::Stop => self.finish_recording(),
+            TrayRecordingAction::Discard => self.discard_recording(),
+        }
+    }
+
+    pub(super) fn start_recording(&mut self, minimized: bool) -> DispatchOutcome {
+        if minimized
+            && self.snapshot.monitor.performance.minimized == MinimizedRecording::Unavailable
+        {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail:
+                    "Tray controls and session notifications are required for minimized recording."
+                        .into(),
+            });
+        }
+
         if self.performance.active.is_some() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "A recording is already running.".into(),
@@ -84,6 +162,9 @@ impl AppService {
         view.attached = false;
         view.checking_events = false;
         view.recording = true;
+        if minimized {
+            view.minimized = MinimizedRecording::Allowed;
+        }
         if let failed @ DispatchOutcome::Rejected(_) = self.apply_monitor_activity() {
             self.discard_recording();
             return failed;
@@ -98,11 +179,17 @@ impl AppService {
     }
 
     pub(super) fn accept_performance_sample(&mut self, stats: &SystemStats) {
-        if self.snapshot.monitor.paused || !self.snapshot.window_visible {
+        if self.snapshot.monitor.paused
+            || !self.sampling_permitted()
+            // A sample is stamped at the end of its interval. The reading
+            // for second 120 is eligible until the precise timer fires.
+            || self.expire_if_due(stats.timestamp.saturating_sub(1))
+        {
             return;
         }
         let view = &mut self.snapshot.monitor.performance;
-        if self.snapshot.settings.proactive_monitoring
+        if self.snapshot.window_visible
+            && self.snapshot.settings.proactive_monitoring
             && let Some(message) = self.performance.watcher.observe(stats, view)
         {
             self.queue
@@ -120,6 +207,7 @@ impl AppService {
     }
 
     pub(super) fn mark_slowdown(&mut self) -> DispatchOutcome {
+        self.expire_if_due(self.ports.environment.now().secs);
         let Some(active) = self.performance.active.as_mut() else {
             return DispatchOutcome::Rejected(RejectReason::NotReady {
                 detail: "Start a performance recording first.".into(),
@@ -155,7 +243,11 @@ impl AppService {
         if let Some(handle) = self.workers.monitor.as_ref() {
             let _ = handle.set_recording(false);
         }
-        self.snapshot.monitor.performance.recording = false;
+        let view = &mut self.snapshot.monitor.performance;
+        view.recording = false;
+        if view.minimized == MinimizedRecording::Allowed {
+            view.minimized = MinimizedRecording::Available;
+        }
         let _ = self.apply_monitor_activity();
         self.queue.mark_changes(SnapshotChanges::MONITOR);
     }

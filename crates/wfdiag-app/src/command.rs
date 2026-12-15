@@ -236,6 +236,18 @@ pub enum AppCommand {
     // ---- monitoring ----------------------------------------------------
     /// Request one immediate telemetry sample.
     MonitorRefresh,
+    /// Native window visibility and the availability of a visible tray
+    /// indicator with working controls and session notifications.
+    MonitorPresentation {
+        /// Whether the user is visible, minimized or unavailable.
+        window: crate::domain::performance::MonitorWindow,
+        /// Tray actions and session notifications are both operational.
+        tray_controls: bool,
+    },
+    /// One two-minute capture that may continue when minimized.
+    StartMinimizedRecording,
+    /// A tray operation is valid only during a live recording.
+    TrayRecording(crate::domain::performance::TrayRecordingAction),
     /// Begin a two-minute performance recording with local process sampling.
     StartRecording,
     /// Mark the moment a slowdown was noticed.
