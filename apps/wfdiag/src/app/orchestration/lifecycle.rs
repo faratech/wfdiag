@@ -119,13 +119,21 @@ impl WfdiagShell {
         self.shell.instance_wait = Some(spawn_instance_watch(context, lifecycle_revision));
     }
 
+    /// The save picker needs a registered owner even though its validation
+    /// fixture has no service. Static screenshot fixtures stay hook-free.
+    pub(crate) fn needs_window_hook(&self) -> bool {
+        !self.shell.deterministic_visual
+            || self.shell.live_test_fixture
+                == Some(crate::fixtures::visual::LiveTestFixture::ExportFallback)
+    }
+
     /// Install the tray + close-to-tray hook once the WinUI window exists.
     /// Runs on the UI thread (subclassing requires the owning thread); the
     /// bool guard makes it a cheap no-op afterwards.
     pub(crate) fn ensure_window_hook(&mut self, context: &ComponentContext<Self>) {
         if self.shell.window_hook_installed
             || self.shell.window_hook_retry_task.is_some()
-            || self.shell.deterministic_visual
+            || !self.needs_window_hook()
         {
             return;
         }
@@ -142,7 +150,7 @@ impl WfdiagShell {
         };
         // The validation switch omits only the notification-area icon. The
         // native wake/lifecycle subclass remains required for event delivery.
-        let tray_disabled = !tray_enabled();
+        let tray_disabled = !tray_enabled() || self.shell.live_test_fixture.is_some();
         let installed = if tray_disabled {
             window::install_without_tray(window)
         } else {

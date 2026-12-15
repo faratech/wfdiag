@@ -221,9 +221,10 @@ function Get-SelectedComboName {
     return $null
 }
 
-function Wait-ExportFormatTextSelection {
+function Wait-ExportFormatSelection {
     param(
         [Parameter(Mandatory = $true)]$Root,
+        [Parameter(Mandatory = $true)][string]$Expected,
         [Parameter(Mandatory = $true)][datetime]$Deadline
     )
 
@@ -243,7 +244,7 @@ function Wait-ExportFormatTextSelection {
                     continue
                 }
                 $selected = Get-SelectedComboName -Combo $element
-                if ($selected -ceq "Text") {
+                if ($selected -ceq $Expected) {
                     return [pscustomobject]@{
                         combo = Get-UiaElementRecord -Element $element
                         selected = $selected
@@ -256,33 +257,47 @@ function Wait-ExportFormatTextSelection {
         }
         Start-Sleep -Milliseconds 125
     } while ((Get-Date) -lt $Deadline)
-    throw "Export format did not normalize to the visible Text selection."
+    throw "Export format did not normalize to the expected $Expected selection."
 }
 
 function Get-TopLevelWindowsByNamePattern {
-    param([Parameter(Mandatory = $true)][string]$Pattern)
+    param([Parameter(Mandatory = $true)][string]$Pattern, $OwnerRoot = $null)
 
     $desktop = [Windows.Automation.AutomationElement]::RootElement
     $windows = $desktop.FindAll(
         [Windows.Automation.TreeScope]::Children,
         [Windows.Automation.Condition]::TrueCondition)
+    # UIA exposes some IFileSaveDialog windows below the owning WinUI
+    # element. Inspect only that process's root in addition to desktop children.
+    $sets = [System.Collections.Generic.List[object]]::new()
+    $sets.Add($windows)
+    if ($null -ne $OwnerRoot) {
+        $sets.Add($OwnerRoot.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [Windows.Automation.ControlType]::Window)))
+    }
+    $seen = [System.Collections.Generic.HashSet[int]]::new()
     $matches = @()
-    for ($index = 0; $index -lt $windows.Count; $index++) {
-        $window = $windows.Item($index)
-        try {
-            $current = $window.Current
-            if ($current.Name -like $Pattern) {
-                $matches += [pscustomobject]@{
-                    element = $window
-                    hwnd = [IntPtr]$current.NativeWindowHandle
-                    processId = [int]$current.ProcessId
-                    name = [string]$current.Name
-                    record = Get-UiaElementRecord -Element $window
+    foreach ($set in $sets) {
+        for ($index = 0; $index -lt $set.Count; $index++) {
+            $window = $set.Item($index)
+            try {
+                $current = $window.Current
+                if ($current.Name -like $Pattern -and $current.NativeWindowHandle -ne 0 -and
+                    $seen.Add($current.NativeWindowHandle)) {
+                    $matches += [pscustomobject]@{
+                        element = $window
+                        hwnd = [IntPtr]$current.NativeWindowHandle
+                        processId = [int]$current.ProcessId
+                        name = [string]$current.Name
+                        record = Get-UiaElementRecord -Element $window
+                    }
                 }
             }
-        }
-        catch {
-            continue
+            catch {
+                continue
+            }
         }
     }
     return $matches
@@ -291,13 +306,14 @@ function Get-TopLevelWindowsByNamePattern {
 function Wait-NewTopLevelWindow {
     param(
         [Parameter(Mandatory = $true)][string]$NamePattern,
-        [Parameter(Mandatory = $true)][int[]]$ExcludedHandles,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][int[]]$ExcludedHandles,
         [int]$RequiredProcessId = 0,
+        $OwnerRoot = $null,
         [Parameter(Mandatory = $true)][datetime]$Deadline
     )
 
     do {
-        $matches = @(Get-TopLevelWindowsByNamePattern -Pattern $NamePattern | Where-Object {
+        $matches = @(Get-TopLevelWindowsByNamePattern -Pattern $NamePattern -OwnerRoot $OwnerRoot | Where-Object {
             [int]$_.hwnd -notin $ExcludedHandles -and
             ($RequiredProcessId -eq 0 -or $_.processId -eq $RequiredProcessId)
         })
@@ -315,6 +331,7 @@ function Wait-NewTopLevelWindow {
 function Close-ExactTopLevelWindow {
     param(
         [Parameter(Mandatory = $true)]$Window,
+        $OwnerRoot = $null,
         [Parameter(Mandatory = $true)][datetime]$Deadline
     )
 
@@ -332,7 +349,7 @@ function Close-ExactTopLevelWindow {
     }
 
     do {
-        $stillOpen = @(Get-TopLevelWindowsByNamePattern -Pattern $Window.name | Where-Object {
+        $stillOpen = @(Get-TopLevelWindowsByNamePattern -Pattern $Window.name -OwnerRoot $OwnerRoot | Where-Object {
             $_.hwnd -eq $Window.hwnd -and $_.processId -eq $Window.processId
         })
         if ($stillOpen.Count -eq 0) {
@@ -550,10 +567,12 @@ try {
 
     # --- Export fallback: empty and unsupported persisted values -----------
     foreach ($case in @(
-        [pscustomobject]@{ name = "empty"; value = "" },
-        [pscustomobject]@{ name = "unsupported"; value = "pdf" }
+        [pscustomobject]@{ name = "empty"; value = ""; expected = "Text"; suffix = "txt" },
+        [pscustomobject]@{ name = "unsupported"; value = "unsupported"; expected = "Text"; suffix = "txt" },
+        [pscustomobject]@{ name = "legacy-pdf"; value = "pdf"; expected = "HTML (print or save as PDF)"; suffix = "html" }
     )) {
         $session = $null
+        $dialog = $null
         $caseEvidence = [ordered]@{
             case = $case.name
             persistedValue = $case.value
@@ -583,19 +602,20 @@ try {
             $root = Get-ReactorUiaRoot -Process $session.process
             Invoke-UiaButtonByName -Root $root -Name "Open Settings" `
                 -Deadline (Get-Date).AddSeconds(10) | Out-Null
-            $selection = Wait-ExportFormatTextSelection -Root $root `
+            $selection = Wait-ExportFormatSelection -Root $root -Expected $case.expected `
                 -Deadline (Get-Date).AddSeconds($StepWaitSeconds)
             Invoke-UiaButtonByName -Root $root -Name "Close Settings" `
                 -Deadline (Get-Date).AddSeconds(10) | Out-Null
 
-            $beforeDialog = @(Get-TopLevelWindowsByNamePattern -Pattern "Export Diagnostic Report")
+            $beforeDialog = @(Get-TopLevelWindowsByNamePattern -Pattern "Export Diagnostic Report" -OwnerRoot $root)
             Invoke-UiaButtonByName -Root $root -Name "Export Report" `
                 -Deadline (Get-Date).AddSeconds(10) | Out-Null
             $dialog = Wait-NewTopLevelWindow -NamePattern "Export Diagnostic Report" `
                 -ExcludedHandles @($beforeDialog | ForEach-Object { [int]$_.hwnd }) `
-                -RequiredProcessId $session.process.Id `
+                -RequiredProcessId $session.process.Id -OwnerRoot $root `
                 -Deadline (Get-Date).AddSeconds($StepWaitSeconds)
 
+            $pickerRecord = $dialog.record
             $dialogDescendants = $dialog.element.FindAll(
                 [Windows.Automation.TreeScope]::Descendants,
                 [Windows.Automation.Condition]::TrueCondition)
@@ -618,25 +638,26 @@ try {
                 }
                 catch { continue }
             }
-            if (-not ($textEvidence | Where-Object {
-                $_ -match '(?i)(\.txt\b|\*\.txt|Text)'
-            })) {
-                throw "The export picker did not expose Text/.txt format evidence."
+            $suffixPattern = "\." + [regex]::Escape($case.suffix) + "\b"
+            if (-not ($textEvidence | Where-Object { $_ -match $suffixPattern })) {
+                throw "The export picker did not expose the expected .$($case.suffix) extension."
             }
-            $cancel = Wait-UniqueUiaButton -Root $dialog.element `
-                -Deadline (Get-Date).AddSeconds(5) -Name "Cancel"
-            Invoke-UiaButtonElement -Element $cancel.element
-            Start-Sleep -Milliseconds 500
+            # The common dialog's Cancel can be a legacy button with no
+            # Invoke pattern. Close the exact observed picker and verify it goes away.
+            Close-ExactTopLevelWindow -Window $dialog -OwnerRoot $root -Deadline (Get-Date).AddSeconds(5)
+            $dialog = $null
+            $null = Wait-UniqueUiaButton -Root $root -Name "Export Report" -Deadline (Get-Date).AddSeconds(10)
 
             $unavailable = Find-UiaElementsByNamePrefix -Root $root `
                 -Prefix "The selected export format is not available"
-            if ($unavailable.Count -gt 0) {
+            if (@($unavailable).Count -gt 0) {
                 throw "The obsolete selected-format-unavailable error was rendered."
             }
             $caseEvidence.result = "passed"
             $caseEvidence.selection = $selection
-            $caseEvidence.picker = $dialog.record
-            $caseEvidence.textEvidence = @($textEvidence | Sort-Object -Unique)
+            $caseEvidence.picker = $pickerRecord
+            # Never retain the picker listing or personal paths in validation artifacts.
+            $caseEvidence.verifiedExtension = $case.suffix
         }
         catch {
             $failures.Add("export-$($case.name): $($_.Exception.Message)")
@@ -644,6 +665,11 @@ try {
             $caseEvidence.error = $_.Exception.Message
         }
         finally {
+            if ($null -ne $dialog) {
+                try {
+                    Close-ExactTopLevelWindow -Window $dialog -OwnerRoot $root -Deadline (Get-Date).AddSeconds(5)
+                } catch { $failures.Add("Picker cleanup failed: $($_.Exception.Message)") }
+            }
             $evidence.exportFallback += $caseEvidence
             if ($null -ne $session) {
                 $closed = Stop-ReactorCandidate -Session $session `

@@ -153,7 +153,7 @@ impl LiveTestFixture {
     }
 
     pub(crate) const fn injects_scan(self) -> bool {
-        true
+        !matches!(self, Self::DeviceManager)
     }
 
     pub(crate) fn permits_actions(self, actions: &[ActionRequest]) -> bool {

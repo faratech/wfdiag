@@ -709,15 +709,21 @@ impl FixPlanPort for ShippingFixPlan {
 
 struct ShippingActions;
 
-struct NativeActionHandle(NativeActionRuntime);
+struct NativeActionHandle<const DEVICE_REVIEW_ONLY: bool>(NativeActionRuntime);
 
-impl ActionHandle for NativeActionHandle {
+impl<const DEVICE_REVIEW_ONLY: bool> ActionHandle for NativeActionHandle<DEVICE_REVIEW_ONLY> {
     fn prepare(
         &self,
         request_id: u64,
         input: ActionPrepareInput,
         snapshot: ActionSnapshot,
     ) -> bool {
+        if DEVICE_REVIEW_ONLY
+            && !matches!(input.actions.as_slice(),[action]
+            if action.remediation_id=="open_device_manager" && action.issue_id.as_deref()==Some("device_manager_errors"))
+        {
+            return false;
+        }
         self.0.prepare(request_id, input, snapshot)
     }
 
@@ -750,18 +756,32 @@ impl ActionHandle for NativeActionHandle {
 
 impl ActionPort for ShippingActions {
     fn start(&self, wake: AiWake) -> Result<ActionSession, String> {
-        let (runtime, events) = NativeActionRuntime::start(Some(wake))
-            .map_err(|error| format!("Native remediation unavailable · {error}"))?;
-        let (runs, snapshot) = runtime.subscribe_run_events();
-        Ok(ActionSession {
-            handle: Box::new(NativeActionHandle(runtime)),
-            events,
-            runs,
-            pending_proposals: snapshot.pending_proposals,
-            history: snapshot.history,
-            active_run: snapshot.active_run,
-        })
+        action_session::<false>(wake)
     }
+}
+
+#[cfg(feature = "validation")]
+pub(super) struct DeviceReviewActions;
+
+#[cfg(feature = "validation")]
+impl ActionPort for DeviceReviewActions {
+    fn start(&self, wake: AiWake) -> Result<ActionSession, String> {
+        action_session::<true>(wake)
+    }
+}
+
+fn action_session<const DEVICE_REVIEW_ONLY: bool>(wake: AiWake) -> Result<ActionSession, String> {
+    let (runtime, events) = NativeActionRuntime::start(Some(wake))
+        .map_err(|error| format!("Native remediation unavailable · {error}"))?;
+    let (runs, snapshot) = runtime.subscribe_run_events();
+    Ok(ActionSession {
+        handle: Box::new(NativeActionHandle::<DEVICE_REVIEW_ONLY>(runtime)),
+        events,
+        runs,
+        pending_proposals: snapshot.pending_proposals,
+        history: snapshot.history,
+        active_run: snapshot.active_run,
+    })
 }
 
 struct ShippingModelCatalog {

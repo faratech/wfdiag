@@ -7,6 +7,10 @@ description = "Application service facade for WFDiag: owns every engine runtime 
 license-file.workspace = true
 publish.workspace = true
 
+[features]
+# Closed action fixture, enabled only by the validation shell.
+validation = []
+
 [dependencies]
 wfdiag-native-chatgpt.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }

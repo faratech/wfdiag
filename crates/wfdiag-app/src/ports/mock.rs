@@ -964,6 +964,29 @@ impl MockPorts {
     }
 }
 
+/// The one validation fixture that may open Device Manager. All evidence,
+/// identity, settings, providers and audit storage are in memory. The normal
+/// approval broker only receives the single prefiltered diagnostic action.
+#[cfg(feature = "validation")]
+#[must_use]
+pub fn device_review_ports() -> AppPorts {
+    let mut mocks = MockPorts::new();
+    mocks.settings_storage.seed(br#"{"autoSave":false,"scanOnStartup":true,"retainHistory":false,"aiEnabled":false,"showNotifications":false,"closeToTray":false}"#.to_vec());
+    mocks.executor = ScriptedExecutor::with_tasks(&["device_errors"]);
+    mocks.executor.script(
+        "device_errors",
+        TaskScript::ok(r#"[{"Name":"Test sensor","ConfigManagerErrorCode":22,"Status":"Error"}]"#),
+    );
+    mocks.system.set_info(Ok(SystemInfo {
+        computer_name: "Validation".into(),
+        os_version: "Windows".into(),
+        is_admin: false,
+    }));
+    let mut ports = mocks.into_ports();
+    ports.ai.actions = Arc::new(super::ai::DeviceReviewActions);
+    ports
+}
+
 /// An in-memory local assistant installer. No network or child processes.
 #[derive(Clone, Default)]
 pub struct MockSetup {

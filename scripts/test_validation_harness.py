@@ -66,6 +66,29 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertNotIn("$footerPattern", live)
         self.assertIn('-Name "Open Settings"', _source("capture-store-baselines.ps1"))
 
+    def test_roadmap_suites_use_local_evidence_and_never_confirm_external_effects(self):
+        for name in ("roadmap", "ai-flows", "remediation"):
+            script = _source(f"test-reactor-{name}.ps1")
+            for key in ("autoSave", "retainHistory", "networkTestsEnabled", "autoFixSafeIssues"):
+                self.assertIn(f"{key} = $false", script)
+        guided = _source("test-reactor-roadmap.ps1")
+        for command in ("Cancel AI request", "Cancel report", "Discard recording", "Check everything"):
+            self.assertIn(command, guided)
+        for command in ("Confirm Ollama setup", "Send reviewed request", "Run repair once"):
+            self.assertNotIn(command, guided)
+        ai = _source("test-reactor-ai-flows.ps1")
+        self.assertIn('$mockEndpoint -cne "http://127.0.0.1:$MockProviderPort"', ai)
+        self.assertIn("MOCK_SUMMARY_ONLY", ai)
+        self.assertIn('declinedReview = "passed"', ai)
+
+    def test_export_validation_checks_each_visible_value_and_native_extension(self):
+        actions = _source("test-reactor-action-regressions.ps1")
+        self.assertIn('value = "pdf"; expected = "HTML (print or save as PDF)"; suffix = "html"', actions)
+        self.assertIn('name = "unsupported"; value = "unsupported"; expected = "Text"; suffix = "txt"', actions)
+        self.assertIn("-RequiredProcessId $session.process.Id -OwnerRoot $root", actions)
+        self.assertIn("verifiedExtension = $case.suffix", actions)
+        self.assertNotIn("$caseEvidence.textEvidence", actions)
+
     def test_remediation_smoke_test_cancels_only_the_initial_review(self):
         script = _source("test-reactor-remediation.ps1")
         self.assertIn("reviewDismissed = $true", script)

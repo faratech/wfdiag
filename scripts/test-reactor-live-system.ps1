@@ -261,7 +261,7 @@ try {
         # preferences or starting a background scan from their saved profile.
         $validationSettings = Join-Path $OutputDirectory ("live-{0}.json" -f [Guid]::NewGuid().ToString("N"))
         [IO.File]::WriteAllText($validationSettings,
-            '{"aiEnabled":false,"autoSave":false,"scanOnStartup":false,"showNotifications":false,"networkTestsEnabled":false}')
+            '{"aiEnabled":false,"autoSave":false,"retainHistory":false,"scanOnStartup":false,"showNotifications":false,"networkTestsEnabled":false}')
     }
     $session = Start-ReactorTestTarget -Target $target -Page "diagnostics" -Seconds $WaitSeconds `
         -ValidationSettings $validationSettings

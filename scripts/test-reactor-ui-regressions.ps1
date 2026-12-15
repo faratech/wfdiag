@@ -373,6 +373,10 @@ function Send-ReactorKeys {
         throw "Could not activate candidate PID $($Process.Id) for keyboard input."
     }
     Start-Sleep -Milliseconds 75
+    $focused = [Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $focused -or $focused.Current.ProcessId -ne $Process.Id) {
+        throw "The candidate does not have keyboard focus. No keys were sent."
+    }
     [Windows.Forms.SendKeys]::SendWait($Keys)
     if ($WaitMilliseconds -gt 0) {
         Start-Sleep -Milliseconds $WaitMilliseconds
@@ -1174,15 +1178,21 @@ function Invoke-NetworkConnectionsRegression {
 }
 
 $session = $null
+$isolatedSettings = Join-Path $outputDirectory ("isolated-" + [guid]::NewGuid().ToString("N") + ".json")
 try {
+    [IO.File]::WriteAllText($isolatedSettings, '{"autoSave":false,"retainHistory":false,"aiEnabled":false,"scanOnStartup":false,"networkTestsEnabled":false,"showNotifications":false}', (New-Object System.Text.UTF8Encoding($false)))
     $session = Start-ReactorCandidate -Executable $resolvedExecutable `
         -Seconds $StartupWaitSeconds -StderrFile $stderrPath -Variables @{
+            WFDIAG_REACTOR_SETTINGS_TEST_PATH = $isolatedSettings
+            WFDIAG_NO_TRAY = "1"
             WFDIAG_REACTOR_PAGE = "diagnostics"
             WFDIAG_REACTOR_WIDTH = "1440"
             WFDIAG_REACTOR_HEIGHT = "1000"
         }
     $process = $session.process
     $script:ReactorUiRegressionProcess = $process
+    & (Join-Path $PSScriptRoot "capture-window.ps1") -ResizeOnly `
+        -ProcessId $process.Id -LogicalWidth 1440 -LogicalHeight 1000
     $process.Refresh()
     Assert-CandidateRunning
     Assert-NoWebViewModules -Process $process
@@ -1250,6 +1260,7 @@ finally {
             $failures.Add("Candidate cleanup failed: $($_.Exception.Message)")
         }
     }
+    Remove-Item -LiteralPath $isolatedSettings -Force -ErrorAction SilentlyContinue
 }
 
 if (Test-Path -LiteralPath $stderrPath -PathType Leaf) {

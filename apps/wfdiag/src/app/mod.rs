@@ -193,8 +193,9 @@ impl Component for WfdiagShell {
         } else {
             "17 collected · 0 errors".to_string()
         };
-        let deterministic_visual =
-            fixture_mode || visual_state != VisualState::Live || live_test_fixture.is_some();
+        let deterministic_visual = fixture_mode
+            || visual_state != VisualState::Live
+            || live_test_fixture.is_some_and(LiveTestFixture::injects_scan);
 
         // One engine, started once. The fixture modes deliberately keep
         // `app: None`, which is what makes a screenshot capture incapable of
@@ -202,7 +203,19 @@ impl Component for WfdiagShell {
         let (app, app_events) = if deterministic_visual {
             (None, None)
         } else {
-            match start_application_service(true) {
+            #[cfg(feature = "validation")]
+            let started = if live_test_fixture == Some(LiveTestFixture::DeviceManager) {
+                AppService::start(
+                    wfdiag_app::AppConfig::default(),
+                    wfdiag_app::ports::mock::device_review_ports(),
+                )
+                .map_err(|e| e.to_string())
+            } else {
+                start_application_service(true)
+            };
+            #[cfg(not(feature = "validation"))]
+            let started = start_application_service(true);
+            match started {
                 Ok((service, events)) => {
                     events.set_wake_handler(UiWakeHandler::new(ui_wake::notify));
                     (Some(service), Some(events))
@@ -526,7 +539,7 @@ impl Component for WfdiagShell {
         // CreateWindow commands. Use that ordering to bootstrap the Win32
         // bridge exactly once on the healthy path; bounded background retry
         // is reserved for a genuinely slow or rejected hook installation.
-        let window_hook_bootstrap = !self.shell.deterministic_visual
+        let window_hook_bootstrap = self.needs_window_hook()
             && !self.shell.window_hook_installed
             && self.shell.window_hook_retry_task.is_none();
         let window_hook_sender = context.sender();

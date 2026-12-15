@@ -74,9 +74,24 @@ function Find-StatusText {
     throw "Status beginning with '$AcceptedPrefix' was not observed in time."
 }
 
-$session = Start-ReactorTestTarget -Target $target -Page "diagnostics"
-
+$session = $null
+$validationSettings = $null
 try {
+    if ($null -eq $target.Installed) {
+        # A validation run must never inherit the user's automatic-fix policy
+        # or write its scan into the user's normal troubleshooting history.
+        $validationSettings = Join-Path $outputDirectory ("review-" + [guid]::NewGuid().ToString("N") + ".json")
+        [IO.File]::WriteAllText($validationSettings, (@{
+            autoSave = $false
+            retainHistory = $false
+            autoFixSafeIssues = $false
+            networkTestsEnabled = $false
+            scanOnStartup = $false
+            showNotifications = $false
+            aiEnabled = $false
+        } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    }
+    $session = Start-ReactorTestTarget -Target $target -Page "diagnostics" -ValidationSettings $validationSettings
     $process = $session.process
     $process.Refresh()
     Assert-NoWebViewModules -Process $process
@@ -161,6 +176,7 @@ catch {
 }
 finally {
     try {
+        if ($null -eq $session) { throw "Candidate did not start." }
         $close = Stop-ReactorCandidate -Session $session `
             -ExecutablePaths @($resolvedExecutable) -GraceSeconds 8
         $evidence.gracefulClose = $close.gracefulClose
@@ -174,6 +190,9 @@ finally {
     }
     catch {
         $failures.Add("Cleanup failed: $($_.Exception.Message)")
+    }
+    if ($validationSettings) {
+        Remove-Item -LiteralPath $validationSettings -Force -ErrorAction SilentlyContinue
     }
 }
 
