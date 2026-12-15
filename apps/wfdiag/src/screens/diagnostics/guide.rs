@@ -127,7 +127,7 @@ fn icon(symptom: Symptom) -> FaIcon {
         Symptom::Audio => FaIcon::Gear,
         Symptom::Printer => FaIcon::List,
         Symptom::Security => FaIcon::ShieldHalved,
-        Symptom::Startup => FaIcon::ClockRotateLeft,
+        Symptom::Startup | Symptom::Sleep => FaIcon::ClockRotateLeft,
     }
 }
 
@@ -452,6 +452,17 @@ impl DiagnosticsScreen {
                 .take(if advanced { usize::MAX } else { 2 })
             {
                 facts.push(pair(p, &item.title, &item.detail));
+            }
+            if symptom == Symptom::Sleep
+                && let Some(at) = case.insights.last_wake
+            {
+                facts.push(button(
+                    p,
+                    "Show wake on timeline",
+                    vc.message(Message::Diagnostics(Msg::Incident(
+                        guidance::IncidentAction::Around(at),
+                    ))),
+                ));
             }
             if self.guidance.recommendation.is_none()
                 && self.guidance.suggestion.is_none()

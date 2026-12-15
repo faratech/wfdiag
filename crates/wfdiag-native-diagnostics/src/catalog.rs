@@ -331,6 +331,13 @@ pub fn get_all_tasks() -> Vec<DiagnosticTask> {
             admin_required: false,
         },
         DiagnosticTask {
+            id: "sleep_history".to_string(),
+            name: "Sleep and wake history".to_string(),
+            description: "Read recent sleep, wake and restart events and the last reported wake source".to_string(),
+            category: "Logs".to_string(),
+            admin_required: false,
+        },
+        DiagnosticTask {
             id: "event_codes_critical".to_string(),
             name: "Critical Event Codes".to_string(),
             description: "Crash, disk and hardware error events (7 days)".to_string(),
@@ -493,6 +500,7 @@ pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
             "disk_usage" => diagnostics.get_disk_usage(),
             "defender_health" => diagnostics.get_defender_health(),
             "network_path" => diagnostics.get_network_path(),
+            "sleep_history" => diagnostics.get_sleep_history(),
             "event_codes_critical" => diagnostics.get_critical_event_codes(),
             "pending_reboot" => diagnostics.get_pending_reboot(),
             "device_errors" => diagnostics.get_device_errors(),

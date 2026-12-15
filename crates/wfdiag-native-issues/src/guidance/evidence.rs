@@ -49,6 +49,8 @@ pub struct Insights {
     pub details: Vec<EvidenceDetail>,
     /// Successful, structured System and Application error log collection.
     #[serde(default)]
+    pub last_wake: Option<Timestamp>,
+    #[serde(default)]
     pub error_log_checked: bool,
     pub events: Vec<TimelineItem>,
     pub observations: Vec<Observation>,
@@ -130,6 +132,7 @@ impl Insights {
                 }
             }
         }
+        out.sleep_history(ctx);
         out.connectivity(ctx);
         out.protection(ctx);
         out.storage_consumers(ctx);
@@ -378,6 +381,84 @@ impl Insights {
         top.sort_by_key(|(_, stats)| std::cmp::Reverse(stats.0));
         for (name, (ms, count)) in top.into_iter().take(4) {
             self.detail(Symptom::Startup,&name,format!("Windows reported {count} delayed starts in 30 days. Largest additional delay was {ms} ms."));
+        }
+    }
+
+    fn sleep_history(&mut self, ctx: &DetectCtx<'_>) {
+        let Some(history) = ctx.cached_task_json("sleep_history") else {
+            if ctx.results.get_task_result("sleep_history").is_some() {
+                self.detail(Symptom::Sleep,"Sleep history unavailable","Windows could not read the power events. Check the collection result and try again.".into());
+            }
+            return;
+        };
+        let observed = |field: &Value| time(field).filter(|at| *at <= ctx.now);
+        let pair = &history["pair"];
+        let latest = observed(&pair["wake_at"]);
+        let boundary = observed(&history["last_boundary"]);
+        let last_entry = observed(&history["last_entry"]);
+        let last_resume = observed(&history["last_resume"]);
+        let risk = if history["incomplete"] == false {
+            ""
+        } else {
+            " Some power records were unavailable. The history may be incomplete."
+        };
+        let boundary_note = if boundary.is_some() && boundary > latest {
+            " Windows also recorded a newer startup or shutdown. This is separate from a wake."
+        } else if last_entry > latest && last_entry > last_resume {
+            " A later sleep entry has no matching return."
+        } else if last_resume
+            .is_some_and(|r| latest.is_none_or(|t| r.secs > t.secs.saturating_add(300)))
+        {
+            " A later resume has no confirmed sleep interval."
+        } else {
+            ""
+        };
+        let confirmed = observed(&pair["sleep_at"])
+            .zip(latest)
+            .filter(|(s, w)| w > s && !boundary.is_some_and(|b| b >= *s && b <= *w));
+        if let Some((start, end)) = confirmed {
+            let elapsed = end.secs - start.secs;
+            let state = match pair["kind"].as_str() {
+                Some("standby") => "Modern Standby",
+                Some("sleep") => "Sleep",
+                _ => "Low-power state",
+            };
+            let duration = format!(
+                "{} h {} min {} s",
+                elapsed / 3600,
+                elapsed / 60 % 60,
+                elapsed % 60
+            );
+            let source = string(&pair["wake_source"]).map_or_else(
+                || "Unknown. Windows did not identify a wake source.".to_string(),
+                |s| format!("Windows reported {s}."),
+            );
+            self.detail(
+                Symptom::Sleep,
+                "Last confirmed interval",
+                format!(
+                    "{state} · {} to {} UTC · {duration}.{boundary_note}{risk}",
+                    start.format("%Y-%m-%d %H:%M:%S"),
+                    end.format("%Y-%m-%d %H:%M:%S")
+                ),
+            );
+            self.detail(Symptom::Sleep, "Reported wake source", source.clone());
+            self.event(
+                TimelineSource::Power,
+                start,
+                "Entered low power",
+                state.into(),
+            );
+            self.event(
+                TimelineSource::Power,
+                end,
+                "Windows resumed",
+                format!("{duration} elapsed. {source}"),
+            );
+            self.last_wake = Some(end);
+        } else {
+            self.detail(Symptom::Sleep,"No confirmed sleep and wake pair",format!(
+                "There is no complete interval in the checked seven days. The wake source is unknown.{boundary_note}{risk}"));
         }
     }
 

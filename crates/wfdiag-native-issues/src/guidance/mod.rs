@@ -41,6 +41,7 @@ pub enum Symptom {
     Printer,
     Security,
     Startup,
+    Sleep,
 }
 
 pub struct Guide {
@@ -52,7 +53,7 @@ pub struct Guide {
 }
 
 use Symptom::{
-    Audio, Battery, Crash, Gaming, Internet, Printer, Security, Slow, Space, Startup, Update,
+    Audio, Battery, Crash, Gaming, Internet, Printer, Security, Sleep, Slow, Space, Startup, Update,
 };
 
 pub const GUIDES: &[Guide] = &[
@@ -195,6 +196,13 @@ pub const GUIDES: &[Guide] = &[
         ],
         goal: "Review protection status, firewall settings, updates and restart requirements.",
         next: "Review any alerts in Windows Security. A clear result here cannot rule out every threat.",
+    },
+    Guide {
+        symptom: Sleep,
+        label: "Sleep and unexpected wake-ups",
+        checks: &["sleep_history", "event_codes_critical", "event_logs"],
+        goal: "Find the most recent confirmed sleep and wake, including the source Windows recorded. This reads logs without changing settings.",
+        next: "Note when you ask Windows to sleep, then recheck after waking. A sleep entry and a quick return indicate a short sleep. Without an entry, verify whether the PC went to sleep.",
     },
     Guide {
         symptom: Startup,

@@ -61,6 +61,7 @@ fn title(symptom: Option<Symptom>) -> String {
 fn question(symptom: Option<Symptom>) -> &'static str {
     match symptom {
         Some(Symptom::Slow) => "Which reading should I check while the PC is slow?",
+        Some(Symptom::Sleep) => "What should I check to distinguish a wake from a restart?",
         Some(Symptom::Startup) => "What should I compare at my next startup?",
         Some(Symptom::Internet) => "Which connection check would narrow this down?",
         Some(Symptom::Update) => "What should I verify before retrying Windows Update?",

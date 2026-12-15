@@ -17,6 +17,7 @@ pub enum TimelineSource {
     Display,
     Critical,
     Dump,
+    Power,
     InstallDate,
     Between(Timestamp),
     Recording,
@@ -37,6 +38,7 @@ impl TimelineSource {
             Self::Display => "System display log",
             Self::Critical => "System event summary",
             Self::Dump => "Crash dump",
+            Self::Power => "Windows power log",
             Self::InstallDate => "Installed programs · day only",
             Self::Between(_) => "Between observations",
             Self::Recording | Self::Mark => "Live Monitor",
@@ -53,6 +55,7 @@ impl TimelineSource {
             Self::Application | Self::Display => Some("event_logs"),
             Self::Critical => Some("event_codes_critical"),
             Self::Dump => Some("minidump"),
+            Self::Power => Some("sleep_history"),
             Self::InstallDate => Some("installed_programs"),
             _ => None,
         }
@@ -60,6 +63,7 @@ impl TimelineSource {
 
     const fn guide(self) -> Option<Symptom> {
         match self {
+            Self::Power => Some(Symptom::Sleep),
             Self::Display => Some(Symptom::Gaming),
             Self::Update => Some(Symptom::Update),
             Self::Application | Self::Critical | Self::Dump => Some(Symptom::Crash),

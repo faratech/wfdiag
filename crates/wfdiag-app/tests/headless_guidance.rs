@@ -1733,3 +1733,38 @@ fn storage_growth_uses_the_selected_known_good_scan_and_stays_out_of_raw_changes
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn sleep_profile_only_reads_local_evidence_and_exposes_a_wake_on_the_timeline() {
+    let mut mocks = setup();
+    mocks.executor = ScriptedExecutor::with_tasks(&[
+        "os_info",
+        "comp_system",
+        "sleep_history",
+        "event_codes_critical",
+        "event_logs",
+        "network_path",
+    ]);
+    mocks.executor.script("sleep_history",TaskScript::ok(r#"{"incomplete":false,"pair":{"sleep_at":900,"wake_at":1000,"wake_source":"USB device","kind":"windows"}}"#));
+    let mut h = boot_with("sleep_history", mocks);
+    scan(&mut h, start(Symptom::Sleep));
+    let snap = h.service.snapshot();
+    assert_eq!(
+        snap.scan.task_ids,
+        [
+            "os_info",
+            "comp_system",
+            "sleep_history",
+            "event_codes_critical",
+            "event_logs"
+        ]
+    );
+    assert!(
+        snap.guidance
+            .timeline
+            .iter()
+            .any(|e| e.title == "Windows resumed")
+    );
+    assert_eq!(snap.guidance.current.as_ref().unwrap().attempts.len(), 0);
+    h.shutdown(Duration::from_secs(2));
+}

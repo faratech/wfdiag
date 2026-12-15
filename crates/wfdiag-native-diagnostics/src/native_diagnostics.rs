@@ -298,6 +298,37 @@ impl NativeDiagnostics {
         Ok(report)
     }
 
+    /// A read-only, bounded query of three System log providers. A gap
+    /// prevents reconstruction from individual kernel transitions.
+    pub fn get_sleep_history(&self) -> Result<Value> {
+        use crate::sleep_history::{GENERAL, POWER, TROUBLESHOOTER, summarize};
+        const LIMIT: usize = 128;
+        let mut available = false;
+        let mut incomplete = false;
+        let mut records = Vec::new();
+        for (provider, ids) in [
+            (TROUBLESHOOTER, &[1u32][..]),
+            (POWER, &[41, 42, 107, 506, 507]),
+            (GENERAL, &[12, 13]),
+        ] {
+            if let Ok(batch) = Self::query_event_records("System", provider, ids, 7, LIMIT) {
+                available = true;
+                incomplete |= batch.incomplete || batch.records.len() == LIMIT;
+                records.extend(batch.records);
+            } else {
+                incomplete = true;
+            }
+        }
+        if !available {
+            anyhow::bail!("Windows sleep and wake events could not be read.");
+        }
+        Ok(summarize(
+            records,
+            incomplete,
+            wfdiag_native_issues::Timestamp::now(),
+        ))
+    }
+
     fn query_event_records(
         channel: &str,
         source: &str,

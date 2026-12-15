@@ -24,6 +24,9 @@ mod dump_files;
 mod event_record;
 
 #[cfg(any(windows, test))]
+mod sleep_history;
+
+#[cfg(any(windows, test))]
 mod update_events;
 
 /// Portable network-path verdict (probe constants, decision table).

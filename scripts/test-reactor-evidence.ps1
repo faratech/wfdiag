@@ -83,7 +83,7 @@ try {
             if ($layout.allProfiles) {
                 $profiles += @("Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
                     "Printer problems", "Slow startup", "Security concerns", "My PC is slow",
-                    "Crashes or freezing", "Games or graphics", "Low disk space", "Check everything")
+                    "Crashes or freezing", "Games or graphics", "Low disk space", "Sleep and unexpected wake-ups", "Check everything")
             }
             $mock = [ordered]@{
                 applicationVersion = $version
@@ -95,7 +95,7 @@ try {
                     [ordered]@{name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=660}
                 })
                 health = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
-                features = @("12 choices plus quick and full actions", "Simplified and advanced views",
+                features = @("13 choices plus quick and full actions", "Simplified and advanced views",
                     "Targeted recheck", "Private note and symptom state", "Reliability timeline",
                     "Edited forum draft preview", "Review and cancel public and support sharing",
                     "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts")

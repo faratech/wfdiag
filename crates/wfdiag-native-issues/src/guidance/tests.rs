@@ -62,7 +62,7 @@ fn areas_are_exhaustive_and_partial_runs_are_never_all_clear() {
             .map(|g| g.symptom)
             .collect::<HashSet<_>>()
             .len(),
-        11
+        12
     );
     let shipping_tasks = crate::diagnostics::get_all_tasks();
     for guide in GUIDES {
@@ -591,5 +591,49 @@ fn dated_feedback_is_scoped_even_when_rechecks_share_a_second_or_roll_off() {
     assert_eq!(
         serde_json::from_slice::<Case>(&serde_json::to_vec(&c).unwrap()).unwrap(),
         c
+    );
+}
+
+#[test]
+fn wake_summary_preserves_source_duration_gaps_and_calendar_evidence() {
+    let collect = |value| Insights::collect(&ctx(&evidence(&[("sleep_history", value)])));
+    let reading = json!({"incomplete":false,"pair":{"sleep_at":100,"wake_at":3765,"kind":"sleep","wake_source":"USB keyboard"}});
+    let observed = collect(reading.clone());
+    assert_eq!(observed.last_wake, Some(Timestamp::from_secs(3765)));
+    assert!(
+        observed
+            .details
+            .iter()
+            .any(|d| d.detail.contains("1 h 1 min 5 s"))
+    );
+    assert!(
+        observed
+            .details
+            .iter()
+            .any(|d| d.detail.contains("USB keyboard"))
+    );
+    assert_eq!(observed.events.len(), 2);
+    assert!(
+        observed
+            .events
+            .iter()
+            .all(|e| e.source == TimelineSource::Power)
+    );
+    let mut crossed = reading;
+    crossed["last_boundary"] = 500.into();
+    let unavailable = collect(crossed);
+    assert!(unavailable.last_wake.is_none());
+    assert!(unavailable.details[0].title.contains("No confirmed"));
+    let partial = collect(json!({"incomplete":true,"last_boundary":111,"pair":null}));
+    assert!(partial.details[0].detail.contains("incomplete"));
+    assert!(partial.details[0].detail.contains("separate from a wake"));
+    let unknown =
+        collect(json!({"incomplete":false,"pair":{"sleep_at":100,"wake_at":102,"kind":"standby"}}));
+    assert!(unknown.details.iter().any(|d| d.detail.contains("Unknown")));
+    assert!(
+        unknown
+            .details
+            .iter()
+            .any(|d| d.detail.contains("Modern Standby"))
     );
 }

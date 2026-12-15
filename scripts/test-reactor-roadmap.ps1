@@ -122,12 +122,12 @@ try {
     $choices = @(
         "Audio or Bluetooth", "Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
         "Printer problems", "Slow startup", "Security concerns", "My PC is slow", "Crashes or freezing",
-        "Games or graphics", "Low disk space", "Check everything"
+        "Games or graphics", "Low disk space", "Sleep and unexpected wake-ups", "Check everything"
     )
     foreach ($label in $choices + @("Quick Scan", "Full Scan")) {
         $null = Find-RoadmapButton $label
     }
-    $report.features += "12 choices plus quick and full actions"
+    $report.features += "13 choices plus quick and full actions"
     foreach ($label in $choices) {
         if ($report.profiles.Count -gt 0) {
             if (-not $AllProfiles) { break }

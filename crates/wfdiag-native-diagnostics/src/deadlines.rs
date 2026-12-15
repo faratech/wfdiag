@@ -28,6 +28,7 @@ const DEADLINES: &[(&str, u64)] = &[
     // Event-log channels and large WMI classes.
     ("event_logs", 90),
     ("windows_update_events", 90),
+    ("sleep_history", 90),
     ("event_codes_critical", 90),
     ("installed_programs", 90),
     ("store_apps", 90),
