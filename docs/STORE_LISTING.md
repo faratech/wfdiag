@@ -4,147 +4,43 @@
 WindowsForum Diagnostics
 
 ## Short Description (Max 100 characters)
-Professional Windows system diagnostic tool with AI-powered analysis and real-time monitoring.
+
+Find out why Windows is slow, what changed and which check to try next.
 
 ## Description (Max 10,000 characters)
 
-### Overview
-WindowsForum Diagnostics is a comprehensive Windows system analysis tool designed for IT professionals, system administrators, and power users who need deep insights into their Windows systems. With its modern Fluent UI design and powerful diagnostic capabilities, it provides everything you need to troubleshoot, monitor, and optimize Windows 10 and Windows 11 computers.
+Choose a problem such as a slow startup, a crash or an unreliable Wi-Fi connection. WindowsForum Diagnostics looks for evidence on your PC and explains what to try next. You can use the built-in checks and explanations without an AI account.
 
-### Key Features
+Choose from 12 symptom guides. WFDiag includes 53 diagnostic tasks and 37 issue rules. Access, hardware and your choices determine which checks can run. <!-- wfdiag-scope -->
 
-**🔍 Comprehensive System Analysis**
-• Quick Scan (30 seconds) - Essential system checks for immediate insights
-• Full Scan (3-5 minutes) - Complete analysis of all system components
-• 100+ diagnostic checks covering hardware, software, security, and performance
-• Detailed reports with actionable recommendations
+### Start with the problem
 
-**📊 Real-Time System Monitoring**
-• Live CPU, memory, disk, and network usage graphs
-• Process monitoring with resource consumption tracking
-• Network connection analysis
-• Performance metrics updated every second
+- Search for a symptom in everyday words or run Quick Scan for a general check.
+- See the most relevant finding, how strong the evidence is and when it was collected. Open Advanced for more detail.
+- Look at a running app, recent crashes and hangs, or a timeline around the moment something went wrong.
+- Review the requested checks in a WindowsForum checklist before running them.
 
-**🤖 AI-Powered Intelligence**
-• OpenAI integration for advanced system analysis
-• Intelligent issue detection and resolution suggestions
-• Natural language explanations of complex system problems
-• Automated troubleshooting recommendations
+### Catch an intermittent problem
 
-**💾 Scan History & Comparison**
-• Automatic saving of all scan results
-• Compare multiple scans to track changes over time
-• Identify new issues or improvements between scans
-• Export historical data for documentation
+- Watch CPU, memory, disk and network activity. GPU and NPU measurements depend on your hardware.
+- Record up to two minutes while a slowdown happens and mark the moment to review nearby activity.
+- Record adapter changes locally. Repeated connection tests require separate approval and can reveal your network address to the test destinations.
 
-**🛡️ Security Analysis**
-• Windows Defender status and configuration check
-• Firewall settings verification
-• Security update status monitoring
-• User Account Control (UAC) assessment
-• BitLocker encryption status
+### Know what changed
 
-**🔧 Hardware Diagnostics**
-• CPU information and temperature monitoring
-• RAM analysis including speed and capacity
-• Storage health (SSD/HDD) with S.M.A.R.T. data
-• Graphics adapter and driver information
-• USB device enumeration
-• TPM (Trusted Platform Module) status
+- Compare with a working scan, review your local notes and recheck a finding after trying a step.
+- Review repair steps before confirming. Automatic fixes for eligible low-risk actions are off by default.
+- Keep a scan and its rechecks out of History or remove an individual saved session. Saved scans use encryption tied to your Windows account.
 
-**📁 Software & Driver Analysis**
-• Installed programs inventory
-• Windows services status and configuration
-• Driver versions and digital signature verification
-• Windows Update history
-• Event log analysis for errors and warnings
+### Choose what to share
 
-**📤 Export & Sharing Options**
-• Export to JSON for programmatic processing
-• Plain text reports for documentation
-• HTML formatted reports for presentations
-• Direct clipboard copy functionality
-• WindowsForum community sharing integration
+Preview a WindowsForum post, clipboard summary, email draft or support package. Public and Support reports omit raw output and local notes. A private file may contain personal information. Review anything you enter yourself, including a forum title.
 
-**🎨 Modern User Experience**
-• Beautiful Fluent UI design with dark theme
-• Intuitive tab-based navigation
-• Responsive and accessible interface
-• Professional visualizations and charts
-• Customizable settings and preferences
+Optional AI can explain a reviewed summary. Choose a supported local model, a signed-in service or an API provider. Remote services may charge for use. Windows AI requires the registered Store app and eligible hardware, policies and components. Some system checks require administrator access.
 
-### What's Analyzed
+### Requirements and support
 
-**System Information**
-- Operating system version and build
-- BIOS/UEFI information
-- System uptime and boot time
-- Computer name and domain
-- Environment variables
-
-**Hardware Components**
-- Processor details and capabilities
-- Memory configuration and usage
-- Storage devices and partitions
-- Network adapters and configuration
-- Display adapters and monitors
-
-**Performance Metrics**
-- Resource utilization trends
-- Startup program impact
-- Service dependencies
-- Memory usage patterns
-- Disk I/O statistics
-
-**Network Diagnostics**
-- IP configuration (IPv4/IPv6)
-- DNS settings and resolution
-- Active network connections
-- Routing tables
-- Network adapter statistics
-
-**Windows Features**
-- Installed Windows features
-- Optional features status
-- Windows capabilities
-- Store apps inventory
-
-### Use Cases
-
-**IT Professionals**
-Quickly diagnose client computers, generate professional reports for documentation, and identify system issues before they become critical problems.
-
-**System Administrators**
-Monitor system health across multiple machines, track configuration changes over time, and ensure compliance with organizational policies.
-
-**Technical Support**
-Gather comprehensive system information for troubleshooting, share diagnostic results with team members, and provide data-driven solutions to users.
-
-**Power Users**
-Understand your system's performance characteristics, optimize Windows configuration, and maintain peak system performance.
-
-### Privacy & Security
-• All diagnostics run locally on your computer
-• No data is sent to external servers without your explicit consent
-• OpenAI integration is optional and requires your own API key
-• Secure storage of scan results with encryption support
-• Full control over what information is exported or shared
-
-### System Requirements
-• Windows 10 version 1803 (17763) or later
-• Windows 11 (all versions)
-• 100 MB available storage
-• Internet connection (optional, for AI features)
-• Administrator privileges recommended for full functionality
-
-### Premium Features
-The core diagnostic functionality is completely free. Optional AI-powered analysis requires an OpenAI API key (sold separately).
-
-### Support & Community
-Join the WindowsForum community for tips, discussions, and support from fellow Windows enthusiasts and IT professionals. Share your diagnostic results directly with the community for collaborative troubleshooting.
-
-### Regular Updates
-We continuously improve WindowsForum Diagnostics with new diagnostic checks, performance enhancements, and feature additions based on user feedback and Windows updates.
+Windows desktop on x64 or ARM64. The Store installs the required Windows App Runtime. Contact WindowsForum for help with troubleshooting or sharing a report.
 
 ---
 
@@ -175,28 +71,9 @@ support@windowsforum.com
 ## Privacy Policy URL
 https://windowsforum.com/privacy
 
-## Release Notes (Version 2.1.1)
+## Release notes
 
-### What's New
-• Modern Fluent UI redesign with enhanced dark theme
-• New scan history and comparison features
-• AI-powered system analysis with OpenAI integration
-• Real-time system monitoring dashboard
-• OAuth authentication for WindowsForum community
-• Improved export formats (JSON, HTML, Plain Text)
-• Enhanced network diagnostics
-• Performance optimizations for faster scans
-
-### Bug Fixes
-• Fixed memory leak in long-running monitoring sessions
-• Resolved issues with Windows 11 24H2 compatibility
-• Corrected driver signature verification errors
-• Fixed export encoding for international characters
-
-### Known Issues
-• Some antivirus software may flag diagnostic operations (false positive)
-• TPM information requires administrator privileges
-• Real-time monitoring may impact battery life on laptops
+Use the current reviewed plain-text section of [Store release notes](STORE_RELEASE_NOTES.md). Verify the listing and screenshots in Partner Center before publication.
 
 ## Screenshots Required
 1. Main dashboard with scan options (1920x1080)
@@ -210,7 +87,7 @@ https://windowsforum.com/privacy
 
 ## App Features (Bullet Points for Store)
 • Free comprehensive Windows diagnostics
-• 100+ system checks
+• Guided troubleshooting, reviewed checklists and optional connection tests
 • Real-time performance monitoring
 • AI-powered analysis (optional)
 • Scan history and comparison
@@ -230,7 +107,7 @@ https://windowsforum.com/privacy
 Free
 
 ## In-app Purchases
-None (Users provide their own OpenAI API key if desired)
+None. Third-party AI services may have separate accounts and charges.
 
 ## Content Rating Declaration
 • No violence
@@ -242,5 +119,5 @@ None (Users provide their own OpenAI API key if desired)
 ## Certification Notes
 • Uses Windows Management Instrumentation (WMI)
 • Requires full trust capability for system diagnostics
-• Network access for optional AI features
+• Network access for optional AI, web grounding and connection tests
 • File system access for export functionality

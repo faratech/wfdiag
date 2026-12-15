@@ -40,7 +40,7 @@ def archive_instructions(root: Path, arch: str) -> str:
     return (
         f"WindowsForum Diagnostics for {arch} (framework-dependent ZIP)\n\n"
         f"1. Install Windows App Runtime {release} or later in the same framework family.\n"
-        f"   Required framework: {family}, minimum package version {floor}.\n"
+        f"   Install {family}, minimum package version {floor}.\n"
         f"   Microsoft installer for {arch}\n   {installer(release, arch)}\n"
         f"   Microsoft download directory\n   {DOWNLOADS}\n"
         "2. Extract the ZIP and run wfdiag.exe.\n\n"
@@ -49,10 +49,56 @@ def archive_instructions(root: Path, arch: str) -> str:
     )
 
 
+def catalog_counts(root: Path) -> tuple[int, int, int]:
+    """Count actual catalog entries and reject syntax drift or duplicate IDs."""
+    def count(path: str, start: str, finish: str, kind: str, key: str) -> int:
+        text = (root / path).read_text(encoding="utf-8")
+        table = text.split(start, 1)[-1].partition(finish)[0]
+        rows = re.findall(rf"(?m)^\s*{kind}\s*\{{", table)
+        names = re.findall(rf'(?m)^\s*{kind}\s*\{{\s*{key}:\s*"?([a-zA-Z0-9_]+)', table)
+        if start not in text or not names or len(set(names)) != len(rows):
+            raise ValueError(f"Check {kind} catalog syntax and identities in {path}")
+        return len(names)
+
+    tasks = count("crates/wfdiag-native-diagnostics/src/catalog.rs",
+                  "pub fn get_all_tasks()", "\n}", "DiagnosticTask", "id")
+    rules = count("crates/wfdiag-native-issues/src/issue_catalog.rs",
+                  "pub fn catalog()", "\n}", "IssueSpec", "id")
+    guides = count("crates/wfdiag-native-issues/src/guidance/mod.rs",
+                   "pub const GUIDES:", "\n];", "Guide", "symptom")
+    return tasks, rules, guides
+
+
+def release_notes(root: Path, version: str) -> str:
+    """Use only the reviewed version section, including for lightweight tags."""
+    canonical = json.loads((root / "version.json").read_text(encoding="utf-8"))["version"]
+    if version != canonical or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("Release notes must match version.json")
+    text = (root / "docs/STORE_RELEASE_NOTES.md").read_text(encoding="utf-8")
+    sections = re.split(r"(?m)^## Version ([0-9.]+)[ \t]*$", text)
+    matches = [body for v, body in zip(sections[1::2], sections[2::2]) if v == version]
+    if len(matches) != 1:
+        raise ValueError(f"Expected a single reviewed notes section for {version}")
+    notes = matches[0].partition("\n---")[0].strip()
+    if not notes or len(notes.replace("\n", "\r\n").encode("utf-16-le")) > 3000:
+        raise ValueError("Store release notes must fit the 1,500 character limit")
+    if re.search(r"(?m)^#|\*\*|`|\]\(", notes):
+        raise ValueError("Use plain text for the current Store release notes")
+    return notes
+
+
 def generated_lines(root: Path) -> dict[str, dict[str, str]]:
     _, release, floor = runtime(root)
+    tasks, rules, guides = catalog_counts(root)
     return {
+        "docs/STORE_LISTING.md": {
+            "scope": f"Choose from {guides} symptom guides. WFDiag includes {tasks} diagnostic tasks and {rules} issue rules. Access, hardware and your choices determine which checks can run.",
+        },
         "README.md": {
+            "tasks": f"- **{tasks} diagnostic tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance and debugging.",
+            "guides": f"- **Guided checks** for {guides} common symptoms, plus a complete inventory.",
+            "rules": f"- **{rules} deterministic issue rules** with explicit verified, detected and unknown outcomes.",
+
             "runtime": (
                 f"- **[Windows App Runtime {release}]({DOWNLOADS})** or later in the same family "
                 f"(minimum framework version {floor}) for the framework-dependent ZIP. "
@@ -71,7 +117,9 @@ def update_documents(root: Path, write: bool) -> None:
             marker = f"<!-- wfdiag-{key} -->"
             if text.count(marker) != 1:
                 raise ValueError(f"{filename} must have exactly one {key} marker")
-            text = re.sub(rf"^.*{re.escape(marker)}[ \t]*$", lambda _: f"{line} {marker}", text, flags=re.M)
+            text, count = re.subn(rf"^.*{re.escape(marker)}[ \t]*$", lambda _: f"{line} {marker}", text, flags=re.M)
+            if count != 1:
+                raise ValueError(f"Invalid generated line for {key} in {filename}")
         if text != original:
             if not write:
                 raise ValueError(f"{filename} is stale. Run python scripts/release_content.py sync")
@@ -86,10 +134,16 @@ def main() -> None:
     instructions = commands.add_parser("instructions")
     instructions.add_argument("--arch", choices=ARCHITECTURES, required=True)
     instructions.add_argument("--output", type=Path, required=True)
+    notes = commands.add_parser("notes")
+    notes.add_argument("--version", required=True)
+    notes.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "instructions":
         args.output.write_text(archive_instructions(ROOT, args.arch), encoding="utf-8", newline="\r\n")
+    elif args.action == "notes":
+        args.output.write_text(release_notes(ROOT, args.version) + "\n", encoding="utf-8")
     else:
+        release_notes(ROOT, json.loads((ROOT / "version.json").read_text())["version"])
         update_documents(ROOT, args.action == "sync")
         print("Release content matches the product configuration.")
 

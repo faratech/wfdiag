@@ -2,12 +2,13 @@
 
 ## Version 2.6.3
 
-- Choose a symptom and switch between Simplified and Advanced views. See which findings are confirmed and what still needs checking.
-- Pick the affected device, try a one-time connection test or continue a saved session after a restart.
-- Compare with a known-good scan. Review private notes, verified repairs and changes in startup time or battery capacity.
-- Record a slowdown, mark the moment and see what changed around it. Optional alerts flag sustained pressure.
-- Edit a WindowsForum draft and preview the exact content before sharing.
-- Get an explanation from a reviewed summary. Optional local Ollama setup is available on supported PCs.
+- Find a guide by typing a symptom such as “blue screen” or “battery dies”. PC health explains the most relevant result, when it was measured and what to try next.
+- Troubleshoot a running program or recent crash. Check sleep and wake events, compare storage use and look up changes around an incident.
+- Mark a slowdown or internet interruption during a short recording. Connection tests need separate approval.
+- Keep one scan and its rechecks out of History, delete one session or compare against a known-good scan.
+- Review WindowsForum checklists before running them. Preview what you share and include only the steps and results you choose.
+- Read a built-in explanation offline, even when an AI account is connected. You can review a separate request and its destination before sending it.
+- Rechecks and summaries now distinguish a verified result from an earlier success that could not be confirmed again.
 
 ---
 

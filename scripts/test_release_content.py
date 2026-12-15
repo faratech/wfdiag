@@ -36,3 +36,49 @@ class ReleaseContentTests(unittest.TestCase):
 
     def test_checked_in_instructions_are_current(self):
         content.update_documents(content.ROOT, False)
+
+    def test_scopes_follow_the_live_sources_and_a_stale_draft_fails(self):
+        root = content.ROOT
+        tasks, rules, guides = content.catalog_counts(root)
+        for count in (tasks, rules, guides):
+            self.assertGreater(count, 0)
+        scope = content.generated_lines(root)["docs/STORE_LISTING.md"]["scope"]
+        self.assertIn(f"{tasks} diagnostic tasks", scope)
+        self.assertIn(f"{rules} issue rules", scope)
+        self.assertIn(f"{guides} symptom guides", scope)
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory)
+            for name in [
+                "reactor-baselines/manifest.json", "AppxManifest.xml", "README.md",
+                "docs/STORE_LISTING.md", "crates/wfdiag-native-diagnostics/src/catalog.rs",
+                "crates/wfdiag-native-issues/src/issue_catalog.rs",
+                "crates/wfdiag-native-issues/src/guidance/mod.rs",
+            ]:
+                (copy / name).parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(root / name, copy / name)
+            source = copy / "crates/wfdiag-native-issues/src/guidance/mod.rs"
+            source.write_text(source.read_text(encoding="utf-8").replace(
+                "    Guide {", "    Guide { symptom: Extra, },\n    Guide {", 1
+            ), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "stale"):
+                content.update_documents(copy, False)
+            content.update_documents(copy, True)
+            content.update_documents(copy, False)
+            self.assertIn(f"{guides + 1} symptom", (copy / "docs/STORE_LISTING.md").read_text(encoding="utf-8"))
+
+    def test_reviewed_store_notes_work_without_a_git_tag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "version.json").write_text('{"version":"1.2.3"}')
+            (root / "docs").mkdir()
+            path = root / "docs/STORE_RELEASE_NOTES.md"
+            section = "## Version 1.2.3\n\n- Safe note.\n\n---\n"
+            path.write_text(section + "\n## Version 1.2.2\n\nOlder release.")
+            self.assertEqual(content.release_notes(root, "1.2.3"), "- Safe note.")
+            with self.assertRaisesRegex(ValueError, "version.json"):
+                content.release_notes(root, "1.2.2")
+            for bad in ("", section + section, section.replace("- Safe note.", ""),
+                        section.replace("- Safe note.", "🙂" * 751), section.replace("- Safe note.", "**Markdown**")):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    content.release_notes(root, "1.2.3")

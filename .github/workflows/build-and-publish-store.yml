@@ -409,23 +409,13 @@ jobs:
         shell: bash
         run: |
           VERSION="${{ needs.build-x64.outputs.version }}"
-          TAG="v${VERSION}"
-          git fetch --force --tags
-
-          TAG_NOTES="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents:body)')"
-          if [ -z "${TAG_NOTES//[[:space:]]/}" ]; then
-            TAG_NOTES="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents:subject)')"
-          fi
-
+          python3 scripts/release_content.py notes --version "$VERSION" --output "$RUNNER_TEMP/notes.txt"
           {
             echo "## WindowsForum Diagnostics v${VERSION}"
             echo
-            if [ -n "${TAG_NOTES//[[:space:]]/}" ]; then
-              echo "### Changelog"
-              echo
-              printf '%s\n' "$TAG_NOTES"
-              echo
-            fi
+            cat "$RUNNER_TEMP/notes.txt"
+            echo
+            echo
             echo "### Recommended Installation"
             echo "**[Get from Microsoft Store](https://apps.microsoft.com/detail/9nj59rh053pv)** - Signed by Microsoft, automatic updates"
             echo

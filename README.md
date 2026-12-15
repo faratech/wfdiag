@@ -13,12 +13,12 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 ## 🚀 Key Features
 
 ### **Core Capabilities**
-- **52 Diagnostic Tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance, and debugging
-- **Guided checks** for eleven common symptoms, plus a complete inventory
+- **53 diagnostic tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance and debugging. <!-- wfdiag-tasks -->
+- **Guided checks** for 12 common symptoms, plus a complete inventory. <!-- wfdiag-guides -->
 - **PC health** with seven areas, simplified and advanced views, confidence labels and a suggested next check
 - **Live Monitor** with two-minute recordings, optional capture while minimized, comparisons around each slowdown mark and optional pressure alerts
 - **Encrypted Scan History** protected for the current Windows user with DPAPI
-- **37 Deterministic Issue Rules** with explicit verified, detected, and unknown outcomes
+- **37 deterministic issue rules** with explicit verified, detected and unknown outcomes. <!-- wfdiag-rules -->
 - **Tiered Remediation** with backend-enforced confirmation for repair operations
 - **Safe-fix automation** (opt-in, off by default): one-click safe fixes run after each scan or on demand ("Fix safe issues now"); repairs always wait for your confirmation
 - **Optional assistant actions** can run eligible safe fixes with your permission. Each issue recheck reports whether the issue cleared, is still detected, or could not be verified.
@@ -61,7 +61,7 @@ See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy d
 
 ## 📋 Diagnostic Categories
 
-The [diagnostic task catalog](crates/wfdiag-native-diagnostics/src/catalog.rs) contains 53 checks. A single task can supply evidence for several of the 37 issue rules.
+The [diagnostic task catalog](crates/wfdiag-native-diagnostics/src/catalog.rs) lists the available checks. One task can supply evidence for several [issue rules](crates/wfdiag-native-issues/src/issue_catalog.rs).
 
 ## 🛠️ Architecture
 
@@ -173,6 +173,9 @@ testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 ## 🔄 Version History
 
 ### **v2.6.3 (Current) - Release candidate**
+- Find a guide using your own words. See the evidence age and one next action for your symptom in Simplified PC health.
+- Read a built-in explanation offline even when AI is connected. Review the provider, model and destination before asking AI.
+- Open the matching recorder and return to the original session without starting a capture automatically.
 - Investigate one running app or recent failure using local Windows events, versions and marked slowdowns.
 - Mark a connection interruption during a two-minute local recording. Review router, TCP and DNS destinations before opting into repeated tests.
 - Keep one scan and its rechecks out of History, or delete a single saved session without changing retention settings.
