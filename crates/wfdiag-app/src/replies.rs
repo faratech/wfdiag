@@ -219,6 +219,19 @@ struct WatchState {
     stop: bool,
 }
 
+impl WatchState {
+    /// A timed wait can return just before the scheduled instant on Windows.
+    /// Only the current deadline can authorize a deadline wake. A polling
+    /// tick is useful solely while a legacy channel still needs polling.
+    fn take_wake(&mut self, now: Instant, timed_out: bool) -> bool {
+        if self.deadline.is_some_and(|deadline| deadline <= now) {
+            self.deadline = None;
+            return true;
+        }
+        timed_out && self.pending > 0
+    }
+}
+
 /// The shared "is anything outstanding" signal the watcher waits on.
 #[derive(Debug, Default)]
 pub(crate) struct WorkSignal {
@@ -308,18 +321,12 @@ impl ReplyWatcher {
                         .changed
                         .wait_timeout(state, delay)
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let stop = state.stop;
-                    let deadline_expired = state
-                        .deadline
-                        .is_some_and(|deadline| deadline <= Instant::now());
-                    if deadline_expired {
-                        state.deadline = None;
-                    }
-                    drop(state);
-                    if stop {
+                    if state.stop {
                         break;
                     }
-                    if timeout.timed_out() || deadline_expired {
+                    let wake = state.take_wake(Instant::now(), timeout.timed_out());
+                    drop(state);
+                    if wake {
                         worker_queue.wake();
                     }
                 }
@@ -379,7 +386,7 @@ impl Drop for ReplyWatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingReplies, ReplyFailure, ReplyWatcher};
+    use super::{PendingReplies, ReplyFailure, ReplyWatcher, WatchState};
     use crate::command::WorkerKind;
     use crate::event::EventQueue;
     use crate::ids::RequestId;
@@ -415,21 +422,57 @@ mod tests {
     }
 
     #[test]
+    fn early_and_superseded_timeouts_cannot_wake_a_deadline_only_wait() {
+        let now = Instant::now();
+        let first = now + Duration::from_nanos(1);
+        let later = first + Duration::from_secs(1);
+        let mut state = WatchState {
+            deadline: Some(first),
+            ..WatchState::default()
+        };
+        assert!(!state.take_wake(now, true));
+        assert_eq!(state.deadline, Some(first));
+        state.deadline = Some(later);
+        assert!(!state.take_wake(first, true));
+        assert_eq!(state.deadline, Some(later));
+        assert!(state.take_wake(later, true));
+        assert_eq!(state.deadline, None);
+        assert!(!state.take_wake(later, true));
+    }
+
+    #[test]
+    fn legacy_ticks_require_pending_work_and_do_not_consume_future_deadlines() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        let mut state = WatchState {
+            pending: 1,
+            deadline: Some(deadline),
+            ..WatchState::default()
+        };
+        assert!(!state.take_wake(now, false));
+        assert!(state.take_wake(now, true));
+        assert_eq!(state.deadline, Some(deadline));
+        state.pending = 0;
+        assert!(!state.take_wake(now, true));
+        assert!(state.take_wake(deadline, false));
+        assert_eq!(state.deadline, None);
+    }
+
+    #[test]
     fn a_deadline_only_wait_does_not_tick_and_wakes_once_at_expiry() {
         let queue = EventQueue::new(8);
         let events = crate::AppEventReceiver::new(std::sync::Arc::clone(&queue));
         let (wake_tx, wake_rx) = std::sync::mpsc::channel();
         events.set_wake_handler(wfdiag_ui_core::UiWakeHandler::new(move || {
-            let _ = wake_tx.send(());
+            let _ = wake_tx.send(Instant::now());
         }));
         let mut watcher = ReplyWatcher::start(&queue, Duration::from_millis(5));
-        watcher
-            .signal()
-            .set_schedule(0, Some(Instant::now() + Duration::from_millis(100)));
-        assert!(wake_rx.recv_timeout(Duration::from_millis(25)).is_err());
-        wake_rx
+        let deadline = Instant::now() + Duration::from_millis(100);
+        watcher.signal().set_schedule(0, Some(deadline));
+        let wake = wake_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("deadline wakes");
+        assert!(wake >= deadline, "the watcher woke before its deadline");
         assert!(wake_rx.recv_timeout(Duration::from_millis(25)).is_err());
         assert!(watcher.stop(Duration::from_secs(1)));
     }
