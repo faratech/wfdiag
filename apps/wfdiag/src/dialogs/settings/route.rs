@@ -34,8 +34,16 @@ impl WfdiagShell {
                 }
             }
             SettingsMsg::ProviderKeyDraftChanged(index, value) => {
-                if let Some(draft) = self.settings.provider_key_drafts.get_mut(index) {
-                    *draft = value;
+                if self.settings.open
+                    && !self.settings.saving
+                    && let Some(&provider) = wfdiag_native_settings::ProviderKeyId::ALL.get(index)
+                {
+                    self.settings.provider_key_drafts.edit(
+                        provider,
+                        value,
+                        &mut self.settings.draft,
+                        &self.shell.settings,
+                    );
                     let setup_uses_key = matches!(
                         (self.settings.provider_setup_index, index),
                         (5, 0) | (6, 1) | (7, 2) | (8, 3) | (9, 4)
@@ -47,9 +55,6 @@ impl WfdiagShell {
             }
             SettingsMsg::StoreProviderKey(index) => self.submit_provider_key(index, true),
             SettingsMsg::ClearProviderKey(index) => {
-                if let Some(draft) = self.settings.provider_key_drafts.get_mut(index) {
-                    draft.clear();
-                }
                 self.submit_provider_key(index, false);
                 self.request_provider_model_refresh(false);
             }

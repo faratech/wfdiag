@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 mod persistence;
 mod protected_document;
@@ -320,6 +320,107 @@ impl ProviderKeyId {
             Self::DeepSeek => 3,
             Self::Custom => 4,
         }
+    }
+}
+
+/// One dialog's password fields. Keep a single copy of the latest draft
+/// and distinguish erasing an edit from explicitly removing a stored key.
+#[derive(Default)]
+pub struct ProviderKeyDrafts {
+    values: Zeroizing<[String; ProviderKeyId::ALL.len()]>,
+    remove: [bool; ProviderKeyId::ALL.len()],
+}
+
+impl AppSettings {
+    fn key_fields(&mut self, provider: ProviderKeyId) -> (&mut Option<String>, &mut bool) {
+        match provider {
+            ProviderKeyId::OpenAI => (&mut self.open_ai_api_key, &mut self.open_ai_api_key_set),
+            ProviderKeyId::Anthropic => {
+                (&mut self.anthropic_api_key, &mut self.anthropic_api_key_set)
+            }
+            ProviderKeyId::Gemini => (&mut self.gemini_api_key, &mut self.gemini_api_key_set),
+            ProviderKeyId::DeepSeek => (&mut self.deepseek_api_key, &mut self.deepseek_api_key_set),
+            ProviderKeyId::Custom => (&mut self.custom_api_key, &mut self.custom_api_key_set),
+        }
+    }
+
+    /// Non-secret indicators in the order used by the provider fields.
+    #[must_use]
+    pub const fn provider_key_flags(&self) -> [bool; ProviderKeyId::ALL.len()] {
+        [
+            self.open_ai_api_key_set,
+            self.anthropic_api_key_set,
+            self.gemini_api_key_set,
+            self.deepseek_api_key_set,
+            self.custom_api_key_set,
+        ]
+    }
+}
+
+impl ProviderKeyDrafts {
+    #[must_use]
+    pub fn values(&self) -> &[String; ProviderKeyId::ALL.len()] {
+        &self.values
+    }
+
+    /// Editing after staging always supersedes the older value. An empty
+    /// callback after Remove (the control was cleared) keeps the removal.
+    pub fn edit(
+        &mut self,
+        provider: ProviderKeyId,
+        value: String,
+        draft: &mut AppSettings,
+        saved: &AppSettings,
+    ) {
+        let i = provider.index();
+        if self.values[i] == value {
+            return;
+        }
+        self.values[i].zeroize();
+        self.values[i] = value;
+        if !self.values[i].trim().is_empty() {
+            self.remove[i] = false;
+        }
+        *draft.key_fields(provider).1 = !self.remove[i] && saved.provider_key_flags()[i];
+    }
+
+    /// Update the staged indicator without writing a credential or copying
+    /// the password. Save also accepts a newly typed, unstaged value.
+    pub fn stage(&mut self, provider: ProviderKeyId, draft: &mut AppSettings) -> bool {
+        if self.values[provider.index()].trim().is_empty() {
+            return false;
+        }
+        *draft.key_fields(provider).1 = true;
+        true
+    }
+
+    pub fn remove(&mut self, provider: ProviderKeyId, draft: &mut AppSettings) {
+        let i = provider.index();
+        self.values[i].zeroize();
+        self.remove[i] = true;
+        *draft.key_fields(provider).1 = false;
+    }
+
+    /// Build the only command payload that carries edits. The caller keeps
+    /// this dialog state available for a retry until the save succeeds.
+    #[must_use]
+    pub fn submission(&self, draft: &AppSettings) -> AppSettings {
+        let mut settings = draft.clone();
+        for provider in ProviderKeyId::ALL {
+            let i = provider.index();
+            let value = self.values[i].trim();
+            let (field, configured) = settings.key_fields(provider);
+            *field = if self.remove[i] {
+                *configured = false;
+                Some(String::new())
+            } else if value.is_empty() {
+                None
+            } else {
+                *configured = true;
+                Some(value.to_owned())
+            };
+        }
+        settings
     }
 }
 
@@ -1605,6 +1706,104 @@ mod tests {
         assert!(service.save(&candidate).is_err());
         assert!(settings.0.lock().unwrap().is_none());
         assert_eq!(credentials.0.lock().unwrap().len(), 0);
+    }
+
+    #[derive(Default)]
+    struct RejectFirstWrite(std::sync::atomic::AtomicBool);
+
+    impl SettingsStorage for RejectFirstWrite {
+        fn load(&self) -> Result<Option<Vec<u8>>, SettingsError> {
+            Ok(None)
+        }
+
+        fn save(&self, _: &[u8]) -> Result<(), SettingsError> {
+            if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(SettingsError::Storage("test write failed".into()))
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_dialog_save_restores_keys_and_retry_uses_the_latest_drafts() {
+        use ProviderKeyId::{Gemini, OpenAI};
+        let storage = Arc::new(RejectFirstWrite::default());
+        let credentials = Arc::new(FaultInjectingCredentials::with_values(&[
+            (OpenAI, "previous"),
+            (Gemini, "old"),
+        ]));
+        let service =
+            SettingsService::new(storage, credentials.clone(), Arc::new(AllowAllSettings));
+        let saved = service.load().unwrap();
+        let mut draft = saved.clone();
+        let mut edits = ProviderKeyDrafts::default();
+        edits.edit(OpenAI, "first-draft".into(), &mut draft, &saved);
+        assert!(edits.stage(OpenAI, &mut draft));
+        edits.remove(Gemini, &mut draft);
+        assert!(matches!(
+            service.save(&edits.submission(&draft)),
+            Err(SettingsError::Storage(_))
+        ));
+        assert_eq!(credentials.values()[&OpenAI], "previous");
+        assert_eq!(credentials.values()[&Gemini], "old");
+        let before = credentials.calls().len();
+        edits.edit(OpenAI, "latest-draft".into(), &mut draft, &saved);
+        service.save(&edits.submission(&draft)).unwrap();
+        assert_eq!(credentials.values()[&OpenAI], "latest-draft");
+        assert!(!credentials.values().contains_key(&Gemini));
+        assert_eq!(
+            &credentials.calls()[before..],
+            [
+                CredentialCall::Load(OpenAI),
+                CredentialCall::Load(Gemini),
+                CredentialCall::Store(OpenAI),
+                CredentialCall::Clear(Gemini)
+            ]
+        );
+    }
+
+    #[test]
+    fn dialog_key_edits_save_only_the_final_value_and_require_explicit_removal() {
+        let (service, document, credentials) = service();
+        for provider in ProviderKeyId::ALL {
+            service.store_provider_key(provider, "original").unwrap();
+            let saved = service.load().unwrap();
+            let mut draft = saved.clone();
+            let mut edits = ProviderKeyDrafts::default();
+            edits.edit(provider, "first".into(), &mut draft, &saved);
+            assert!(edits.stage(provider, &mut draft));
+            edits.edit(provider, String::new(), &mut draft, &saved);
+            assert!(edits.submission(&draft).key_fields(provider).0.is_none());
+            assert!(draft.provider_key_flags()[provider.index()]);
+            edits.remove(provider, &mut draft);
+            edits.edit(provider, String::new(), &mut draft, &saved);
+            assert!(!draft.provider_key_flags()[provider.index()]);
+            assert_eq!(
+                edits.submission(&draft).key_fields(provider).0.as_deref(),
+                Some("")
+            );
+            edits.edit(provider, "second".into(), &mut draft, &saved);
+            assert!(edits.stage(provider, &mut draft));
+            edits.edit(provider, "  final-draft  ".into(), &mut draft, &saved);
+            assert_eq!(
+                credentials.load(provider).unwrap().as_deref(),
+                Some("original")
+            );
+            service.save(&edits.submission(&draft)).unwrap();
+            assert_eq!(
+                credentials.load(provider).unwrap().as_deref(),
+                Some("final-draft")
+            );
+            assert!(
+                !String::from_utf8(document.load().unwrap().unwrap())
+                    .unwrap()
+                    .contains("final-draft")
+            );
+            edits.remove(provider, &mut draft);
+            service.save(&edits.submission(&draft)).unwrap();
+            assert!(!credentials.is_set(provider).unwrap());
+        }
     }
 
     #[test]

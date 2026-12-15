@@ -11,7 +11,7 @@ use crate::app::consts::PROVIDER_SETUP_LABELS;
 use wfdiag_app::domain::catalog::CatalogState;
 use wfdiag_app::domain::subscriptions::{AccountState, InstallPrompt};
 use wfdiag_native_ai_chat::workers::subscription_install::SubscriptionInstallProgress;
-use wfdiag_native_settings::{AppSettings, ProviderCredentialTransaction, ProviderKeyId};
+use wfdiag_native_settings::{AppSettings, ProviderKeyDrafts};
 
 /// The Settings dialog's sections, shown one at a time beside a section rail.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -62,9 +62,7 @@ pub(crate) struct SettingsDialog {
     pub(crate) save_error: Option<String>,
 
     // ---- provider setup ---------------------------------------------------
-    pub(crate) provider_key_drafts: [String; ProviderKeyId::ALL.len()],
-    pub(crate) credential_transaction: ProviderCredentialTransaction,
-    pub(crate) provider_key_busy: bool,
+    pub(crate) provider_key_drafts: ProviderKeyDrafts,
     pub(crate) provider_setup_index: usize,
     pub(crate) provider_catalogs: Vec<CatalogState>,
 
@@ -93,8 +91,6 @@ impl SettingsDialog {
             error: None,
             save_error: None,
             provider_key_drafts: Default::default(),
-            credential_transaction: ProviderCredentialTransaction::new(),
-            provider_key_busy: false,
             provider_setup_index,
             provider_catalogs: (0..PROVIDER_SETUP_LABELS.len())
                 .map(|_| CatalogState::default())

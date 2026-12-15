@@ -524,20 +524,6 @@ pub(crate) fn set_provider_setup_model(
     }
 }
 
-pub(crate) fn set_provider_key_configured(
-    settings: &mut AppSettings,
-    provider: ProviderKeyId,
-    configured: bool,
-) {
-    match provider {
-        ProviderKeyId::OpenAI => settings.open_ai_api_key_set = configured,
-        ProviderKeyId::Anthropic => settings.anthropic_api_key_set = configured,
-        ProviderKeyId::Gemini => settings.gemini_api_key_set = configured,
-        ProviderKeyId::DeepSeek => settings.deepseek_api_key_set = configured,
-        ProviderKeyId::Custom => settings.custom_api_key_set = configured,
-    }
-}
-
 pub(crate) fn set_provider_key_value(
     settings: &mut AppSettings,
     provider: ProviderKeyId,
@@ -1783,10 +1769,17 @@ pub(crate) mod tests {
         assert_eq!(settings.anthropic_model.as_deref(), Some("claude-sonnet-5"));
         assert!(settings.open_ai_model.is_none());
 
-        set_provider_key_configured(&mut settings, ProviderKeyId::Anthropic, true);
+        let mut edits = wfdiag_native_settings::ProviderKeyDrafts::default();
+        edits.edit(
+            ProviderKeyId::Anthropic,
+            "test-value".into(),
+            &mut settings,
+            &AppSettings::default(),
+        );
+        assert!(edits.stage(ProviderKeyId::Anthropic, &mut settings));
         assert!(settings.anthropic_api_key_set);
         assert!(!settings.open_ai_api_key_set);
-        set_provider_key_configured(&mut settings, ProviderKeyId::Anthropic, false);
+        edits.remove(ProviderKeyId::Anthropic, &mut settings);
         assert!(!settings.anthropic_api_key_set);
     }
 

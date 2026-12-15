@@ -24,22 +24,20 @@ use crate::app::message::SettingsDialogAction;
 use crate::app::policy::{
     configured_provider_setup_index, ondevice_preference_gate, provider_catalog_draft,
     provider_display_name, provider_from_wire, provider_setup_index_for_provider,
-    provider_setup_provider, rejection_text, set_provider_key_configured, set_provider_key_value,
-    set_provider_setup_model, settings_dialog_callback_is_current, subscription_auth_state_index,
-    subscription_wire_id, window_theme_from_setting, window_theme_setting,
+    provider_setup_provider, rejection_text, set_provider_setup_model,
+    settings_dialog_callback_is_current, subscription_auth_state_index, subscription_wire_id,
+    window_theme_from_setting, window_theme_setting,
 };
 use crate::dialogs::notice::state::{NoticeKind, NoticeRequest};
 use crate::platform::window;
 use wfdiag_app::{
-    AppCommand, DispatchOutcome, ModelCatalogEvent, ProviderCredentialCommand, ProviderEvent,
-    SettingsEvent, SubscriptionEvent, SubscriptionOperation,
+    AppCommand, DispatchOutcome, ModelCatalogEvent, ProviderEvent, SettingsEvent,
+    SubscriptionEvent, SubscriptionOperation,
 };
 use wfdiag_native_ai_chat::SubscriptionAuthOperation;
 use wfdiag_native_ai_chat::SubscriptionAuthProvider;
 use wfdiag_native_ai_provider::{AIProvider, AIProviderPreference, parse_provider_preference};
-use wfdiag_native_settings::{
-    AppSettings, CloudFallbackPolicy, ProviderCredentialAction, ProviderKeyId,
-};
+use wfdiag_native_settings::{AppSettings, CloudFallbackPolicy, ProviderKeyId};
 use windows_reactor::*;
 
 impl WfdiagShell {
@@ -65,8 +63,6 @@ impl WfdiagShell {
             self.settings.provider_setup_index = configured_provider_setup_index(settings);
             self.shell.theme = window_theme_from_setting(&settings.theme);
             self.settings.provider_key_drafts = Default::default();
-            self.settings.credential_transaction.discard();
-            self.settings.provider_key_busy = false;
         }
         self.settings.error = None;
     }
@@ -124,8 +120,6 @@ impl WfdiagShell {
             .filter(|index| *index < PROVIDER_SETUP_LABELS.len())
             .unwrap_or_else(|| configured_provider_setup_index(&self.shell.settings));
         self.settings.provider_key_drafts = Default::default();
-        self.settings.credential_transaction.discard();
-        self.settings.provider_key_busy = false;
         self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
         self.settings.save_error = None;
         self.settings.subscription_install_error = None;
@@ -175,8 +169,6 @@ impl WfdiagShell {
         }
         self.settings.draft = self.shell.settings.clone();
         self.settings.provider_key_drafts = Default::default();
-        self.settings.credential_transaction.discard();
-        self.settings.provider_key_busy = false;
         self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
         window::set_close_to_tray(self.shell.settings.close_to_tray);
         self.settings.save_error = None;
@@ -429,7 +421,6 @@ impl WfdiagShell {
             crate::app::policy::strip_provider_key_values(&mut self.shell.settings);
             self.settings.draft = self.shell.settings.clone();
             self.settings.provider_key_drafts = Default::default();
-            self.settings.credential_transaction.discard();
             window::set_close_to_tray(self.shell.settings.close_to_tray);
             self.settings.open = false;
             self.settings.save_error = None;
@@ -445,55 +436,17 @@ impl WfdiagShell {
             return;
         }
 
-        // Auto-stage any API key the user typed into a PasswordBox without
-        // pressing the separate "Stage" button: the footer already marks the
-        // dialog as having unsaved changes, so Save must not silently drop it.
-        for (index, provider) in ProviderKeyId::ALL.into_iter().enumerate() {
-            if self
-                .settings
-                .credential_transaction
-                .staged_action(provider)
-                .is_none()
-                && let Some(draft) = self.settings.provider_key_drafts.get(index)
-                && !draft.trim().is_empty()
-            {
-                self.settings
-                    .credential_transaction
-                    .stage_store(provider, draft.trim().to_string());
-                set_provider_key_configured(&mut self.settings.draft, provider, true);
-            }
-        }
-
-        // The staged credential transaction is committed as one compensating
-        // unit by the engine; the document itself carries only the
-        // `*_configured` flags the staged actions imply.
-        let mut submitted = self.settings.draft.clone();
-        for (index, provider) in ProviderKeyId::ALL.into_iter().enumerate() {
-            match self.settings.credential_transaction.staged_action(provider) {
-                Some(ProviderCredentialAction::Store) => {
-                    if let Some(draft) = self.settings.provider_key_drafts.get(index) {
-                        set_provider_key_value(
-                            &mut submitted,
-                            provider,
-                            Some(draft.trim().to_string()),
-                        );
-                    }
-                }
-                Some(ProviderCredentialAction::Clear) => {
-                    set_provider_key_value(&mut submitted, provider, Some(String::new()));
-                }
-                None => set_provider_key_value(&mut submitted, provider, None),
-            }
-        }
-        match self.dispatch(AppCommand::SaveSettings(Box::new(submitted.clone()))) {
+        // SaveSettings is the transaction. Queueing a second credential
+        // command here could reapply a key after a failed save rolled back.
+        let submitted = self
+            .settings
+            .provider_key_drafts
+            .submission(&self.settings.draft);
+        match self.dispatch(AppCommand::SaveSettings(Box::new(submitted))) {
             DispatchOutcome::Accepted { .. } => {
                 self.settings.save_epoch = Some(epoch);
                 self.settings.saving = true;
                 self.settings.save_error = None;
-                // The staged keys are written by the credential broker as one
-                // compensating unit; the document above only carries the
-                // `*_configured` flags they imply.
-                self.commit_provider_credentials();
             }
             outcome => {
                 window::set_close_to_tray(self.shell.settings.close_to_tray);
@@ -529,25 +482,25 @@ impl WfdiagShell {
         let Some(provider) = ProviderKeyId::ALL.get(index).copied() else {
             return;
         };
-        let Some(key) = self.settings.provider_key_drafts.get(index).cloned() else {
-            return;
-        };
-        if store && key.trim().is_empty() {
-            self.shell.status = "Enter an API key first".to_string();
+        if !self.settings.open || self.settings.saving {
             return;
         }
         if store {
-            self.settings
-                .credential_transaction
-                .stage_store(provider, key.trim().to_string());
-            set_provider_key_configured(&mut self.settings.draft, provider, true);
+            if !self
+                .settings
+                .provider_key_drafts
+                .stage(provider, &mut self.settings.draft)
+            {
+                self.shell.status = "Enter an API key first".to_string();
+                return;
+            }
             self.shell.status = "API key staged · press Save to commit".to_string();
         } else {
-            self.settings.credential_transaction.stage_clear(provider);
-            set_provider_key_configured(&mut self.settings.draft, provider, false);
+            self.settings
+                .provider_key_drafts
+                .remove(provider, &mut self.settings.draft);
             self.shell.status = "API key removal staged · press Save to commit".to_string();
         }
-        self.settings.provider_key_busy = false;
         self.settings.save_error = None;
     }
 
@@ -576,7 +529,7 @@ impl WfdiagShell {
         let draft = match provider_catalog_draft(
             self.settings.provider_setup_index,
             &self.settings.draft,
-            &self.settings.provider_key_drafts,
+            self.settings.provider_key_drafts.values(),
         ) {
             Ok(Some(draft)) => draft,
             // The provider has no catalog at all; show an empty pane.
@@ -761,22 +714,6 @@ impl WfdiagShell {
             .is_accepted()
         {
             self.shell.status = "Cancelling the subscription CLI installer…".to_string();
-        }
-    }
-
-    /// Commit the staged credential transaction alongside a settings save.
-    pub(crate) fn commit_provider_credentials(&mut self) {
-        if self.settings.credential_transaction.is_empty() {
-            return;
-        }
-        let transaction = self.settings.credential_transaction.clone();
-        self.settings.provider_key_busy = true;
-        let outcome = self.dispatch(AppCommand::ProviderCredential(
-            ProviderCredentialCommand::Commit(Box::new(transaction)),
-        ));
-        if outcome.rejection().is_some() {
-            self.settings.provider_key_busy = false;
-            self.report_rejection(&outcome);
         }
     }
 

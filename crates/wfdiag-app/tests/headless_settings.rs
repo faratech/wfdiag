@@ -261,3 +261,36 @@ fn turning_off_ai_does_not_start_discovery_for_disabled_providers() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn one_dialog_save_commits_credentials_without_echoing_drafts() {
+    let mut h = boot("one_key_save");
+    let saved = h.service.snapshot().settings.clone();
+    let mut draft = saved.clone();
+    let mut edits = wfdiag_native_settings::ProviderKeyDrafts::default();
+    edits.edit(
+        ProviderKeyId::OpenAI,
+        "mock-only".into(),
+        &mut draft,
+        &saved,
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::SaveSettings(Box::new(edits.submission(&draft))))
+            .is_accepted()
+    );
+    let events = h.pump_for("saved with credentials", |ev| {
+        matches!(ev, AppEvent::Settings(SettingsEvent::Saved { .. }))
+    });
+    assert!(!format!("{events:?}").contains("mock-only"));
+    let settings = &h.service.snapshot().settings;
+    assert!(settings.open_ai_api_key_set);
+    assert!(settings.open_ai_api_key.is_none());
+    assert!(h.mocks.credentials.is_set(ProviderKeyId::OpenAI));
+    assert!(
+        !String::from_utf8(h.mocks.settings_storage.document().unwrap())
+            .unwrap()
+            .contains("mock-only")
+    );
+    h.shutdown(Duration::from_secs(2));
+}

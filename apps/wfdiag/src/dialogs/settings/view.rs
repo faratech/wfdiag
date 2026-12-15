@@ -88,7 +88,6 @@ pub(crate) fn settings_dialog(
     save: Callback<()>,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
-    key_busy: bool,
     key_draft_changed: Callback<(usize, String)>,
     key_store: Callback<usize>,
     key_clear: Callback<usize>,
@@ -182,7 +181,6 @@ pub(crate) fn settings_dialog(
         toggle_quick_task,
         provider_key_drafts,
         provider_keys_set,
-        key_busy,
         key_draft_changed,
         key_store,
         key_clear,
@@ -514,7 +512,6 @@ pub(crate) fn provider_secret_key_row(
     key_index: usize,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
-    key_busy: bool,
     editable: bool,
     key_draft_changed: Callback<(usize, String)>,
     key_store: Callback<usize>,
@@ -551,7 +548,7 @@ pub(crate) fn provider_secret_key_row(
             .height(CONTROL_HEIGHT)
             .password(draft.clone())
             .placeholder_text(placeholder)
-            .is_enabled(editable && !key_busy)
+            .is_enabled(editable)
             .on_password_changed(move |value: std::rc::Rc<str>| {
                 draft_changed.call((key_index, value.to_string()));
             })
@@ -561,7 +558,7 @@ pub(crate) fn provider_secret_key_row(
     action_children.push(
         Button::new()
             .tone(palette, Tone::Secondary)
-            .is_enabled(editable && !key_busy && !draft.is_empty())
+            .is_enabled(editable && !draft.is_empty())
             .on_click(move || {
                 store.call(key_index);
             })
@@ -571,7 +568,7 @@ pub(crate) fn provider_secret_key_row(
     action_children.push(
         Button::new()
             .tone(palette, Tone::Secondary)
-            .is_enabled(editable && !key_busy && set)
+            .is_enabled(editable && set)
             .on_click(move || {
                 clear.call(key_index);
             })
@@ -917,7 +914,6 @@ pub(crate) fn provider_setup_fields(
     provider_setup_index: usize,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
-    key_busy: bool,
     editable: bool,
     provider_text_changed: Callback<(usize, String)>,
     codex_cli_path_changed: Callback<String>,
@@ -932,7 +928,6 @@ pub(crate) fn provider_setup_fields(
             key_idx,
             provider_key_drafts,
             provider_keys_set,
-            key_busy,
             editable,
             key_draft_changed.clone(),
             key_store.clone(),
@@ -1257,7 +1252,6 @@ pub(crate) fn settings_content(
     toggle_quick_task: Callback<String>,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
-    key_busy: bool,
     key_draft_changed: Callback<(usize, String)>,
     key_store: Callback<usize>,
     key_clear: Callback<usize>,
@@ -1540,7 +1534,6 @@ pub(crate) fn settings_content(
                         provider_setup_index,
                         provider_key_drafts,
                         provider_keys_set,
-                        key_busy,
                         editable,
                         provider_text_changed,
                         codex_cli_path_changed,

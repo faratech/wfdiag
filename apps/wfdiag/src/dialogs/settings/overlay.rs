@@ -113,6 +113,7 @@ impl SettingsDialog {
             let dirty = settings_draft_is_dirty(&self.draft, env.settings)
                 || self
                     .provider_key_drafts
+                    .values()
                     .iter()
                     .any(|draft| !draft.is_empty());
             let (dialog_width, dialog_height) =
@@ -299,15 +300,8 @@ impl SettingsDialog {
                     epoch,
                     action: SettingsDialogAction::Save,
                 })),
-                &self.provider_key_drafts,
-                [
-                    self.draft.open_ai_api_key_set,
-                    self.draft.anthropic_api_key_set,
-                    self.draft.gemini_api_key_set,
-                    self.draft.deepseek_api_key_set,
-                    self.draft.custom_api_key_set,
-                ],
-                self.provider_key_busy,
+                self.provider_key_drafts.values(),
+                self.draft.provider_key_flags(),
                 vc.callback(move |(index, value)| {
                     Message::Settings(SettingsMsg::ProviderKeyDraftChanged(index, value))
                 }),
