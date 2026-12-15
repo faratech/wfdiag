@@ -118,6 +118,10 @@ impl WfdiagShell {
                 self.shell.system_error = snapshot.system_error.clone();
             }
 
+            if changes.contains(wfdiag_app::SnapshotChanges::HISTORY) {
+                self.diagnostics.guidance.clone_from(&snapshot.guidance);
+            }
+
             // ---- scan --------------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::SCAN)
                 || changes.contains(wfdiag_app::SnapshotChanges::ISSUES)
@@ -235,6 +239,8 @@ impl WfdiagShell {
 
             // ---- AI -------------------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::AI_CHAT) {
+                self.ai.review.clone_from(&snapshot.ai.review);
+                self.ai.summary_only = snapshot.ai.summary_only;
                 self.ai.streaming = snapshot.ai.chat.streaming;
                 self.ai.cloud_fallback_consent =
                     snapshot

@@ -80,6 +80,7 @@ pub(crate) fn start_application_service(
     );
     let mut config = AppConfig::default()
         .with_monitor(start_monitor)
+        .with_interactive_ai_review()
         .with_debug_build(cfg!(debug_assertions));
     // History is optional evidence: a host with no resolvable storage
     // directory still scans, exports and chats, and every history command is

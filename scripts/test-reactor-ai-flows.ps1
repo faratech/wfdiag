@@ -8,6 +8,7 @@
 #   3. exact-ten tool round-trip (mock verifies the closed schema, requests
 #      list_remediations, and answers with a known native catalog ID)
 #   4. report generation + forced regeneration
+#   5. declined disclosure and a fresh summary-only case conversation
 #
 # Requires a candidate built with --features validation
 # (validation builds only; never production artifacts).
@@ -48,6 +49,8 @@ $evidence = [ordered]@{
     toolCheck = $null
     reportCheck = $null
     regenerateCheck = $null
+    declinedReview = $null
+    summaryOnly = $null
     gracefulClose = $null
     crashEvents = @()
     failures = $failures
@@ -73,6 +76,9 @@ New-Item -ItemType Directory -Path $settingsDirectory -Force | Out-Null
         # The test settings file is isolated, but History is a separate
         # service. Keep this test scan and its provider use local and transient.
         autoSave = $false
+        retainHistory = $false
+        autoFixSafeIssues = $false
+        assistantMayRunSafeFixes = $false
         networkTestsEnabled = $false
         networkGroundingEnabled = $false
         cloudFallbackPolicy = "never"
@@ -170,6 +176,20 @@ function Wait-StatusPrefix {
     throw "UI text beginning with '$Prefix'$requirement was not observed in time."
 }
 
+# Only the isolated, explicitly selected loopback mock is eligible here.
+# A missing provider/model label or review must fail this suite.
+function Confirm-MockProviderReview {
+    param([Parameter(Mandatory = $true)]$Root)
+    if ($mockEndpoint -cne "http://127.0.0.1:$MockProviderPort") {
+        throw "Expected the isolated test server."
+    }
+    $review = Wait-UniqueUiaButton -Root $Root -Deadline (Get-Date).AddSeconds(20) `
+        -Name "Send reviewed request"
+    $null = Wait-StatusPrefix -Root $Root -Deadline (Get-Date).AddSeconds(10) `
+        -Prefix "Custom endpoint" -RequiredSubstring "mock-model"
+    Invoke-UiaButtonElement -Element $review.element
+}
+
 function Send-ComposerText {
     param(
         [Parameter(Mandatory = $true)]$Root,
@@ -181,6 +201,7 @@ function Send-ComposerText {
     $send = Wait-UniqueUiaButton -Root $Root -Deadline (Get-Date).AddSeconds(10) `
         -Name "Send chat message"
     Invoke-UiaButtonElement -Element $send.element
+    Confirm-MockProviderReview -Root $root
 }
 
     $process = $session.process
@@ -263,6 +284,7 @@ function Send-ComposerText {
     $generate = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
         -Name "Generate report"
     Invoke-UiaButtonElement -Element $generate.element
+    Confirm-MockProviderReview -Root $root
     $ready = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds($StepWaitSeconds + 30) `
         -Prefix "AI report ready"
     if ($ready -like "*cached*") {
@@ -287,6 +309,7 @@ function Send-ComposerText {
     $regenerate = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
         -Name "Regenerate report"
     Invoke-UiaButtonElement -Element $regenerate.element
+    Confirm-MockProviderReview -Root $root
     # Do not let the previous ready status and report body satisfy this step.
     # Observing the new preparing state proves the click was consumed; the POST
     # count below proves force-refresh crossed the provider boundary.
@@ -315,6 +338,22 @@ function Send-ComposerText {
         $failures.Add("Forced regeneration did not preserve the complete deterministic report body: $($_.Exception.Message)")
         $evidence.regenerateCheck = "failed"
     }
+
+    # A cancelled case review must leave the mock request count unchanged.
+    $null = Invoke-UiaButtonByName -Root $root -Name "Diagnostics" -Deadline (Get-Date).AddSeconds(15)
+    $explain = Wait-UniqueUiaButton -Root $root -Name "Explain simply" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
+    Invoke-UiaButtonElement -Element $explain.element
+    $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Explain in everyday language"
+    $null = Invoke-UiaButtonByName -Root $root -Name "Cancel AI request" -Deadline (Get-Date).AddSeconds(10)
+    $investigate = Wait-UniqueUiaButton -Root $root -Name "Investigate" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
+    Invoke-UiaButtonElement -Element $investigate.element
+    $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Investigate this Windows problem"
+    $posts = @(Select-String -LiteralPath $mockStdout -Pattern '^POST /v1/chat/completions ').Count
+    if ($posts -ne $postsAfterRegenerate) { throw "Reviewed data reached the provider before user approval." }
+    $evidence.declinedReview = "passed"
+    Confirm-MockProviderReview -Root $root
+    $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds($StepWaitSeconds) -Prefix "MOCK_SUMMARY_ONLY"
+    $evidence.summaryOnly = "passed"
 }
 catch {
     # The UI tree can contain actual machine and scan data. Keep only the

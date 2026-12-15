@@ -26,6 +26,39 @@ const MAX_CHAT_DISPLAY_MESSAGES: usize = 200;
 impl AiScreen {
     pub(crate) fn update(&mut self, message: AiMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            AiMsg::OpenAssistantSetup => {
+                if self.review.take().is_some() {
+                    let _ = cx.dispatch(AppCommand::ReviewAiRequest { accepted: false });
+                    self.mode = AiMode::Assistant;
+                    cx.effect(Effect::Transition(Page::Ai));
+                    if cx.shell.settings.ai_enabled {
+                        cx.effect(Effect::Dispatch(AppCommand::RequestProviderStatus));
+                    }
+                }
+            }
+            AiMsg::CaseHelp(beginner) => {
+                let outcome = cx.dispatch(AppCommand::PrepareCaseHelp { beginner });
+                if outcome.is_accepted() {
+                    cx.status("Review what the assistant will receive");
+                } else {
+                    cx.report_rejection(&outcome);
+                }
+            }
+            AiMsg::ReviewRequest(accepted) => {
+                if let Some(review) = self.review.take() {
+                    let outcome = cx.dispatch(AppCommand::ReviewAiRequest { accepted });
+                    if !outcome.is_accepted() {
+                        cx.report_rejection(&outcome);
+                    } else if !accepted {
+                        cx.status("AI request cancelled");
+                    } else if review.case_help {
+                        self.last_prompt = review.prompt;
+                        self.mode = AiMode::Assistant;
+                        self.chat_input.clear();
+                        cx.effect(Effect::Transition(Page::Ai));
+                    }
+                }
+            }
             AiMsg::SetMode(mode) => self.mode = mode,
             AiMsg::ChatInputChanged(value) => {
                 if !self.interaction_blocked() {

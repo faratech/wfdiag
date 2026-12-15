@@ -1,0 +1,693 @@
+//! The plain-language side of Diagnostics. The engine supplies the evidence,
+//! recommended checks and verdicts. These controls only select and render them.
+#![deny(unsafe_code)]
+
+use super::state::{DiagnosticsMsg as Msg, DiagnosticsScreen, GuideTab as Tab};
+use super::view::{meta_text, overview_band, scan_actions};
+use crate::app::{
+    WfdiagShell, message::Message, screen::ShellEnv, shell_msg::ShellMsg, state::Page,
+};
+use crate::widgets::{
+    buttons::{Tone, Toned},
+    chrome::{filter_field, flow_rows, page_header_with, section_label, segment_button, segmented},
+    icons::{self, FaIcon},
+    palette_colors::Palette,
+    typography::{BODY, CAPTION, CARD_RADIUS, DISPLAY, SECTION},
+};
+use wfdiag_native_issues::{
+    IssueSeverity,
+    guidance::{self, Case, ChangeKind, GUIDES, Symptom},
+};
+use windows_reactor::*;
+
+fn text(p: Palette, label: impl AsRef<str>) -> TextBlock {
+    TextBlock::new()
+        .text(label)
+        .font_size(BODY)
+        .foreground(p.secondary)
+        .text_wrapping(TextWrapping::Wrap)
+}
+fn title(p: Palette, label: impl AsRef<str>) -> TextBlock {
+    text(p, label)
+        .font_size(SECTION)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .foreground(p.text)
+}
+fn heading(p: Palette, label: impl AsRef<str>) -> View {
+    title(p, label)
+        .font_size(DISPLAY)
+        .automation_heading_level(AutomationHeadingLevel::Level2)
+        .into()
+}
+fn pair(p: Palette, label: impl AsRef<str>, detail: impl AsRef<str>) -> View {
+    StackPanel::new()
+        .spacing(3.0)
+        .children((title(p, label), text(p, detail)))
+        .into()
+}
+fn panel(p: Palette, views: Vec<View>) -> View {
+    Border::new()
+        .background(p.card)
+        .corner_radius(CARD_RADIUS)
+        .border_brush(p.border)
+        .border_thickness(1.0)
+        .padding(Thickness::uniform(14.0))
+        .content(StackPanel::new().spacing(10.0).children(views))
+        .into()
+}
+fn button(p: Palette, label: &str, action: Callback<()>) -> View {
+    Button::new()
+        .tone(p, Tone::Secondary)
+        .automation_name(label)
+        .content(label.to_owned())
+        .on_click(action)
+        .into()
+}
+fn link(vc: &mut ViewContext<WfdiagShell>, tab: Tab) -> Callback<()> {
+    vc.message(Message::Diagnostics(Msg::Section(tab)))
+}
+fn navigate(vc: &mut ViewContext<WfdiagShell>, page: Page) -> Callback<()> {
+    vc.message(Message::Shell(ShellMsg::Navigate(Some(page.tag().into()))))
+}
+fn width(env: &ShellEnv<'_>) -> f64 {
+    (env.window_size.width - if env.pane_expanded { 300.0 } else { 132.0 }).max(280.0)
+}
+fn grid(cells: Vec<View>, columns: usize) -> View {
+    Grid::new()
+        .columns(vec![GridLength::Star(1.0); columns])
+        .rows(vec![GridLength::Auto; cells.len().div_ceil(columns)])
+        .column_spacing(10.0)
+        .row_spacing(10.0)
+        .children(
+            cells
+                .into_iter()
+                .enumerate()
+                .map(|(i, cell)| {
+                    Border::new()
+                        .grid_row((i / columns) as i32)
+                        .grid_column((i % columns) as i32)
+                        .content(cell)
+                        .into()
+                })
+                .collect::<Vec<View>>(),
+        )
+        .into()
+}
+fn tile(p: Palette, icon: FaIcon, label: &str, detail: &str, click: Callback<()>) -> View {
+    Button::new()
+        .tone(p, Tone::SecondaryAccentIcon)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .vertical_alignment(VerticalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .padding(Thickness::xy(14.0, 12.0))
+        .automation_name(label)
+        .on_click(click)
+        .content(
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0)])
+                .column_spacing(12.0)
+                .children((
+                    icons::path(icon)
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .margin(Thickness::new(0.0, 3.0, 0.0, 0.0)),
+                    Border::new().grid_column(1).content(pair(p, label, detail)),
+                )),
+        )
+        .into()
+}
+fn icon(symptom: Symptom) -> FaIcon {
+    match symptom {
+        Symptom::Slow => FaIcon::ChartLine,
+        Symptom::Crash => FaIcon::TriangleExclamation,
+        Symptom::Internet => FaIcon::Globe,
+        Symptom::Update => FaIcon::Windows,
+        Symptom::Space => FaIcon::HardDrive,
+        Symptom::Battery => FaIcon::Bolt,
+        Symptom::Gaming => FaIcon::Desktop,
+        Symptom::Audio => FaIcon::Gear,
+        Symptom::Printer => FaIcon::List,
+        Symptom::Security => FaIcon::ShieldHalved,
+        Symptom::Startup => FaIcon::ClockRotateLeft,
+    }
+}
+
+impl DiagnosticsScreen {
+    pub(crate) fn guide_active(&self, env: &ShellEnv<'_>) -> bool {
+        !self.busy()
+            && (self.results.is_empty() || (!env.deterministic_visual && self.tab != Tab::Details))
+    }
+
+    fn sections(&self, env: &ShellEnv<'_>, tab: Tab, vc: &mut ViewContext<WfdiagShell>) -> View {
+        let p = env.palette;
+        let mut tabs = vec![(Tab::Start, "Troubleshoot")];
+        if !self.results.is_empty() {
+            tabs.push((Tab::Health, "PC health"));
+        }
+        tabs.extend([(Tab::Timeline, "Timeline"), (Tab::Cases, "Sessions")]);
+        if !self.results.is_empty() {
+            tabs.push((Tab::Details, "Results"));
+        }
+        let per_row = if width(env) < 490.0 { 3 } else { 5 };
+        let groups = tabs
+            .chunks(per_row)
+            .map(|row| {
+                let buttons = row
+                    .iter()
+                    .map(|&(t, label)| segment_button(p, label, t == tab, link(vc, t)))
+                    .collect();
+                segmented(p, buttons)
+            })
+            .collect::<Vec<_>>();
+        StackPanel::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .spacing(6.0)
+            .children(groups)
+            .into()
+    }
+
+    pub(super) fn results_header(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> View {
+        let mut views = vec![];
+        if let Some(overview) = env.scan.overview {
+            views.push(overview_band(env, overview, vc));
+        }
+        if !env.deterministic_visual {
+            views.push(
+                Border::new()
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 26.0))
+                    .content(self.sections(env, Tab::Details, vc))
+                    .into(),
+            );
+        }
+        StackPanel::new().children(views).into()
+    }
+
+    pub(super) fn guide_view(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        quick: Callback<()>,
+        full: Callback<()>,
+    ) -> View {
+        let p = env.palette;
+        let tab = match self.tab {
+            Tab::Health | Tab::Details if self.results.is_empty() => Tab::Start,
+            t => t,
+        };
+        let meta = if self.results.is_empty() {
+            "Ready to diagnose".to_string()
+        } else {
+            format!("{} · {} results", self.scan_label(), self.results.len())
+        };
+        let header = page_header_with(
+            p,
+            Page::Diagnostics,
+            meta_text(p, meta),
+            scan_actions(p, None, quick, full.clone()),
+        );
+        let mut views = vec![self.sections(env, tab, vc)];
+        if let Some(error) = &self.guidance.error {
+            views.push(
+                text(p, format!("Session history unavailable · {error}"))
+                    .foreground(p.warn)
+                    .into(),
+            );
+        }
+        match tab {
+            Tab::Start | Tab::Details => {
+                views.push(heading(p, "What’s happening with your PC?"));
+                let intro = if env.settings.auto_fix_safe_issues {
+                    "You have automatic safe fixes on. After a scan, eligible fixes may run and be rechecked."
+                } else {
+                    "Pick a symptom to run focused checks on this PC. No AI or account is required."
+                };
+                views.push(text(p, intro).into());
+                if let Some(last) = self.guidance.recent.first().filter(|c| !c.symptom_resolved) {
+                    views.push(button(
+                        p,
+                        &format!("Resume · {}", last.title()),
+                        vc.message(Message::Diagnostics(Msg::Resume(last.session_id.clone()))),
+                    ));
+                }
+                let mut cells = GUIDES
+                    .iter()
+                    .map(|g| {
+                        tile(
+                            p,
+                            icon(g.symptom),
+                            g.label,
+                            g.goal,
+                            vc.message(Message::Diagnostics(Msg::CheckSymptom(g.symptom))),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                cells.push(tile(
+                    p,
+                    FaIcon::Stethoscope,
+                    "Check everything",
+                    "Run the full scan with your current permissions and connectivity preferences.",
+                    full,
+                ));
+                views.push(grid(
+                    cells,
+                    if width(env) >= 840.0 {
+                        3
+                    } else if width(env) >= 510.0 {
+                        2
+                    } else {
+                        1
+                    },
+                ));
+                if !env.settings.network_tests_enabled {
+                    views.push(
+                        text(
+                            p,
+                            "Live connectivity tests are off. You can enable them in Settings.",
+                        )
+                        .font_size(CAPTION)
+                        .into(),
+                    );
+                }
+            }
+            Tab::Health => self.health_view(env, vc, &mut views),
+            Tab::Timeline => self.timeline_view(env, vc, &mut views),
+            Tab::Cases => self.sessions_view(env, vc, &mut views),
+        }
+        StackPanel::new()
+            .children((header, StackPanel::new().spacing(14.0).children(views)))
+            .into()
+    }
+
+    fn active_case(&self) -> Option<&Case> {
+        self.guidance.current.as_deref().filter(|case| {
+            Some(case.session_id.as_str()) == self.visible_session_id() && self.overview.is_some()
+        })
+    }
+
+    fn health_view(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        views: &mut Vec<View>,
+    ) {
+        let p = env.palette;
+        let (Some(case), Some(overview)) = (self.active_case(), env.scan.overview) else {
+            views.push(text(p,"Waiting for the current assessment. Open Results to inspect individual checks.").into());
+            return;
+        };
+        views.push(heading(p, case.title()));
+        views.push(
+            Border::new()
+                .margin(Thickness::new(0.0, 16.0, 0.0, -16.0))
+                .content(overview_band(env, overview, vc))
+                .into(),
+        );
+        if let Some(step) = case.attempts.last() {
+            views.push(panel(
+                p,
+                vec![
+                    pair(
+                        p,
+                        format!("{} · {}", step.label(), step.outcome.label()),
+                        step.outcome.follow_up(),
+                    ),
+                    button(p, "Review recovery steps", link(vc, Tab::Cases)),
+                ],
+            ));
+        }
+        if let Some(step) = &self.guidance.recommendation {
+            use crate::screens::issues::state::IssuesMsg;
+            let mut rows = vec![pair(
+                p,
+                format!("Suggested next step · {}", step.title),
+                guidance::explain(&step.issue_id),
+            )];
+            if let Some(action) = &step.remediation {
+                let request = wfdiag_native_remediation::broker::ActionRequest {
+                    remediation_id: action.id.clone(),
+                    issue_id: Some(step.issue_id.clone()),
+                };
+                rows.push(
+                    text(p, guidance::risk(&action.id))
+                        .font_size(CAPTION)
+                        .into(),
+                );
+                rows.push(button(
+                    p,
+                    &format!("Review · {}", action.label),
+                    vc.message(Message::Issues(IssuesMsg::RunRemediation(request))),
+                ));
+            } else if let Some(in_app) = step.in_app {
+                rows.push(button(
+                    p,
+                    in_app.label(),
+                    vc.message(Message::Issues(IssuesMsg::ShowProcesses(in_app))),
+                ));
+            }
+            views.push(panel(p, rows));
+        }
+        if let Some(symptom) = case.symptom {
+            let g = symptom.guide();
+            let mut facts = vec![
+                section_label(p, "What we checked").into(),
+                text(p, g.goal).into(),
+            ];
+            for item in case
+                .insights
+                .details
+                .iter()
+                .filter(|o| o.symptom == symptom)
+                .take(8)
+            {
+                facts.push(pair(p, &item.title, &item.detail));
+            }
+            facts.push(pair(p, "What to try next", g.next));
+            views.push(panel(p, facts));
+        }
+        let mut buttons = vec![
+            (
+                button(
+                    p,
+                    "Explain simply",
+                    vc.message(Message::Ai(crate::screens::ai::state::AiMsg::CaseHelp(
+                        true,
+                    ))),
+                ),
+                140.0,
+            ),
+            (
+                button(
+                    p,
+                    "Investigate",
+                    vc.message(Message::Ai(crate::screens::ai::state::AiMsg::CaseHelp(
+                        false,
+                    ))),
+                ),
+                120.0,
+            ),
+            (
+                button(p, "Recheck", vc.message(Message::Diagnostics(Msg::Recheck))),
+                100.0,
+            ),
+            (button(p, "Session notes", link(vc, Tab::Cases)), 140.0),
+            (
+                button(p, "Record a slowdown", navigate(vc, Page::Monitor)),
+                174.0,
+            ),
+        ];
+        buttons.push((
+            button(
+                p,
+                "Review sharing",
+                vc.message(Message::Shell(ShellMsg::Navigate(Some("share".into())))),
+            ),
+            160.0,
+        ));
+        views.push(flow_rows(
+            buttons,
+            width(env),
+            8.0,
+            HorizontalAlignment::Left,
+        ));
+        if let Some(latest) = case.rechecks.last() {
+            views.push(
+                section_label(
+                    p,
+                    format!("Last recheck · {} UTC", latest.at.format("%Y-%m-%d %H:%M")),
+                )
+                .into(),
+            );
+            if latest.changes.is_empty() {
+                views.push(text(p,"No change detected in comparable checks. Review any unverified areas above.").into());
+            }
+            for change in latest.changes.iter().take(6) {
+                let label = match change.kind {
+                    ChangeKind::New => "New finding",
+                    ChangeKind::Resolved => "Verified clear",
+                    ChangeKind::Updated => "Changed",
+                };
+                views.push(text(p, format!("{label} · {}", change.text)).into());
+            }
+        }
+        if !self.guidance.changes.is_empty() {
+            views.push(section_label(p, "Changes since the last saved scan").into());
+            for change in self.guidance.changes.iter().take(6) {
+                let label = match change.kind {
+                    ChangeKind::New => "New finding",
+                    ChangeKind::Resolved => "Verified clear",
+                    ChangeKind::Updated => "Changed",
+                };
+                views.push(text(p, format!("{label} · {}", change.text)).into());
+            }
+        }
+        views.push(section_label(p, "PC health · select an area to check it again").into());
+        let cells = self
+            .guidance
+            .health
+            .iter()
+            .map(|area| {
+                let color = match area.worst {
+                    IssueSeverity::Critical => p.err,
+                    IssueSeverity::Warning => p.warn,
+                    _ if area.checked == area.total && area.found == 0 => p.ok,
+                    _ => p.secondary,
+                };
+                Button::new()
+                    .tone(p, Tone::Secondary)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .padding(Thickness::xy(12.0, 10.0))
+                    .automation_name(format!("Check {}", area.area.label()))
+                    .on_click(
+                        vc.message(Message::Issues(crate::screens::issues::state::IssuesMsg::RunMissingChecks(area.area.source_tasks()))),
+                    )
+                    .content(StackPanel::new().spacing(4.0).children((
+                        title(p, area.area.label()),
+                        text(p, area.message()).foreground(color),
+                    )))
+                    .tooltip("Recheck this area with the current permissions. Other results stay in this session.")
+            })
+            .collect();
+        views.push(grid(
+            cells,
+            if width(env) >= 900.0 {
+                4
+            } else if width(env) >= 484.0 {
+                2
+            } else {
+                1
+            },
+        ));
+        if !overview.findings.is_empty() {
+            views.push(section_label(p, "What the findings mean").into());
+            for row in overview.findings.iter().take(6) {
+                views.push(pair(p, &row.title, guidance::explain(&row.issue_id)));
+            }
+        }
+        if case.symptom.is_none() && !case.insights.details.is_empty() {
+            views.push(section_label(p, "Evidence from this scan").into());
+            for fact in case.insights.details.iter().take(20) {
+                views.push(pair(p, &fact.title, &fact.detail));
+            }
+        }
+    }
+    fn timeline_view(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        views: &mut Vec<View>,
+    ) {
+        let p = env.palette;
+        views.push(heading(p, "Reliability timeline"));
+        views.push(text(p,"Compare app hangs, crashes, update events, software dates, repair attempts and changes observed between scans. Nearby events are clues. Times are in UTC.").into());
+        if self.guidance.timeline.is_empty() {
+            views.push(text(p,"Run a scan to add evidence here. Choose Crashes or freezing for a closer look at reliability.").into());
+        } else {
+            let count = if self.more_timeline { 120 } else { 16 };
+            let mut day = String::new();
+            for item in self.guidance.timeline.iter().take(count) {
+                let date = item.at.format("%Y-%m-%d");
+                if day != date {
+                    views.push(section_label(p, &date).into());
+                    day = date;
+                }
+                views.push(
+                    Grid::new()
+                        .columns([GridLength::Pixel(60.0), GridLength::Star(1.0)])
+                        .column_spacing(8.0)
+                        .children((
+                            text(p, item.at.format("%H:%M")).foreground(p.accent),
+                            Border::new().grid_column(1).content(pair(
+                                p,
+                                &item.title,
+                                &item.detail,
+                            )),
+                        ))
+                        .into(),
+                );
+            }
+            if self.guidance.timeline.len() > 16 {
+                views.push(button(
+                    p,
+                    if self.more_timeline {
+                        "Show recent events"
+                    } else {
+                        "Show earlier events"
+                    },
+                    vc.message(Message::Diagnostics(Msg::MoreTimeline)),
+                ));
+            }
+        }
+        views.push(button(
+            p,
+            "Check crashes and freezes",
+            vc.message(Message::Diagnostics(Msg::CheckSymptom(Symptom::Crash))),
+        ));
+    }
+
+    pub(super) fn case_note(&self, id: &str) -> &str {
+        if let Some((key, text)) = &self.note
+            && key == id
+        {
+            return text;
+        }
+        self.guidance
+            .current
+            .as_ref()
+            .filter(|c| c.session_id == id)
+            .map_or("", |c| c.note.as_str())
+    }
+
+    fn sessions_view(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        views: &mut Vec<View>,
+    ) {
+        let p = env.palette;
+        views.push(heading(p, "Troubleshooting sessions"));
+        if let Some(case) = self.active_case() {
+            let id = case.session_id.clone();
+            let state = if case.symptom_resolved {
+                "Marked resolved"
+            } else {
+                "In progress"
+            };
+            let mut rows = vec![pair(
+                p,
+                format!("{} · {state}", case.title()),
+                case.at.format("%Y-%m-%d %H:%M UTC"),
+            )];
+            let note = self.case_note(&id);
+            let update_id = id.clone();
+            let change = vc.callback(move |text: String| {
+                Message::Diagnostics(Msg::WriteNote(update_id.clone(), text))
+            });
+            rows.push(
+                filter_field(p, "Local session note")
+                    .text(note)
+                    .on_text_changed(move |s: std::rc::Rc<str>| change.call(s.to_string()))
+                    .into(),
+            );
+            let actions = vec![
+                (
+                    button(
+                        p,
+                        "Save note",
+                        vc.message(Message::Diagnostics(Msg::SaveNote(
+                            id.clone(),
+                            case.symptom_resolved,
+                        ))),
+                    ),
+                    110.0,
+                ),
+                (
+                    button(
+                        p,
+                        if case.symptom_resolved {
+                            "Reopen symptom"
+                        } else {
+                            "Mark symptom resolved"
+                        },
+                        vc.message(Message::Diagnostics(Msg::SaveNote(
+                            id,
+                            !case.symptom_resolved,
+                        ))),
+                    ),
+                    208.0,
+                ),
+                (
+                    button(p, "Recheck", vc.message(Message::Diagnostics(Msg::Recheck))),
+                    92.0,
+                ),
+            ];
+            rows.push(flow_rows(
+                actions,
+                width(env) - 40.0,
+                8.0,
+                HorizontalAlignment::Left,
+            ));
+            let status = if !self.guidance.retained {
+                "This session is in memory only. Turn on history and automatic saving for future scans."
+            } else if self.guidance.saving {
+                "Saving session with scan history…"
+            } else if self.guidance.error.is_some() {
+                "The latest changes could not be saved."
+            } else if self.note.is_some() {
+                "Unsaved note · choose Save note to keep it."
+            } else {
+                "Saved with encrypted scan history. Notes are excluded from shared summaries."
+            };
+            rows.push(text(p, status).font_size(CAPTION).into());
+            if let Some(recording) = &case.recording {
+                rows.push(pair(p, "Performance recording", &recording.summary));
+            }
+            views.push(panel(p, rows));
+            views.push(section_label(p, "Attempts and recovery").into());
+            if case.attempts.is_empty() {
+                views.push(text(p,"No repair attempted in this session. Use the note to record any steps you took outside the app.").into());
+            }
+            for step in case.attempts.iter().rev() {
+                views.push(pair(
+                    p,
+                    format!("{} · {}", step.label(), step.outcome.label()),
+                    format!(
+                        "{} UTC · {} {}",
+                        step.at.format("%m-%d %H:%M"),
+                        step.outcome.follow_up(),
+                        guidance::recovery(&step.action_id)
+                    ),
+                ));
+            }
+        }
+        views.push(section_label(p, "Previous scans").into());
+        if self.guidance.recent.is_empty() {
+            views.push(text(p,"No earlier sessions here. Use scan history to retain your notes and results when you close the app.").into());
+        } else {
+            views.push(text(p,"Resume runs fresh checks and carries forward notes and attempts. Original scan results stay in History.").into());
+        }
+        for old in &self.guidance.recent {
+            let state = if old.symptom_resolved {
+                "Resolved"
+            } else {
+                "Open"
+            };
+            let label = format!("{} · {} UTC", old.title(), old.at.format("%Y-%m-%d %H:%M"));
+            let detail = format!("{state} · {} attempts   {}", old.attempts.len(), old.note);
+            views.push(panel(
+                p,
+                vec![
+                    pair(p, &label, detail),
+                    button(
+                        p,
+                        &format!("Resume · {}", old.title()),
+                        vc.message(Message::Diagnostics(Msg::Resume(old.session_id.clone()))),
+                    ),
+                ],
+            ));
+        }
+    }
+}

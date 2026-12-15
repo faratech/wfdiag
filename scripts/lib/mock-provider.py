@@ -123,6 +123,21 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 return False
 
+        if last_content.startswith("Investigate this Windows problem"):
+            # No earlier conversation, raw results or read-only tool definitions
+            # may accompany this reviewed summary. Never echo private input.
+            inputs = [m for m in messages if m.get("role") != "system"]
+            safe = (
+                not tools and len(inputs) == 1 and inputs[0].get("role") == "user"
+                and "Unchecked areas are unknown" in last_content
+                and "MOCK_REPLY" not in last_content
+                and "Computer name:" not in last_content
+            )
+            send(sse_chunk({"content": "MOCK_SUMMARY_ONLY" if safe else "MOCK_SCOPE_ERROR"}))
+            send(sse_chunk({}, "stop"))
+            send(b"data: [DONE]\n\n")
+            return
+
         report = report_reply(last_content)
         if report is not None:
             # Make the generating state observable even on a loopback connection.

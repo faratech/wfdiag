@@ -15,6 +15,8 @@ use windows_reactor::*;
 
 /// Everything the AI page renders: the assistant and the scan report.
 pub(crate) struct AiScreen {
+    pub(crate) review: Option<wfdiag_app::snapshot_ai::AiReview>,
+    pub(crate) summary_only: bool,
     pub(crate) chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     pub(crate) mode: AiMode,
 
@@ -68,6 +70,8 @@ pub(crate) struct AiScreen {
 impl Default for AiScreen {
     fn default() -> Self {
         Self {
+            review: None,
+            summary_only: false,
             chatgpt: wfdiag_native_chatgpt::AccountSnapshot::default(),
             mode: AiMode::default(),
             chat_input: String::new(),
@@ -108,7 +112,8 @@ impl Default for AiScreen {
 impl AiScreen {
     /// Whether a consent surface is blocking the composer.
     pub(crate) const fn interaction_blocked(&self) -> bool {
-        self.pending_intent.is_some()
+        self.review.is_some()
+            || self.pending_intent.is_some()
             || self.full_scan_consent.is_some()
             || self.cloud_fallback_consent.is_some()
     }
@@ -117,6 +122,9 @@ impl AiScreen {
 /// Everything the AI page can ask for.
 #[derive(Clone)]
 pub(crate) enum AiMsg {
+    OpenAssistantSetup,
+    CaseHelp(bool),
+    ReviewRequest(bool),
     SetMode(AiMode),
     ChatInputChanged(String),
     UsePrompt(String),

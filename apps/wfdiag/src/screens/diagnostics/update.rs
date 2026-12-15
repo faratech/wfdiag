@@ -6,7 +6,7 @@ use crate::app::policy::{
     scan_complete_text, scan_kind_label, scan_progress_text, scan_result_text,
 };
 use crate::app::screen::{Effect, ScreenCx};
-use crate::screens::diagnostics::state::{DiagnosticsMsg, DiagnosticsScreen};
+use crate::screens::diagnostics::state::{DiagnosticsMsg, DiagnosticsScreen, GuideTab};
 use crate::screens::diagnostics::view::diagnostic_matches_filter;
 use wfdiag_app::running_label;
 use wfdiag_app::{AnalysisEvent, AppCommand, AppEvent, DispatchOutcome, ScanEvent};
@@ -15,6 +15,54 @@ use wfdiag_native_diagnostics::ScanKind;
 impl DiagnosticsScreen {
     pub(crate) fn update(&mut self, message: DiagnosticsMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            DiagnosticsMsg::Section(tab) => {
+                self.tab = tab;
+                self.more_timeline = false;
+                cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
+            }
+            DiagnosticsMsg::CheckSymptom(symptom) => {
+                cx.effect(Effect::BeginScan(ScanKind::Guided(symptom)))
+            }
+            DiagnosticsMsg::Recheck => {
+                let result = cx.dispatch(AppCommand::RecheckCase);
+                if result.is_accepted() {
+                    cx.status("Rechecking the source diagnostics…");
+                } else {
+                    cx.report_rejection(&result);
+                }
+            }
+            DiagnosticsMsg::Resume(session_id) => {
+                let result = cx.dispatch(AppCommand::ResumeCase { session_id });
+                if result.is_accepted() {
+                    cx.status("Refreshing this session with a new scan…");
+                } else {
+                    cx.report_rejection(&result);
+                }
+            }
+            DiagnosticsMsg::WriteNote(id, text) => {
+                if self.visible_session_id() == Some(&id) {
+                    self.note = Some((id, text));
+                }
+            }
+            DiagnosticsMsg::SaveNote(session_id, resolved) => {
+                let note = self.case_note(&session_id).to_owned();
+                let result = cx.dispatch(AppCommand::UpdateCase {
+                    session_id,
+                    note,
+                    resolved,
+                });
+                if result.is_accepted() {
+                    self.note = None;
+                    cx.status(if self.guidance.retained {
+                        "Saving session…"
+                    } else {
+                        "Session updated for this window."
+                    });
+                } else {
+                    cx.report_rejection(&result);
+                }
+            }
+            DiagnosticsMsg::MoreTimeline => self.more_timeline = !self.more_timeline,
             DiagnosticsMsg::RequestQuickScan => cx.effect(Effect::BeginScan(ScanKind::Quick)),
             DiagnosticsMsg::RequestFullScan => cx.effect(Effect::BeginScan(ScanKind::Full)),
             DiagnosticsMsg::CancelScan => {
@@ -124,6 +172,7 @@ impl DiagnosticsScreen {
     pub(crate) fn on_app_event(&mut self, event: &AppEvent, cx: &mut ScreenCx<'_>) {
         match event {
             AppEvent::Scan(event) => self.on_scan_event(event, cx),
+            AppEvent::History(wfdiag_app::HistoryEvent::Cleared) => self.note = None,
             AppEvent::Analysis(event) => Self::on_analysis_event(event, cx),
             _ => {}
         }
@@ -189,6 +238,8 @@ impl DiagnosticsScreen {
                 auto_save,
                 ..
             } => {
+                self.tab = GuideTab::Health;
+                self.note = None;
                 cx.status(if *auto_save {
                     format!("Finalizing {}…", self.scan_label().to_ascii_lowercase())
                 } else {

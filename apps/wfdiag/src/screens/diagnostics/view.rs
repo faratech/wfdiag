@@ -18,11 +18,11 @@ use crate::app::state::{DiagnosticAnalysisDisplay, Page};
 use crate::screens::ai::state::AiMsg;
 use crate::screens::diagnostics::state::{DiagnosticsMsg, DiagnosticsScreen};
 use crate::screens::issues::state::IssuesMsg;
-use crate::widgets::badges::{dot_status_pill, status_dot, status_pill, tag};
+use crate::widgets::badges::{dot_status_pill, status_dot, status_pill};
 use crate::widgets::buttons::{Tone, Toned, accent_icon_label};
 use crate::widgets::chrome::{
-    empty_view, estimated_label_width, fa_icon_label, filter_field, flow_rows, page_header_with,
-    section_label, segment_button, segmented,
+    empty_view, fa_icon_label, filter_field, page_header_with, section_label, segment_button,
+    segmented,
 };
 use crate::widgets::icons::FaIcon;
 use crate::widgets::markdown_render::{MarkdownStyle, render_markdown_lite};
@@ -640,7 +640,7 @@ struct ResultCallbacks {
     cancel_analysis: Callback<()>,
 }
 
-fn meta_text(palette: Palette, text: impl AsRef<str>) -> View {
+pub(super) fn meta_text(palette: Palette, text: impl AsRef<str>) -> View {
     TextBlock::new()
         .text(text)
         .font_size(CAPTION)
@@ -694,7 +694,7 @@ fn scan_meta(palette: Palette, summary: ScanSummary) -> View {
 /// Explain (when AI is on), Full Scan and the page's one primary action.
 /// The scan buttons stay in the header after a scan so a rescan never means
 /// hunting for the empty state.
-fn scan_actions(
+pub(super) fn scan_actions(
     palette: Palette,
     explain_scan: Option<Callback<()>>,
     quick_scan: Callback<()>,
@@ -1307,7 +1307,7 @@ fn detail_pane(
 
 /// Local findings and coverage sit above the detailed evidence. Stack the
 /// actions below the summary on a narrow window.
-fn overview_band(
+pub(super) fn overview_band(
     env: &ShellEnv<'_>,
     overview: &ScanOverview,
     vc: &mut ViewContext<WfdiagShell>,
@@ -1650,8 +1650,8 @@ impl DiagnosticsScreen {
         }
         let quick_scan = vc.message(Message::Diagnostics(DiagnosticsMsg::RequestQuickScan));
         let full_scan = vc.message(Message::Diagnostics(DiagnosticsMsg::RequestFullScan));
-        if self.results.is_empty() {
-            return diagnostics_empty_page(env.palette, &self.catalog, quick_scan, full_scan);
+        if self.guide_active(env) || self.results.is_empty() {
+            return self.guide_view(env, vc, quick_scan, full_scan);
         }
         let selected = self.effective_selected_task_id();
         let retry_check = selected.and_then(|id| {
@@ -1697,9 +1697,7 @@ impl DiagnosticsScreen {
         diagnostics_live_results_page(
             env.palette,
             compact,
-            env.scan
-                .overview
-                .map(|overview| overview_band(env, overview, vc)),
+            Some(self.results_header(env, vc)),
             &self.results,
             &self.catalog,
             self.duration_ms,
@@ -1812,108 +1810,6 @@ fn visual_fixture_results_page(
         false,
         callbacks,
     )
-}
-
-/// No scan yet: a centred call to action straight on the panel — no card
-/// behind it — with Quick Scan as the page's one primary button.
-pub(crate) fn diagnostics_empty_page(
-    palette: Palette,
-    catalog: &[DiagnosticTask],
-    quick_scan: Callback<()>,
-    full_scan: Callback<()>,
-) -> View {
-    let mut categories: Vec<&str> = Vec::new();
-    for task in catalog {
-        if !categories.contains(&task.category.as_str()) {
-            categories.push(task.category.as_str());
-        }
-    }
-    let category_tags: View = if categories.is_empty() {
-        empty_view()
-    } else {
-        Border::new()
-            .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .content(flow_rows(
-                categories
-                    .into_iter()
-                    .map(|category| {
-                        (
-                            tag(palette, category),
-                            estimated_label_width(category, LABEL, 16.0),
-                        )
-                    })
-                    .collect(),
-                460.0,
-                6.0,
-                HorizontalAlignment::Center,
-            ))
-            .into()
-    };
-
-    let hero = StackPanel::new()
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .vertical_alignment(VerticalAlignment::Center)
-        .max_width(480.0)
-        .children((
-            FontIcon::new()
-                .glyph("\u{E9D9}")
-                .font_size(28.0)
-                .foreground(palette.accent)
-                .margin(Thickness::new(0.0, 0.0, 0.0, 16.0))
-                .horizontal_alignment(HorizontalAlignment::Center),
-            TextBlock::new()
-                .text("Ready to diagnose")
-                .font_size(DISPLAY)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .automation_heading_level(AutomationHeadingLevel::Level2),
-            TextBlock::new()
-                .text("Run a Quick Scan to inventory this PC. Checks are read-only, finish in seconds, and nothing leaves this machine unless you turn on connectivity tests.")
-                .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
-                .font_size(SECTION)
-                .line_height(21.0)
-                .foreground(palette.secondary)
-                .text_wrapping(TextWrapping::Wrap)
-                .text_alignment(TextAlignment::Center)
-                .horizontal_alignment(HorizontalAlignment::Center),
-            StackPanel::new()
-                .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
-                .orientation(Orientation::Horizontal)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .spacing(8.0)
-                .children((
-                    Button::new()
-                        .tone(palette, Tone::Primary)
-                        .min_height(34.0)
-                        .on_click(quick_scan)
-                        .automation_name("Quick Scan")
-                        .content(fa_icon_label(FaIcon::Bolt, "Quick Scan")),
-                    Button::new()
-                        .tone(palette, Tone::Secondary)
-                        .min_height(34.0)
-                        .on_click(full_scan)
-                        .automation_name("Full Scan")
-                        .content(fa_icon_label(FaIcon::List, "Full Scan")),
-                )),
-            category_tags,
-        ));
-
-    Grid::new()
-        .rows([GridLength::Auto, GridLength::Star(1.0)])
-        .children((
-            page_header_with(
-                palette,
-                Page::Diagnostics,
-                meta_text(palette, "No scan yet"),
-                empty_view(),
-            ),
-            Border::new()
-                .grid_row(1)
-                .padding(Thickness::new(0.0, 0.0, 0.0, 18.0))
-                .content(hero),
-        ))
-        .into()
 }
 
 #[cfg(test)]

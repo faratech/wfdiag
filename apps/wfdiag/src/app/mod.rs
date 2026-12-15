@@ -701,7 +701,10 @@ impl Component for WfdiagShell {
                 18.0,
             ))
             .content(page);
-        let page_host: View = if page_host_scrolls(self.shell.page, diagnostics_compact) {
+        let page_host: View = if page_host_scrolls(
+            self.shell.page,
+            diagnostics_compact || self.diagnostics.guide_active(&env),
+        ) {
             ScrollViewer::new()
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -849,6 +852,7 @@ impl Component for WfdiagShell {
                     repair_dialog,
                     subscription_install_dialog,
                     self.export.preview(&env, context),
+                    self.ai.request_review_dialog(&env, context),
                 )),
             ))
             .into()

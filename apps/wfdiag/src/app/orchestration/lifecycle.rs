@@ -251,6 +251,7 @@ impl WfdiagShell {
             || self.ai.cloud_fallback_consent.is_some()
             || self.action_review.open()
             || self.export.review.is_some()
+            || self.ai.review.is_some()
             || self.settings.subscription_install_prompt.is_some()
             || self.history.clear_confirm
             || self.update_notice.visible
@@ -547,10 +548,11 @@ impl WfdiagShell {
                 }
             }
             Page::History => self.request_history_list(context),
-            Page::Ai => {
+            Page::Ai if self.shell.settings.ai_enabled => {
                 let _ = self.dispatch(AppCommand::RequestProviderStatus);
                 self.request_active_provider_model_refresh(false);
             }
+            Page::Ai => {}
             Page::Diagnostics | Page::Issues => {}
         }
     }
@@ -593,6 +595,7 @@ impl WfdiagShell {
                 }
                 self.diagnostics.raw_output = false;
                 self.diagnostics.selected_task_id = Some(task_id.to_string());
+                self.diagnostics.tab = crate::screens::diagnostics::state::GuideTab::Details;
                 self.transition_to_page(Page::Diagnostics);
                 let name = self
                     .diagnostics

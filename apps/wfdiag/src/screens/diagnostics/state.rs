@@ -9,9 +9,25 @@ use wfdiag_app::domain::scan::ScanPhase;
 use wfdiag_native_diagnostics::{DiagnosticTask, ScanKind};
 use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgressStatus};
 
+/// The detailed task panes keep their own scroll areas. These sections use
+/// the page host's standard scroller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum GuideTab {
+    #[default]
+    Start,
+    Health,
+    Timeline,
+    Cases,
+    Details,
+}
+
 /// Everything the Diagnostics page renders.
 #[derive(Default)]
 pub(crate) struct DiagnosticsScreen {
+    pub(crate) tab: GuideTab,
+    pub(crate) guidance: wfdiag_app::domain::cases::CaseSnapshot,
+    pub(crate) note: Option<(String, String)>,
+    pub(crate) more_timeline: bool,
     pub(crate) overview: Option<std::sync::Arc<wfdiag_native_issues::overview::ScanOverview>>,
     pub(crate) results: Vec<DiagnosticTaskResult>,
     pub(crate) catalog: Vec<DiagnosticTask>,
@@ -59,6 +75,13 @@ impl DiagnosticsScreen {
 /// Everything the Diagnostics page can ask for.
 #[derive(Clone)]
 pub(crate) enum DiagnosticsMsg {
+    Section(GuideTab),
+    CheckSymptom(wfdiag_native_issues::guidance::Symptom),
+    Recheck,
+    Resume(String),
+    WriteNote(String, String),
+    SaveNote(String, bool),
+    MoreTimeline,
     RequestQuickScan,
     RequestFullScan,
     CancelScan,

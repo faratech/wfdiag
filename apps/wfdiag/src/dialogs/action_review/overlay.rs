@@ -46,6 +46,14 @@ impl ActionReviewDialog {
                         .text_wrapping(TextWrapping::Wrap)
                         .into(),
                 ];
+                action_rows.push(
+                    TextBlock::new()
+                        .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
+                        .font_size(crate::widgets::typography::BODY)
+                        .foreground(env.palette.text)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                );
                 if !action.steps.is_empty() {
                     let steps_text = action
                         .steps
