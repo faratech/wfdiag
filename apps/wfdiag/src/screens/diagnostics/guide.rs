@@ -514,12 +514,12 @@ impl DiagnosticsScreen {
             );
             if let Some(coverage) = &latest.coverage {
                 views.push(text(p, coverage.summary()).into());
-                for row in coverage.notices(|id| {
-                    self.catalog
-                        .iter()
-                        .find(|t| t.id == id)
-                        .map(|t| t.name.clone())
-                }) {
+                for row in wfdiag_app::domain::follow_up::recheck_notices(
+                    coverage,
+                    &self.catalog,
+                    env.is_admin,
+                    env.settings.network_tests_enabled,
+                ) {
                     let mut details = vec![pair(p, row.title, row.detail)];
                     if let Some(label) = row.retry {
                         details.push(button(

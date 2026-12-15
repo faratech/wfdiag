@@ -632,10 +632,19 @@ impl AppService {
             .then(|| follow_up::connection_offer(offer, true));
         }
         let current = view.current.as_ref();
-        if let Some(case) = current.filter(|c| c.symptom.is_some()) {
+        if let Some(case) = current {
             if !self.findings_current() || self.cases.declined.as_ref() == Some(&case.session_id) {
                 return None;
             }
+            if !self.snapshot.settings.network_tests_enabled
+                && let Some(epoch) = self.issues.committed_epoch()
+                && let Some(retry) =
+                    follow_up::connection_retry(case, &self.snapshot.catalog, epoch)
+            {
+                return Some(retry);
+            }
+        }
+        if let Some(case) = current.filter(|c| c.symptom.is_some()) {
             return follow_up::suggest(
                 case,
                 self.scan.snapshot(),
@@ -705,7 +714,7 @@ impl AppService {
                 DispatchOutcome::accepted()
             }
             CheckChoice::Elevate => self.restart_as_admin(),
-            CheckChoice::ConnectivityOnce => {
+            CheckChoice::ConnectivityOnce | CheckChoice::RetryConnectivity(_) => {
                 // This explicit click authorizes exactly one fixed task. No
                 // capability enters settings, AI tools or another scan.
                 let restart = self.snapshot.guidance.restart_offer.clone();
@@ -741,7 +750,13 @@ impl AppService {
             }
         };
         if result.is_accepted() {
-            self.cases.declined = Some(id.to_owned());
+            // An accepted probe consumes its approval. If it fails, the new
+            // evidence epoch gives the next prompt a different choice.
+            self.cases.declined = (!matches!(
+                choice,
+                CheckChoice::ConnectivityOnce | CheckChoice::RetryConnectivity(_)
+            ))
+            .then(|| id.to_owned());
             self.snapshot.guidance.suggestion = None;
             self.queue.mark_changes(SnapshotChanges::HISTORY);
         }

@@ -1,23 +1,41 @@
 //! Select a single useful next measurement. No action here grants a standing
 //! permission. Only the currently displayed offer can be accepted.
-use crate::domain::scan::ScanSnapshot;
+use crate::domain::scan::{ScanSnapshot, task_runnable};
+use crate::ids::Epoch;
 use wfdiag_native_diagnostics::{
     DiagnosticTask,
     network_path::{DNS_PROBE_HOST, TCP_PROBE_TARGETS},
 };
-use wfdiag_native_issues::guidance::{Case, Symptom};
+use wfdiag_native_issues::guidance::{Case, CheckNotice, Coverage, Symptom};
 
 /// The action is recomputed from the current session before dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckChoice {
     /// One approved connection test with the built-in targets.
     ConnectivityOnce,
+    /// A fresh approval for the displayed failed or inconclusive check.
+    RetryConnectivity(Epoch),
     /// Reopen through the existing Windows UAC flow.
     Elevate,
     /// A newly available or inconclusive local reading.
     Measure,
     /// Dismiss this question in the current session.
     Decline,
+}
+
+/// Keep missing evidence visible, but never offer a direct retry when the
+/// current user needs new permission. A connection retry has its own prompt.
+#[must_use]
+pub fn recheck_notices(
+    coverage: &Coverage,
+    catalog: &[DiagnosticTask],
+    is_admin: bool,
+    network: bool,
+) -> Vec<CheckNotice> {
+    coverage.notices_with_access(|id| {
+        let task = catalog.iter().find(|t| t.id == id)?;
+        Some((task.name.clone(), task_runnable(task, is_admin, network)))
+    })
 }
 
 /// Evidence and actions for one optional follow-up question.
@@ -164,4 +182,26 @@ pub(crate) fn connection_offer(case: &Case, restart: bool) -> Suggestion {
         },
         choice: CheckChoice::ConnectivityOnce,
     }
+}
+
+pub(crate) fn connection_retry(
+    case: &Case,
+    catalog: &[DiagnosticTask],
+    epoch: Epoch,
+) -> Option<Suggestion> {
+    let coverage = case.rechecks.last()?.coverage.as_ref()?;
+    if case.symptom_resolved
+        || !coverage.retryable().any(|id| id == "network_path")
+        || !catalog
+            .iter()
+            .any(|t| t.id == "network_path" && !t.admin_required)
+    {
+        return None;
+    }
+    Some(Suggestion {
+        choice: CheckChoice::RetryConnectivity(epoch),
+        question: "The connection check was inconclusive. Try again?",
+        label: "Retry connection once".into(),
+        ..connection_offer(case, false)
+    })
 }

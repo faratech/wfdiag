@@ -1221,3 +1221,117 @@ fn clear_history_keeps_current_disk_guidance() {
     assert_eq!(state(&h), before);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn one_time_connection_retries_require_a_new_decision_for_each_failed_run() {
+    use wfdiag_app::domain::follow_up::{CheckChoice, recheck_notices};
+    let mut h = boot_with("retry_consent", setup());
+    h.mocks
+        .executor
+        .script("network_path", TaskScript::failed("timeout"));
+    let id = scan(&mut h, start(Symptom::Internet));
+    let answer = |choice| AppCommand::AnswerFollowUp {
+        session_id: id.clone(),
+        choice,
+    };
+    let calls = |h: &Harness| {
+        h.mocks
+            .executor
+            .executed()
+            .iter()
+            .filter(|task| *task == "network_path")
+            .count()
+    };
+    let retry = |h: &Harness| {
+        let s = h.service.snapshot();
+        assert!(!s.settings.network_tests_enabled);
+        let offer = s.guidance.suggestion.as_ref().unwrap();
+        assert!(matches!(offer.choice, CheckChoice::RetryConnectivity(_)));
+        assert!(
+            offer.detail.contains("1.1.1.1:443")
+                && offer.detail.contains("www.msftconnecttest.com")
+        );
+        offer.choice
+    };
+    assert_eq!(scan(&mut h, answer(CheckChoice::ConnectivityOnce)), id);
+    let first = retry(&h);
+    let s = h.service.snapshot();
+    let case = s.guidance.current.as_ref().unwrap();
+    let coverage = case.rechecks.last().unwrap().coverage.as_ref().unwrap();
+    assert_eq!(coverage.failed, ["network_path"]);
+    let notices = |network| recheck_notices(coverage, &s.catalog, false, network);
+    assert!(notices(false)[0].retry.is_none());
+    assert!(notices(true)[0].retry.is_some());
+    assert!(
+        !h.service
+            .dispatch(AppCommand::StartTargetedScan {
+                task_ids: vec!["network_path".into()]
+            })
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(answer(CheckChoice::ConnectivityOnce))
+            .is_accepted()
+    );
+    assert_eq!(calls(&h), 1);
+    assert_eq!(scan(&mut h, answer(first)), id);
+    let second = retry(&h);
+    assert_ne!(first, second);
+    assert!(!h.service.dispatch(answer(first)).is_accepted());
+    assert_eq!(calls(&h), 2);
+    h.mocks.executor.script(
+        "network_path",
+        TaskScript::ok(r#"{"verdict":"clear","probes":{"dns":"ok"}}"#),
+    );
+    assert_eq!(scan(&mut h, answer(second)), id);
+    assert_eq!(calls(&h), 3);
+    assert!(!h.service.snapshot().settings.network_tests_enabled);
+    assert!(h.service.snapshot().guidance.suggestion.is_none());
+    assert!(!h.service.dispatch(answer(second)).is_accepted());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn declining_an_inconclusive_connection_retry_keeps_the_session_offline() {
+    use wfdiag_app::domain::follow_up::CheckChoice;
+    let mut h = boot_with("decline_retry", setup());
+    h.mocks.executor.script(
+        "network_path",
+        TaskScript::ok(r#"{"verdict":"inconclusive"}"#),
+    );
+    let id = scan(&mut h, start(Symptom::Internet));
+    let answer = |choice| AppCommand::AnswerFollowUp {
+        session_id: id.clone(),
+        choice,
+    };
+    assert_eq!(scan(&mut h, answer(CheckChoice::ConnectivityOnce)), id);
+    let retry = h
+        .service
+        .snapshot()
+        .guidance
+        .suggestion
+        .as_ref()
+        .unwrap()
+        .choice;
+    assert!(matches!(retry, CheckChoice::RetryConnectivity(_)));
+    assert!(
+        h.service
+            .dispatch(answer(CheckChoice::Decline))
+            .is_accepted()
+    );
+    h.pump_briefly();
+    assert!(h.service.snapshot().guidance.suggestion.is_none());
+    assert!(!h.service.dispatch(answer(retry)).is_accepted());
+    assert!(!h.service.snapshot().settings.network_tests_enabled);
+    assert_eq!(
+        h.mocks
+            .executor
+            .executed()
+            .iter()
+            .filter(|task| *task == "network_path")
+            .count(),
+        1
+    );
+    h.shutdown(Duration::from_secs(2));
+}

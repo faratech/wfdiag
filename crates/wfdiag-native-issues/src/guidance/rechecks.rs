@@ -32,11 +32,20 @@ pub struct CheckNotice {
 }
 
 impl Coverage {
+    /// Without a current permission check, never suggest sending new probes.
     pub fn notices(&self, label: impl Fn(&str) -> Option<String>) -> Vec<CheckNotice> {
+        self.notices_with_access(|id| label(id).map(|name| (name, id != "network_path")))
+    }
+
+    /// Supply each task's display name and whether an immediate retry is allowed.
+    pub fn notices_with_access(
+        &self,
+        task: impl Fn(&str) -> Option<(String, bool)>,
+    ) -> Vec<CheckNotice> {
         self.retryable()
             .chain(&self.skipped)
             .filter_map(|id| {
-                let name = label(id)?;
+                let (name, runnable) = task(id)?;
                 let skipped = self.skipped.contains(id);
                 let title = if skipped {
                     format!("Skipped · {name}")
@@ -65,7 +74,7 @@ impl Coverage {
                     id: id.clone(),
                     title,
                     detail,
-                    retry: (!skipped).then(|| {
+                    retry: (!skipped && runnable).then(|| {
                         if id == "logical_disk" {
                             "Retry disk check".to_owned()
                         } else {
