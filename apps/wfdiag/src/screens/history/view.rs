@@ -54,13 +54,77 @@ const PAGE_BOTTOM_PADDING: f64 = 18.0;
 const HEADER_GAP: f64 = 16.0;
 
 impl HistoryScreen {
+    fn delete_controls(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> Option<View> {
+        let id = self.selected_id.as_ref()?;
+        let scan = self.summaries.iter().find(|r| &r.id == id)?;
+        let p = env.palette;
+        let button = |label: &'static str, tone, msg| {
+            Button::new()
+                .tone(p, tone)
+                .automation_name(label)
+                .is_enabled(!env.deterministic_visual && !self.deleting && !self.ack_busy)
+                .content(label)
+                .on_click(vc.message(Message::History(msg)))
+        };
+        if let Some(review) = self.delete_review.as_ref().filter(|r| r.id() == id) {
+            let baseline = if self
+                .known_good
+                .as_ref()
+                .is_some_and(|(selected, _)| selected == id)
+            {
+                " This also removes the known-good reference."
+            } else {
+                ""
+            };
+            let prompt = format!(
+                "Delete the saved session from {} ({} checks)?{baseline} Other sessions, exported files and the action audit log are kept. Current diagnostic results stay visible in this window.",
+                review.caption(),
+                scan.task_count
+            );
+            Some(
+                StackPanel::new()
+                    .spacing(6.0)
+                    .children((
+                        TextBlock::new()
+                            .text(&prompt)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .foreground(p.warn),
+                        button(
+                            "Cancel deletion",
+                            Tone::Secondary,
+                            HistoryMsg::ReviewDelete(None),
+                        ),
+                        button(
+                            "Confirm deleting this session",
+                            Tone::Danger,
+                            HistoryMsg::ConfirmDelete(review.clone()),
+                        ),
+                    ))
+                    .into(),
+            )
+        } else {
+            Some(
+                button(
+                    "Delete this session",
+                    Tone::Danger,
+                    HistoryMsg::ReviewDelete(Some(id.clone())),
+                )
+                .into(),
+            )
+        }
+    }
+
     fn reference_controls(
         &self,
         env: &ShellEnv<'_>,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> Option<View> {
         if !env.settings.retain_history {
-            return None;
+            return self.delete_controls(env, vc);
         }
         let p = env.palette;
         let mut items: Vec<View> = vec![];
@@ -105,10 +169,13 @@ impl HistoryScreen {
             action("Clear known-good reference", None);
         }
         if items.is_empty() {
-            return None;
+            return self.delete_controls(env, vc);
         }
         items.push(TextBlock::new().text("New PC health comparisons use the original readings while this scan is retained. Resuming a session uses that session instead.")
             .font_size(CAPTION).text_wrapping(TextWrapping::Wrap).foreground(p.secondary).into());
+        if let Some(controls) = self.delete_controls(env, vc) {
+            items.push(controls);
+        }
         Some(StackPanel::new().spacing(8.0).children(items).into())
     }
 

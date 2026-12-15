@@ -304,3 +304,311 @@ fn a_missing_scan_reports_a_typed_history_failure() {
     assert!(harness.service.snapshot().history.error.is_some());
     harness.shutdown(Duration::from_secs(2));
 }
+
+fn reload(h: &mut support::Harness) {
+    assert!(h.service.dispatch(AppCommand::ListHistory).is_accepted());
+    h.pump_for("saved sessions", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+}
+
+fn review_one(h: &mut support::Harness, id: &str) -> wfdiag_app::domain::history::DeleteReview {
+    assert!(
+        h.service
+            .dispatch(AppCommand::ReviewHistoryDeletion(Some(id.into())))
+            .is_accepted()
+    );
+    h.service.snapshot().history.delete_review.clone().unwrap()
+}
+
+#[test]
+fn private_choice_survives_a_rejected_start_and_overlay_then_only_skips_one_new_session() {
+    let mut h = boot("one_private");
+    let (saved, _) = run_scan(&mut h);
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.current.is_some(),
+        "first case",
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::KeepNextScanPrivate(true))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::StartTargetedScan { task_ids: vec![] })
+            .is_accepted()
+    );
+    assert!(h.service.snapshot().next_scan_private);
+    assert!(h.service.dispatch(AppCommand::RecheckCase).is_accepted());
+    h.pump_for("recheck", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::TargetedCommitted { .. }))
+    });
+    assert!(h.service.snapshot().next_scan_private && !h.service.snapshot().scan.private);
+    h.mocks.environment.advance(1500);
+    let (private, events) = run_scan(&mut h);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AppEvent::History(HistoryEvent::ScanSaved { .. })))
+    );
+    h.pump_until(
+        |h, _| {
+            h.service
+                .snapshot()
+                .guidance
+                .current
+                .as_ref()
+                .is_some_and(|c| c.session_id == private)
+        },
+        "private case",
+    );
+    let s = h.service.snapshot();
+    assert!(s.scan.private && !s.next_scan_private && !s.guidance.retained);
+    assert!(s.settings.auto_save && s.settings.retain_history);
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: private.clone(),
+                note: "private".into(),
+                resolved: false
+            })
+            .is_accepted()
+    );
+    assert!(!h.service.snapshot().guidance.saving);
+    assert!(
+        h.service
+            .dispatch(AppCommand::ResumeCase {
+                session_id: private.clone()
+            })
+            .is_accepted()
+    );
+    h.pump_for("private recheck", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::TargetedCommitted { .. }))
+    });
+    assert!(h.service.snapshot().scan.private);
+    assert_eq!(
+        h.service.snapshot().scan.session_id.as_ref(),
+        Some(&private)
+    );
+    assert!(!h.directory.path().join(format!("{private}.enc")).exists());
+    h.mocks.environment.advance(1500);
+    let (next, _) = run_scan(&mut h);
+    reload(&mut h);
+    let s = h.service.snapshot();
+    assert!(!s.scan.private && s.settings.auto_save);
+    assert_eq!(
+        s.history
+            .summaries
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        [next, saved]
+    );
+    assert!(
+        !s.guidance
+            .recent
+            .iter()
+            .any(|case| case.session_id == private)
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn delete_one_requires_matching_confirmation_and_retires_stale_comparisons() {
+    let mut h = boot("delete_one");
+    h.mocks.executor.script(
+        "logical_disk",
+        wfdiag_app::ports::mock::TaskScript::ok(
+            r#"[{"Name":"C:","Size":"100000","FreeSpace":"50000"}]"#,
+        ),
+    );
+    let (base, _) = run_scan(&mut h);
+    h.mocks.environment.advance(1500);
+    let (current, _) = run_scan(&mut h);
+    reload(&mut h);
+    assert!(
+        h.service
+            .dispatch(AppCommand::SetKnownGood {
+                session_id: Some(base.clone())
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.known_good.is_some(),
+        "chosen scan",
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::ReviewHistoryDeletion(Some("../bad".into())))
+            .is_accepted()
+    );
+    let first = review_one(&mut h, &base);
+    assert!(
+        h.service
+            .dispatch(AppCommand::ReviewHistoryDeletion(None))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::DeleteHistoryScan(first))
+            .is_accepted()
+    );
+    let stale = review_one(&mut h, &current);
+    let reviewed = review_one(&mut h, &base);
+    assert!(
+        !h.service
+            .dispatch(AppCommand::DeleteHistoryScan(stale))
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::CompareHistory {
+                current_id: current.clone(),
+                previous_id: base.clone(),
+                summary_only: true
+            })
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::HistoryTrends { limit: 5 })
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::DeleteHistoryScan(reviewed.clone()))
+            .is_accepted()
+    );
+    assert!(!h.service.dispatch(AppCommand::ClearHistory).is_accepted());
+    h.pump_for(
+        "one deletion",
+        |e| matches!(e,AppEvent::History(HistoryEvent::Deleted{scan_id})if scan_id==&base),
+    );
+    h.pump_briefly();
+    let s = h.service.snapshot();
+    assert!(s.history.comparison_summary.is_none() && !s.history.loading);
+    assert_eq!(s.history.trends.len(), 0);
+    assert!(s.guidance.known_good.is_none());
+    assert!(
+        s.guidance
+            .reference_error
+            .as_ref()
+            .unwrap()
+            .contains("deleted")
+    );
+    assert_eq!(s.history.summaries.len(), 1);
+    assert_eq!(s.history.summaries[0].id, current);
+    assert!(s.guidance.retained);
+    assert!(!s.guidance.recent.iter().any(|c| c.session_id == base));
+    assert!(
+        !h.service
+            .dispatch(AppCommand::DeleteHistoryScan(reviewed))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::ResumeCase { session_id: base })
+            .is_accepted()
+    );
+    reload(&mut h);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 1);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn deleting_the_open_session_blocks_recreation_by_edits_and_rechecks() {
+    let mut h = boot("delete_current");
+    let (id, _) = run_scan(&mut h);
+    reload(&mut h);
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.current.is_some(),
+        "case",
+    );
+    let note = || AppCommand::UpdateCase {
+        session_id: id.clone(),
+        note: "note".into(),
+        resolved: false,
+    };
+    let review = review_one(&mut h, &id);
+    assert!(h.service.dispatch(note()).is_accepted());
+    assert!(
+        h.service
+            .dispatch(AppCommand::DeleteHistoryScan(review))
+            .is_accepted()
+    );
+    h.pump_for("deleted", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Deleted { .. }))
+    });
+    let view = &h.service.snapshot().guidance;
+    assert!(!view.retained && !view.saving);
+    assert_eq!(view.current.as_ref().unwrap().note, "");
+    assert!(h.service.dispatch(note()).is_accepted());
+    assert!(h.service.dispatch(AppCommand::RecheckCase).is_accepted());
+    h.pump_for("in memory", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::TargetedCommitted { .. }))
+    });
+    reload(&mut h);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 0);
+    assert!(!h.directory.path().join(format!("{id}.enc")).exists());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn private_mode_survives_runtime_refusal_and_a_started_cancellation_restores_the_base() {
+    let mut h = boot("private_retry");
+    let (base, _) = run_scan(&mut h);
+    assert!(
+        h.service
+            .dispatch(AppCommand::KeepNextScanPrivate(true))
+            .is_accepted()
+    );
+    for task in ["os_info", "logical_disk", "processor"] {
+        h.mocks.executor.remove_task(task);
+    }
+    let first = h.service.dispatch(AppCommand::StartScan {
+        kind: ScanKind::Quick,
+    });
+    assert!(first.is_accepted());
+    h.pump_for("refused by executor", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::StartFailed { .. }))
+    });
+    let s = h.service.snapshot();
+    assert!(s.next_scan_private && !s.scan.private);
+    assert_eq!(s.scan.session_id.as_deref(), Some(base.as_str()));
+    h.shutdown(Duration::from_secs(2));
+
+    let mut h = boot("private_cancel");
+    let (base, _) = run_scan(&mut h);
+    let held = h.mocks.executor.hold("os_info");
+    assert!(
+        h.service
+            .dispatch(AppCommand::KeepNextScanPrivate(true))
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Quick
+            })
+            .is_accepted()
+    );
+    h.pump_for("started", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Started { .. }))
+    });
+    held.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(h.service.dispatch(AppCommand::CancelScan).is_accepted());
+    h.mocks.executor.release();
+    h.pump_until(|h, _| !h.service.snapshot().scan_busy(), "stopped");
+    let s = h.service.snapshot();
+    assert!(!s.next_scan_private);
+    if s.scan.session_id.as_ref() == Some(&base) {
+        assert!(!s.scan.private);
+    } else {
+        assert!(s.scan.private);
+    }
+    reload(&mut h);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 1);
+    assert_eq!(h.service.snapshot().history.summaries[0].id, base);
+    h.shutdown(Duration::from_secs(2));
+}

@@ -25,6 +25,8 @@ pub(crate) enum GuideTab {
 /// Everything the Diagnostics page renders.
 #[derive(Default)]
 pub(crate) struct DiagnosticsScreen {
+    pub(crate) next_scan_private: bool,
+    pub(crate) private_scan: bool,
     pub(crate) tab: GuideTab,
     pub(crate) guidance: wfdiag_app::domain::cases::CaseSnapshot,
     pub(crate) note: Option<(String, String)>,
@@ -78,6 +80,7 @@ impl DiagnosticsScreen {
 /// Everything the Diagnostics page can ask for.
 #[derive(Clone)]
 pub(crate) enum DiagnosticsMsg {
+    KeepNextPrivate(bool),
     Section(GuideTab),
     Application(wfdiag_app::domain::applications::Selection),
     ExplainApplication,

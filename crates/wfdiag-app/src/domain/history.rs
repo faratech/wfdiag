@@ -12,6 +12,29 @@ use wfdiag_native_settings::AppSettings;
 use wfdiag_native_system::SystemInfo;
 use wfdiag_ui_core::DiagnosticTaskResult;
 
+/// Single-use confirmation for the exact entry selected in History.
+/// Only the service constructs one. A fresh review retires the previous one.
+#[derive(Debug, Clone)]
+pub struct DeleteReview {
+    pub(crate) id: String,
+    pub(crate) at: Timestamp,
+    pub(crate) token: std::sync::Arc<()>,
+}
+
+impl DeleteReview {
+    /// The selected history identifier.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The time of the selected stored record.
+    #[must_use]
+    pub fn caption(&self) -> String {
+        format!("{} UTC", self.at.format("%Y-%m-%d %H:%M:%S"))
+    }
+}
+
 /// The history tag written with a saved scan.
 #[must_use]
 pub fn scan_kind_history_tag(scan_kind: ScanKind) -> &'static str {

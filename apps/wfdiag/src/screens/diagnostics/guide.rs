@@ -137,6 +137,33 @@ impl DiagnosticsScreen {
             && (self.results.is_empty() || (!env.deterministic_visual && self.tab != Tab::Details))
     }
 
+    fn privacy_choice(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
+        let p = env.palette;
+        let mut rows: Vec<View> = Vec::new();
+        if self.private_scan {
+            rows.push(text(p,"This scan and its rechecks stay out of History. Your saved preferences are unchanged.").foreground(p.accent).into());
+        }
+        if !self.busy()
+            && (self.next_scan_private || env.settings.retain_history && env.settings.auto_save)
+        {
+            let label = "Keep the next scan out of History";
+            rows.push(
+                CheckBox::new()
+                    .content(label)
+                    .automation_name(label)
+                    .is_checked(self.next_scan_private)
+                    .on_click(vc.message(Message::Diagnostics(Msg::KeepNextPrivate(
+                        !self.next_scan_private,
+                    ))))
+                    .into(),
+            );
+        }
+        if self.next_scan_private || self.private_scan {
+            rows.push(text(p,"This choice affects History only. Files you export and the action audit log are kept separately.").font_size(CAPTION).into());
+        }
+        StackPanel::new().spacing(3.0).children(rows).into()
+    }
+
     fn sections(&self, env: &ShellEnv<'_>, tab: Tab, vc: &mut ViewContext<WfdiagShell>) -> View {
         let p = env.palette;
         let mut tabs = vec![(Tab::Start, "Troubleshoot")];
@@ -175,6 +202,7 @@ impl DiagnosticsScreen {
             views.push(overview_band(env, overview, vc));
         }
         if !env.deterministic_visual {
+            views.push(self.privacy_choice(env, vc));
             views.push(
                 Border::new()
                     .margin(Thickness::new(0.0, 0.0, 0.0, 26.0))
@@ -209,6 +237,9 @@ impl DiagnosticsScreen {
             scan_actions(p, None, quick, full.clone()),
         );
         let mut views = vec![self.sections(env, tab, vc)];
+        if !env.deterministic_visual {
+            views.push(self.privacy_choice(env, vc));
+        }
         if let Some(case) = &self.guidance.restart_offer
             && self.guidance.suggestion.is_none()
         {

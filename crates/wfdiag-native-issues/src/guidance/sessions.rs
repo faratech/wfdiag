@@ -217,6 +217,22 @@ impl Case {
     pub fn title(&self) -> &'static str {
         self.symptom.map_or("PC health", |s| s.guide().label)
     }
+    /// Retire annotations and follow-ups when removing a saved session.
+    /// Live diagnostic results are still visible in this window.
+    pub fn forget_session_details(&mut self) {
+        self.attempts.clear();
+        self.inherited_attempts = 0;
+        self.recheck_sequence = self.recheck_sequence.max(self.rechecks.len() as u64);
+        self.rechecks.clear();
+        self.feedback.clear();
+        self.resumed_from = None;
+        self.device = None;
+        self.last_readings.clear();
+        self.note.clear();
+        self.recording = None;
+        self.symptom_resolved = false;
+    }
+
     /// Keep the outcome of each independent recheck even if a later one
     /// changes the same finding. Never mutate the original scan evidence.
     pub fn recheck(

@@ -1145,6 +1145,49 @@ impl ScanStorage {
         Ok(())
     }
 
+    /// Delete exactly the reviewed entry. Like all history writes, this is
+    /// serialized with case updates, labels, tags, saves and reference changes.
+    pub fn delete_scan(&self, id: &str, at: Timestamp) -> Result<(), String> {
+        // Validate the closed filename set and the encrypted payload identity
+        // before touching either index or the selected reference.
+        let original = self.load_scan(id)?;
+        if original.timestamp != at {
+            return Err("This session changed. Refresh History and review it again.".into());
+        }
+        let mut rows = self.list_scans()?;
+        let Some(index) = rows
+            .iter()
+            .position(|row| row.id == id && row.timestamp == at)
+        else {
+            return Err("Select a saved session from History.".into());
+        };
+        let removed = rows.remove(index);
+        let storage = &self.encrypted_storage;
+        let is_reference = storage.exists_internal(KNOWN_GOOD_ID)
+            && storage
+                .load_internal::<String>(KNOWN_GOOD_ID)
+                .is_ok_and(|chosen| chosen == id);
+        // Write the smaller index first. Any interruption before unlinking
+        // leaves the original file recoverable via list_scans' count check.
+        storage
+            .store_internal(SUMMARY_INDEX_ID, &rows)
+            .map_err(|e| e.to_string())?;
+        if is_reference {
+            storage
+                .delete_internal(KNOWN_GOOD_ID)
+                .map_err(|e| e.to_string())?;
+        }
+        if let Err(error) = storage.delete(id) {
+            rows.insert(index, removed);
+            let _ = storage.store_internal(SUMMARY_INDEX_ID, &rows);
+            if is_reference {
+                let _ = storage.store_internal(KNOWN_GOOD_ID, &id);
+            }
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+
     pub fn clear_history(&self) -> Result<(), String> {
         println!("Clearing all scan history...");
 
@@ -1443,6 +1486,60 @@ mod tests {
         storage.clear_history().unwrap();
         assert!(storage.update_case(case).is_err());
         assert_eq!(storage.list_scans().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_verifies_identity_preserves_neighbors_and_rejects_late_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "wfdiag_selective_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = ScanStorage::new_in(dir.clone(), || (true, 30), Vec::new).unwrap();
+        let mut row = scan(
+            "keep",
+            vec![(
+                "logical_disk",
+                result(
+                    true,
+                    r#"[{"Name":"C:","Size":"100000","FreeSpace":"50000"}]"#,
+                ),
+            )],
+        );
+        storage.save_scan(&row).unwrap();
+        let bytes = std::fs::read(dir.join("keep.enc")).unwrap();
+        row.id = "delete".into();
+        row.timestamp.secs += 1;
+        storage.save_scan(&row).unwrap();
+        let case = storage
+            .known_good(KnownGood::Choose("delete".into()))
+            .unwrap()
+            .unwrap();
+        for invalid in [
+            KNOWN_GOOD_ID,
+            SUMMARY_INDEX_ID,
+            UNREADABLE_INDEX_ID,
+            "../keep",
+            "missing",
+        ] {
+            assert!(storage.delete_scan(invalid, row.timestamp).is_err());
+        }
+        assert!(storage.delete_scan("keep", row.timestamp).is_err());
+        assert_eq!(storage.list_scans().unwrap().len(), 2);
+        storage.delete_scan("delete", row.timestamp).unwrap();
+        assert!(storage.known_good(KnownGood::Read).unwrap().is_none());
+        assert!(!storage.encrypted_storage.exists_internal(KNOWN_GOOD_ID));
+        assert!(storage.update_case(case).is_err());
+        assert!(storage.update_label("delete", Some("late".into())).is_err());
+        assert!(storage.update_tags("delete", vec!["late".into()]).is_err());
+        let rows = storage.list_scans().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "keep");
+        assert_eq!(std::fs::read(dir.join("keep.enc")).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(dir);
     }
 

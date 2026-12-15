@@ -119,6 +119,11 @@ enum HistoryCommand {
         limit: usize,
         reply: oneshot::Sender<Result<Vec<TaskTrend>, String>>,
     },
+    Delete {
+        scan_id: String,
+        at: crate::Timestamp,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Clear {
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -269,6 +274,9 @@ impl NativeHistoryRuntime {
                             }
                             HistoryCommand::Trends { limit, reply } => {
                                 let _ = reply.send(storage.task_failure_trends(limit));
+                            }
+                            HistoryCommand::Delete { scan_id, at, reply } => {
+                                let _ = reply.send(storage.delete_scan(&scan_id, at));
                             }
                             HistoryCommand::Clear { reply } => {
                                 let _ = reply.send(storage.clear_history());
@@ -468,6 +476,20 @@ impl NativeHistoryRuntime {
     ) -> Result<HistoryReply<Vec<TaskTrend>>, HistoryRuntimeError> {
         let (reply, receiver) = oneshot::channel();
         self.send(HistoryCommand::Trends { limit, reply })?;
+        Ok(receiver)
+    }
+
+    /// Delete a single reviewed session.
+    ///
+    /// # Errors
+    /// Returns an error if the history worker stopped.
+    pub fn request_delete(
+        &self,
+        scan_id: String,
+        at: crate::Timestamp,
+    ) -> Result<HistoryReply<()>, HistoryRuntimeError> {
+        let (reply, receiver) = oneshot::channel();
+        self.send(HistoryCommand::Delete { scan_id, at, reply })?;
         Ok(receiver)
     }
 

@@ -24,6 +24,8 @@ use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgress, TaskProgressStatus};
 /// Everything the UI shows about one committed or in-flight scan.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanSnapshot {
+    /// This scan and its overlays stay out of History for this session only.
+    pub private: bool,
     /// Per-task results in catalog order.
     pub results: Vec<DiagnosticTaskResult>,
     /// The kind of scan that produced `results`, when one has run.
@@ -229,6 +231,7 @@ impl TargetedOverlay {
         let completed = results.len();
         let errors = results.iter().filter(|result| !result.success).count();
         Ok(ScanSnapshot {
+            private: self.base.private,
             results,
             scan_kind: self.base.scan_kind,
             total: task_ids.len(),
@@ -359,6 +362,8 @@ pub enum ScanPhase {
 /// Per-scan policy captured from settings when the scan starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanPolicy {
+    /// One-shot privacy captured at the start of a new session.
+    pub private: bool,
     /// Whether the completed scan should be written to history.
     pub auto_save: bool,
     /// Executor concurrency for this run.
@@ -524,6 +529,7 @@ impl ScanState {
             TargetedOverlay::for_committed_session(scan_kind, &task_ids, previous.clone());
         let replacement = self.overlay.is_none();
         if replacement {
+            self.snapshot.private = policy.private;
             self.previous = Some(previous);
         }
         self.statuses = task_ids
@@ -763,7 +769,7 @@ impl ScanState {
         let auto_save = self
             .policy
             .as_ref()
-            .is_some_and(|policy| policy.auto_save && !committed_after_stop);
+            .is_some_and(|policy| policy.auto_save && !policy.private && !committed_after_stop);
         self.phase = ScanPhase::Finalizing;
         self.cancel_requested = false;
         self.current_task = None;
@@ -899,6 +905,7 @@ mod tests {
 
     fn policy() -> ScanPolicy {
         ScanPolicy {
+            private: false,
             auto_save: true,
             max_concurrent_tasks: 5,
             history_tag: "Quick Scan".to_string(),

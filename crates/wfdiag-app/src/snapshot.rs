@@ -78,6 +78,10 @@ pub struct WorkerUnavailable {
 /// Scan-history read model.
 #[derive(Clone, Debug, Default)]
 pub struct HistorySnapshot {
+    /// The single record awaiting explicit deletion confirmation.
+    pub delete_review: Option<crate::domain::history::DeleteReview>,
+    /// A deletion is in flight on the serialized history worker.
+    pub deleting: Option<String>,
     /// Stored scans, newest first.
     pub summaries: Vec<ScanSummary>,
     /// A list or comparison request is in flight.
@@ -148,6 +152,8 @@ pub struct AppSnapshot {
     pub architecture: Option<ArchitectureSnapshot>,
     /// The most recent system-identity failure.
     pub system_error: Option<String>,
+    /// In-memory choice consumed when the next new session starts.
+    pub next_scan_private: bool,
     /// The committed (or in-flight) scan.
     pub scan: ScanSnapshot,
     /// Where the scan machine is.

@@ -35,6 +35,12 @@ impl DiagnosticsScreen {
                     cx.effect(Effect::BeginTargetedScan(vec!["event_logs".into()]));
                 }
             }
+            DiagnosticsMsg::KeepNextPrivate(enabled) => {
+                let result = cx.dispatch(AppCommand::KeepNextScanPrivate(enabled));
+                if !result.is_accepted() {
+                    cx.report_rejection(&result);
+                }
+            }
             DiagnosticsMsg::Advanced(value) => {
                 let result = cx.dispatch(AppCommand::UpdateSetting(
                     wfdiag_native_settings::SettingsUpdate::AdvancedDiagnostics(value),
@@ -253,6 +259,11 @@ impl DiagnosticsScreen {
     pub(crate) fn on_app_event(&mut self, event: &AppEvent, cx: &mut ScreenCx<'_>) {
         match event {
             AppEvent::Scan(event) => self.on_scan_event(event, cx),
+            AppEvent::History(wfdiag_app::HistoryEvent::Deleted { scan_id })
+                if self.note.as_ref().is_some_and(|(id, _)| id == scan_id) =>
+            {
+                self.note = None
+            }
             AppEvent::History(wfdiag_app::HistoryEvent::Cleared) => self.note = None,
             AppEvent::Analysis(event) => Self::on_analysis_event(event, cx),
             _ => {}

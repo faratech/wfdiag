@@ -20,10 +20,39 @@ impl HistoryScreen {
                 }
             }
             HistoryMsg::Refresh => self.request_list(cx),
-            HistoryMsg::FilterChanged(value) => self.filter = value,
+            HistoryMsg::FilterChanged(value) => {
+                self.dismiss_delete(cx);
+                self.filter = value;
+            }
             HistoryMsg::Select(scan_id) => self.select_scan(scan_id, cx),
             HistoryMsg::ToggleTaskDetail(task_id) => self.toggle_task_detail(task_id, cx),
-            HistoryMsg::ToggleClearConfirm(open) => self.clear_confirm = open,
+            HistoryMsg::ToggleClearConfirm(open) => {
+                self.dismiss_delete(cx);
+                self.clear_confirm = open;
+            }
+            HistoryMsg::ReviewDelete(id) => {
+                if !cx.shell.deterministic_visual && (id.is_none() || self.selected_id == id) {
+                    self.clear_confirm = false;
+                    let result = cx.dispatch(AppCommand::ReviewHistoryDeletion(id));
+                    if !result.is_accepted() {
+                        cx.report_rejection(&result);
+                    }
+                }
+            }
+            HistoryMsg::ConfirmDelete(review) => {
+                if !cx.shell.deterministic_visual
+                    && !self.ack_busy
+                    && self.selected_id.as_deref() == Some(review.id())
+                {
+                    let result = cx.dispatch(AppCommand::DeleteHistoryScan(review));
+                    if result.is_accepted() {
+                        self.ack_busy = true;
+                        cx.status("Deleting this session…");
+                    } else {
+                        cx.report_rejection(&result);
+                    }
+                }
+            }
             HistoryMsg::ClearConfirmed => self.request_clear(cx),
             HistoryMsg::BeginLabelEdit => self.begin_label_edit(),
             HistoryMsg::CancelLabelEdit => self.cancel_label_edit(),
@@ -32,6 +61,12 @@ impl HistoryScreen {
             HistoryMsg::TagDraftChanged(value) => self.tag_draft = value,
             HistoryMsg::SaveTags => self.request_tags_save(cx),
             HistoryMsg::RequestTrends => self.request_trends(cx),
+        }
+    }
+
+    fn dismiss_delete(&mut self, cx: &mut ScreenCx<'_>) {
+        if self.delete_review.take().is_some() {
+            cx.dispatch(AppCommand::ReviewHistoryDeletion(None));
         }
     }
 
@@ -48,6 +83,7 @@ impl HistoryScreen {
     }
 
     pub(crate) fn select_scan(&mut self, scan_id: String, cx: &mut ScreenCx<'_>) {
+        self.dismiss_delete(cx);
         self.label_draft =
             crate::app::policy::history_label_draft_for_selection(&self.summaries, &scan_id);
         self.label_editing = false;
@@ -330,6 +366,28 @@ impl HistoryScreen {
                 cx.notice(NoticeKind::Success, "Tags saved", "Scan history updated");
                 self.request_list(cx);
             }
+            HistoryEvent::Deleted { scan_id } => {
+                self.ack_busy = false;
+                self.error = None;
+                self.comparing = false;
+                self.comparison = None;
+                self.comparison_error = None;
+                self.clear_task_diff();
+                self.invalidate_trends();
+                if self.selected_id.as_ref() == Some(&scan_id) {
+                    self.selected_id = None;
+                    self.label_draft.clear();
+                    self.label_editing = false;
+                    self.tag_draft.clear();
+                }
+                cx.status("Session deleted from History");
+                cx.notice(
+                    NoticeKind::Success,
+                    "Session deleted",
+                    "Other saved sessions were kept.",
+                );
+                self.request_list(cx);
+            }
             HistoryEvent::Cleared => {
                 self.ack_busy = false;
                 self.error = None;
@@ -379,6 +437,14 @@ impl HistoryScreen {
                     self.ack_busy = false;
                     cx.status(format!("Could not save tags · {error}"));
                     cx.notice(NoticeKind::Error, "Tags not saved", error);
+                }
+                HistoryRequest::Delete => {
+                    self.ack_busy = false;
+                    self.clear_task_diff();
+                    self.invalidate_trends();
+                    cx.status(format!("Could not confirm deletion · {error}"));
+                    cx.notice(NoticeKind::Error, "Check the refreshed History list", error);
+                    self.request_list(cx);
                 }
                 HistoryRequest::Clear => {
                     self.ack_busy = false;

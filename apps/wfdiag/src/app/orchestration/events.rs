@@ -48,7 +48,10 @@ impl WfdiagShell {
             if matches!(
                 &event,
                 AppEvent::Scan(ScanEvent::Started { .. })
-                    | AppEvent::History(wfdiag_app::HistoryEvent::Cleared)
+                    | AppEvent::History(
+                        wfdiag_app::HistoryEvent::Cleared
+                            | wfdiag_app::HistoryEvent::Deleted { .. }
+                    )
             ) {
                 self.dismiss_preview();
             }
@@ -134,6 +137,8 @@ impl WfdiagShell {
                 if self.diagnostics.catalog.is_empty() && !snapshot.catalog.is_empty() {
                     self.diagnostics.catalog.clone_from(&snapshot.catalog);
                 }
+                self.diagnostics.next_scan_private = snapshot.next_scan_private;
+                self.diagnostics.private_scan = snapshot.scan.private;
                 self.diagnostics.results.clone_from(&snapshot.scan.results);
                 self.diagnostics
                     .expected_task_ids
@@ -172,6 +177,10 @@ impl WfdiagShell {
                 self.history
                     .summaries
                     .clone_from(&snapshot.history.summaries);
+                self.history
+                    .delete_review
+                    .clone_from(&snapshot.history.delete_review);
+                self.history.deleting = snapshot.history.deleting.is_some();
                 self.history.loading = snapshot.history.loading;
                 self.history.known_good = snapshot
                     .guidance

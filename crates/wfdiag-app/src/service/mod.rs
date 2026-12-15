@@ -136,6 +136,18 @@ impl ShutdownReport {
     }
 }
 
+fn invalid_history_selection() -> DispatchOutcome {
+    DispatchOutcome::Rejected(RejectReason::Invalid {
+        detail: "Select a saved session and review it again before deleting.".into(),
+    })
+}
+
+fn history_busy() -> DispatchOutcome {
+    DispatchOutcome::Rejected(RejectReason::Busy {
+        detail: "Wait for the current History change to finish.".into(),
+    })
+}
+
 /// What one history reply carries.
 enum HistoryPayload {
     Unit(Result<(), String>),
@@ -522,6 +534,7 @@ impl AppService {
             }
         }
         self.queue.mark_changes(match &command {
+            AppCommand::KeepNextScanPrivate(_) => crate::SnapshotChanges::SCAN,
             AppCommand::Dropout(_)
             | AppCommand::MonitorPresentation { .. }
             | AppCommand::StartMinimizedRecording
@@ -554,6 +567,8 @@ impl AppService {
             | AppCommand::GenerateFixPlan
             | AppCommand::CancelFixPlan => crate::SnapshotChanges::AI_ANALYSIS,
             AppCommand::InspectApplication(_)
+            | AppCommand::ReviewHistoryDeletion(_)
+            | AppCommand::DeleteHistoryScan(_)
             | AppCommand::ListHistory
             | AppCommand::LoadHistoryScan { .. }
             | AppCommand::CompareHistory { .. }
@@ -601,6 +616,17 @@ impl AppService {
             AppCommand::WindowVisibility { visible } => self.set_window_visible(visible),
             AppCommand::Shutdown => self.begin_shutdown(),
 
+            AppCommand::KeepNextScanPrivate(enabled) => {
+                if self.scan.is_busy() {
+                    DispatchOutcome::Rejected(RejectReason::Busy {
+                        detail: "Finish this scan before choosing how to save the next scan."
+                            .into(),
+                    })
+                } else {
+                    self.snapshot.next_scan_private = enabled;
+                    DispatchOutcome::accepted()
+                }
+            }
             AppCommand::StartScan { kind } => self.start_scan(kind, None),
             AppCommand::StartTargetedScan { task_ids } => {
                 self.start_scan(ScanKind::Targeted, Some(task_ids))
@@ -655,6 +681,8 @@ impl AppService {
             AppCommand::SaveHistoryLabel { scan_id, label } => self.history_label(scan_id, label),
             AppCommand::SaveHistoryTags { scan_id, tags } => self.history_tags(scan_id, tags),
             AppCommand::HistoryTrends { limit } => self.history_trends(limit),
+            AppCommand::ReviewHistoryDeletion(id) => self.review_history_deletion(id),
+            AppCommand::DeleteHistoryScan(review) => self.delete_history_scan(&review),
             AppCommand::ClearHistory => self.history_clear(),
 
             AppCommand::Dropout(action) => self.dropout_action(action),
@@ -1029,6 +1057,7 @@ impl AppService {
         let targeted_rerun =
             kind == ScanKind::Targeted && self.scan.snapshot().session_id.is_some();
         let policy = ScanPolicy {
+            private: !targeted_rerun && self.snapshot.next_scan_private,
             auto_save: auto_save_allowed(self.snapshot.settings.auto_save, targeted_rerun),
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
@@ -1719,7 +1748,102 @@ impl AppService {
         }
     }
 
+    fn review_history_deletion(&mut self, id: Option<String>) -> DispatchOutcome {
+        self.snapshot.history.delete_review = None;
+        let Some(id) = id else {
+            return DispatchOutcome::accepted();
+        };
+        if self.history_latest.contains_key(&HistoryRequest::Clear)
+            || self.snapshot.history.deleting.is_some()
+        {
+            return history_busy();
+        }
+        let Some(row) = self
+            .snapshot
+            .history
+            .summaries
+            .iter()
+            .find(|row| row.id == id)
+        else {
+            return invalid_history_selection();
+        };
+        self.snapshot.history.delete_review = Some(crate::domain::history::DeleteReview {
+            id,
+            at: row.timestamp,
+            token: Arc::new(()),
+        });
+        DispatchOutcome::accepted()
+    }
+
+    fn delete_history_scan(
+        &mut self,
+        answer: &crate::domain::history::DeleteReview,
+    ) -> DispatchOutcome {
+        let view = &self.snapshot.history;
+        if view.deleting.is_some() || self.history_latest.contains_key(&HistoryRequest::Clear) {
+            return history_busy();
+        }
+        if !view.delete_review.as_ref().is_some_and(|review| {
+            Arc::ptr_eq(&review.token, &answer.token)
+                && view
+                    .summaries
+                    .iter()
+                    .any(|r| r.id == review.id && r.timestamp == review.at)
+        }) {
+            return invalid_history_selection();
+        }
+        let Some(review) = self.snapshot.history.delete_review.take() else {
+            return invalid_history_selection();
+        };
+        let history = match self.history() {
+            Ok(h) => h,
+            Err(reason) => return DispatchOutcome::Rejected(reason),
+        };
+        let Some(request) = self.requests.issue() else {
+            return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
+        };
+        let id = review.id;
+        let reply = match history.request_delete(id.clone(), review.at) {
+            Ok(reply) => reply,
+            Err(error) => {
+                return DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
+                    worker: WorkerKind::History,
+                    detail: error.to_string(),
+                });
+            }
+        };
+        let kind = HistoryRequest::Delete;
+        self.snapshot.history.deleting = Some(id.clone());
+        self.record_history_request(kind, request);
+        self.replies
+            .register(WorkerKind::History, request, reply, move |result| {
+                Internal::History {
+                    request,
+                    kind,
+                    scan_id: Some(id),
+                    payload: HistoryPayload::Unit(flatten(result)),
+                }
+            });
+        DispatchOutcome::accepted_request(request)
+    }
+
+    fn retire_history_views(&mut self) {
+        // A read started before a destructive write may arrive after it, even
+        // though operations on the worker itself are strictly serialized.
+        self.history_latest
+            .retain(|kind, _| matches!(kind, HistoryRequest::Tags | HistoryRequest::Label));
+        self.snapshot.history.delete_review = None;
+        self.snapshot.history.error = None;
+        self.clear_history_comparison();
+        self.snapshot.history.trends.clear();
+        self.sync_history_loading();
+    }
+
     fn history_clear(&mut self) -> DispatchOutcome {
+        if self.snapshot.history.deleting.is_some() {
+            return history_busy();
+        }
+        self.snapshot.history.delete_review = None;
         let history = match self.history() {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
@@ -2400,6 +2524,11 @@ impl AppService {
                 if !self.scan.session_started(session_id.clone(), kind, total) {
                     return;
                 }
+                // Validation failures and overlay rechecks must not consume the
+                // privacy choice. A session that started consumes it once.
+                if !self.scan.has_overlay() && self.scan.snapshot().private {
+                    self.snapshot.next_scan_private = false;
+                }
                 self.queue.push(AppEvent::Scan(ScanEvent::Started {
                     session_id: session_id.clone(),
                     kind,
@@ -2866,6 +2995,9 @@ impl AppService {
             return;
         }
         self.history_latest.remove(&kind);
+        if kind == HistoryRequest::Delete {
+            self.snapshot.history.deleting = None;
+        }
         self.sync_history_loading();
         let event = match payload {
             HistoryPayload::Summaries(Ok(scans)) => {
@@ -2875,6 +3007,19 @@ impl AppService {
                     self.clear_history_comparison();
                 }
                 self.reconcile_retained_cases(&scans);
+                if self
+                    .snapshot
+                    .history
+                    .delete_review
+                    .as_ref()
+                    .is_some_and(|pending| {
+                        !scans
+                            .iter()
+                            .any(|r| r.id == pending.id && r.timestamp == pending.at)
+                    })
+                {
+                    self.snapshot.history.delete_review = None;
+                }
                 self.snapshot.history.summaries.clone_from(&scans);
                 self.snapshot.history.error = None;
                 HistoryEvent::Listed { scans }
@@ -2903,14 +3048,25 @@ impl AppService {
                 HistoryRequest::Tags => HistoryEvent::TagsSaved {
                     scan_id: scan_id.unwrap_or_default(),
                 },
+                HistoryRequest::Delete => {
+                    let Some(scan_id) = scan_id else {
+                        return;
+                    };
+                    self.retire_history_views();
+                    self.snapshot
+                        .history
+                        .summaries
+                        .retain(|row| row.id != scan_id);
+                    self.forget_one_case(&scan_id);
+                    HistoryEvent::Deleted { scan_id }
+                }
                 HistoryRequest::Clear => {
+                    self.retire_history_views();
                     self.forget_cases();
                     self.snapshot.history.summaries.clear();
-                    self.clear_history_comparison();
-                    self.snapshot.history.trends.clear();
                     HistoryEvent::Cleared
                 }
-                _ => HistoryEvent::Cleared,
+                _ => return,
             },
             HistoryPayload::Summaries(Err(error))
             | HistoryPayload::Record(Err(error))

@@ -166,6 +166,7 @@ pub(crate) fn load_scan_review(shell: &mut crate::app::WfdiagShell) {
     })
     .collect();
     let scan = ScanSnapshot {
+        private: false,
         task_ids: results.iter().map(|row| row.task_id.clone()).collect(),
         session_id: Some(session.into()),
         scan_kind: Some(ScanKind::Quick),

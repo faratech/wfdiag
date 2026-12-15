@@ -183,6 +183,8 @@ pub enum HistoryRequest {
     Tags,
     /// Computing failure trends.
     Trends,
+    /// Deleting one reviewed scan.
+    Delete,
     /// Deleting every stored scan.
     Clear,
     /// Persisting a completed scan.
@@ -240,6 +242,11 @@ pub enum HistoryEvent {
     /// A completed scan was persisted by the auto-save policy.
     ScanSaved {
         /// The stored scan id (the diagnostic session id).
+        scan_id: String,
+    },
+    /// A single saved session was removed.
+    Deleted {
+        /// The removed session.
         scan_id: String,
     },
     /// Every stored scan was deleted.

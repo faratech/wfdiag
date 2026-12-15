@@ -126,7 +126,7 @@ impl AppService {
         match result {
             Ok(reference) => {
                 view.reference_error = (reading
-                    && view.known_good.is_some()
+                    && (view.known_good.is_some() || view.reference_error.is_some())
                     && reference.is_none())
                 .then(|| {
                     "Your known-good scan has expired. Choose another scan or clear the reference."
@@ -235,6 +235,66 @@ impl AppService {
         self.queue.mark_changes(SnapshotChanges::HISTORY);
     }
 
+    pub(super) fn forget_one_case(&mut self, id: &str) {
+        self.cases.restore = None;
+        if self.cases.awaiting_save.as_deref() == Some(id) {
+            self.cases.awaiting_save = None;
+        }
+        if self.cases.declined.as_deref() == Some(id) {
+            self.cases.declined = None;
+        }
+        if self
+            .cases
+            .continuing
+            .as_ref()
+            .is_some_and(|case| case.session_id == id)
+        {
+            self.cases.continuing = None;
+        }
+        if self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .is_some_and(|case| case.session_id == id)
+        {
+            self.clear_recording_link();
+            self.cases.write = None;
+            let view = &mut self.snapshot.guidance;
+            view.saving = false;
+            view.retained = false;
+            view.error = None;
+            view.resumed = None;
+            if let Some(case) = view.current.as_mut() {
+                let current = Arc::make_mut(case);
+                current.forget_session_details();
+                view.recommendation = current.recommendation(&self.snapshot.issues);
+                self.snapshot.scan_overview = None;
+            }
+        }
+        let view = &mut self.snapshot.guidance;
+        view.application = None;
+        view.recent.retain(|c| c.session_id != id);
+        view.dismissed_restarts.remove(id);
+        if view.resumed.as_ref().is_some_and(|c| c.session_id == id) {
+            view.resumed = None;
+        }
+        let pending = self.cases.reference.take().is_some();
+        view.reference_pending = false;
+        if view.known_good.as_ref().is_some_and(|c| c.session_id == id) {
+            view.known_good = None;
+            view.reference_error = Some(
+                "Your known-good scan was deleted. Choose another scan or clear the reference."
+                    .into(),
+            );
+        }
+        view.project();
+        if pending {
+            let _ = self.known_good(KnownGood::Read);
+        }
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
     pub(super) fn forget_cases(&mut self) {
         // A current scan may still be waiting for its issue projection. Its
         // collector scope belongs to the active scan, not saved history.
@@ -253,17 +313,7 @@ impl AppService {
         // The current scan remains open, just as it does in Diagnostics.
         if let Some(mut case) = current {
             let c = Arc::make_mut(&mut case);
-            c.attempts.clear();
-            c.inherited_attempts = 0;
-            c.recheck_sequence = c.recheck_sequence.max(c.rechecks.len() as u64);
-            c.rechecks.clear();
-            c.feedback.clear();
-            c.resumed_from = None;
-            c.device = None;
-            c.last_readings.clear();
-            c.note.clear();
-            c.recording = None;
-            c.symptom_resolved = false;
+            c.forget_session_details();
             // Recompute from the open findings after removing attempt and
             // device context. The normal drain rebuilds conclusions as well.
             view.recommendation = c.recommendation(&self.snapshot.issues);
@@ -404,7 +454,16 @@ impl AppService {
             .and_then(|c| c.recommendation(&self.snapshot.issues));
         self.queue.mark_changes(SnapshotChanges::HISTORY);
         let view = &mut self.snapshot.guidance;
-        if !view.retained || !self.snapshot.settings.retain_history {
+        if !view.retained
+            || !self.snapshot.settings.retain_history
+            || self.scan.snapshot().private
+            || self
+                .snapshot
+                .history
+                .deleting
+                .as_ref()
+                .is_some_and(|id| view.current.as_ref().is_some_and(|c| &c.session_id == id))
+        {
             return;
         }
         let Some(case) = view.current.as_ref() else {
@@ -455,6 +514,10 @@ impl AppService {
                 detail: "This troubleshooting session is no longer available.".into(),
             });
         };
+        if self.scan.snapshot().private && self.scan.snapshot().session_id.as_deref() == Some(id) {
+            // A recheck must never copy a private note into a new saved case.
+            return self.recheck_case();
+        }
         let scope = if old.full {
             ScanKind::Full
         } else {

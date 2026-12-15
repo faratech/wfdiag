@@ -99,6 +99,9 @@ pub enum ProviderCredentialCommand {
 pub enum AppCommand {
     /// Native `ChatGPT` account, consent, model, and sign-out control.
     ChatGptAccount(wfdiag_native_chatgpt::AccountCommand),
+    /// Keep the next new scan and its rechecks out of History. This
+    /// control is never written to the settings document.
+    KeepNextScanPrivate(bool),
     // ---- lifecycle -----------------------------------------------------
     /// The host is ready. Arms the startup-scan gate and schedules the
     /// passive update check.
@@ -230,6 +233,10 @@ pub enum AppCommand {
         /// How many scans to consider.
         limit: usize,
     },
+    /// Show or dismiss a confirmation for exactly one listed session.
+    ReviewHistoryDeletion(Option<String>),
+    /// Forget a selected scan only after a matching confirmation.
+    DeleteHistoryScan(crate::domain::history::DeleteReview),
     /// Delete every stored scan.
     ClearHistory,
 
