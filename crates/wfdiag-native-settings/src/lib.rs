@@ -96,17 +96,19 @@ pub struct AppSettings {
     pub ai_onboarding_seen: bool,
     #[serde(default)]
     pub cloud_fallback_policy: CloudFallbackPolicy,
-    #[serde(default, skip_serializing)]
+    // Write-only inputs from a typed SaveSettings request. Never hydrate
+    // them from a settings file or write them back on unrelated updates.
+    #[serde(skip)]
     pub open_ai_api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_ai_model: Option<String>,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub anthropic_api_key: Option<String>,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub gemini_api_key: Option<String>,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub deepseek_api_key: Option<String>,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub custom_api_key: Option<String>,
     #[serde(default, skip_deserializing)]
     pub open_ai_api_key_set: bool,
@@ -1254,6 +1256,46 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    #[test]
+    fn disk_fields_cannot_populate_passwords_or_replace_credentials_on_a_theme_change() {
+        let (service, storage, credentials) = service();
+        credentials
+            .store(ProviderKeyId::OpenAI, "saved-credential")
+            .unwrap();
+        storage
+            .save(
+                br#"{
+            "openAiApiKey":"obsolete", "anthropicApiKey":"obsolete",
+            "geminiApiKey":"obsolete", "deepseekApiKey":"obsolete",
+            "customApiKey":"obsolete", "customApiKeySet":true
+        }"#,
+            )
+            .unwrap();
+        let mut nonsecret = service.load_nonsecret_settings().unwrap();
+        let mut loaded = service.load().unwrap();
+        for provider in ProviderKeyId::ALL {
+            assert!(nonsecret.key_fields(provider).0.is_none());
+            assert!(loaded.key_fields(provider).0.is_none());
+        }
+        assert_eq!(
+            loaded.provider_key_flags(),
+            [true, false, false, false, false]
+        );
+        service
+            .update(SettingsUpdate::Theme("light".into()))
+            .unwrap();
+        assert_eq!(
+            credentials.load(ProviderKeyId::OpenAI).unwrap().as_deref(),
+            Some("saved-credential")
+        );
+        assert_eq!(credentials.0.lock().unwrap().len(), 1);
+        assert!(
+            !String::from_utf8(storage.load().unwrap().unwrap())
+                .unwrap()
+                .contains("obsolete")
+        );
+    }
 
     #[test]
     fn previous_windows_ai_token_is_ignored_and_never_saved_again() {
