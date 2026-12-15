@@ -60,6 +60,21 @@ function Invoke-RoadmapButton([string]$Label, [int]$Seconds = 15) {
     Invoke-UiaButtonElement -Element $button
     Start-Sleep -Milliseconds 240
 }
+function Assert-RecorderFocus([string]$Label) {
+    # Inspect the app's own focus. Do not send keys or start a recording.
+    $until = (Get-Date).AddSeconds(12)
+    do {
+        $control = Find-RoadmapButton $Label
+        try {
+            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen -and
+                $control.Current.HasKeyboardFocus) { return }
+        } catch [System.Management.Automation.MethodInvocationException] {
+            # A foreground sample can redraw the control.
+        }
+        Start-Sleep -Milliseconds 180
+    } while ((Get-Date) -lt $until)
+    throw "Recorder shortcut did not focus the visible '$Label' control."
+}
 function Wait-RoadmapAssessment([string]$ChoiceName) {
     # A full scan can queue behind other collectors. DISM alone has a
     # 330-second deadline. Allow for both collection and the UI projection.
@@ -156,6 +171,11 @@ function Test-IsolatedChecklists {
         Invoke-RoadmapButton "Troubleshoot this app"
         $null = Wait-RoadmapText "Process snapshot"
         $null = Wait-RoadmapText "No matching evidence yet"
+        Invoke-RoadmapButton "Record a slowdown"
+        Assert-RecorderFocus "Record a slowdown"
+        Invoke-RoadmapButton "Back to app assessment"
+        $null = Wait-RoadmapText "Process snapshot"
+        $report.features += "App recorder focus and return"
         $report.features += "Running app assessment"
 
         Invoke-RoadmapButton "Troubleshoot"
@@ -271,6 +291,15 @@ try {
         Write-Host "Checking '$label'"
         Invoke-RoadmapButton $label
         Wait-RoadmapAssessment $label
+        if ($label -eq "Internet or Wi-Fi") {
+            Invoke-RoadmapButton "Record an internet dropout"
+            Assert-RecorderFocus "Record locally"
+            $null = Find-RoadmapButton "Review repeated tests"
+            Invoke-RoadmapButton "Back to PC health"
+            $null = Wait-RoadmapText "Internet or Wi-Fi"
+            $null = Find-RoadmapButton "Record an internet dropout"
+            $report.features += "Connection recorder focus and return"
+        }
         $report.profiles += $label
     }
 
@@ -351,6 +380,9 @@ try {
     Invoke-RoadmapButton "Cancel AI request"
     $report.features += "Offline assistant review"
     Invoke-RoadmapButton "Record a slowdown"
+    Assert-RecorderFocus "Record a slowdown"
+    $null = Find-RoadmapButton "Back to PC health"
+    $report.features += "Performance recorder focus"
     $null = Find-RoadmapButton "Enable pressure alerts"
     Invoke-RoadmapButton "Record a slowdown"
     Start-Sleep -Seconds 6

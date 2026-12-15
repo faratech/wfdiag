@@ -60,6 +60,45 @@ impl WfdiagShell {
                 Effect::Transition(page) => {
                     self.transition_to_page(page);
                 }
+                Effect::OpenRecorder(link) => {
+                    if self.shell.page == Page::Diagnostics
+                        && !self.shell.deterministic_visual
+                        && self
+                            .app
+                            .as_ref()
+                            .is_some_and(|app| link.return_to(app.snapshot()).is_some())
+                    {
+                        self.monitor.visit = Some(link);
+                        self.navigate_to_page(Page::Monitor, context);
+                    } else {
+                        self.shell.status =
+                            "Return to the current assessment before opening its recorder.".into();
+                    }
+                }
+                Effect::ReturnFromRecorder(link) => {
+                    use crate::screens::diagnostics::state::GuideTab;
+                    use wfdiag_app::domain::recording_link::ReturnTo;
+                    if self.shell.page != Page::Monitor
+                        || self.monitor.visit.as_ref() != Some(&link)
+                    {
+                        continue;
+                    }
+                    let Some(original) = self
+                        .app
+                        .as_ref()
+                        .and_then(|app| link.return_to(app.snapshot()))
+                    else {
+                        self.shell.status =
+                            "The original assessment is no longer available.".into();
+                        self.monitor.visit = None;
+                        continue;
+                    };
+                    self.diagnostics.tab = match original {
+                        ReturnTo::Health => GuideTab::Health,
+                        ReturnTo::Application => GuideTab::Applications,
+                    };
+                    self.transition_to_page(Page::Diagnostics);
+                }
                 Effect::ShowProcesses(action) => {
                     self.processes.focus(match action {
                         InAppAction::ProcessesByCpu => ProcessSortKey::CpuPercent,

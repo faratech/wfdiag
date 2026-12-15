@@ -114,6 +114,8 @@ Each comparison shows when the disk readings were taken. An unrelated recheck le
 
 ## Record an internet dropout
 
+From **Internet or Wi-Fi**, choose **Record an internet dropout** to focus the connection controls. **Record a slowdown** opens the performance controls instead. These shortcuts start no recording or connection test. Choose **Back to PC health** or **Back to app assessment** to return to the same case. If a different scan replaces the case, the shortcut expires. Returning does not stop a running recording. Use the recorder’s Finish or Discard button to end it.
+
 In **Live Monitor**, find **Record an internet dropout** and choose **Record locally**. Keep the window visible during a call or game. WFDiag checks Windows adapter status every five seconds for up to two minutes. Select **Mark interruption** when the connection drops, then **Finish dropout recording**. Compare readings before and after each mark. A missing reading leaves that interval uncertain.
 
 For additional evidence, choose **Review repeated tests**. **Allow for this recording** permits up to 12 rounds, no more than once every ten seconds. Each round can ping the IPv4 default gateway twice, connect to 1.1.1.1 and 8.8.8.8 over TCP port 443, and look up www.msftconnecttest.com. Destinations can see your network address. WFDiag sends no report. Neither **Test connection once** nor the general connectivity setting grants this permission.

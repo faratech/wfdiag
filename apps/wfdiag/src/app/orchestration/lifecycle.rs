@@ -543,6 +543,9 @@ impl WfdiagShell {
         let Some(transition) = PageTransition::between(self.shell.page, next) else {
             return false;
         };
+        if self.shell.page == Page::Monitor {
+            self.monitor.visit = None;
+        }
         if transition.leaves_processes() {
             self.processes.invalidate_request();
         }

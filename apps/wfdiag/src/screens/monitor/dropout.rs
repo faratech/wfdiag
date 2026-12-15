@@ -29,12 +29,22 @@ impl MonitorScreen {
         let mut buttons = vec![];
         let select = vc.callback(|index| Message::Monitor(MonitorMsg::Interruption(index)));
         let mut action = |label: &'static str, a: Action, enabled: bool| {
+            let target = enabled
+                && matches!(a, Action::Local | Action::Mark | Action::Dismiss)
+                && self.visit.as_ref().is_some_and(|link| {
+                    link.recorder() == wfdiag_app::domain::recording_link::Recorder::Connection
+                });
             let button = Button::new()
                 .tone(p, Tone::Secondary)
                 .automation_name(label)
                 .content(label)
                 .is_enabled(enabled && !env.deterministic_visual)
                 .on_click(vc.message(Message::Monitor(MonitorMsg::Dropout(a))));
+            let button = if target {
+                button.element_ref(&self.recorder_focus)
+            } else {
+                button
+            };
             buttons.push((button.into(), label.len() as f64 * 8.0 + 42.0));
         };
         if let Some(review) = &state.review {

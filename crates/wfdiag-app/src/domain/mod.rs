@@ -21,6 +21,7 @@ pub mod invalidation;
 pub mod issues;
 pub mod performance;
 pub mod providers;
+pub mod recording_link;
 pub mod scan;
 pub mod startup;
 pub mod subscriptions;

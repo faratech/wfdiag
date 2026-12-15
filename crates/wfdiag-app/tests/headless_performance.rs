@@ -742,3 +742,36 @@ fn a_different_recording_stays_detached_when_an_older_case_resumes() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn recorder_shortcuts_carry_no_capture_permission_and_expire_on_session_replacement() {
+    use wfdiag_app::domain::recording_link::{Recorder, RecordingLink, ReturnTo};
+    let mut h = boot("recorder_links");
+    h.service
+        .dispatch(AppCommand::SetMonitorPaused { paused: true });
+    assert!(
+        h.service
+            .dispatch(AppCommand::KeepNextScanPrivate(true))
+            .is_accepted()
+    );
+    h.commit_scan();
+    let s = h.service.snapshot();
+    let case = s.guidance.current.as_ref().unwrap();
+    let controls = [Recorder::Performance, Recorder::Connection];
+    let links = controls.map(|kind| RecordingLink::from_case(case, kind));
+    let executed = h.mocks.executor.executed();
+    for (link, kind) in links.iter().zip(controls) {
+        assert_eq!(link.recorder(), kind);
+        assert_eq!(link.return_to(s), Some(ReturnTo::Health));
+        assert!(s.scan.private && !s.guidance.retained);
+        assert!(!s.monitor.dropout.recording && !s.monitor.dropout.probes);
+        assert!(!s.monitor.performance.recording && s.monitor.user_paused);
+    }
+    assert_eq!(executed, h.mocks.executor.executed());
+    assert!(!h.mocks.monitor.control().is_recording());
+    h.commit_scan();
+    for link in links {
+        assert!(link.return_to(h.service.snapshot()).is_none());
+    }
+    h.shutdown(Duration::from_secs(2));
+}

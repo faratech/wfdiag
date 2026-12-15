@@ -46,13 +46,19 @@ pub(crate) enum Effect {
     Notice(NoticeRequest),
     /// Raise the Windows toast for a check that turned Critical since the
     /// previous scan (honours the notifications setting in the shell).
-    NewCriticalToast { title: String, count: usize },
+    NewCriticalToast {
+        title: String,
+        count: usize,
+    },
     /// Open File Explorer with this image path selected (re-validated by
     /// the platform layer).
     RevealInExplorer(String),
     /// Change pages without the destination's entry work (workflow jumps that
     /// perform their own sequencing).
     Transition(Page),
+    /// Move the focus, without starting a recorder or requesting consent.
+    OpenRecorder(wfdiag_app::domain::recording_link::RecordingLink),
+    ReturnFromRecorder(wfdiag_app::domain::recording_link::RecordingLink),
     /// Open the Processes page sorted so an issue's culprits come first.
     ShowProcesses(InAppAction),
     /// Start a scan through the shell's own scan orchestration.
@@ -60,7 +66,10 @@ pub(crate) enum Effect {
     /// Re-collect exactly these tasks (the unverified checks' sources).
     BeginTargetedScan(Vec<String>),
     /// Copy text (e.g. an AI report or assistant reply) to the clipboard.
-    CopyText { text: String, label: &'static str },
+    CopyText {
+        text: String,
+        label: &'static str,
+    },
     /// Stage the remediation the assistant asked for, through the Issues
     /// page's normal prepare/approve flow.
     StageRemediation {
@@ -70,7 +79,9 @@ pub(crate) enum Effect {
     /// Open the AI assistant on this prompt. The Issues page uses it to hand
     /// one detected issue to the chat without knowing anything about the AI
     /// screen's state.
-    AskAi { prompt: String },
+    AskAi {
+        prompt: String,
+    },
     /// Relaunch the process elevated.
     RestartAsAdmin,
 }

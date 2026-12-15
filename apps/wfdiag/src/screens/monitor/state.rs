@@ -6,12 +6,18 @@ use crate::app::state::MonitorHistory;
 use crate::fixtures::visual::VisualState;
 #[cfg(feature = "validation")]
 use crate::fixtures::visual::fixture_system_stats;
+use wfdiag_app::domain::recording_link::RecordingLink;
 use wfdiag_app::ports::monitor::NetworkConnection;
 use wfdiag_ui_core::SystemStats;
+use windows_reactor::{Button, ElementRef, ScrollView};
 
 /// Everything the Monitor page renders.
 #[derive(Default)]
 pub(crate) struct MonitorScreen {
+    pub(crate) visit: Option<RecordingLink>,
+    pub(crate) recorder_focus: ElementRef<Button>,
+    pub(crate) return_focus: ElementRef<Button>,
+    pub(crate) page_scroll: ElementRef<ScrollView>,
     pub(crate) interruption: usize,
     pub(crate) dropout: wfdiag_app::domain::dropout::DropoutView,
     pub(crate) mark_index: usize,
@@ -59,6 +65,7 @@ impl MonitorScreen {
 /// Everything the Monitor page can ask for.
 #[derive(Clone)]
 pub(crate) enum MonitorMsg {
+    ReturnToCase(RecordingLink),
     Dropout(wfdiag_app::domain::dropout::Action),
     Interruption(Option<usize>),
     /// Pause or resume live sampling.

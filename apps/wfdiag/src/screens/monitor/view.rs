@@ -357,6 +357,29 @@ fn metric_grid_metrics(
 impl MonitorScreen {
     /// Paint the page from the screen's own state plus the chrome's env.
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
+        let mut panels: Vec<View> = vec![];
+        if let Some(link) = &self.visit {
+            panels.push(
+                Button::new()
+                    .tone(env.palette, Tone::Secondary)
+                    .automation_name(link.return_label())
+                    .content(link.return_label())
+                    .element_ref(&self.return_focus)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                    .is_enabled(!env.scan.busy)
+                    .on_click(vc.message(Message::Monitor(MonitorMsg::ReturnToCase(link.clone()))))
+                    .into(),
+            );
+        }
+        let performance = self.recording_panel(env, vc);
+        let connection = self.dropout_panel(env, vc);
+        if self.visit.as_ref().is_some_and(|link| {
+            link.recorder() == wfdiag_app::domain::recording_link::Recorder::Connection
+        }) {
+            panels.extend([connection, performance]);
+        } else {
+            panels.extend([performance, connection]);
+        }
         monitor_page(
             env.palette,
             env.narrow,
@@ -371,9 +394,7 @@ impl MonitorScreen {
             self.network_connections.as_deref(),
             self.network_loading,
             vc.message(Message::Monitor(MonitorMsg::RequestNetworkConnections)),
-            StackPanel::new()
-                .children((self.recording_panel(env, vc), self.dropout_panel(env, vc)))
-                .into(),
+            StackPanel::new().children(panels).into(),
         )
     }
 }

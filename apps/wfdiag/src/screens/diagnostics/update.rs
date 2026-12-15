@@ -53,6 +53,7 @@ impl DiagnosticsScreen {
                     cx.report_rejection(&result);
                 }
             }
+            DiagnosticsMsg::OpenRecorder(link) => cx.effect(Effect::OpenRecorder(link)),
             DiagnosticsMsg::ApplicationLogs => {
                 if !self.busy() {
                     cx.effect(Effect::BeginTargetedScan(vec!["event_logs".into()]));

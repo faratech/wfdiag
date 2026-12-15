@@ -91,6 +91,7 @@ pub(crate) enum DiagnosticsMsg {
     Section(GuideTab),
     Application(wfdiag_app::domain::applications::Selection),
     ExplainApplication,
+    OpenRecorder(wfdiag_app::domain::recording_link::RecordingLink),
     ApplicationLogs,
     Advanced(bool),
     Inspect(String),

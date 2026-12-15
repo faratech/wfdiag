@@ -91,6 +91,14 @@ class ValidationHarnessContractTest(unittest.TestCase):
                         mock.index("Invoke-UiaButtonElement -Element $reviewQuestion.element"))
         self.assertIn("Custom server on this PC", mock)
 
+    def test_recorder_links_are_checked_for_visible_focus_without_starting_probes(self):
+        guided = _source("test-reactor-roadmap.ps1")
+        for label in ('Assert-RecorderFocus "Record locally"', 'Assert-RecorderFocus "Record a slowdown"',
+                      'Invoke-RoadmapButton "Back to app assessment"', 'Invoke-RoadmapButton "Back to PC health"',
+                      '$control.Current.HasKeyboardFocus'):
+            self.assertIn(label, guided)
+        self.assertNotIn('Invoke-RoadmapButton "Allow for this recording"',guided)
+
     def test_export_validation_checks_each_visible_value_and_native_extension(self):
         actions = _source("test-reactor-action-regressions.ps1")
         self.assertIn('value = "pdf"; expected = "HTML (print or save as PDF)"; suffix = "html"', actions)

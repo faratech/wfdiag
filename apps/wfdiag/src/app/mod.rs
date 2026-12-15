@@ -681,6 +681,21 @@ impl Component for WfdiagShell {
                 None
             },
         );
+        let focus_recorder = self.shell.page == Page::Monitor && self.monitor.visit.is_some();
+        let scroll = self.monitor.page_scroll.clone();
+        let target = self.monitor.recorder_focus.clone();
+        let back = self.monitor.return_focus.clone();
+        context.use_effect("recorder-shortcut", focus_recorder, move || {
+            if focus_recorder {
+                // The selected recorder comes first in the existing page
+                // scroller. Focus only once, never on each live sample.
+                let _ = scroll.request_scroll_to(0.0, 0.0, false, |_| {});
+                if !target.request_focus() {
+                    let _ = back.request_focus();
+                }
+            }
+            None
+        });
         let page = match self.shell.page {
             Page::Diagnostics => self
                 .diagnostics
@@ -714,7 +729,15 @@ impl Component for WfdiagShell {
                 18.0,
             ))
             .content(page);
-        let page_host: View = if page_host_scrolls(
+        // Reactor exposes explicit scroll requests on ScrollView. Use it
+        // as the single host for this visit, never nested in ScrollViewer.
+        let page_host: View = if focus_recorder {
+            ScrollView::new()
+                .content_orientation(ScrollingContentOrientation::Vertical)
+                .element_ref(&self.monitor.page_scroll)
+                .content(page_body)
+                .into()
+        } else if page_host_scrolls(
             self.shell.page,
             diagnostics_compact || self.diagnostics.guide_active(&env),
         ) {

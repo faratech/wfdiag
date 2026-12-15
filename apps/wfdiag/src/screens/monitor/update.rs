@@ -9,6 +9,9 @@ use wfdiag_app::{AppCommand, AppEvent, DispatchOutcome, MonitorEvent};
 impl MonitorScreen {
     pub(crate) fn update(&mut self, message: MonitorMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            MonitorMsg::ReturnToCase(link) => {
+                cx.effect(crate::app::screen::Effect::ReturnFromRecorder(link));
+            }
             MonitorMsg::Interruption(Some(index)) if index < self.dropout.comparisons.len() => {
                 self.interruption = index
             }

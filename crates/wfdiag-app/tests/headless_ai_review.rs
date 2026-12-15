@@ -252,6 +252,7 @@ fn reset_between_review_and_confirmation_cannot_expand_followup_permissions() {
 
 #[test]
 fn app_failures_are_distinct_offline_and_only_reviewed_counts_can_leave() {
+    use wfdiag_app::domain::recording_link::{RecordingLink, ReturnTo};
     use wfdiag_app::ports::mock::ScriptedExecutor;
     let mut ports = ai_mocks();
     ports.executor = ScriptedExecutor::with_tasks(&["os_info", "event_logs"]);
@@ -294,6 +295,15 @@ fn app_failures_are_distinct_offline_and_only_reviewed_counts_can_leave() {
     assert_eq!(choices.len(), 5);
     let choose = |i: usize| AppCommand::InspectApplication(choices[i].0.clone());
     assert!(h.service.dispatch(choose(0)).is_accepted());
+    h.pump_until(
+        |h, _| !h.service.snapshot().scan_busy(),
+        "ready app assessment",
+    );
+    let link = RecordingLink::from_application(&h.service.snapshot().guidance).unwrap();
+    assert_eq!(
+        link.return_to(h.service.snapshot()),
+        Some(ReturnTo::Application)
+    );
     let report = h.service.snapshot().guidance.app_report(None).unwrap();
     assert_eq!(report.events.len(), 2);
     assert!(report.next.contains("Repeated hangs"));
@@ -311,6 +321,7 @@ fn app_failures_are_distinct_offline_and_only_reviewed_counts_can_leave() {
             .is_accepted()
     );
     assert!(h.service.dispatch(choose(2)).is_accepted());
+    assert!(link.return_to(h.service.snapshot()).is_none());
     assert!(!decide(&mut h, true));
     assert!(h.service.dispatch(choose(0)).is_accepted());
     assert!(

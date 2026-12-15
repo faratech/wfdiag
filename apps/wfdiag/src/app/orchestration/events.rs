@@ -123,6 +123,15 @@ impl WfdiagShell {
 
             if changes.contains(wfdiag_app::SnapshotChanges::HISTORY) {
                 self.diagnostics.guidance.clone_from(&snapshot.guidance);
+                if !snapshot.scan_busy()
+                    && self
+                        .monitor
+                        .visit
+                        .as_ref()
+                        .is_some_and(|link| link.return_to(snapshot).is_none())
+                {
+                    self.monitor.visit = None;
+                }
             }
 
             // ---- scan --------------------------------------------------

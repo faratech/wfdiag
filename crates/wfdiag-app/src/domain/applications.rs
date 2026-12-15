@@ -83,6 +83,16 @@ impl CaseSnapshot {
         groups
     }
 
+    pub(super) fn selected_application(&self) -> Option<&Selection> {
+        let selection = &self.application.as_ref()?.selection;
+        if let Selection::Recent(id) = selection
+            && !self.failures().contains_key(id)
+        {
+            return None;
+        }
+        Some(selection)
+    }
+
     /// Same executable names from different locations remain separate.
     /// Repeated scans of the same Windows entry count once.
     #[must_use]

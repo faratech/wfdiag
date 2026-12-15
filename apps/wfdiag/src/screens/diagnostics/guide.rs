@@ -15,6 +15,7 @@ use crate::widgets::{
     palette_colors::Palette,
     typography::{BODY, CAPTION, CARD_RADIUS, DISPLAY, SECTION},
 };
+use wfdiag_app::domain::recording_link::{Recorder, RecordingLink};
 use wfdiag_native_issues::{
     IssueSeverity,
     guidance::{self, Case, ChangeKind, Symptom, SymptomQuery},
@@ -540,7 +541,13 @@ impl DiagnosticsScreen {
                 rows.extend(report.marks.into_iter().map(|line| text(p, line).into()));
             }
             rows.push(pair(p, "What to check next", report.next));
-            rows.push(button(p, "Record a slowdown", navigate(vc, Page::Monitor)));
+            if let Some(target) = RecordingLink::from_application(&self.guidance) {
+                rows.push(button(
+                    p,
+                    "Record a slowdown",
+                    vc.message(Message::Diagnostics(Msg::OpenRecorder(target))),
+                ));
+            }
             if env.settings.ai_enabled {
                 rows.push(button(
                     p,
@@ -816,7 +823,13 @@ impl DiagnosticsScreen {
             ),
             (button(p, "Session notes", link(vc, Tab::Cases)), 140.0),
             (
-                button(p, "Record a slowdown", navigate(vc, Page::Monitor)),
+                button(
+                    p,
+                    "Record a slowdown",
+                    vc.message(Message::Diagnostics(Msg::OpenRecorder(
+                        RecordingLink::from_case(case, Recorder::Performance),
+                    ))),
+                ),
                 174.0,
             ),
         ];
@@ -938,7 +951,9 @@ impl DiagnosticsScreen {
             views.push(button(
                 p,
                 "Record an internet dropout",
-                navigate(vc, Page::Monitor),
+                vc.message(Message::Diagnostics(Msg::OpenRecorder(
+                    RecordingLink::from_case(case, Recorder::Connection),
+                ))),
             ));
         }
         if case.symptom == Some(Symptom::Crash) || !case.insights.applications.is_empty() {
