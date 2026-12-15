@@ -1,7 +1,7 @@
 //! Scope advice to the selected symptom. Device labels are local evidence.
 //! A shared service or device inventory does not make every row relevant.
-use super::{Case, Symptom};
-use crate::{DetectCtx, issue_detector::json_u64};
+use super::{Case, RuleState, Symptom};
+use crate::{DetectCtx, IssueStatus, issue_detector::json_u64};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -164,6 +164,17 @@ impl Case {
     /// Global health and critical warnings remain independent.
     #[must_use]
     pub fn relevant(&self, id: &str) -> bool {
+        self.applies(id, &self.insights.focus, false)
+    }
+
+    /// Compare both sides in the selected scope. A healthy inventory can
+    /// establish a baseline without a warning, but a detected condition must
+    /// belong to this symptom and device on the side where it was observed.
+    pub(super) fn comparable(&self, rule: &RuleState, evidence: &FocusEvidence) -> bool {
+        self.applies(&rule.id, evidence, rule.status == IssueStatus::Ok)
+    }
+
+    fn applies(&self, id: &str, evidence: &FocusEvidence, clear: bool) -> bool {
         let Some(symptom) = self.symptom else {
             return true;
         };
@@ -172,16 +183,17 @@ impl Case {
         }
         match id {
             "stopped_services" => {
-                self.insights.focus.stopped.contains(&symptom)
+                (clear || evidence.stopped.contains(&symptom))
                     && !self
                         .device
                         .as_ref()
                         .is_some_and(|d| d.kind == DeviceKind::Bluetooth)
             }
             "device_manager_errors" if symptom != Symptom::Crash => {
-                self.insights.focus.devices.iter().any(|d| {
-                    self.matches_device(symptom, d) && d.code.is_some_and(|code| code != 22)
-                })
+                clear
+                    || evidence.devices.iter().any(|d| {
+                        self.matches_device(symptom, d) && d.code.is_some_and(|code| code != 22)
+                    })
             }
             _ => true,
         }

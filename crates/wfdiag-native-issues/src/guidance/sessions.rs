@@ -242,7 +242,10 @@ impl Case {
         &'a self,
         previous: &'a Self,
     ) -> impl Iterator<Item = (&'a RuleState, &'a RuleState)> {
-        known_pairs(&previous.rules, &self.rules).filter(|(_, new)| self.relevant(&new.id))
+        known_pairs(&previous.rules, &self.rules).filter(|(old, new)| {
+            self.comparable(old, &previous.insights.focus)
+                && self.comparable(new, &self.insights.focus)
+        })
     }
 
     /// Ambient checks count alongside shared diagnostic evidence but cannot

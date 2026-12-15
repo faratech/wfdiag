@@ -1458,3 +1458,73 @@ fn rejecting_a_replacement_keeps_the_saved_reference_and_its_comparison() {
     assert_eq!(after.comparison_label, label);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn healthy_device_guides_can_be_references_and_show_only_related_service_changes() {
+    use wfdiag_native_issues::guidance::ChangeKind;
+    let mut mocks = MockPorts::new();
+    mocks.executor =
+        ScriptedExecutor::with_tasks(&["printer", "services", "device_errors", "media_devices"]);
+    mocks.executor.script(
+        "printer",
+        TaskScript::ok(r#"[{"Name":"Office","WorkOffline":false,"PrinterStatus":3}]"#),
+    );
+    mocks.executor.script(
+        "media_devices",
+        TaskScript::ok(r#"[{"Name":"Speakers","PNPClass":"MEDIA","ConfigManagerErrorCode":0}]"#),
+    );
+    mocks.executor.script("device_errors", TaskScript::ok("[]"));
+    let mut h = boot_with("device_baseline", mocks);
+    for (symptom, service) in [(Symptom::Printer, "Spooler"), (Symptom::Audio, "Audiosrv")] {
+        let run = |h: &mut Harness, stopped: &str| {
+            let services: Vec<_> = ["Themes","Spooler","wuauserv","Audiosrv","BITS"].iter().map(|name|
+                serde_json::json!({"Name":name, "StartMode":"Auto", "State":if *name==stopped{"Stopped"}else{"Running"}})
+            ).collect();
+            h.mocks.executor.script(
+                "services",
+                TaskScript::ok(serde_json::to_string(&services).unwrap()),
+            );
+            h.mocks.environment.advance(2000);
+            scan(h, start(symptom))
+        };
+        let select = |h: &mut Harness, session_id| {
+            assert!(
+                h.service
+                    .dispatch(AppCommand::SetKnownGood { session_id })
+                    .is_accepted()
+            );
+            h.pump_until(
+                |h, _| !h.service.snapshot().guidance.reference_pending,
+                "reference",
+            );
+            assert!(h.service.snapshot().guidance.reference_error.is_none());
+        };
+        let healthy = run(&mut h, "");
+        select(&mut h, Some(healthy.clone()));
+        let view = &h.service.snapshot().guidance;
+        assert_eq!(view.known_good.as_ref().unwrap().session_id, healthy);
+        assert!(!view.current.as_ref().unwrap().relevant("stopped_services"));
+        run(&mut h, service);
+        h.pump_until(
+            |h, _| !h.service.snapshot().guidance.reference_pending,
+            "reference refreshed",
+        );
+        let changed = |h: &Harness, kind| {
+            h.service
+                .snapshot()
+                .guidance
+                .changes
+                .iter()
+                .any(|row| row.rule.as_deref() == Some("stopped_services") && row.kind == kind)
+        };
+        assert!(changed(&h, ChangeKind::New));
+        select(&mut h, None);
+        run(&mut h, "");
+        assert!(changed(&h, ChangeKind::Resolved));
+        run(&mut h, "Themes");
+        assert!(!changed(&h, ChangeKind::New));
+        run(&mut h, "");
+        assert!(!changed(&h, ChangeKind::Resolved));
+    }
+    h.shutdown(Duration::from_secs(2));
+}
