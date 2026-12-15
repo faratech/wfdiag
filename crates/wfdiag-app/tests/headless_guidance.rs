@@ -1781,3 +1781,66 @@ fn sleep_profile_only_reads_local_evidence_and_exposes_a_wake_on_the_timeline() 
     assert_eq!(snap.guidance.current.as_ref().unwrap().attempts.len(), 0);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn resuming_an_unsaved_case_cannot_move_its_note_into_history() {
+    for retention in [true, false] {
+        let mocks = setup();
+        let settings = wfdiag_native_settings::AppSettings {
+            retain_history: retention,
+            auto_save: !retention,
+            ..Default::default()
+        };
+        mocks
+            .settings_storage
+            .seed(serde_json::to_vec(&settings).unwrap());
+        let mut h = boot_with("memory_only_resume", mocks);
+        let id = scan(&mut h, start(Symptom::Space));
+        assert!(!h.service.snapshot().guidance.retained);
+        assert!(
+            h.service
+                .dispatch(AppCommand::UpdateCase {
+                    session_id: id.clone(),
+                    note: "memory-only note".into(),
+                    resolved: false,
+                })
+                .is_accepted()
+        );
+        let mut updated = h.service.snapshot().settings.clone();
+        updated.retain_history = true;
+        updated.auto_save = true;
+        assert!(
+            h.service
+                .dispatch(AppCommand::SaveSettings(Box::new(updated)))
+                .is_accepted()
+        );
+        h.pump_for("future saving enabled", |event| {
+            matches!(
+                event,
+                AppEvent::Settings(wfdiag_app::SettingsEvent::Saved { .. })
+            )
+        });
+        let resumed = scan(
+            &mut h,
+            AppCommand::ResumeCase {
+                session_id: id.clone(),
+            },
+        );
+        let view = &h.service.snapshot().guidance;
+        assert_eq!(view.current.as_ref().unwrap().note, "memory-only note");
+        assert!(
+            !view.retained,
+            "a resumed memory-only note must stay out of History"
+        );
+        assert_eq!(resumed, id);
+        h.service.dispatch(AppCommand::ListHistory);
+        h.pump_for("still empty", |e| {
+            matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+        });
+        assert!(h.service.snapshot().history.summaries.is_empty());
+        scan(&mut h, start(Symptom::Internet));
+        let view = &h.service.snapshot().guidance;
+        assert!(view.retained && view.current.as_ref().unwrap().note.is_empty());
+        h.shutdown(Duration::from_secs(2));
+    }
+}

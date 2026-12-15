@@ -40,6 +40,14 @@ impl AppService {
         });
     }
 
+    /// Rechecking the current session may carry its notes, feedback, actions
+    /// and recording forward. A memory-only session must stay in place even
+    /// when the user has since enabled automatic saving for future scans.
+    fn memory_only_session(&self, id: &str) -> bool {
+        let scan = self.scan.snapshot();
+        scan.session_id.as_deref() == Some(id) && (scan.private || !self.snapshot.guidance.retained)
+    }
+
     pub(super) fn check_after_restart(&mut self, id: &str) -> DispatchOutcome {
         let view = &self.snapshot.guidance;
         let Some(old) = view
@@ -52,6 +60,9 @@ impl AppService {
             });
         };
         let tasks = old.restart_tasks(view.boot);
+        if self.memory_only_session(id) {
+            return self.start_scan(ScanKind::Targeted, Some(tasks));
+        }
         let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
         let result = self.start_scan(kind, Some(tasks));
         if result.is_accepted() {
@@ -529,8 +540,7 @@ impl AppService {
         if !old.checklist.is_empty() {
             return self.review_saved_checklist(&old.checklist);
         }
-        if self.scan.snapshot().private && self.scan.snapshot().session_id.as_deref() == Some(id) {
-            // A recheck must never copy a private note into a new saved case.
+        if self.memory_only_session(id) {
             return self.recheck_case();
         }
         let scope = if old.full {
@@ -827,7 +837,12 @@ impl AppService {
             CheckChoice::ConnectivityOnce | CheckChoice::RetryConnectivity(_) => {
                 // This explicit click authorizes exactly one fixed task. No
                 // capability enters settings, AI tools or another scan.
-                let restart = self.snapshot.guidance.restart_offer.clone();
+                let restart = self
+                    .snapshot
+                    .guidance
+                    .restart_offer
+                    .clone()
+                    .filter(|case| !self.memory_only_session(&case.session_id));
                 let kind = restart.as_ref().map_or(ScanKind::Targeted, |old| {
                     old.symptom.map_or(ScanKind::Quick, ScanKind::Guided)
                 });
