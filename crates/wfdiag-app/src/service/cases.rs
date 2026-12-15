@@ -20,6 +20,7 @@ pub(super) struct CaseState {
     pub(super) continuing: Option<Arc<Case>>,
     pub(super) rechecked: Vec<String>,
     pub(super) skipped: Vec<String>,
+    declined: Option<String>,
 }
 
 impl AppService {
@@ -261,6 +262,7 @@ impl AppService {
     }
 
     pub(super) fn begin_case(&mut self, id: &str, save: bool) {
+        self.cases.declined = None;
         self.clear_recording_link();
         let view = &mut self.snapshot.guidance;
         if let Some(previous) = view.current.take()
@@ -311,6 +313,7 @@ impl AppService {
     }
 
     pub(super) fn project_case(&mut self, id: &str, insights: Insights) {
+        let is_admin = self.snapshot.is_admin();
         let view = &mut self.snapshot.guidance;
         let scan = self.scan.snapshot();
         if scan.session_id.as_deref() != Some(id) {
@@ -363,6 +366,8 @@ impl AppService {
             }
             Arc::make_mut(view.current.insert(Arc::new(current)))
         };
+        case.deferred_source =
+            crate::domain::follow_up::deferred_source(case, &self.snapshot.catalog, is_admin);
         // Only actual re-collection can resolve a prior attempt. The broker's
         // own verdict is applied separately, including the sampled temp count.
         if self.verification.is_none() {
@@ -590,5 +595,118 @@ impl AppService {
         }
         view.project();
         self.persist_case();
+    }
+}
+
+impl AppService {
+    fn follow_up(&self) -> Option<crate::domain::follow_up::Suggestion> {
+        use crate::domain::follow_up;
+        let view = &self.snapshot.guidance;
+        if self.scan.is_busy()
+            || self.system_info_request.is_some()
+            || self.snapshot.settings_loading
+            || view.restart_offer.is_some()
+            || self.action_pending.is_some()
+            || self.verification.is_some()
+        {
+            return None;
+        }
+        let current = view.current.as_ref();
+        if let Some(case) = current.filter(|c| c.symptom.is_some()) {
+            if !self.findings_current() || self.cases.declined.as_ref() == Some(&case.session_id) {
+                return None;
+            }
+            return follow_up::suggest(
+                case,
+                self.scan.snapshot(),
+                &self.snapshot.catalog,
+                self.snapshot.is_admin(),
+                self.snapshot.settings.network_tests_enabled,
+                view.retained,
+            );
+        }
+        // On a later elevated launch, use the last saved case only. The user
+        // must still choose to run its missing, fixed, read-only diagnostic.
+        if self.snapshot.is_admin() && self.snapshot.settings.retain_history {
+            let recent = view
+                .recent
+                .first()
+                .filter(|c| self.cases.declined.as_ref() != Some(&c.session_id))?;
+            return follow_up::after_elevation(recent, &self.snapshot.catalog);
+        }
+        None
+    }
+
+    pub(super) fn sync_suggestion(&mut self) {
+        let changed = self.queue.changes();
+        if ![
+            SnapshotChanges::SCAN,
+            SnapshotChanges::ISSUES,
+            SnapshotChanges::HISTORY,
+            SnapshotChanges::SETTINGS,
+            SnapshotChanges::HOST,
+            SnapshotChanges::ACTIONS,
+        ]
+        .iter()
+        .any(|flag| changed.contains(*flag))
+        {
+            return;
+        }
+        let next = self.follow_up();
+        if next != self.snapshot.guidance.suggestion {
+            self.snapshot.guidance.suggestion = next;
+            self.queue.mark_changes(SnapshotChanges::HISTORY);
+        }
+    }
+
+    pub(super) fn answer_follow_up(
+        &mut self,
+        id: &str,
+        choice: crate::domain::follow_up::CheckChoice,
+    ) -> DispatchOutcome {
+        use crate::domain::follow_up::CheckChoice;
+        let Some(offer) = self.follow_up().filter(|offer| {
+            offer.session_id == id
+                && (choice == CheckChoice::Decline || offer.choice == choice)
+                && self.snapshot.guidance.suggestion.as_ref() == Some(offer)
+        }) else {
+            return DispatchOutcome::Rejected(RejectReason::Invalid {
+                detail: "The suggested check has changed. Review the current session.".into(),
+            });
+        };
+        let result = match choice {
+            CheckChoice::Decline => DispatchOutcome::accepted(),
+            CheckChoice::Elevate => self.restart_as_admin(),
+            CheckChoice::ConnectivityOnce => {
+                // This explicit click authorizes exactly one fixed task. No
+                // capability enters settings, AI tools or another scan.
+                self.start_scoped_scan(ScanKind::Targeted, Some(vec!["network_path".into()]), true)
+            }
+            CheckChoice::Measure => {
+                if let Some(old) = self
+                    .snapshot
+                    .guidance
+                    .recent
+                    .first()
+                    .filter(|c| c.session_id == id)
+                    .cloned()
+                {
+                    let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
+                    let outcome = self.start_scan(kind, Some(vec![offer.task]));
+                    if outcome.is_accepted() {
+                        self.cases.continuing = Some(old);
+                    }
+                    outcome
+                } else {
+                    self.start_scan(ScanKind::Targeted, Some(vec![offer.task]))
+                }
+            }
+        };
+        if result.is_accepted() {
+            self.cases.declined = Some(id.to_owned());
+            self.snapshot.guidance.suggestion = None;
+            self.queue.mark_changes(SnapshotChanges::HISTORY);
+        }
+        result
     }
 }

@@ -1363,7 +1363,7 @@ pub(crate) fn settings_content(
                     settings_row(
                         palette,
                         "Connectivity tests during scans",
-                        Some("Sends up to three small probes: to your router, to 1.1.1.1 and 8.8.8.8 on port 443, and one DNS lookup of www.msftconnecttest.com. Off: nothing in a scan leaves this PC."),
+                        Some("Tests the router, contacts 1.1.1.1 and 8.8.8.8 on port 443, and resolves www.msftconnecttest.com. When off, a connection test requires a separate one-time choice."),
                         settings_toggle(
                             settings.network_tests_enabled,
                             editable,

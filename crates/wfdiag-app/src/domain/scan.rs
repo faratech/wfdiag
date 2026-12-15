@@ -1184,12 +1184,14 @@ pub const QUICK_DETECTION_SOURCE_TASK_IDS: [&str; 14] = [
 ];
 
 /// Keep a separate set of policy exclusions for a targeted recheck.
-/// Duplicated ids can never form a complete scan.
+/// Duplicated ids can never form a complete scan. A single-use approval
+/// has no effect on any other collector or on stored settings.
 pub(crate) fn targeted_tasks(
     requested: Vec<String>,
     catalog: &[DiagnosticTask],
     admin: bool,
     network: bool,
+    once: bool,
 ) -> (Vec<String>, Vec<String>) {
     let mut seen = std::collections::HashSet::new();
     let mut allowed = Vec::new();
@@ -1201,7 +1203,7 @@ pub(crate) fn targeted_tasks(
         if !seen.insert(task.id.as_str()) {
             continue;
         }
-        if task_runnable(task, admin, network) {
+        if task_runnable(task, admin, network || (once && id == "network_path")) {
             allowed.push(id);
         } else {
             skipped.push(id);

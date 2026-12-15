@@ -2,7 +2,7 @@
 //! does DNS resolve? The Windows collector runs three small probes; the
 //! verdict is decided here, portably, from their outcomes.
 //!
-//! Opt-in only (`AppSettings::network_tests_enabled`): this is the one task
+//! Opt-in only (one test or `AppSettings::network_tests_enabled`): this is the one task
 //! that sends anything off the machine, and every target is a compile-time
 //! constant listed in the Settings toggle's description.
 

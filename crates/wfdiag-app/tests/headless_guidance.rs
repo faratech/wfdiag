@@ -679,3 +679,150 @@ fn known_good_compares_original_readings_survives_relaunch_and_respects_clear() 
     assert!(view.known_good.is_none() && view.recent.is_empty() && view.changes.is_empty());
     next.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn one_time_network_choice_cannot_leak_to_rechecks_or_other_sessions() {
+    use wfdiag_app::domain::follow_up::CheckChoice;
+    let mut h = boot_with("once_only", setup());
+    let answer = |id: &str, choice| AppCommand::AnswerFollowUp {
+        session_id: id.to_string(),
+        choice,
+    };
+    let first = scan(&mut h, start(Symptom::Internet));
+    let offer = h.service.snapshot().guidance.suggestion.as_ref().unwrap();
+    assert_eq!(offer.choice, CheckChoice::ConnectivityOnce);
+    assert!(
+        offer.detail.contains("1.1.1.1:443") && offer.detail.contains("www.msftconnecttest.com")
+    );
+    assert!(
+        h.service
+            .dispatch(answer(&first, CheckChoice::Decline))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(answer(&first, CheckChoice::ConnectivityOnce))
+            .is_accepted()
+    );
+    let id = scan(&mut h, start(Symptom::Internet));
+    assert!(
+        !h.service
+            .dispatch(answer(&first, CheckChoice::ConnectivityOnce))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(answer(&id, CheckChoice::Elevate))
+            .is_accepted()
+    );
+    assert!(
+        h.mocks
+            .executor
+            .executed()
+            .iter()
+            .all(|id| id != "network_path")
+    );
+    assert_eq!(scan(&mut h, answer(&id, CheckChoice::ConnectivityOnce)), id);
+    assert!(
+        !h.service
+            .dispatch(answer(&id, CheckChoice::ConnectivityOnce))
+            .is_accepted()
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::StartTargetedScan {
+                task_ids: vec!["network_path".into()]
+            })
+            .is_accepted()
+    );
+    scan(&mut h, AppCommand::RecheckCase);
+    scan(
+        &mut h,
+        AppCommand::StartScan {
+            kind: ScanKind::Full,
+        },
+    );
+    assert!(!h.service.snapshot().settings.network_tests_enabled);
+    assert_eq!(
+        h.mocks
+            .executor
+            .executed()
+            .iter()
+            .filter(|id| *id == "network_path")
+            .count(),
+        1
+    );
+    assert_eq!(h.mocks.elevation.requests(), 0);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn elevated_follow_up_offers_only_the_named_missing_task_after_reopening() {
+    use wfdiag_app::domain::follow_up::CheckChoice;
+    use wfdiag_native_system::SystemInfo;
+    let mocks = setup();
+    mocks.system.set_info(Ok(SystemInfo {
+        computer_name: "TEST".into(),
+        os_version: "Windows".into(),
+        is_admin: false,
+    }));
+    mocks.executor.require_admin("boot_performance");
+    let mut first = boot_with("without_permission", mocks);
+    let id = scan(&mut first, start(Symptom::Startup));
+    let offer = first
+        .service
+        .snapshot()
+        .guidance
+        .suggestion
+        .as_ref()
+        .unwrap();
+    assert_eq!(offer.choice, CheckChoice::Elevate);
+    assert!(
+        !first
+            .mocks
+            .executor
+            .executed()
+            .contains(&"boot_performance".to_string())
+    );
+    assert_eq!(first.mocks.elevation.requests(), 0);
+    assert!(
+        first
+            .service
+            .dispatch(AppCommand::AnswerFollowUp {
+                session_id: id.clone(),
+                choice: CheckChoice::Elevate
+            })
+            .is_accepted()
+    );
+    first.pump_for("fake UAC", |e| {
+        matches!(
+            e,
+            AppEvent::System(wfdiag_app::SystemEvent::ElevationAttempted { .. })
+        )
+    });
+    assert_eq!(first.mocks.elevation.requests(), 1);
+    let _ = first.service.shutdown(Duration::from_secs(2));
+    let elevated = setup();
+    elevated.executor.require_admin("boot_performance");
+    let mut next = support::start_with("permission_available", elevated, |c| {
+        c.with_history_dir(first.directory.path())
+    });
+    next.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    next.pump_until(
+        |h, _| h.service.snapshot().guidance.suggestion.is_some(),
+        "elevated check",
+    );
+    assert_eq!(next.mocks.executor.executed(), Vec::<String>::new());
+    scan(
+        &mut next,
+        AppCommand::AnswerFollowUp {
+            session_id: id,
+            choice: CheckChoice::Measure,
+        },
+    );
+    assert_eq!(next.mocks.executor.executed(), ["boot_performance"]);
+    assert_eq!(next.mocks.elevation.requests(), 0);
+    next.shutdown(Duration::from_secs(2));
+}

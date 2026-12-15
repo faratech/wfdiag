@@ -219,6 +219,22 @@ impl DiagnosticsScreen {
                 button(p, "Remind me next launch", vc.message(Message::Diagnostics(Msg::RestartCheck(None)))),
             ]));
         }
+        if let Some(offer) = &self.guidance.suggestion {
+            let decide =
+                |choice| Message::Diagnostics(Msg::FollowUp(offer.session_id.clone(), choice));
+            views.push(panel(
+                p,
+                vec![
+                    pair(p, offer.question, &offer.detail),
+                    button(p, &offer.label, vc.message(decide(offer.choice))),
+                    button(
+                        p,
+                        offer.decline,
+                        vc.message(decide(wfdiag_app::domain::follow_up::CheckChoice::Decline)),
+                    ),
+                ],
+            ));
+        }
         if let Some(error) = &self.guidance.error {
             views.push(
                 text(p, format!("Session history unavailable · {error}"))
@@ -275,7 +291,7 @@ impl DiagnosticsScreen {
                     views.push(
                         text(
                             p,
-                            "Live connectivity tests are off. You can enable them in Settings.",
+                            "Live tests are off. Internet or Wi-Fi can offer a single connection test.",
                         )
                         .font_size(CAPTION)
                         .into(),

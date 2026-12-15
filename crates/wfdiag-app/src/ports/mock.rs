@@ -148,6 +148,13 @@ impl ScriptedExecutor {
         }
     }
 
+    /// Mark a task as requiring elevation before the service starts.
+    pub fn require_admin(&self, task_id: &str) {
+        if let Some(task) = lock(&self.state).tasks.iter_mut().find(|t| t.id == task_id) {
+            task.admin_required = true;
+        }
+    }
+
     /// Remove one task from the catalog, so the runtime refuses to run it.
     /// This is how a test reaches the "session could not start" rollback path
     /// without breaking the executor for every other task.

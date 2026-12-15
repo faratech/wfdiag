@@ -29,6 +29,15 @@ impl DiagnosticsScreen {
                     cx.report_rejection(&outcome);
                 }
             }
+            DiagnosticsMsg::FollowUp(session_id, choice) => {
+                if cx.shell.deterministic_visual {
+                    return;
+                }
+                let result = cx.dispatch(AppCommand::AnswerFollowUp { session_id, choice });
+                if !result.is_accepted() {
+                    cx.report_rejection(&result);
+                }
+            }
             DiagnosticsMsg::Recheck => {
                 let result = cx.dispatch(AppCommand::RecheckCase);
                 if result.is_accepted() {

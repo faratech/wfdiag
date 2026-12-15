@@ -72,8 +72,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub network_grounding_enabled: bool,
     /// Whether scans may run the network connectivity test, which sends a
-    /// few small probes off this machine (2.6). Off by default; with it off
-    /// nothing in a scan leaves the PC.
+    /// few small probes off this machine. Off by default. A separately
+    /// approved single test does not change this preference.
     #[serde(default)]
     pub network_tests_enabled: bool,
     /// Run the one-click safe fixes (`AutoSafe` tier, no restart) for

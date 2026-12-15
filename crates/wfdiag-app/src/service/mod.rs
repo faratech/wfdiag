@@ -587,6 +587,9 @@ impl AppService {
                 }
                 DispatchOutcome::accepted()
             }
+            AppCommand::AnswerFollowUp { session_id, choice } => {
+                self.answer_follow_up(&session_id, choice)
+            }
             AppCommand::SetKnownGood { session_id } => self.set_known_good(session_id),
             AppCommand::ListHistory => self.history_request(HistoryRequest::List),
             AppCommand::LoadHistoryScan { scan_id } => self.history_load(scan_id),
@@ -760,6 +763,7 @@ impl AppService {
             self.queue.mark_changes(crate::SnapshotChanges::SCAN);
         }
         self.sync_overview();
+        self.sync_suggestion();
         self.publish_pending_work();
         self.queue.take()
     }
@@ -880,6 +884,15 @@ impl AppService {
     }
 
     fn start_scan(&mut self, kind: ScanKind, task_ids: Option<Vec<String>>) -> DispatchOutcome {
+        self.start_scoped_scan(kind, task_ids, false)
+    }
+
+    fn start_scoped_scan(
+        &mut self,
+        kind: ScanKind,
+        task_ids: Option<Vec<String>>,
+        connectivity_once: bool,
+    ) -> DispatchOutcome {
         if self.action_pending.is_some() || self.verification.is_some() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "Wait for the current action and its recheck to finish".to_string(),
@@ -910,6 +923,7 @@ impl AppService {
                 &self.snapshot.catalog,
                 self.snapshot.is_admin(),
                 self.snapshot.settings.network_tests_enabled,
+                connectivity_once && kind == ScanKind::Targeted,
             ),
             None => (
                 select_scan_tasks(

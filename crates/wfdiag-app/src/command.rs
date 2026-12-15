@@ -163,6 +163,13 @@ pub enum AppCommand {
     },
     /// Defer the restart reminder until another launch.
     DismissRestartCheck,
+    /// Answer the current diagnostic follow-up. Never changes settings.
+    AnswerFollowUp {
+        /// The displayed case, rejected if stale.
+        session_id: String,
+        /// Exact action presented to the user, or decline.
+        choice: crate::domain::follow_up::CheckChoice,
+    },
     /// Select a retained, original scan for comparisons. None clears it.
     SetKnownGood {
         /// A saved scan in Sessions or History.

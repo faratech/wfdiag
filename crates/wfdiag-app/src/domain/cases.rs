@@ -35,6 +35,8 @@ pub struct CaseSnapshot {
     pub changes: Vec<Change>,
     /// Trends over distinct boots, daily battery readings and recording times.
     pub trends: Vec<wfdiag_native_issues::guidance::Trend>,
+    /// A single scoped, optional next measurement.
+    pub suggestion: Option<super::follow_up::Suggestion>,
     /// Local incidents and changes, in reverse time order.
     pub timeline: Arc<Vec<TimelineItem>>,
     /// Whether the current scan was successfully saved to history.

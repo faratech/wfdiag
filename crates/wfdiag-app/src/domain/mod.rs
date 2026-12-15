@@ -11,6 +11,7 @@ pub mod automation;
 pub mod cases;
 pub mod catalog;
 pub mod consent;
+pub mod follow_up;
 pub mod history;
 pub mod invalidation;
 pub mod issues;

@@ -90,7 +90,7 @@ pub const GUIDES: &[Guide] = &[
             "services",
         ],
         goal: "Check adapters, address settings and DNS. Live connectivity tests are optional.",
-        next: "Check whether other devices on this network can connect. Try the optional connectivity test in Settings.",
+        next: "Check whether another device on the same network can connect. If it works, compare this PC on a different network.",
     },
     Guide {
         symptom: Update,

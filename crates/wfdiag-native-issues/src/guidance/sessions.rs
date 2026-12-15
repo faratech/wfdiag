@@ -95,6 +95,10 @@ pub struct Case {
     /// Identity only. Retention of the original always belongs to History.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// A previously unavailable check. A later process must derive and
+    /// validate the corresponding catalog entry again before offering it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_source: Option<String>,
     pub at: Timestamp,
     pub symptom: Option<Symptom>,
     #[serde(default)]
@@ -175,6 +179,7 @@ impl Case {
         let mut case = Self {
             session_id,
             resumed_from: None,
+            deferred_source: None,
             at,
             symptom,
             device: None,

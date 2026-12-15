@@ -78,6 +78,7 @@ pub(crate) enum DiagnosticsMsg {
     Section(GuideTab),
     CheckSymptom(wfdiag_native_issues::guidance::Symptom),
     Recheck,
+    FollowUp(String, wfdiag_app::domain::follow_up::CheckChoice),
     ChooseDevice(String, Option<wfdiag_native_issues::guidance::DeviceKey>),
     RestartCheck(Option<String>),
     Resume(String),
