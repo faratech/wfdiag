@@ -541,8 +541,14 @@ mod tests {
                     assert!(start.elapsed() < Duration::from_secs(10));
                     std::thread::sleep(Duration::from_millis(5));
                 };
+                // Windows can inherit the listener's nonblocking mode. Only
+                // accept is polled. A request may arrive in multiple reads.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let mut input = vec![];
                 loop {
@@ -579,6 +585,30 @@ mod tests {
             requests
         });
         (endpoint, handle)
+    }
+
+    #[test]
+    fn fixture_waits_for_delayed_headers_and_a_fragmented_body() {
+        let (endpoint, worker) = server(vec![("POST /api/pull", r#"{"status":"success"}"#)]);
+        let mut client =
+            std::net::TcpStream::connect(endpoint.strip_prefix("http://").unwrap()).unwrap();
+        client.set_nodelay(true).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let headers = b"POST /api/pull HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\n";
+        for fragment in [headers.as_slice(), b"te", b"st"] {
+            std::thread::sleep(Duration::from_millis(30));
+            client.write_all(fragment).unwrap();
+        }
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        let requests = worker.join().unwrap();
+        assert!(requests[0].ends_with("\r\n\r\ntest"));
     }
 
     #[tokio::test]
