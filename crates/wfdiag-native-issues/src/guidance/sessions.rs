@@ -110,6 +110,11 @@ pub struct Case {
     pub full: bool,
     #[serde(default)]
     pub rechecks: Vec<Recheck>,
+    /// Monotone within this scan, including after bounded retention rolls.
+    #[serde(default)]
+    pub recheck_sequence: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feedback: Vec<super::SymptomFeedback>,
     #[serde(default)]
     pub last_readings: Vec<Reading>,
     pub rules: Vec<RuleState>,
@@ -187,6 +192,8 @@ impl Case {
             device: None,
             full: false,
             rechecks: vec![],
+            recheck_sequence: 0,
+            feedback: Vec::new(),
             last_readings: vec![],
             rules: issue_states(issues),
             insights,
@@ -231,7 +238,12 @@ impl Case {
             .map(|(change, _)| change)
             .take(12)
             .collect();
+        self.recheck_sequence = self
+            .recheck_sequence
+            .max(self.rechecks.len() as u64)
+            .saturating_add(1);
         self.rechecks.push(Recheck {
+            attempt_offset: Some(self.attempts.len()),
             at,
             changes,
             coverage: Some(coverage),
@@ -281,10 +293,33 @@ impl Case {
         format!("{} · {} UTC", self.title(), at.format("%Y-%m-%d %H:%M:%S"))
     }
 
+    /// Legacy attempts in the same second cannot safely be classed as later.
+    #[must_use]
+    pub fn attempt_start(&self, index: usize) -> Option<usize> {
+        let row = self.rechecks.get(index)?;
+        Some(
+            row.attempt_offset
+                .unwrap_or_else(|| {
+                    self.attempts
+                        .iter()
+                        .rposition(|step| step.at <= row.at)
+                        .map_or(0, |i| i + 1)
+                })
+                .min(self.attempts.len()),
+        )
+    }
+
     pub fn log(&mut self, step: Attempt) {
         self.attempts.push(step);
         let oldest = self.attempts.len().saturating_sub(24);
         self.attempts.drain(..oldest);
+        if oldest != 0 {
+            for row in &mut self.rechecks {
+                if let Some(offset) = &mut row.attempt_offset {
+                    *offset = offset.saturating_sub(oldest);
+                }
+            }
+        }
     }
     #[must_use]
     pub fn recommendation(&self, issues: &[Issue]) -> Option<crate::next_steps::NextStep> {
@@ -307,7 +342,8 @@ impl Case {
                                 .remediation
                                 .as_ref()
                                 .is_some_and(|action| action.id == attempt.action_id)
-                            && !matches!(attempt.outcome, Outcome::Cleared | Outcome::Cancelled)
+                            && (self.recurrence_advice().is_some()
+                                || !matches!(attempt.outcome, Outcome::Cleared | Outcome::Cancelled))
                     })
             })
     }
@@ -527,6 +563,9 @@ impl Case {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recheck {
+    /// First later attempt, including actions performed in this same second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_offset: Option<usize>,
     #[serde(default)]
     pub coverage: Option<Coverage>,
     pub at: Timestamp,
@@ -686,6 +725,11 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
     let mut items = vec![];
     for (i, current) in cases.iter().enumerate() {
         items.extend(current.insights.events.iter().cloned());
+        items.extend(current.feedback.iter().map(|entry| TimelineItem {
+            at: entry.at,
+            title: "Symptom feedback".into(),
+            detail: format!("{} · {}", current.title(), entry.answer.label()),
+        }));
         append_rechecks(current, &mut items);
         if let Some(clip) = &current.recording {
             items.push(TimelineItem {

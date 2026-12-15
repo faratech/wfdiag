@@ -606,6 +606,9 @@ impl AppService {
             AppCommand::ChooseCaseDevice { session_id, device } => {
                 self.choose_case_device(&session_id, device)
             }
+            AppCommand::RateRecheck { checkpoint, answer } => {
+                self.rate_recheck(&checkpoint, answer)
+            }
             AppCommand::RecheckCase => self.recheck_case(),
             AppCommand::CheckAfterRestart { session_id } => self.check_after_restart(&session_id),
             AppCommand::DismissRestartCheck => {

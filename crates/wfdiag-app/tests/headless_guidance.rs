@@ -1632,3 +1632,62 @@ fn an_installed_hotfix_list_cannot_verify_pending_updates_are_cleared() {
     assert!(forum_preview(&mut h).contains(claim));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn rating_a_recheck_preserves_machine_evidence_and_cannot_be_replayed() {
+    use wfdiag_native_issues::guidance::SymptomAnswer;
+    let mut h = boot_with("recheck_rating", setup());
+    let id = scan(&mut h, start(Symptom::Space));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec!["logical_disk".into()],
+        },
+    );
+    let now = h.service.snapshot().guidance.current.clone().unwrap();
+    let checkpoint = now.latest_checkpoint().unwrap();
+    let cmd = |answer| AppCommand::RateRecheck {
+        checkpoint: checkpoint.clone(),
+        answer,
+    };
+    let steps = h.mocks.executor.executed();
+    assert!(h.service.dispatch(cmd(SymptomAnswer::Fixed)).is_accepted());
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: id.clone(),
+                note: "".into(),
+                resolved: true
+            })
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(cmd(SymptomAnswer::CameBack))
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "feedback saved",
+    );
+    let after = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert_eq!(now.rules, after.rules);
+    assert_eq!(now.attempts, after.attempts);
+    assert!(!after.symptom_resolved);
+    assert_eq!(h.mocks.executor.executed(), steps);
+    let new_id = scan(&mut h, AppCommand::ResumeCase { session_id: id });
+    assert_ne!(new_id, checkpoint.session_id);
+    assert_eq!(
+        h.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .feedback
+            .len(),
+        2
+    );
+    assert!(!h.service.dispatch(cmd(SymptomAnswer::Same)).is_accepted());
+    h.shutdown(Duration::from_secs(2));
+}

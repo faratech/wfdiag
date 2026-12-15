@@ -103,6 +103,14 @@ impl DiagnosticsScreen {
                     cx.report_rejection(&result);
                 }
             }
+            DiagnosticsMsg::RateRecheck(checkpoint, answer) => {
+                let result = cx.dispatch(AppCommand::RateRecheck { checkpoint, answer });
+                if result.is_accepted() {
+                    cx.status(format!("Symptom feedback recorded · {}", answer.label()));
+                } else {
+                    cx.report_rejection(&result);
+                }
+            }
             DiagnosticsMsg::MoreTimeline => self.more_timeline = !self.more_timeline,
             DiagnosticsMsg::RequestQuickScan => cx.effect(Effect::BeginScan(ScanKind::Quick)),
             DiagnosticsMsg::RequestFullScan => cx.effect(Effect::BeginScan(ScanKind::Full)),

@@ -550,6 +550,7 @@ fn timeline_uses_singular_counts_for_scans_and_saved_rechecks() {
     };
     for coverage in [None, Some(Coverage::default())] {
         case.rechecks = vec![Recheck {
+            attempt_offset: None,
             at: case.at,
             changes: vec![change.clone()],
             coverage,
@@ -558,4 +559,37 @@ fn timeline_uses_singular_counts_for_scans_and_saved_rechecks() {
         let row = items.iter().find(|item| item.title == "Rechecked").unwrap();
         assert!(row.detail.ends_with(" change"), "{}", row.detail);
     }
+}
+
+#[test]
+fn dated_feedback_is_scoped_even_when_rechecks_share_a_second_or_roll_off() {
+    let mut c = example();
+    let at = c.at;
+    let mut old = serde_json::to_value(&c).unwrap();
+    old.as_object_mut().unwrap().remove("feedback");
+    old.as_object_mut().unwrap().remove("recheck_sequence");
+    c = serde_json::from_value(old).unwrap();
+    assert_eq!(c.feedback, []);
+    for _ in 0..12 {
+        c.recheck(at, &[], Insights::default(), Coverage::default());
+    }
+    let last = c.latest_checkpoint().unwrap();
+    c.recheck(at, &[], Insights::default(), Coverage::default());
+    assert!(!c.rate_recheck(&last, SymptomAnswer::Fixed, at));
+    let latest = c.latest_checkpoint().unwrap();
+    assert_eq!(latest.sequence, 13);
+    let before = c.rechecks.clone();
+    for answer in SymptomAnswer::ALL {
+        assert!(c.rate_recheck(&latest, answer, at));
+    }
+    assert_eq!(c.rechecks, before);
+    assert_eq!(c.feedback.len(), 6);
+    c.symptom_resolved = true;
+    assert!(c.rate_recheck(&latest, SymptomAnswer::CameBack, at));
+    assert!(!c.symptom_resolved);
+    assert!(c.recurrence_advice().is_some());
+    assert_eq!(
+        serde_json::from_slice::<Case>(&serde_json::to_vec(&c).unwrap()).unwrap(),
+        c
+    );
 }

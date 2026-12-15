@@ -86,6 +86,10 @@ pub(crate) enum DiagnosticsMsg {
     Resume(String),
     WriteNote(String, String),
     SaveNote(String, bool),
+    RateRecheck(
+        wfdiag_native_issues::guidance::Checkpoint,
+        wfdiag_native_issues::guidance::SymptomAnswer,
+    ),
     MoreTimeline,
     RequestQuickScan,
     RequestFullScan,

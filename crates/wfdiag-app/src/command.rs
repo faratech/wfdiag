@@ -154,6 +154,13 @@ pub enum AppCommand {
         /// Whether the user can still reproduce their symptom.
         resolved: bool,
     },
+    /// Record a human assessment for exactly the recheck displayed.
+    RateRecheck {
+        /// Session and checkpoint shown to the user.
+        checkpoint: wfdiag_native_issues::guidance::Checkpoint,
+        /// Human feedback grants no permission to run a check or a repair.
+        answer: wfdiag_native_issues::guidance::SymptomAnswer,
+    },
     /// Collect the source tasks for unresolved attempts or repeat this scan's checks.
     RecheckCase,
     /// Recollect only the sources of the offered restart follow-up.

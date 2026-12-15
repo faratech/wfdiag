@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 mod confidence;
 pub use confidence::{Conclusion, Confidence, confidence};
 mod evidence;
+mod feedback;
+pub use feedback::{Checkpoint, SymptomAnswer, SymptomFeedback};
 mod focus;
 pub use focus::{DeviceKey, DeviceKind, FocusEvidence};
 mod rechecks;

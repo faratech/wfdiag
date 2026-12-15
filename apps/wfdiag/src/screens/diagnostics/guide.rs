@@ -404,6 +404,9 @@ impl DiagnosticsScreen {
                 ],
             ));
         }
+        if let Some(advice) = case.recurrence_advice() {
+            views.push(panel(p, vec![pair(p, "Before trying that again", advice)]));
+        }
         if let Some(step) = &self.guidance.recommendation {
             use crate::screens::issues::state::IssuesMsg;
             let mut rows = vec![pair(
@@ -551,6 +554,40 @@ impl DiagnosticsScreen {
                     ChangeKind::Updated => "Changed",
                 };
                 views.push(text(p, format!("{label} · {}", change.text)).into());
+            }
+            if let Some(checkpoint) = case.latest_checkpoint() {
+                let answers = guidance::SymptomAnswer::ALL
+                    .into_iter()
+                    .map(|answer| {
+                        let size = if answer == guidance::SymptomAnswer::NotTried {
+                            166.0
+                        } else {
+                            116.0
+                        };
+                        (
+                            button(
+                                p,
+                                answer.label(),
+                                vc.message(Message::Diagnostics(Msg::RateRecheck(
+                                    checkpoint.clone(),
+                                    answer,
+                                ))),
+                            ),
+                            size,
+                        )
+                    })
+                    .collect();
+                let answer = case.feedback.last().filter(|f| f.checkpoint == checkpoint);
+                let detail = answer.map_or_else(
+                    || "Try the original task again. This optional answer is separate from the checks and repair status.".into(),
+                    |f| format!("You reported {} · {} UTC. Mark the session resolved separately.", f.answer.label(), f.at.format("%m-%d %H:%M")));
+                views.push(panel(
+                    p,
+                    vec![
+                        pair(p, "Did that help?", detail),
+                        flow_rows(answers, width(env) - 40.0, 8.0, HorizontalAlignment::Left),
+                    ],
+                ));
             }
         }
         if let Some(label) = &self.guidance.comparison_label {
@@ -870,6 +907,20 @@ impl DiagnosticsScreen {
                 rows.push(pair(p, "Performance recording", &recording.summary));
             }
             views.push(panel(p, rows));
+            if !case.feedback.is_empty() {
+                views.push(section_label(p, "Symptom feedback").into());
+                for item in case.feedback.iter().rev() {
+                    views.push(pair(
+                        p,
+                        item.answer.label(),
+                        format!(
+                            "{} UTC · {}",
+                            item.at.format("%Y-%m-%d %H:%M"),
+                            item.checkpoint.label()
+                        ),
+                    ));
+                }
+            }
             views.push(section_label(p, "Attempts and recovery").into());
             if case.attempts.is_empty() {
                 views.push(text(p,"No repair attempted in this session. Use the note to record any steps you took outside the app.").into());

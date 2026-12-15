@@ -254,7 +254,9 @@ impl AppService {
         if let Some(mut case) = current {
             let c = Arc::make_mut(&mut case);
             c.attempts.clear();
+            c.recheck_sequence = c.recheck_sequence.max(c.rechecks.len() as u64);
             c.rechecks.clear();
+            c.feedback.clear();
             c.resumed_from = None;
             c.device = None;
             c.last_readings.clear();
@@ -370,6 +372,7 @@ impl AppService {
             if let Some(old) = self.cases.continuing.take() {
                 current.resumed_from = Some(old.session_id.clone());
                 current.attempts.clone_from(&old.attempts);
+                current.feedback.clone_from(&old.feedback);
                 current.note.clone_from(&old.note);
                 current.device.clone_from(&old.device);
                 current.recording.clone_from(&old.recording);
@@ -523,6 +526,31 @@ impl AppService {
             .filter(|c| !c.is_control() || *c == '\n')
             .collect();
         case.symptom_resolved = resolved;
+        self.snapshot.guidance.project();
+        self.persist_case();
+        DispatchOutcome::accepted()
+    }
+
+    pub(super) fn rate_recheck(
+        &mut self,
+        target: &wfdiag_native_issues::guidance::Checkpoint,
+        answer: wfdiag_native_issues::guidance::SymptomAnswer,
+    ) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
+        let now = self.ports.environment.now();
+        if !self
+            .snapshot
+            .guidance
+            .current
+            .as_mut()
+            .is_some_and(|case| Arc::make_mut(case).rate_recheck(target, answer, now))
+        {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "That recheck is no longer current. Review the latest results.".into(),
+            });
+        }
         self.snapshot.guidance.project();
         self.persist_case();
         DispatchOutcome::accepted()
