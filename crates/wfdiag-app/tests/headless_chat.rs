@@ -149,6 +149,40 @@ fn cancelling_mid_stream_keeps_what_arrived_and_ends_the_turn_once() {
 }
 
 #[test]
+fn a_refusal_discards_tentative_text_without_contacting_another_provider() {
+    let mut harness = boot_ai("chat_refusal");
+    harness.mocks.ai.chat.script(
+        AIProvider::Ollama,
+        vec![ScriptedTurn {
+            finished: Some(wfdiag_native_ai_chat::FinishReason::Refusal),
+            ..ScriptedTurn::text("early text")
+        }],
+    );
+    harness.commit_scan();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Explain the scan".into()
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("refusal", |event| {
+        matches!(
+            event,
+            AppEvent::Chat(ChatEvent::Failed { refused: true, .. })
+        )
+    });
+    assert_eq!(terminals(&events), 1);
+    let chat = &harness.service.snapshot().ai.chat;
+    assert_eq!(chat.text, "");
+    assert_eq!(chat.finish_reason.as_deref(), Some("refusal"));
+    assert!(chat.cloud_fallback.is_none());
+    assert_eq!(harness.mocks.ai.chat.resolved(), [AIProvider::Ollama]);
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn a_clean_local_failure_asks_before_crossing_into_the_cloud_and_allow_resumes_the_turn() {
     let mut harness = boot_ai("chat_consent_allow");
     harness.mocks.ai.chat.script(

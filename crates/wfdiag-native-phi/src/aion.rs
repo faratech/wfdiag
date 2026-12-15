@@ -1,5 +1,6 @@
 //! Aion preview backend. Its ABI is independent of retail Windows AI.
-use crate::aion_bindings::{LanguageModel, LanguageModelResponseStatus};
+use crate::GenerationFailure;
+use crate::aion_bindings::LanguageModel;
 use crate::runtime::{attach_framework, enter_winrt_apartment};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -132,7 +133,7 @@ pub(crate) fn generate(
     prompt: &str,
     cancel: &dyn Fn() -> bool,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
-) -> Result<String, String> {
+) -> Result<String, GenerationFailure> {
     let _apartment = enter_winrt_apartment();
     let mut cached = model_lock(cancel)?;
     let model = cached
@@ -141,7 +142,7 @@ pub(crate) fn generate(
     let result = generate_with_model(model, prompt, cancel, tx);
     // Keep request failures (including context overflow) isolated from future
     // requests, while preserving the loaded model across normal user cancels.
-    if result.is_err()
+    if matches!(result, Err(GenerationFailure::Runtime(_)))
         && !cancel()
         && let Some(model) = cached.take()
     {
@@ -155,7 +156,7 @@ fn generate_with_model(
     prompt: &str,
     cancel: &dyn Fn() -> bool,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
-) -> Result<String, String> {
+) -> Result<String, GenerationFailure> {
     let op = model
         .GenerateResponseAsync(&prompt.into())
         .map_err(|e| e.to_string())?;
@@ -181,15 +182,7 @@ fn generate_with_model(
         &|| cancel() || emitted.lock().map_or(true, |s| s.failed()),
     )?;
     let status = response.Status().map_err(|e| e.to_string())?;
-    if status != LanguageModelResponseStatus::Complete {
-        return Err(match status {
-            LanguageModelResponseStatus::PromptLargerThanContext => {
-                "Aion prompt exceeds its context; reduce the evidence or start a new chat".into()
-            }
-            LanguageModelResponseStatus::Error => "Aion generation failed".into(),
-            _ => format!("Aion returned unexpected terminal status {}", status.0),
-        });
-    }
+    crate::runtime::check_response_status(status.0)?;
     let text = response
         .Text()
         .map_err(|e| e.to_string())?
@@ -225,6 +218,7 @@ fn send_delta(tx: &tokio::sync::mpsc::Sender<String>, text: String) -> Result<bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aion_bindings::LanguageModelResponseStatus;
     use crate::aion_bindings::{ILanguageModel, ILanguageModelStatics, ILanguageModelStatics_Vtbl};
 
     #[test]

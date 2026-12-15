@@ -492,6 +492,8 @@ pub enum ChatEvent {
     Failed {
         /// The diagnostic.
         message: String,
+        /// A policy refusal discards any tentative text already streamed.
+        refused: bool,
     },
     /// The turn was cancelled.
     Cancelled,

@@ -868,25 +868,26 @@ pub async fn run_chat_turn(
         };
         provider_use.merge_actual_models(turn.actual_models.clone());
 
+        // A policy decision terminates the request even with no text, no
+        // emitted chunks, a tool call or another eligible provider in Auto.
+        if matches!(turn.finished, FinishReason::Refusal) {
+            let explanation = turn.text.trim();
+            let message = if explanation.is_empty() {
+                "The provider refused this request without an explanation.".to_string()
+            } else {
+                format!("The provider refused this request: {explanation}")
+            };
+            emitter.error(&ErrorPayload {
+                session_id: session_id.to_string(),
+                message_id: message_id.to_string(),
+                message,
+            });
+            emitter.done(&done(provider_use, "refusal", tool_call_count));
+            return Ok(TurnStatus::Error);
+        }
+
         if turn.tool_calls.is_empty() || final_round {
             let answer = turn.text.trim().to_string();
-            if matches!(turn.finished, FinishReason::Refusal) {
-                let message = if answer.is_empty() {
-                    "The provider refused this request without an explanation.".to_string()
-                } else {
-                    format!("The provider refused this request: {answer}")
-                };
-                if allow_fallback && round == 0 && tool_call_count == 0 && answer.is_empty() {
-                    return Err(message);
-                }
-                emitter.error(&ErrorPayload {
-                    session_id: session_id.to_string(),
-                    message_id: message_id.to_string(),
-                    message,
-                });
-                emitter.done(&done(provider_use, "refusal", tool_call_count));
-                return Ok(TurnStatus::Error);
-            }
             // A final round that still emitted tool calls used to fail the
             // turn even when a complete answer had already been streamed:
             // compat servers (Ollama, custom OpenAI) routinely re-emit a
@@ -1628,6 +1629,51 @@ mod tests {
         assert_eq!(status, TurnStatus::Cancelled);
         assert_eq!(emitter.events(), vec!["done:cancelled"]);
         assert_eq!(messages.len(), 1, "no assistant text may be fabricated");
+    }
+
+    #[tokio::test]
+    async fn refusal_is_terminal_even_before_the_first_delta_in_auto() {
+        struct Refusal(&'static str);
+        impl ChatProvider for Refusal {
+            fn stream<'a>(
+                &'a self,
+                _: &'a ChatRequest,
+                _: mpsc::Sender<String>,
+            ) -> Pin<Box<dyn Future<Output = Result<ChatTurn, String>> + Send + 'a>> {
+                Box::pin(async move {
+                    Ok(ChatTurn {
+                        text: self.0.into(),
+                        tool_calls: vec![],
+                        finished: FinishReason::Refusal,
+                        actual_models: vec![],
+                        provider_replay: None,
+                    })
+                })
+            }
+        }
+        for explanation in ["", "Blocked by policy"] {
+            let emitter = RecordingEmitter::default();
+            let mut messages = vec![ChatMessage::user("hello")];
+            let status = run_chat_turn(
+                &mut ProviderUse::for_provider(AIProvider::PhiSilica, None),
+                caps(false),
+                &Refusal(explanation),
+                "s",
+                "m",
+                &mut messages,
+                "system",
+                &[],
+                &EchoExecutor,
+                &emitter,
+                CancellationToken::new(),
+                true,
+            )
+            .await
+            .expect("a refusal cannot be handed to fallback routing");
+            assert_eq!(status, TurnStatus::Error);
+            assert_eq!(emitter.events().last().unwrap(), "done:refusal");
+            assert_eq!(messages.len(), 1, "refusal must not become history");
+        }
     }
 
     #[tokio::test]

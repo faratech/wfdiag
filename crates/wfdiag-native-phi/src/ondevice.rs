@@ -1,4 +1,4 @@
-use crate::OnDeviceModelEngine;
+use crate::{GenerationFailure, OnDeviceModelEngine};
 
 /// Prepare the selected backend before starting the inference deadline.
 /// Dropping this future also cancels outstanding native work.
@@ -37,7 +37,7 @@ pub async fn generate_ondevice_response(
     engine: OnDeviceModelEngine,
     prompt: &str,
     cancel: impl Fn() -> bool + Send + Sync + 'static,
-) -> Result<String, String> {
+) -> Result<String, GenerationFailure> {
     let cancel = std::sync::Arc::new(cancel);
     let preparation_cancel = cancel.clone();
     prepare_ondevice(engine, move || preparation_cancel()).await?;
@@ -50,7 +50,7 @@ pub(crate) async fn generate_prepared(
     prompt: &str,
     cancel: impl Fn() -> bool + Send + 'static,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
-) -> Result<String, String> {
+) -> Result<String, GenerationFailure> {
     #[cfg(windows)]
     {
         let abandoned = Abandoned::default();

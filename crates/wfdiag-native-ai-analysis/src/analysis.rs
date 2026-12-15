@@ -445,7 +445,7 @@ impl WorkerState {
         let generated = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = one_shot(provider, &cfg, &prompt, cancel.clone()) => Some(result),
+            result = one_shot(provider, &cfg, SYSTEM_PROMPT, PHI_ONE_SHOT_POLICY, "ANALYSIS TASK", &prompt, cancel.clone()) => Some(result),
         };
         let Some(generated) = generated else {
             self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
@@ -477,14 +477,14 @@ impl WorkerState {
                 format!("{provider} returned an empty analysis"),
                 true,
             ),
-            Err(message) => self.fail(
+            Err(failure) => self.fail(
                 request_id,
                 generation.route,
                 Some(identity),
                 provider_use,
                 grounding_trace,
-                message,
-                true,
+                failure.message,
+                failure.retryable,
             ),
         }
     }
@@ -606,7 +606,7 @@ impl WorkerState {
         let generated = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = one_shot(provider, &cfg, &prompt, cancel.clone()) => Some(result),
+            result = one_shot(provider, &cfg, SYSTEM_PROMPT, PHI_ONE_SHOT_POLICY, "ANALYSIS TASK", &prompt, cancel.clone()) => Some(result),
         };
         let Some(generated) = generated else {
             self.cancelled(request_id, Some(identity), provider_use, grounding_trace);
@@ -638,14 +638,14 @@ impl WorkerState {
                 format!("{provider} returned an empty analysis"),
                 true,
             ),
-            Err(message) => self.fail(
+            Err(failure) => self.fail(
                 request_id,
                 route,
                 Some(identity),
                 provider_use,
                 grounding_trace,
-                message,
-                true,
+                failure.message,
+                failure.retryable,
             ),
         }
     }
@@ -1040,57 +1040,74 @@ fn issue_prioritization_cache_identity(
     }
 }
 
+pub(crate) struct OneShotFailure {
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl From<wfdiag_native_phi::GenerationFailure> for OneShotFailure {
+    fn from(error: wfdiag_native_phi::GenerationFailure) -> Self {
+        Self {
+            retryable: !error.refused(),
+            message: error.into_message(),
+        }
+    }
+}
+
 /// Dispatch one provider through the same UI-neutral clients used by native
 /// chat. Unlike chat, this builds no tools and returns only a completed answer.
-async fn one_shot(
+pub(crate) async fn one_shot(
     provider: AIProvider,
     cfg: &ResolvedProviderConfig,
+    system: &str,
+    ondevice_system: &str,
+    task: &str,
     prompt: &str,
     cancel: CancellationToken,
-) -> Result<String, String> {
+) -> Result<String, OneShotFailure> {
     match provider {
         AIProvider::ChatGPT => {
-            wfdiag_native_ai_chat::providers::chatgpt::one_shot(cfg, SYSTEM_PROMPT, prompt).await
+            wfdiag_native_ai_chat::providers::chatgpt::one_shot(cfg, system, prompt).await
         }
         AIProvider::None => Err("No AI provider available".to_string()),
         AIProvider::PhiSilica | AIProvider::AionInstruct => {
-            wfdiag_native_phi::generate_ondevice_response(
+            return wfdiag_native_phi::generate_ondevice_response(
                 if provider == AIProvider::AionInstruct {
                     wfdiag_native_phi::OnDeviceModelEngine::AionInstruct
                 } else {
                     wfdiag_native_phi::OnDeviceModelEngine::PhiSilica
                 },
-                &format!("{PHI_ONE_SHOT_POLICY}\n\nANALYSIS TASK\n{prompt}"),
+                &format!("{ondevice_system}\n\n{task}\n{prompt}"),
                 {
                     let cancel = cancel.clone();
                     move || cancel.is_cancelled()
                 },
             )
             .await
+            .map_err(OneShotFailure::from);
         }
         AIProvider::OpenAI
         | AIProvider::FoundryLocal
         | AIProvider::Ollama
         | AIProvider::CustomOpenAI => {
-            wfdiag_native_ai_chat::openai_compat::one_shot(provider, cfg, SYSTEM_PROMPT, prompt)
-                .await
+            wfdiag_native_ai_chat::openai_compat::one_shot(provider, cfg, system, prompt).await
         }
-        AIProvider::CodexCli => {
-            wfdiag_native_ai_chat::codex::one_shot(cfg, SYSTEM_PROMPT, prompt).await
-        }
+        AIProvider::CodexCli => wfdiag_native_ai_chat::codex::one_shot(cfg, system, prompt).await,
         AIProvider::ClaudeCode => {
-            wfdiag_native_ai_chat::claude_cli::one_shot(cfg, SYSTEM_PROMPT, prompt).await
+            wfdiag_native_ai_chat::claude_cli::one_shot(cfg, system, prompt).await
         }
         AIProvider::Anthropic => {
-            wfdiag_native_ai_chat::anthropic::one_shot(cfg, SYSTEM_PROMPT, prompt).await
+            wfdiag_native_ai_chat::anthropic::one_shot(cfg, system, prompt).await
         }
-        AIProvider::Gemini => {
-            wfdiag_native_ai_chat::gemini::one_shot(cfg, SYSTEM_PROMPT, prompt).await
-        }
+        AIProvider::Gemini => wfdiag_native_ai_chat::gemini::one_shot(cfg, system, prompt).await,
         AIProvider::DeepSeek => {
-            wfdiag_native_ai_chat::deepseek::one_shot(cfg, SYSTEM_PROMPT, prompt).await
+            wfdiag_native_ai_chat::deepseek::one_shot(cfg, system, prompt).await
         }
     }
+    .map_err(|message| OneShotFailure {
+        message,
+        retryable: true,
+    })
 }
 
 /// Worker cancellation convention over the canonical grounding entry point.
@@ -1164,6 +1181,15 @@ mod tests {
             network_grounding_enabled: true,
             force_refresh: false,
         }
+    }
+
+    #[test]
+    fn ondevice_refusals_reach_all_one_shot_workers_as_terminal_errors() {
+        use wfdiag_native_phi::GenerationFailure;
+        let refused = OneShotFailure::from(GenerationFailure::Refused("blocked".into()));
+        assert!(!refused.retryable);
+        assert_eq!(refused.message, "blocked");
+        assert!(OneShotFailure::from(GenerationFailure::Runtime("unavailable".into())).retryable);
     }
 
     #[test]

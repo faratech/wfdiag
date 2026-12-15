@@ -357,8 +357,10 @@ impl AppService {
                 self.snapshot.ai.preparation_error = Some(message.clone());
                 match intent {
                     PendingAiIntent::Chat { .. } => {
-                        self.queue
-                            .push(AppEvent::Chat(ChatEvent::Failed { message }));
+                        self.queue.push(AppEvent::Chat(ChatEvent::Failed {
+                            message,
+                            refused: false,
+                        }));
                     }
                     PendingAiIntent::Report { .. } => {
                         self.queue
@@ -424,8 +426,10 @@ impl AppService {
                             // the failure keeps the request from vanishing
                             // without any event.
                             self.snapshot.ai.preparation_error = Some(message.clone());
-                            self.queue
-                                .push(AppEvent::Chat(ChatEvent::Failed { message }));
+                            self.queue.push(AppEvent::Chat(ChatEvent::Failed {
+                                message,
+                                refused: false,
+                            }));
                         }
                     }
                     PendingAiIntent::Report { force_refresh } => {
@@ -455,8 +459,10 @@ impl AppService {
                     self.snapshot.ai.preparation_error = Some(reason.clone());
                     match intent {
                         PendingAiIntent::Chat { .. } => {
-                            self.queue
-                                .push(AppEvent::Chat(ChatEvent::Failed { message: reason }));
+                            self.queue.push(AppEvent::Chat(ChatEvent::Failed {
+                                message: reason,
+                                refused: false,
+                            }));
                         }
                         PendingAiIntent::Report { .. } => {
                             self.queue
@@ -471,8 +477,10 @@ impl AppService {
                 self.snapshot.ai.preparation_error = Some(reason.clone());
                 match intent {
                     PendingAiIntent::Chat { .. } => {
-                        self.queue
-                            .push(AppEvent::Chat(ChatEvent::Failed { message: reason }));
+                        self.queue.push(AppEvent::Chat(ChatEvent::Failed {
+                            message: reason,
+                            refused: false,
+                        }));
                     }
                     PendingAiIntent::Report { .. } => {
                         self.queue
@@ -991,15 +999,20 @@ impl AppService {
     }
 
     pub(super) fn finish_chat_failure(&mut self, message: String) {
+        self.finish_chat_error(message, false);
+    }
+
+    fn finish_chat_error(&mut self, message: String, refused: bool) {
         self.chat_pending = None;
         self.chat_attempt = None;
         self.chat_consent = None;
         self.snapshot.ai.chat.streaming = false;
         self.snapshot.ai.chat.cloud_fallback = None;
         self.snapshot.ai.chat.error = Some(message.clone());
-        self.snapshot.ai.chat.finish_reason = Some("error".to_string());
+        self.snapshot.ai.chat.finish_reason =
+            Some(if refused { "refusal" } else { "error" }.into());
         self.queue
-            .push(AppEvent::Chat(ChatEvent::Failed { message }));
+            .push(AppEvent::Chat(ChatEvent::Failed { message, refused }));
     }
 
     fn finish_chat_cancelled(&mut self) {
@@ -3059,12 +3072,7 @@ impl AppService {
                 self.snapshot.ai.chat.provider_use = Some(provider_use.clone());
                 self.snapshot.ai.chat.finish_reason = Some(finish_reason.clone());
                 self.snapshot.ai.chat.tools = tool_history.clone();
-                if !delta.is_empty() {
-                    self.snapshot.ai.chat.text.push_str(delta);
-                    self.queue.push(AppEvent::Chat(ChatEvent::Delta {
-                        text: std::mem::take(delta),
-                    }));
-                }
+                self.flush_chat_delta(delta);
                 self.queue.push(AppEvent::Chat(ChatEvent::Done {
                     provider,
                     provider_use: Box::new(provider_use),
@@ -3075,24 +3083,33 @@ impl AppService {
             ChatWorkerEvent::RetryableFailure { message, .. } => {
                 self.apply_chat_retryable_failure(message, delta);
             }
-            ChatWorkerEvent::Failed { message, .. } => {
-                if !delta.is_empty() {
-                    self.snapshot.ai.chat.text.push_str(delta);
-                    self.queue.push(AppEvent::Chat(ChatEvent::Delta {
-                        text: std::mem::take(delta),
-                    }));
+            ChatWorkerEvent::Failed {
+                message,
+                finish_reason,
+                ..
+            } => {
+                let refused = finish_reason == "refusal";
+                if refused {
+                    delta.clear();
+                    self.snapshot.ai.chat.text.clear();
+                } else {
+                    self.flush_chat_delta(delta);
                 }
-                self.finish_chat_failure(message);
+                self.finish_chat_error(message, refused);
             }
             ChatWorkerEvent::Cancelled { .. } => {
-                if !delta.is_empty() {
-                    self.snapshot.ai.chat.text.push_str(delta);
-                    self.queue.push(AppEvent::Chat(ChatEvent::Delta {
-                        text: std::mem::take(delta),
-                    }));
-                }
+                self.flush_chat_delta(delta);
                 self.finish_chat_cancelled();
             }
+        }
+    }
+
+    fn flush_chat_delta(&mut self, delta: &mut String) {
+        if !delta.is_empty() {
+            self.snapshot.ai.chat.text.push_str(delta);
+            self.queue.push(AppEvent::Chat(ChatEvent::Delta {
+                text: std::mem::take(delta),
+            }));
         }
     }
 
@@ -3128,12 +3145,7 @@ impl AppService {
                     candidate: provider,
                     reason: reason.clone(),
                 });
-                if !delta.is_empty() {
-                    self.snapshot.ai.chat.text.push_str(delta);
-                    self.queue.push(AppEvent::Chat(ChatEvent::Delta {
-                        text: std::mem::take(delta),
-                    }));
-                }
+                self.flush_chat_delta(delta);
                 self.queue
                     .push(AppEvent::Chat(ChatEvent::CloudFallbackRequired {
                         candidate: provider.to_string(),
@@ -3212,7 +3224,15 @@ impl AppService {
                     provider_use: Box::new(provider_use),
                 }));
             }
-            ReportWorkerEvent::Failed { message, .. } => {
+            ReportWorkerEvent::Failed {
+                message,
+                finish_reason,
+                ..
+            } => {
+                if finish_reason == "refusal" {
+                    delta.clear();
+                    self.snapshot.ai.report.text = None;
+                }
                 self.report_pending = None;
                 self.snapshot.ai.report.generating = false;
                 self.snapshot.ai.report.error = Some(message.clone());

@@ -33,10 +33,11 @@ pub use ondevice::{generate_ondevice_response, prepare_ondevice};
 mod runtime;
 
 pub use runtime::{
-    OnDeviceAiStatus, OnDeviceModelEngine, PhiPromptFit, PhiSilicaAnalysisResponse,
-    PhiSilicaStatus, RetailModelIdentity, context_budget_from_usable_units,
-    ensure_phi_silica_ready, generate_response, is_phi_silica_available, measure_prompt_fit,
-    retail_context_budget_chars, retail_model_identity, retail_usable_prompt_units,
+    GenerationFailure, OnDeviceAiStatus, OnDeviceModelEngine, PhiPromptFit,
+    PhiSilicaAnalysisResponse, PhiSilicaStatus, RetailModelIdentity,
+    context_budget_from_usable_units, ensure_phi_silica_ready, generate_response,
+    is_phi_silica_available, measure_prompt_fit, retail_context_budget_chars,
+    retail_model_identity, retail_usable_prompt_units,
 };
 
 use wfdiag_native_ai_chat::{
@@ -126,17 +127,22 @@ impl ChatProvider for PhiChatProvider {
     {
         Box::pin(async move {
             let is_cancelled = self.is_cancelled.clone();
-            let text = ondevice::generate_prepared(
+            let result = ondevice::generate_prepared(
                 self.engine,
                 &flatten_chat_request(request),
                 move || is_cancelled(),
                 Some(tx),
             )
-            .await?;
+            .await;
+            let (text, finished) = match result {
+                Ok(text) => (text, FinishReason::Stop),
+                Err(GenerationFailure::Refused(message)) => (message, FinishReason::Refusal),
+                Err(other) => return Err(other.into_message()),
+            };
             Ok(ChatTurn {
                 text,
                 tool_calls: Vec::new(),
-                finished: FinishReason::Stop,
+                finished,
                 actual_models: self.model_label().into_iter().collect(),
                 provider_replay: None,
             })

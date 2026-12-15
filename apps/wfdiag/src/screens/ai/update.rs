@@ -653,14 +653,23 @@ impl AiScreen {
                     |notice| format!("AI response complete · {provider_name} · {notice}"),
                 ));
             }
-            ChatEvent::Failed { message } => {
+            ChatEvent::Failed { message, refused } => {
                 self.preparing_label = None;
-                self.flush_pending_stream();
+                if refused {
+                    self.answer = None;
+                    self.pending_stream_chars.clear();
+                } else {
+                    self.flush_pending_stream();
+                }
                 if std::mem::take(&mut self.turn_open) {
                     let turn = self.turn;
                     if let Some(display) = self.assistant_message_mut(turn) {
+                        if refused {
+                            display.text.clear();
+                        }
                         display.cached_text = Some(std::sync::Arc::from(display.text.as_str()));
-                        display.finish_reason = Some("error".to_string());
+                        display.finish_reason =
+                            Some(if refused { "refusal" } else { "error" }.into());
                         display.terminal_message = Some(message.clone());
                     }
                 }

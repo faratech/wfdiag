@@ -355,7 +355,7 @@ impl WorkerState {
         let generated = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = one_shot(generation.route.provider, &cfg, &prompt, cancel.clone()) => Some(result),
+            result = crate::analysis::one_shot(generation.route.provider, &cfg, PLAN_SYSTEM, PLAN_SYSTEM, "PLAN TASK", &prompt, cancel.clone()) => Some(result),
         };
         let Some(generated) = generated else {
             self.cancelled(request_id, provider_use);
@@ -363,8 +363,14 @@ impl WorkerState {
         };
         let text = match generated {
             Ok(text) => text,
-            Err(message) => {
-                self.fail(request_id, generation.route, provider_use, message, true);
+            Err(failure) => {
+                self.fail(
+                    request_id,
+                    generation.route,
+                    provider_use,
+                    failure.message,
+                    failure.retryable,
+                );
                 return;
             }
         };
@@ -522,56 +528,6 @@ fn validate_route(route: &FixPlanRoute) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-async fn one_shot(
-    provider: AIProvider,
-    cfg: &ResolvedProviderConfig,
-    prompt: &str,
-    cancel: CancellationToken,
-) -> Result<String, String> {
-    match provider {
-        AIProvider::ChatGPT => {
-            wfdiag_native_ai_chat::providers::chatgpt::one_shot(cfg, PLAN_SYSTEM, prompt).await
-        }
-        AIProvider::None => Err("No AI provider available".to_string()),
-        AIProvider::PhiSilica | AIProvider::AionInstruct => {
-            wfdiag_native_phi::generate_ondevice_response(
-                if provider == AIProvider::AionInstruct {
-                    wfdiag_native_phi::OnDeviceModelEngine::AionInstruct
-                } else {
-                    wfdiag_native_phi::OnDeviceModelEngine::PhiSilica
-                },
-                &format!("{PLAN_SYSTEM}\n\nPLAN TASK\n{prompt}"),
-                {
-                    let cancel = cancel.clone();
-                    move || cancel.is_cancelled()
-                },
-            )
-            .await
-        }
-        AIProvider::OpenAI
-        | AIProvider::FoundryLocal
-        | AIProvider::Ollama
-        | AIProvider::CustomOpenAI => {
-            wfdiag_native_ai_chat::openai_compat::one_shot(provider, cfg, PLAN_SYSTEM, prompt).await
-        }
-        AIProvider::CodexCli => {
-            wfdiag_native_ai_chat::codex::one_shot(cfg, PLAN_SYSTEM, prompt).await
-        }
-        AIProvider::ClaudeCode => {
-            wfdiag_native_ai_chat::claude_cli::one_shot(cfg, PLAN_SYSTEM, prompt).await
-        }
-        AIProvider::Anthropic => {
-            wfdiag_native_ai_chat::anthropic::one_shot(cfg, PLAN_SYSTEM, prompt).await
-        }
-        AIProvider::Gemini => {
-            wfdiag_native_ai_chat::gemini::one_shot(cfg, PLAN_SYSTEM, prompt).await
-        }
-        AIProvider::DeepSeek => {
-            wfdiag_native_ai_chat::deepseek::one_shot(cfg, PLAN_SYSTEM, prompt).await
-        }
-    }
 }
 
 fn build_fix_plan_runtime() -> std::io::Result<tokio::runtime::Runtime> {

@@ -716,7 +716,8 @@ pub fn is_phi_silica_available() -> PhiSilicaStatus {
     if status.ready_state.as_deref() == Some("Ready") {
         match try_cached_model_guard() {
             None => {
-                status.message = "Windows AI is busy loading a model or answering a request.".into();
+                status.message =
+                    "Windows AI is busy loading a model or answering a request.".into();
             }
             Some(guard) if guard.is_some() => {
                 if let Some(identity) = retail_model_identity() {
@@ -1142,27 +1143,85 @@ pub async fn measure_prompt_fit(_prompt: &str) -> Result<PhiPromptFit, String> {
     .into())
 }
 
-#[cfg(windows)]
-struct GenerationFailure {
-    message: String,
-    invalidate_model: bool,
+/// Keep policy decisions typed across chat, reports and all one-shot workers.
+/// Only a runtime error suggests the native object itself is unusable.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GenerationFailure {
+    Refused(String),
+    Request(String),
+    Runtime(String),
 }
 
-#[cfg(windows)]
 impl GenerationFailure {
-    fn request(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            invalidate_model: false,
+    #[must_use]
+    pub const fn refused(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Refused(text) | Self::Request(text) | Self::Runtime(text) => text,
         }
     }
 
-    fn runtime(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            invalidate_model: true,
-        }
+    #[cfg(windows)]
+    fn request(message: impl Into<String>) -> Self {
+        Self::Request(message.into())
     }
+
+    #[cfg(windows)]
+    fn runtime(message: impl Into<String>) -> Self {
+        Self::Runtime(message.into())
+    }
+}
+
+impl From<String> for GenerationFailure {
+    fn from(message: String) -> Self {
+        Self::Runtime(message)
+    }
+}
+
+impl From<&str> for GenerationFailure {
+    fn from(message: &str) -> Self {
+        Self::Runtime(message.into())
+    }
+}
+
+/// Both reviewed SDK contracts share values 0..=6. Only the retail API
+/// currently defines values 7..=11. Never use partial text as a result.
+#[cfg(any(windows, test))]
+pub(super) fn check_response_status(status: i32) -> Result<(), GenerationFailure> {
+    use GenerationFailure::{Refused, Request, Runtime};
+    Err(match status {
+        0 => return Ok(()),
+        1 => Runtime("The model reported an incomplete response. Try again.".into()),
+        2 => Refused("Windows AI policy blocked this request.".into()),
+        3 => Request(
+            "The prompt exceeds the model context. Reduce the evidence or start a new chat.".into(),
+        ),
+        4 => Refused("On-device content moderation blocked the prompt.".into()),
+        5 => Refused("On-device content moderation blocked the response.".into()),
+        6 => Runtime("On-device generation failed. Try loading the model again.".into()),
+        7 => Request("The Windows AI model adapter is incompatible. Check Windows Update.".into()),
+        8 => Request(
+            "This language is unsupported. Try a language supported by the installed model.".into(),
+        ),
+        9 => {
+            Request("The prompt and response languages differ. Try one language throughout.".into())
+        }
+        10 => Request(
+            "Not enough video memory for Windows AI. Close graphics-intensive apps and retry."
+                .into(),
+        ),
+        11 => Request(
+            "Game Mode is blocking Windows AI. Finish the game or turn off Game Mode and retry."
+                .into(),
+        ),
+        other => Runtime(format!(
+            "Unexpected on-device response status {other}. Check Windows Update."
+        )),
+    })
 }
 
 #[cfg(windows)]
@@ -1295,67 +1354,18 @@ fn generate_with_model(
 fn complete_generation_response(
     response: &crate::windows_ai_bindings::LanguageModelResponseResult,
 ) -> Result<String, GenerationFailure> {
-    use crate::windows_ai_bindings::LanguageModelResponseStatus;
-
     let status = response.Status().map_err(|error| {
         GenerationFailure::runtime(format!(
-            "Failed to read Windows AI response status: 0x{:08X}: {}",
-            error.code().0.cast_unsigned(),
-            error.message()
+            "Could not read Windows AI response status: {error}"
         ))
     })?;
-    if status == LanguageModelResponseStatus::Complete {
-        return response
-            .Text()
-            .map(|text| text.to_string_lossy())
-            .map_err(|error| {
-                GenerationFailure::runtime(format!(
-                    "Failed to read Windows AI response text: 0x{:08X}: {}",
-                    error.code().0.cast_unsigned(),
-                    error.message()
-                ))
-            });
-    }
-
-    let extended = response.ExtendedError().ok();
-    let detail = format!(
-        "status={} extended_error={}",
-        status.0,
-        format_hresult(extended)
-    );
-    if status == LanguageModelResponseStatus::BlockedByPolicy {
-        Err(GenerationFailure::request(format!(
-            "Windows AI response was blocked by policy ({detail})"
-        )))
-    } else if status == LanguageModelResponseStatus::PromptBlockedByContentModeration {
-        Err(GenerationFailure::request(format!(
-            "Windows AI prompt was blocked by content moderation ({detail})"
-        )))
-    } else if status == LanguageModelResponseStatus::ResponseBlockedByContentModeration {
-        Err(GenerationFailure::request(format!(
-            "Windows AI response was blocked by content moderation ({detail})"
-        )))
-    } else if status == LanguageModelResponseStatus::PromptLargerThanContext {
-        Err(GenerationFailure::request(format!(
-            "Windows AI rejected the prompt as larger than its context ({detail})"
-        )))
-    } else if status == LanguageModelResponseStatus::Error {
-        Err(GenerationFailure::runtime(format!(
-            "Windows AI generation failed ({detail})"
-        )))
-    } else if status == LanguageModelResponseStatus::InProgress {
-        Err(GenerationFailure::runtime(format!(
-            "On-device AI returned InProgress after its async operation completed ({detail})"
-        )))
-    } else if status.0 == 7 {
-        Err(GenerationFailure::request(format!(
-            "On-device AI rejected the prompt due to an incompatible Low-Rank Adapter ({detail})"
-        )))
-    } else {
-        Err(GenerationFailure::runtime(format!(
-            "On-device AI returned an unknown response status ({detail})"
-        )))
-    }
+    check_response_status(status.0)?;
+    response
+        .Text()
+        .map(|text| text.to_string_lossy())
+        .map_err(|error| {
+            GenerationFailure::runtime(format!("Could not read Windows AI response text: {error}"))
+        })
 }
 
 /// Generate a response using Windows AI. `is_cancelled` lets an abandoned
@@ -1372,7 +1382,7 @@ pub(crate) async fn generate_response_streaming(
     prompt: &str,
     is_cancelled: impl Fn() -> bool + Send + 'static,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
-) -> Result<String, String> {
+) -> Result<String, GenerationFailure> {
     let prompt_owned = prompt.to_string();
     tokio::task::spawn_blocking(move || {
         let mut cached = cached_model_guard();
@@ -1382,17 +1392,15 @@ pub(crate) async fn generate_response_streaming(
         let _apartment = prepare_phi_runtime(&is_cancelled, false)?;
         ensure_cached_model_locked(&mut cached, &is_cancelled)?;
         let Some(model) = cached.as_ref() else {
-            return Err("Windows AI model was unavailable after preparation".to_string());
+            return Err(GenerationFailure::runtime(
+                "Windows AI model was unavailable after preparation",
+            ));
         };
         let result = generate_with_model(model, &prompt_owned, &is_cancelled, tx);
-        if result
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.invalidate_model)
-        {
+        if matches!(result, Err(GenerationFailure::Runtime(_))) {
             invalidate_cached_model_locked(&mut cached);
         }
-        result.map_err(|error| error.message)
+        result
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?
@@ -1403,7 +1411,9 @@ pub async fn generate_response(
     prompt: &str,
     is_cancelled: impl Fn() -> bool + Send + 'static,
 ) -> Result<String, String> {
-    generate_response_streaming(prompt, is_cancelled, None).await
+    generate_response_streaming(prompt, is_cancelled, None)
+        .await
+        .map_err(GenerationFailure::into_message)
 }
 
 #[cfg(not(windows))]
@@ -1425,6 +1435,34 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    #[test]
+    fn only_complete_text_succeeds_and_both_sdk_contracts_enforce_blocks() {
+        assert_eq!(check_response_status(0), Ok(()));
+        for status in [2, 4, 5] {
+            let failure = check_response_status(status).unwrap_err();
+            assert!(failure.refused());
+            assert!(!failure.into_message().contains("failed"));
+        }
+        for (status, hint) in [
+            (3, "context"),
+            (7, "adapter"),
+            (8, "language"),
+            (9, "languages"),
+            (10, "video memory"),
+            (11, "Game Mode"),
+        ] {
+            let failure = check_response_status(status).unwrap_err();
+            assert!(matches!(failure, GenerationFailure::Request(_)));
+            assert!(failure.into_message().contains(hint));
+        }
+        for status in [1, 6, 12345] {
+            assert!(matches!(
+                check_response_status(status),
+                Err(GenerationFailure::Runtime(_))
+            ));
+        }
+    }
 
     #[test]
     fn discovery_stops_before_activation_without_package_identity() {
