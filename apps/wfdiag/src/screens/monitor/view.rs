@@ -371,7 +371,9 @@ impl MonitorScreen {
             self.network_connections.as_deref(),
             self.network_loading,
             vc.message(Message::Monitor(MonitorMsg::RequestNetworkConnections)),
-            self.recording_panel(env, vc),
+            StackPanel::new()
+                .children((self.recording_panel(env, vc), self.dropout_panel(env, vc)))
+                .into(),
         )
     }
 }

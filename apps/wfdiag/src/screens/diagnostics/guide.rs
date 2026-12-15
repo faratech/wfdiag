@@ -690,6 +690,13 @@ impl DiagnosticsScreen {
                 views.push(text(p, format!("{label} · {}", change.text)).into());
             }
         }
+        if case.symptom == Some(Symptom::Internet) {
+            views.push(button(
+                p,
+                "Record an internet dropout",
+                navigate(vc, Page::Monitor),
+            ));
+        }
         if case.symptom == Some(Symptom::Crash) || !case.insights.applications.is_empty() {
             views.push(button(
                 p,

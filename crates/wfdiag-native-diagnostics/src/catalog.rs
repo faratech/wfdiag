@@ -431,11 +431,18 @@ pub fn run_diagnostic_task_sync(task_id: &str) -> Result<TaskResult, String> {
     })
 }
 
+pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
+    run_scoped_task(task_id, std::sync::Arc::new(|| true)).await
+}
+
 // One exhaustive task-id dispatch table plus its command fallbacks; splitting it
 // would only hide which ids are handled. `as_millis()` never exceeds u64 for a
 // single task run.
 #[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
-pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
+pub(crate) async fn run_scoped_task(
+    task_id: &str,
+    permitted: crate::network_path::ProbePermit,
+) -> TaskResult {
     let start = std::time::Instant::now();
 
     // Run native diagnostics in a blocking task to avoid blocking the async
@@ -499,7 +506,7 @@ pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
             "windows_update_events" => diagnostics.get_windows_update_events(),
             "disk_usage" => diagnostics.get_disk_usage(),
             "defender_health" => diagnostics.get_defender_health(),
-            "network_path" => diagnostics.get_network_path(),
+            "network_path" => diagnostics.get_network_path(permitted),
             "sleep_history" => diagnostics.get_sleep_history(),
             "event_codes_critical" => diagnostics.get_critical_event_codes(),
             "pending_reboot" => diagnostics.get_pending_reboot(),

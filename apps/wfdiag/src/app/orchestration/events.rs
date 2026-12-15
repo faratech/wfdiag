@@ -201,6 +201,7 @@ impl WfdiagShell {
                     snapshot.monitor.performance.recording,
                     snapshot.monitor.paused,
                 );
+                self.monitor.dropout.clone_from(&snapshot.monitor.dropout);
                 self.monitor.paused = snapshot.monitor.paused;
                 self.monitor
                     .performance

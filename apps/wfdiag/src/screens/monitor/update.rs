@@ -9,6 +9,29 @@ use wfdiag_app::{AppCommand, AppEvent, DispatchOutcome, MonitorEvent};
 impl MonitorScreen {
     pub(crate) fn update(&mut self, message: MonitorMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            MonitorMsg::Interruption(Some(index)) if index < self.dropout.comparisons.len() => {
+                self.interruption = index
+            }
+            MonitorMsg::Interruption(_) => {}
+            MonitorMsg::Dropout(action) => {
+                use wfdiag_app::domain::dropout::Action;
+                if cx.shell.deterministic_visual {
+                    return;
+                }
+                let status = match &action {
+                    Action::Local => "Recording local adapter changes",
+                    Action::Review => "Review repeated connection tests",
+                    Action::Approve(_) => "Recording with approved connection tests",
+                    Action::Dismiss => "Repeated tests dismissed",
+                    Action::Mark => "Interruption marked",
+                    Action::Stop => "Dropout recording stopped",
+                    Action::Discard => "Dropout recording discarded",
+                };
+                if matches!(action, Action::Local | Action::Approve(_) | Action::Discard) {
+                    self.interruption = 0;
+                }
+                Self::request(cx, AppCommand::Dropout(action), status);
+            }
             MonitorMsg::ToggleMonitoring => self.toggle(cx),
             MonitorMsg::SelectMark(index) => {
                 if let Some(index) = index.filter(|i| *i < self.performance.marks) {

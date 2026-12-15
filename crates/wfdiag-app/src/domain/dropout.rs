@@ -1,0 +1,436 @@
+//! Time-limited, memory-only evidence for intermittent connectivity problems.
+//! No address, adapter name or raw response reaches the snapshot or history.
+use serde_json::Value;
+use std::{fmt::Write as _, sync::Arc};
+use wfdiag_native_diagnostics::network_path::{self, ProbeOutcome, Probes, TCP_PROBE_TARGETS};
+
+pub(crate) const DURATION: u64 = 120;
+pub(crate) const LOCAL_INTERVAL: u64 = 5;
+pub(crate) const PATH_INTERVAL: u64 = 10;
+/// Maximum distinct seconds a user can mark.
+pub const MAX_MARKS: usize = 12;
+
+/// An opaque response to one specific disclosure. Clearing the disclosure
+/// drops the only reference the service will accept.
+#[derive(Debug, Clone)]
+pub struct Review(pub(crate) Arc<()>);
+
+impl Review {
+    /// Fixed destinations are shared with the collector.
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!(
+            "For this recording only, repeat the following checks no more than once every {PATH_INTERVAL} seconds for two minutes (up to {} rounds). {} Destinations can see your network address. No scan or report is sent. This does not change Settings.",
+            DURATION / PATH_INTERVAL,
+            network_path::destinations()
+        )
+    }
+}
+
+/// Recording actions never grant general network access.
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// Start local Windows adapter sampling with no traffic.
+    Local,
+    /// Show the fixed destinations without starting collection.
+    Review,
+    /// Approve one disclosed recording.
+    Approve(Review),
+    /// Return without approving.
+    Dismiss,
+    /// Add an interruption mark.
+    Mark,
+    /// Stop and compare.
+    Stop,
+    /// Cancel and erase all in-memory readings.
+    Discard,
+}
+
+/// Small display projection. No raw evidence can be exported or attached.
+#[derive(Clone, Debug, Default)]
+pub struct DropoutView {
+    /// Disclosure awaiting a separate explicit click.
+    pub review: Option<Review>,
+    /// A bounded capture is in progress.
+    pub recording: bool,
+    /// True only for a capture approved at its own review.
+    pub probes: bool,
+    /// Count of attempted local readings, including missing data.
+    pub samples: usize,
+    /// Completed or unavailable probe rounds.
+    pub rounds: usize,
+    /// User interruption marks.
+    pub marks: usize,
+    /// Last observed status, for immediate feedback.
+    pub latest: Option<String>,
+    /// Summary and complete, bounded time series.
+    pub report: Option<String>,
+    /// Each time comparison can be reviewed separately.
+    pub comparisons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Local {
+    adapters: usize,
+    connected: Option<usize>,
+    gateways: Option<usize>,
+    // An index can change across a reconnect. This is a clue, not an identity.
+    indices: Option<Vec<u32>>,
+}
+fn number(v: &Value) -> Option<u32> {
+    v.as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .or_else(|| v.as_str()?.parse().ok())
+}
+
+fn gateway(row: &Value) -> Option<bool> {
+    let valid = |s: &str| {
+        s.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !ip.is_unspecified())
+    };
+    match row.get("DefaultIPGateway")? {
+        Value::Null => Some(false),
+        Value::String(s) if valid(s) => Some(true),
+        Value::Array(rows) if rows.is_empty() => Some(false),
+        Value::Array(rows) if rows.iter().any(|v| v.as_str().is_some_and(valid)) => Some(true),
+        _ => None,
+    }
+}
+
+impl Local {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(raw).ok()?;
+        let rows = value.as_array()?;
+        if rows.len() > 256
+            || rows.iter().any(|row| {
+                !row.is_object()
+                    || (row["IPEnabled"] != true && number(&row["NetConnectionStatus"]).is_none())
+            })
+        {
+            return None;
+        }
+        let count = |found: fn(&Value) -> Option<bool>| {
+            rows.iter()
+                .try_fold(0, |total, row| Some(total + usize::from(found(row)?)))
+        };
+        let connected = count(|row| {
+            number(&row["NetConnectionStatus"])
+                .filter(|n| *n <= 12)
+                .map(|n| n == 2)
+        });
+        let gateways = count(gateway);
+        let mut indices = rows
+            .iter()
+            .map(|row| number(&row["Index"]))
+            .collect::<Option<Vec<_>>>();
+        if let Some(values) = &mut indices {
+            values.sort_unstable();
+        }
+        Some(Self {
+            adapters: rows.len(),
+            connected,
+            gateways,
+            indices,
+        })
+    }
+    fn label(&self) -> String {
+        let count = |n: Option<usize>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+        format!(
+            "{} IP-enabled · {} connected · {} with a gateway",
+            self.adapters,
+            count(self.connected),
+            count(self.gateways)
+        )
+    }
+    fn changed(&self, old: &Self) -> bool {
+        self.adapters != old.adapters
+            || self
+                .indices
+                .as_ref()
+                .zip(old.indices.as_ref())
+                .is_some_and(|(a, b)| a != b)
+            || self
+                .connected
+                .zip(old.connected)
+                .is_some_and(|(a, b)| a != b)
+            || self.gateways.zip(old.gateways).is_some_and(|(a, b)| a != b)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Path([ProbeOutcome; 3]);
+impl Path {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        use ProbeOutcome::{Failed, Ok as Answer, Skipped};
+        let value: Value = serde_json::from_str(raw).ok()?;
+        let probes: Probes = serde_json::from_value(value.get("probes")?.clone()).ok()?;
+        if probes.tcp.len() != TCP_PROBE_TARGETS.len()
+            || probes
+                .tcp
+                .iter()
+                .zip(TCP_PROBE_TARGETS)
+                .any(|((got, _), (expected, _))| got != expected)
+        {
+            return None;
+        }
+        let internet = if probes.tcp.iter().any(|(_, outcome)| *outcome == Answer) {
+            Answer
+        } else if probes.tcp.iter().all(|(_, outcome)| *outcome == Failed) {
+            Failed
+        } else {
+            Skipped
+        };
+        let gateway = if probes.gateway.is_some() && !probes.ipv6_only {
+            probes.gateway_ping
+        } else {
+            Skipped
+        };
+        Some(Self([gateway, internet, probes.dns]))
+    }
+    fn label(self) -> String {
+        let [gateway, tcp, dns] = self.0.map(|o| match o {
+            ProbeOutcome::Ok => "answered",
+            ProbeOutcome::Failed => "no answer",
+            ProbeOutcome::Skipped => "unknown",
+        });
+        format!("Router {gateway} · Internet TCP {tcp} · DNS {dns}")
+    }
+}
+
+pub(crate) enum Reading {
+    Adapter(Option<Local>),
+    Network(Option<Path>),
+}
+
+#[derive(Default)]
+pub(crate) struct Capture {
+    adapter: Vec<(u64, Option<Local>)>,
+    network: Vec<(u64, Option<Path>)>,
+    marks: Vec<u64>,
+}
+
+fn nearby<T>(
+    rows: &[(u64, Option<T>)],
+    mark: u64,
+    interval: u64,
+    label: impl Fn(&T) -> String,
+) -> String {
+    let before = rows.iter().rev().find(|(t, _)| *t < mark);
+    let after = rows.iter().find(|(t, _)| *t > mark);
+    let exact = rows.iter().find(|(t, _)| *t == mark);
+    let describe = |row: Option<&(u64, Option<T>)>| {
+        row.filter(|(t, _)| mark.abs_diff(*t) <= interval + 2)
+            .map_or_else(
+                || "missing".to_owned(),
+                |(at, v)| {
+                    format!(
+                        "+{at}s · {}",
+                        v.as_ref().map_or_else(|| "missing".into(), &label)
+                    )
+                },
+            )
+    };
+    let mut text = format!("Before · {}", describe(before));
+    if exact.is_some() {
+        let _ = write!(text, "\nAt mark · {}", describe(exact));
+    }
+    let _ = write!(text, "\nAfter · {}", describe(after));
+    text
+}
+
+fn sides<T>(rows: &[(u64, Option<T>)], mark: u64, interval: u64) -> Option<(&T, &T)> {
+    let (before, a) = rows.iter().rev().find(|(t, _)| *t < mark)?;
+    let (after, b) = rows.iter().find(|(t, _)| *t > mark)?;
+    if mark.abs_diff(*before) > interval + 2 || mark.abs_diff(*after) > interval + 2 {
+        return None;
+    }
+    Some((a.as_ref()?, b.as_ref()?))
+}
+
+impl Capture {
+    pub(crate) fn mark(&mut self, at: u64, view: &mut DropoutView) -> bool {
+        if self.marks.len() >= MAX_MARKS || self.marks.last() == Some(&at) {
+            return false;
+        }
+        self.marks.push(at);
+        view.marks = self.marks.len();
+        true
+    }
+    pub(crate) fn record(&mut self, t: u64, row: Reading, view: &mut DropoutView) {
+        let text = match row {
+            Reading::Adapter(value) => {
+                let text = value
+                    .as_ref()
+                    .map_or_else(|| "Adapter reading missing".to_owned(), Local::label);
+                self.adapter.push((t, value));
+                view.samples = self.adapter.len();
+                text
+            }
+            Reading::Network(value) => {
+                let text = value.map_or_else(|| "Probe results missing".to_owned(), Path::label);
+                self.network.push((t, value));
+                view.rounds = self.network.len();
+                text
+            }
+        };
+        view.latest = Some(format!("+{t}s · {text}"));
+    }
+    fn comparison(&self, mark: u64, probes: bool) -> String {
+        let mut note = format!(
+            "Interruption at +{mark}s\nLocal adapters\n{}",
+            nearby(&self.adapter, mark, LOCAL_INTERVAL, Local::label)
+        );
+        note.push_str(match sides(&self.adapter, mark, LOCAL_INTERVAL) {
+            Some((old, new)) if new.changed(old) => "\nLocal adapter readings changed.",
+            Some((old, new)) if old.connected.is_some() && new.connected.is_some() => {
+                "\nNo change observed in comparable local readings."
+            }
+            _ => "\nInsufficient local readings for a comparison.",
+        });
+        if probes {
+            let _ = write!(
+                note,
+                "\nConnection checks\n{}",
+                nearby(&self.network, mark, PATH_INTERVAL, |p| p.label())
+            );
+            if let Some((old, new)) = sides(&self.network, mark, PATH_INTERVAL) {
+                for (i, label) in ["Router", "Internet TCP", "DNS"].into_iter().enumerate() {
+                    let outcome = match (old.0[i], new.0[i]) {
+                        (ProbeOutcome::Skipped, _) | (_, ProbeOutcome::Skipped) => {
+                            "missing reading"
+                        }
+                        (ProbeOutcome::Ok, ProbeOutcome::Failed) => "stopped answering",
+                        (ProbeOutcome::Failed, ProbeOutcome::Ok) => "answered again",
+                        _ => "no change observed",
+                    };
+                    let _ = write!(note, "\n{label} · {outcome}");
+                }
+            } else {
+                note.push_str("\nInsufficient probe readings for a comparison.");
+            }
+        } else {
+            note.push_str("\nInternet and DNS were not tested.");
+        }
+        note
+    }
+    pub(crate) fn finish(&self, duration: u64, reason: &str, view: &mut DropoutView) {
+        view.recording = false;
+        view.latest = None;
+        view.comparisons = self
+            .marks
+            .iter()
+            .map(|&t| self.comparison(t, view.probes))
+            .collect();
+        let mut rows = Vec::new();
+        let mut changes = 0;
+        let mut last = None;
+        for (t, value) in &self.adapter {
+            let mut status = value
+                .as_ref()
+                .map_or_else(|| "Adapter reading missing".into(), Local::label);
+            if let Some(local) = value {
+                if last.is_some_and(|old| local.changed(old)) {
+                    changes += 1;
+                    status.push_str(" · Adapter change");
+                }
+                last = Some(local);
+            }
+            rows.push((*t, status));
+        }
+        for &(t, value) in &self.network {
+            rows.push((
+                t,
+                value.map_or_else(|| "Probe results missing".into(), Path::label),
+            ));
+        }
+        let mut text = format!("{reason} · {duration}s · Adapter changes observed · {changes}\n");
+        if view.probes {
+            text.push_str(
+                "A router can ignore pings. A single unanswered check cannot establish an outage.",
+            );
+        } else {
+            text.push_str("Local recording only. Adapter readings cannot establish internet or DNS reachability.");
+        }
+        let mut gaps = missing(&self.adapter, duration, LOCAL_INTERVAL);
+        if view.probes {
+            gaps += missing(&self.network, duration, PATH_INTERVAL);
+        }
+        let _ = write!(
+            text,
+            "\nMissing readings or intervals · {gaps}. Unknown results and gaps cannot rule out a dropout."
+        );
+        rows.sort_by_key(|(at, _)| *at);
+        for (t, status) in rows {
+            let _ = write!(text, "\n+{t}s · {status}");
+        }
+        view.report = Some(text);
+    }
+}
+
+fn missing<T>(rows: &[(u64, Option<T>)], elapsed: u64, interval: u64) -> u64 {
+    let expected = elapsed.div_ceil(interval).max(1).max(rows.len() as u64);
+    expected.saturating_sub(rows.iter().filter(|(_, v)| v.is_some()).count() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mark_compares_sources_independently_and_never_displays_an_address() {
+        use ProbeOutcome::{Failed, Ok as Answer, Skipped};
+        let mut capture = Capture::default();
+        let mut view = DropoutView {
+            probes: true,
+            ..DropoutView::default()
+        };
+        let local = Local::parse(
+            r#"[{"Index":7,"Name":"PRIVATE","NetConnectionStatus":"2","DefaultIPGateway":["192.0.2.1"]}]"#,
+        );
+        let toggled = Local::parse(
+            r#"[{"Index":8,"NetConnectionStatus":2,"DefaultIPGateway":["192.0.2.1"]}]"#,
+        );
+        capture.record(0, Reading::Adapter(local), &mut view);
+        capture.record(
+            1,
+            Reading::Network(Some(Path([Answer, Answer, Skipped]))),
+            &mut view,
+        );
+        assert!(capture.mark(3, &mut view));
+        capture.record(5, Reading::Adapter(toggled), &mut view);
+        capture.record(
+            11,
+            Reading::Network(Some(Path([Answer, Failed, Answer]))),
+            &mut view,
+        );
+        assert!(capture.mark(20, &mut view));
+        capture.record(25, Reading::Adapter(None), &mut view);
+        capture.finish(30, "Stopped", &mut view);
+        assert!(view.comparisons[0].contains("Local adapter readings changed"));
+        assert!(view.comparisons[0].contains("Internet TCP · stopped answering"));
+        assert!(view.comparisons[0].contains("DNS · missing reading"));
+        assert!(view.comparisons[1].contains("Before · missing"));
+        assert!(view.comparisons[1].contains("Insufficient probe readings"));
+        let summary = view.report.as_ref().unwrap();
+        assert!(
+            summary.contains("Adapter changes observed · 1") && summary.contains("intervals · 5")
+        );
+        assert!(!summary.contains("PRIVATE") && !summary.contains("192.0.2"));
+    }
+    #[test]
+    fn empty_station_list_and_partial_results_are_different() {
+        assert!(Local::parse("[]").unwrap().label().contains("0 IP-enabled"));
+        assert!(Local::parse("[{}]").is_none());
+        assert!(
+            Local::parse(r#"[{"IPEnabled":true}]"#)
+                .unwrap()
+                .label()
+                .contains("unknown connected")
+        );
+        assert!(Path::parse("{}").is_none());
+        let raw = serde_json::json!({"probes":{"gateway":null,"gateway_ping":"skipped","tcp":[["1.1.1.1","failed"],["8.8.8.8","skipped"]],"dns":"skipped","ipv6_only":true}});
+        assert_eq!(
+            Path::parse(&raw.to_string()).unwrap().0,
+            [ProbeOutcome::Skipped; 3]
+        );
+    }
+}

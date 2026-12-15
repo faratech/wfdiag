@@ -21,6 +21,7 @@
 
 mod ai;
 mod cases;
+mod dropout;
 mod local_setup;
 mod ondevice_setup;
 mod performance;
@@ -181,6 +182,7 @@ enum Internal {
     },
     OnDeviceSetup(ondevice_setup::Reply),
     Setup(local_setup::Reply),
+    Dropout(RequestId, dropout::Reply),
     RecordingExpired(RequestId),
     RecordingEvents {
         request: RequestId,
@@ -280,6 +282,7 @@ pub struct AppService {
     internal_rx: mpsc::Receiver<Internal>,
     snapshot: AppSnapshot,
     monitor_demand: bool,
+    dropout: Option<dropout::Active>,
     performance: performance::PerformanceState,
     scan: ScanState,
     issues: IssueTracker,
@@ -416,6 +419,7 @@ impl AppService {
             internal_rx,
             snapshot,
             monitor_demand: true,
+            dropout: None,
             performance: performance::PerformanceState::default(),
             scan: ScanState::new(),
             issues: IssueTracker::new(),
@@ -518,7 +522,8 @@ impl AppService {
             }
         }
         self.queue.mark_changes(match &command {
-            AppCommand::MonitorPresentation { .. }
+            AppCommand::Dropout(_)
+            | AppCommand::MonitorPresentation { .. }
             | AppCommand::StartMinimizedRecording
             | AppCommand::TrayRecording(_)
             | AppCommand::StartRecording
@@ -652,6 +657,7 @@ impl AppService {
             AppCommand::HistoryTrends { limit } => self.history_trends(limit),
             AppCommand::ClearHistory => self.history_clear(),
 
+            AppCommand::Dropout(action) => self.dropout_action(action),
             AppCommand::MonitorPresentation {
                 window,
                 tray_controls,
@@ -793,6 +799,7 @@ impl AppService {
     /// and return the resulting events.
     pub fn drain(&mut self) -> Vec<AppEvent> {
         self.drain_internal();
+        self.expire_dropout();
         self.drain_chatgpt_accounts();
         self.drain_diagnostic_events();
         self.drain_monitor_events();
@@ -844,6 +851,7 @@ impl AppService {
             cancel.cancel();
         }
         self.cancel_live_recording();
+        self.discard_dropout();
         self.local_setup.cancel();
         self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
@@ -921,6 +929,7 @@ impl AppService {
             cancel.cancel();
         }
         self.cancel_live_recording();
+        self.discard_dropout();
         self.local_setup.cancel();
         self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
@@ -1766,6 +1775,9 @@ impl AppService {
     fn set_monitor_paused(&mut self, paused: bool) -> DispatchOutcome {
         let changed = self.snapshot.monitor.user_paused != paused;
         self.snapshot.monitor.user_paused = paused;
+        if paused {
+            self.interrupt_dropout("Stopped when monitoring paused");
+        }
         let outcome = self.apply_monitor_activity();
         if changed
             && self.workers.monitor.is_some()
@@ -2443,6 +2455,7 @@ impl AppService {
             } => self.apply_history_reply(request, kind, scan_id, payload),
             Internal::OnDeviceSetup(reply) => self.apply_ondevice_setup(reply),
             Internal::Setup(reply) => self.apply_local_setup(reply),
+            Internal::Dropout(request, reply) => self.dropout_reply(request, reply),
             Internal::RecordingExpired(request) => self.recording_expired(request),
             Internal::RecordingEvents { request, events } => self.recording_events(request, events),
             Internal::KnownGood {

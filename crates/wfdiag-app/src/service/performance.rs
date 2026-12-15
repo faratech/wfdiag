@@ -61,6 +61,7 @@ impl AppService {
         };
         // Passive pressure warnings never use the minimized-recording opt-in.
         if !self.snapshot.window_visible {
+            self.interrupt_dropout("Stopped when the window was hidden, minimized or locked");
             self.reset_pressure();
         }
         self.expire_if_due(self.ports.environment.now().secs);

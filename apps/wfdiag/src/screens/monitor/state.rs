@@ -12,6 +12,8 @@ use wfdiag_ui_core::SystemStats;
 /// Everything the Monitor page renders.
 #[derive(Default)]
 pub(crate) struct MonitorScreen {
+    pub(crate) interruption: usize,
+    pub(crate) dropout: wfdiag_app::domain::dropout::DropoutView,
     pub(crate) mark_index: usize,
     pub(crate) performance: wfdiag_app::domain::performance::PerformanceView,
     /// Whether periodic sampling is stopped. Owned here because the Pause /
@@ -57,6 +59,8 @@ impl MonitorScreen {
 /// Everything the Monitor page can ask for.
 #[derive(Clone)]
 pub(crate) enum MonitorMsg {
+    Dropout(wfdiag_app::domain::dropout::Action),
+    Interruption(Option<usize>),
     /// Pause or resume live sampling.
     ToggleMonitoring,
     RequestNetworkConnections,

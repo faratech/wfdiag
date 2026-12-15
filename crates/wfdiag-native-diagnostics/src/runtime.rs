@@ -36,6 +36,23 @@ pub type DiagnosticFuture<'a> = Pin<Box<dyn Future<Output = DiagnosticOutput> + 
 pub trait DiagnosticExecutor: Send + Sync {
     fn available_tasks(&self) -> Vec<DiagnosticTask>;
     fn execute(&self, task_id: String) -> DiagnosticFuture<'_>;
+
+    /// A time-limited, individually revocable connection check. The native
+    /// executor also checks the permit inside each blocking operation.
+    fn recording_probe(&self, permitted: crate::network_path::ProbePermit) -> DiagnosticFuture<'_> {
+        Box::pin(async move {
+            if permitted() {
+                self.execute("network_path".into()).await
+            } else {
+                DiagnosticOutput {
+                    success: false,
+                    output: String::new(),
+                    error: Some("Recording ended.".into()),
+                    duration_ms: 0,
+                }
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

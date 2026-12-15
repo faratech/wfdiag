@@ -95,6 +95,8 @@ pub struct HistorySnapshot {
 /// Live-monitoring read model.
 #[derive(Clone, Debug, Default)]
 pub struct MonitorSnapshot {
+    /// A separate, in-memory connectivity recording. No implicit probe consent.
+    pub dropout: crate::domain::dropout::DropoutView,
     /// Bounded, user-initiated performance recording and opt-in warnings.
     pub performance: crate::domain::performance::PerformanceView,
     /// Whether a collector is running.

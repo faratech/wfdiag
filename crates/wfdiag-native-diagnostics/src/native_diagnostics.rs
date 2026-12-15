@@ -2336,7 +2336,7 @@ impl NativeDiagnostics {
     /// gateway, TCP 443 to two public resolvers, and one DNS lookup of the
     /// host Windows' own connectivity check uses. Every target is a constant
     /// in `crate::network_path`; the verdict is decided there.
-    pub fn get_network_path(&self) -> Result<Value> {
+    pub fn get_network_path(&self, permitted: crate::network_path::ProbePermit) -> Result<Value> {
         use crate::network_path::{
             DNS_PROBE_HOST, DNS_TIMEOUT, GATEWAY_PING_ATTEMPTS, GATEWAY_PING_TIMEOUT, ProbeOutcome,
             Probes, TCP_CONNECT_TIMEOUT, TCP_PROBE_TARGETS, assess,
@@ -2381,12 +2381,16 @@ impl NativeDiagnostics {
                 address,
                 GATEWAY_PING_ATTEMPTS,
                 GATEWAY_PING_TIMEOUT,
+                &*permitted,
             )),
             None => ProbeOutcome::Skipped,
         };
         let tcp: Vec<(String, ProbeOutcome)> = TCP_PROBE_TARGETS
             .iter()
             .map(|(host, port)| {
+                if !permitted() {
+                    return ((*host).to_string(), ProbeOutcome::Skipped);
+                }
                 let outcome =
                     host.parse::<std::net::IpAddr>()
                         .map_or(ProbeOutcome::Skipped, |ip| {
@@ -2401,10 +2405,16 @@ impl NativeDiagnostics {
                 ((*host).to_string(), outcome)
             })
             .collect();
+        if !permitted() {
+            anyhow::bail!("Connection check stopped.");
+        }
         let dns = {
             // `getaddrinfo` has no timeout of its own; bound it with a thread.
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
+                if !permitted() {
+                    return;
+                }
                 let resolved = (DNS_PROBE_HOST, 443).to_socket_addrs().is_ok();
                 let _ = sender.send(resolved);
             });
@@ -2429,6 +2439,7 @@ impl NativeDiagnostics {
         address: std::net::Ipv4Addr,
         attempts: u32,
         timeout: std::time::Duration,
+        permitted: &dyn Fn() -> bool,
     ) -> bool {
         use windows::Win32::NetworkManagement::IpHelper::{
             ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
@@ -2445,6 +2456,9 @@ impl NativeDiagnostics {
         let mut reply = vec![0_u8; reply_len];
         let mut answered = false;
         for _ in 0..attempts.max(1) {
+            if !permitted() {
+                break;
+            }
             // SAFETY: the request buffer outlives the call and the reply buffer
             // is at least `sizeof(ICMP_ECHO_REPLY) + payload + 8`, as documented.
             let replies = unsafe {

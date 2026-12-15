@@ -23,8 +23,23 @@ pub const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 /// The whole task must finish inside this.
 pub const TASK_BUDGET: Duration = Duration::from_secs(6);
 
+/// Checked immediately before each individual outbound operation in a
+/// scoped recording. Cancelling a future cannot interrupt a blocking WMI call.
+pub type ProbePermit = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The exact operations for a single run, including every possible destination.
+#[must_use]
+pub fn destinations() -> String {
+    let targets = TCP_PROBE_TARGETS
+        .map(|(ip, port)| format!("{ip}:{port}"))
+        .join(" and ");
+    format!(
+        "Up to {GATEWAY_PING_ATTEMPTS} pings to the IPv4 default gateway, TCP connections to {targets}, and a DNS lookup for {DNS_PROBE_HOST}."
+    )
+}
+
 /// The outcome of one probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeOutcome {
     Ok,
@@ -41,7 +56,7 @@ impl ProbeOutcome {
 }
 
 /// What the Windows collector observed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Probes {
     /// The IPv4 default gateway of an adapter that is up, when one exists.
     pub gateway: Option<String>,

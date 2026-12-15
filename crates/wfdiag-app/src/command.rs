@@ -248,6 +248,8 @@ pub enum AppCommand {
     StartMinimizedRecording,
     /// A tray operation is valid only during a live recording.
     TrayRecording(crate::domain::performance::TrayRecordingAction),
+    /// Review, start or manage a bounded internet dropout recording.
+    Dropout(crate::domain::dropout::Action),
     /// Begin a two-minute performance recording with local process sampling.
     StartRecording,
     /// Mark the moment a slowdown was noticed.

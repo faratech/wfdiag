@@ -67,6 +67,21 @@ mod windows_executor {
                 .collect()
         }
 
+        fn recording_probe(
+            &self,
+            permitted: crate::network_path::ProbePermit,
+        ) -> DiagnosticFuture<'_> {
+            Box::pin(async move {
+                let result = catalog::run_scoped_task("network_path", permitted).await;
+                DiagnosticOutput {
+                    success: result.success,
+                    output: result.output,
+                    error: result.error,
+                    duration_ms: result.duration_ms,
+                }
+            })
+        }
+
         fn execute(&self, task_id: String) -> DiagnosticFuture<'_> {
             Box::pin(async move {
                 let result = catalog::run_diagnostic_task(&task_id).await;
