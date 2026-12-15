@@ -247,6 +247,48 @@ fn sides<T>(rows: &[(u64, Option<T>)], mark: u64, interval: u64) -> Option<(&T, 
     Some((a.as_ref()?, b.as_ref()?))
 }
 
+/// An exact sample is separate from a mark placed between scheduled polls.
+/// Only an explicitly skipped or missing observation makes the mark unknown.
+fn probe_change(
+    before: ProbeOutcome,
+    exact: Option<ProbeOutcome>,
+    after: ProbeOutcome,
+) -> &'static str {
+    use ProbeOutcome::{Failed, Ok as Answer, Skipped};
+    match (before, exact, after) {
+        (_, Some(Skipped), _) => "missing reading at the mark",
+        (Skipped, _, _) | (_, _, Skipped) => "missing reading",
+        (Answer, Some(Failed), Answer) => "stopped answering at the mark and answered again",
+        (Failed, Some(Answer), Failed) => "answered at the mark only",
+        (Answer, _, Failed) => "stopped answering",
+        (Failed, _, Answer) => "answered again",
+        _ => "no change observed",
+    }
+}
+
+fn local_change(rows: &[(u64, Option<Local>)], mark: u64) -> &'static str {
+    let exact = rows.iter().find(|(t, _)| *t == mark);
+    if matches!(exact, Some((_, None))) {
+        return "\nLocal reading missing at the mark.";
+    }
+    let at = exact.and_then(|(_, v)| v.as_ref());
+    match sides(rows, mark, LOCAL_INTERVAL) {
+        Some((old, new))
+            if new.changed(old) || at.is_some_and(|v| v.changed(old) || v.changed(new)) =>
+        {
+            "\nLocal adapter readings changed."
+        }
+        Some((old, new))
+            if old.connected.is_some()
+                && new.connected.is_some()
+                && at.is_none_or(|local| local.connected.is_some()) =>
+        {
+            "\nNo change observed in comparable local readings."
+        }
+        _ => "\nInsufficient local readings for a comparison.",
+    }
+}
+
 impl Capture {
     pub(crate) fn mark(&mut self, at: u64, view: &mut DropoutView) -> bool {
         if self.marks.len() >= MAX_MARKS || self.marks.last() == Some(&at) {
@@ -280,13 +322,7 @@ impl Capture {
             "Interruption at +{mark}s\nLocal adapters\n{}",
             nearby(&self.adapter, mark, LOCAL_INTERVAL, Local::label)
         );
-        note.push_str(match sides(&self.adapter, mark, LOCAL_INTERVAL) {
-            Some((old, new)) if new.changed(old) => "\nLocal adapter readings changed.",
-            Some((old, new)) if old.connected.is_some() && new.connected.is_some() => {
-                "\nNo change observed in comparable local readings."
-            }
-            _ => "\nInsufficient local readings for a comparison.",
-        });
+        note.push_str(local_change(&self.adapter, mark));
         if probes {
             let _ = write!(
                 note,
@@ -294,15 +330,13 @@ impl Capture {
                 nearby(&self.network, mark, PATH_INTERVAL, |p| p.label())
             );
             if let Some((old, new)) = sides(&self.network, mark, PATH_INTERVAL) {
+                let exact = self
+                    .network
+                    .iter()
+                    .find(|(t, _)| *t == mark)
+                    .map(|(_, value)| value.unwrap_or(Path([ProbeOutcome::Skipped; 3])));
                 for (i, label) in ["Router", "Internet TCP", "DNS"].into_iter().enumerate() {
-                    let outcome = match (old.0[i], new.0[i]) {
-                        (ProbeOutcome::Skipped, _) | (_, ProbeOutcome::Skipped) => {
-                            "missing reading"
-                        }
-                        (ProbeOutcome::Ok, ProbeOutcome::Failed) => "stopped answering",
-                        (ProbeOutcome::Failed, ProbeOutcome::Ok) => "answered again",
-                        _ => "no change observed",
-                    };
+                    let outcome = probe_change(old.0[i], exact.map(|v| v.0[i]), new.0[i]);
                     let _ = write!(note, "\n{label} · {outcome}");
                 }
             } else {
@@ -416,6 +450,56 @@ mod tests {
         );
         assert!(!summary.contains("PRIVATE") && !summary.contains("192.0.2"));
     }
+    #[test]
+    fn interruption_in_the_marked_second_is_not_reported_as_unchanged() {
+        use ProbeOutcome::{Failed, Ok as Answer, Skipped};
+        let mut capture = Capture::default();
+        let mut view = DropoutView {
+            probes: true,
+            ..DropoutView::default()
+        };
+        let up = Local::parse(
+            r#"[{"Index":9,"NetConnectionStatus":2,"DefaultIPGateway":["192.0.2.1"]}]"#,
+        );
+        let down = Local::parse("[]");
+        for (t, r) in [(5, up.clone()), (10, down), (15, up)] {
+            capture.record(t, Reading::Adapter(r), &mut view);
+        }
+        for (t, r) in [
+            (0, [Answer; 3]),
+            (10, [Skipped, Failed, Failed]),
+            (20, [Answer; 3]),
+        ] {
+            capture.record(t, Reading::Network(Some(Path(r))), &mut view);
+        }
+        assert!(capture.mark(10, &mut view));
+        capture.finish(20, "Stopped", &mut view);
+        let note = &view.comparisons[0];
+        assert!(!note.to_lowercase().contains("no change"), "{note}");
+        assert!(note.contains("Local adapter readings changed"));
+        assert!(note.contains("Internet TCP · stopped answering at the mark and answered again"));
+        assert!(note.contains("DNS · stopped answering at the mark and answered again"));
+        assert!(note.contains("Router · missing reading at the mark"));
+    }
+
+    #[test]
+    fn absent_measurement_at_a_mark_is_distinguished_from_equal_neighbors() {
+        let mut capture = Capture::default();
+        let mut view = DropoutView {
+            probes: true,
+            ..DropoutView::default()
+        };
+        for t in [0, 10, 20] {
+            let path = (t != 10).then_some(Path([ProbeOutcome::Ok; 3]));
+            capture.record(t, Reading::Network(path), &mut view);
+        }
+        assert!(capture.mark(10, &mut view));
+        capture.finish(20, "Stopped", &mut view);
+        let note = &view.comparisons[0];
+        assert!(note.contains("missing reading at the mark"), "{note}");
+        assert!(!note.contains("no change observed"));
+    }
+
     #[test]
     fn empty_station_list_and_partial_results_are_different() {
         assert!(Local::parse("[]").unwrap().label().contains("0 IP-enabled"));
