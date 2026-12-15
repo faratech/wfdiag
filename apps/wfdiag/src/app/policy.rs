@@ -192,11 +192,12 @@ pub(crate) fn provider_selector_caption(
 }
 
 /// Whether the one-time "connect an AI provider" offer applies (#32): a
-/// profile that has never seen it, routes by Auto, and has configured
+/// profile with AI on that has never seen it, routes by Auto, and has configured
 /// nothing at all. Anything configured — a key, an endpoint, a CLI path —
 /// means the user already made a choice and must not be nudged.
 pub(crate) fn onboarding_probe_wanted(settings: &AppSettings) -> bool {
-    !settings.ai_onboarding_seen
+    settings.ai_enabled
+        && !settings.ai_onboarding_seen
         && parse_provider_preference(&settings.preferred_ai_provider) == AIProviderPreference::Auto
         && !settings.open_ai_api_key_set
         && !settings.anthropic_api_key_set
@@ -2046,6 +2047,17 @@ pub(crate) mod tests {
             subscription_account_pill(&AccountState::default()),
             "Not checked"
         );
+    }
+
+    #[test]
+    fn a_fresh_profile_skips_automatic_provider_discovery_with_ai_off() {
+        let mut settings = AppSettings {
+            ai_enabled: false,
+            ..AppSettings::default()
+        };
+        assert!(!onboarding_probe_wanted(&settings));
+        settings.ai_enabled = true;
+        assert!(onboarding_probe_wanted(&settings));
     }
 
     #[test]
