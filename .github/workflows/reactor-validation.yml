@@ -96,14 +96,6 @@ jobs:
         run: |
           .\scripts\test-reactor-scan-review.ps1 -Executable $env:EXE -OutputDirectory "validation-reports\scan-review"
 
-      - name: Guided troubleshooting in wide light and compact dark layouts
-        id: roadmap
-        continue-on-error: true
-        if: ${{ inputs.run-ui-suites }}
-        shell: powershell
-        run: |
-          .\scripts\validate-reactor.ps1 -Suite roadmap -Executable $env:EXE -ExpectedArchitecture "${{ matrix.arch }}" -ReportsRoot "validation-reports\roadmap"
-
       - name: Hermetic AI flow validation
         id: hermetic
         continue-on-error: true
@@ -159,6 +151,15 @@ jobs:
             -Executable $env:EXE `
             -OutputDirectory "validation-reports\remediation" `
             -ScanWaitSeconds 300
+
+      # Run the long full inventory after the isolated provider and smoke suites.
+      - name: Guided troubleshooting in wide light and compact dark layouts
+        id: roadmap
+        continue-on-error: true
+        if: ${{ inputs.run-ui-suites }}
+        shell: powershell
+        run: |
+          .\scripts\validate-reactor.ps1 -Suite roadmap -Executable $env:EXE -ExpectedArchitecture "${{ matrix.arch }}" -ReportsRoot "validation-reports\roadmap"
 
       - name: External gates watcher
         if: ${{ inputs.run-external-gates && matrix.arch == 'x64' }}

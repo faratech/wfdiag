@@ -19,7 +19,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [string]$OutputDirectory = "validation-reports\ai-flows",
     [ValidateRange(10, 120)][int]$StepWaitSeconds = 45,
-    [ValidateRange(1, 65535)][int]$MockProviderPort = 18080
+    [ValidateRange(0, 65535)][int]$MockProviderPort = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,6 +43,8 @@ $evidence = [ordered]@{
     startedAtUtc = [DateTime]::UtcNow.ToString("o")
     suite = "ai-flows"
     mockEndpoint = "http://127.0.0.1:$MockProviderPort"
+    startupStage = "prepare"
+    startupSeconds = $null
     providerReady = $false
     streamingChat = $null
     cancelCheck = $null
@@ -70,6 +72,78 @@ $mockEndpoint = "http://127.0.0.1:$MockProviderPort"
 try {
 # --- Settings for the test-path candidate --------------------------------
 New-Item -ItemType Directory -Path $settingsDirectory -Force | Out-Null
+# Bind first, then write isolated settings for the confirmed loopback port.
+# A requested fixed port is still supported and must have no other owner.
+Copy-Item (Join-Path $PSScriptRoot "lib\mock-provider.py") $mockScript -Force
+if ($MockProviderPort -ne 0) {
+    $occupiedListeners = @(Get-NetTCPConnection -State Listen -LocalPort $MockProviderPort -ErrorAction SilentlyContinue)
+    if ($occupiedListeners.Count -gt 0) {
+        throw "Mock provider port $MockProviderPort is already occupied. Select another port."
+    }
+}
+$readyFile = Join-Path $settingsDirectory "mock-provider.ready.json"
+$evidence.startupStage = "launch"
+$arguments = @("-u", ('"{0}"' -f $mockScript), "--port", $MockProviderPort, "--signal-ready")
+$mock = Start-Process -FilePath "python" -ArgumentList $arguments -RedirectStandardOutput $mockStdout -RedirectStandardError $mockStderr -WindowStyle Hidden -PassThru
+
+function Test-MockResponse([string]$Endpoint, [string]$Instance) {
+    # Never follow a redirect or take a system proxy to a loopback test.
+    $request = [Net.WebRequest]::Create("$Endpoint/v1/models")
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 2000
+    try {
+        $response = $request.GetResponse()
+        try {
+            return [int]$response.StatusCode -eq 200 -and $response.Headers["X-WFDiag-Instance"] -ceq $Instance
+        } finally {
+            $response.Dispose()
+        }
+    } catch [System.Net.WebException] {
+        return $false
+    }
+}
+
+$mockReady = $false
+$evidence.startupStage = "bind"
+$mockTimer = [Diagnostics.Stopwatch]::StartNew()
+do {
+    $mock.Refresh()
+    if ($mock.HasExited) {
+        $stderr = if (Test-Path -LiteralPath $mockStderr) {
+            Get-Content -LiteralPath $mockStderr -Raw
+        } else { "" }
+        throw "Mock provider exited during $($evidence.startupStage) with code $($mock.ExitCode): $stderr"
+    }
+    Start-Sleep -Milliseconds 150
+    if (-not (Test-Path -LiteralPath $readyFile -PathType Leaf)) { continue }
+    $mockDescriptor = Get-Content -LiteralPath $readyFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($mockDescriptor.port -lt 1 -or $mockDescriptor.port -gt 65535 -or $mockDescriptor.pid -le 0 -or
+        $mockDescriptor.instance -cnotmatch '^[0-9a-f]{32}$' -or
+        ($MockProviderPort -ne 0 -and $mockDescriptor.port -ne $MockProviderPort)) {
+        throw "Invalid loopback fixture identity."
+    }
+    $MockProviderPort = [int]$mockDescriptor.port
+    $mockEndpoint = "http://127.0.0.1:$MockProviderPort"
+    $evidence.mockEndpoint = $mockEndpoint
+    $evidence.startupStage = "listener"
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort $MockProviderPort -ErrorAction SilentlyContinue)
+    if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $mockDescriptor.pid) { continue }
+    $evidence.startupStage = "owner"
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($listeners[0].OwningProcess)" -ErrorAction SilentlyContinue
+    if ($null -eq $owner -or ([string]$owner.CommandLine).IndexOf($mockScript, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        continue
+    }
+    $mockServerProcessId = [int]$listeners[0].OwningProcess
+    $evidence.startupStage = "handshake"
+    $mockReady = Test-MockResponse $mockEndpoint $mockDescriptor.instance
+} while (-not $mockReady -and $mockTimer.Elapsed.TotalSeconds -lt 60)
+$evidence.startupSeconds = [math]::Round($mockTimer.Elapsed.TotalSeconds, 1)
+if (-not $mockReady) {
+    throw "Loopback provider failed at $($evidence.startupStage) after $($evidence.startupSeconds) seconds."
+}
+$evidence.startupStage = "ready"
+
 # UTF-8 WITHOUT BOM: the settings reader's serde_json rejects a BOM.
 [System.IO.File]::WriteAllText($settingsPath,
     (@{
@@ -91,54 +165,6 @@ New-Item -ItemType Directory -Path $settingsDirectory -Force | Out-Null
         scanOnStartup = $false
     } | ConvertTo-Json -Depth 3),
     (New-Object System.Text.UTF8Encoding($false)))
-
-# --- Mock provider ---------------------------------------------------------
-# The Store Python alias cannot execute scripts from UNC paths; stage the
-# mock in the machine-local temporary directory.
-Copy-Item (Join-Path $PSScriptRoot "lib\mock-provider.py") $mockScript -Force
-$occupiedListeners = @(Get-NetTCPConnection -State Listen -LocalPort $MockProviderPort `
-    -ErrorAction SilentlyContinue)
-if ($occupiedListeners.Count -gt 0) {
-    $owners = @($occupiedListeners | Select-Object -ExpandProperty OwningProcess -Unique) -join ", "
-    throw "Mock provider port $MockProviderPort is already occupied by process ID(s) $owners. Stop the stale listener or select another port."
-}
-$mock = Start-Process -FilePath "python" `
-    -ArgumentList @("`"$mockScript`"", "--port", $MockProviderPort) `
-    -RedirectStandardOutput $mockStdout -RedirectStandardError $mockStderr `
-    -WindowStyle Hidden -PassThru
-$mockReady = $false
-$mockDeadline = (Get-Date).AddSeconds(15)
-do {
-    $mock.Refresh()
-    if ($mock.HasExited) {
-        $stderr = if (Test-Path -LiteralPath $mockStderr) {
-            Get-Content -LiteralPath $mockStderr -Raw
-        } else { "" }
-        throw "Mock provider exited during startup with code $($mock.ExitCode): $stderr"
-    }
-    try {
-        $probe = Invoke-WebRequest -Uri "$mockEndpoint/v1/models" -UseBasicParsing `
-            -TimeoutSec 2
-        $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $MockProviderPort `
-            -ErrorAction SilentlyContinue)
-        foreach ($listener in $listeners) {
-            $owner = Get-CimInstance Win32_Process `
-                -Filter "ProcessId = $($listener.OwningProcess)" -ErrorAction SilentlyContinue
-            if ($null -ne $owner -and
-                [string]$owner.CommandLine -like "*$mockScript*") {
-                $mockServerProcessId = [int]$listener.OwningProcess
-                break
-            }
-        }
-        $mockReady = $probe.StatusCode -eq 200 -and $null -ne $mockServerProcessId
-    }
-    catch {
-        Start-Sleep -Milliseconds 150
-    }
-} while (-not $mockReady -and (Get-Date) -lt $mockDeadline)
-if (-not $mockReady) {
-    throw "Mock provider did not become ready at $mockEndpoint."
-}
 
 $session = Start-ReactorCandidate -Executable $resolvedExecutable -Seconds 10 -Variables @{
     WFDIAG_REACTOR_PAGE = "diagnostics"
@@ -182,6 +208,9 @@ function Confirm-MockProviderReview {
     param([Parameter(Mandatory = $true)]$Root)
     if ($mockEndpoint -cne "http://127.0.0.1:$MockProviderPort") {
         throw "Expected the isolated test server."
+    }
+    if (-not (Test-MockResponse $mockEndpoint $mockDescriptor.instance)) {
+        throw "The reviewed loopback provider is no longer the verified fixture."
     }
     $review = Wait-UniqueUiaButton -Root $Root -Deadline (Get-Date).AddSeconds(20) `
         -Name "Send reviewed request"
@@ -382,7 +411,10 @@ finally {
     }
     try {
         if ($null -ne $mockServerProcessId) {
-            Stop-Process -Id $mockServerProcessId -Force -ErrorAction SilentlyContinue
+            $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $mockServerProcessId" -ErrorAction SilentlyContinue
+            if ($null -ne $owner -and ([string]$owner.CommandLine).IndexOf($mockScript, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                Stop-Process -Id $mockServerProcessId -Force -ErrorAction SilentlyContinue
+            }
         }
         if ($null -ne $mock -and -not $mock.HasExited) {
             Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue

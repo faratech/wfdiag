@@ -187,8 +187,7 @@ suite fails that job after the results are collected. The external dependency wa
 remains informational. On a clean runner without configured accounts, use
 `run-ui-suites=true` and `run-live-providers=false` for the UI checks that do
 not need a live AI account. The live-provider suites stay enabled by default.
-The mock provider stays on loopback, checks the ten-tool
-contract and returns a fingerprint of the scan evidence for report comparison.
+The mock binds an available loopback port by default. The harness checks the listener owner and a new per-run identifier before configuring the endpoint and rechecks the identifier before each review. Use `-MockProviderPort` to request a specific free port. The mock checks the ten-tool contract and returns a fingerprint of the scan evidence for report comparison.
 
 ## Guided troubleshooting and sharing checks
 
@@ -202,7 +201,7 @@ Run these on an interactive Windows desktop with the self-contained validation b
 .\scripts\test-reactor-ai-flows.ps1 -Executable $exe
 ```
 
-The **roadmap** suite also runs in **all** and the hosted validation workflow when UI suites are selected. Both layouts must complete against the same executable. The runner checks the binary identity, viewports, every requested profile, the seven health areas, required interactions and clean shutdown. A missing report fails the run. The keyboard regression suite separately records unavailable foreground focus as unverified and refuses to send input without checking ownership.
+The **roadmap** suite also runs in **all** and the hosted validation workflow when UI suites are selected. Both layouts must complete against the same executable. The runner checks the binary identity, viewports, profile completion times, the seven health areas, required interactions and clean shutdown. The full inventory can wait up to 660 seconds to include queue time and the 330-second deep Windows image check. A missing report fails the run. The keyboard regression suite separately records unavailable foreground focus as unverified and refuses to send input without checking ownership.
 
 The roadmap suite disables history, automatic fixes, AI and external connectivity tests in a temporary settings file. It checks health navigation, both diagnostic views, recheck, private notes, timeline, forum editing, sharing exclusions, offline assistance, recording and pressure alert controls. It cancels before delivery. The AI suite additionally declines one disclosure, then checks a summary-only conversation with a local mock server. Never approve a real installation, external provider transmission or repair during this test.
 

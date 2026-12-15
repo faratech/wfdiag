@@ -21,6 +21,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+from pathlib import Path
+import secrets
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -78,6 +81,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if instance := getattr(self.server, "instance", None):
+                self.send_header("X-WFDiag-Instance", instance)
             self.send_header("Connection", "close")
             self.close_connection = True
             self.end_headers()
@@ -212,9 +217,20 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--signal-ready", action="store_true",
+                        help="Write a fresh listener identity beside this isolated script")
     args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
-        parser.error("--port must be between 1 and 65535")
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"mock provider listening on {args.port}", flush=True)
-    server.serve_forever()
+    if not 0 <= args.port <= 65535 or (args.port == 0 and not args.signal_ready):
+        parser.error("Port 0 needs --signal-ready, otherwise use a port from 1 to 65535")
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        port = server.server_port
+        if args.signal_ready:
+            server.instance = secrets.token_hex(16)
+            descriptor = {"port": port, "pid": os.getpid(), "instance": server.instance}
+            path = Path(__file__).with_name("mock-provider.ready.json")
+            temporary = path.with_suffix(".tmp")
+            with temporary.open("x", encoding="utf-8") as file:
+                json.dump(descriptor, file)
+            temporary.rename(path)
+        print(f"mock provider listening on {port}", flush=True)
+        server.serve_forever()
