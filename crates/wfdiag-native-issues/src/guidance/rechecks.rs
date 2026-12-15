@@ -62,8 +62,11 @@ impl Coverage {
             .filter_map(|id| {
                 let (name, runnable) = task(id)?;
                 let skipped = self.skipped.contains(id);
+                let history_only = id == "windows_update" && self.incomplete.contains(id);
                 let title = if skipped {
                     format!("Skipped · {name}")
+                } else if history_only {
+                    "Check pending updates in Windows Update settings".to_owned()
                 } else if self.incomplete.contains(id) {
                     format!("Inconclusive · {name}")
                 } else if id == "logical_disk" {
@@ -93,7 +96,7 @@ impl Coverage {
                     id: id.clone(),
                     title,
                     detail,
-                    retry: (!skipped && runnable).then(|| {
+                    retry: (!skipped && runnable && !history_only).then(|| {
                         if id == "logical_disk" {
                             "Retry disk check".to_owned()
                         } else {

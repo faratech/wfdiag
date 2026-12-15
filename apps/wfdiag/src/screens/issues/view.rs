@@ -411,7 +411,9 @@ pub(crate) fn issues_page(
             let task_group = match gap {
                 CheckGap::NotRun => Some(("Run additional checks", &overview.additional_tasks)),
                 CheckGap::Inconclusive => Some(("Retry checks", &overview.retry_tasks)),
-                CheckGap::Administrator | CheckGap::ConnectivityOff => None,
+                CheckGap::Administrator | CheckGap::ConnectivityOff | CheckGap::WindowsUpdate => {
+                    None
+                }
             };
             let action = task_group
                 .filter(|(_, tasks)| !tasks.is_empty() && !action_busy)

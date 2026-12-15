@@ -1576,3 +1576,59 @@ fn timeline_dates_changes_from_their_own_evidence_without_duplicate_recoveries()
     assert_eq!(clearances[0].title, "Verified clear on recheck");
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn an_installed_hotfix_list_cannot_verify_pending_updates_are_cleared() {
+    use wfdiag_native_issues::{IssueStatus, overview::CheckGap};
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&["windows_update"]);
+    mocks.executor.script(
+        "windows_update",
+        TaskScript::ok(r#"{"pending_update_count":2,"installed_updates":[]}"#),
+    );
+    let mut h = boot_with("update_status", mocks);
+    let status = |h: &Harness| {
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .find(|i| i.id == "pending_windows_updates")
+            .unwrap()
+            .status
+    };
+    scan(&mut h, start(Symptom::Update));
+    assert_eq!(status(&h), IssueStatus::Detected);
+    h.mocks.executor.script(
+        "windows_update",
+        TaskScript::ok(r#"{"installed_updates":[{"HotFixID":"KB1"}]}"#),
+    );
+    scan(&mut h, AppCommand::RecheckCase);
+    assert_eq!(status(&h), IssueStatus::Unknown);
+    let s = h.service.snapshot();
+    let overview = s.scan_overview.as_ref().unwrap();
+    assert_eq!(
+        overview.gap_for("pending_windows_updates"),
+        Some(CheckGap::WindowsUpdate)
+    );
+    assert!(!overview.retry_tasks.iter().any(|id| id == "windows_update"));
+    let case = s.guidance.current.as_ref().unwrap();
+    assert!(
+        case.insights
+            .details
+            .iter()
+            .any(|d| d.title == "Update history")
+    );
+    let coverage = case.rechecks.last().unwrap().coverage.as_ref().unwrap();
+    let rows = coverage.notices(|id| Some(id.to_owned()));
+    assert!(rows[0].retry.is_none() && rows[0].title.contains("Windows Update"));
+    let claim = "Verified clear · Windows Reports Pending Updates";
+    assert!(!forum_preview(&mut h).contains(claim));
+    h.mocks.executor.script(
+        "windows_update",
+        TaskScript::ok(r#"{"pending_updates":[]}"#),
+    );
+    scan(&mut h, AppCommand::RecheckCase);
+    assert_eq!(status(&h), IssueStatus::Ok);
+    assert!(forum_preview(&mut h).contains(claim));
+    h.shutdown(Duration::from_secs(2));
+}

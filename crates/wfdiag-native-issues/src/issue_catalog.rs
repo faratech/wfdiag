@@ -290,8 +290,8 @@ pub fn catalog() -> &'static [IssueSpec] {
             category: "System",
             default_severity: IssueSeverity::Info,
             title: "Windows Reports Pending Updates",
-            ok_title: "Windows Update History",
-            ok_description: "Installed update history was collected. Open Windows Update for the authoritative pending-update status.",
+            ok_title: "Pending Windows Updates",
+            ok_description: "Windows reports no pending updates.",
             recommendation: "Open Windows Update to review and install the pending updates.",
             source_tasks: &["windows_update"],
             remediation_id: Some("open_windows_update"),
@@ -728,7 +728,11 @@ pub fn detect_all_with(
                 status: IssueStatus::Unknown,
                 title: spec.ok_title.to_string(),
                 description: format!("Couldn't verify this check: {}", reason),
-                recommendation: "Retry the required diagnostic tasks, or restart as administrator for access-restricted checks.".to_string(),
+                recommendation: if spec.id == "pending_windows_updates" {
+                    "Open Windows Update in Settings to check what is pending.".into()
+                } else {
+                    "Retry the required diagnostic tasks, or restart as administrator for access-restricted checks.".into()
+                },
                 detected: false,
                 source_tasks: source_tasks_for_issue(spec),
                 remediation: None,
@@ -1059,10 +1063,13 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .get("memory_performance")
             .and_then(det::commit_counters)
             .is_some(),
-        "pending_windows_updates" => object("windows_update")?
-            .get("installed_updates")
-            .and_then(serde_json::Value::as_array)
-            .is_some(),
+        "pending_windows_updates" => {
+            let update = source("windows_update")?;
+            if det::pending_update_count(update).is_none() {
+                return Err("installed update history cannot confirm what is pending. Check Windows Update in Settings".into());
+            }
+            true
+        }
         "windows_update_failing" => {
             let events = object("windows_update_events")?;
             events.get("incomplete").is_none_or(|flag| flag == false)
@@ -1754,6 +1761,29 @@ mod tests {
                 issue_for(&rows, "dns_misconfigured").status,
                 expected,
                 "{adapters}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_pending_update_measurement_can_verify_update_status() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (value, expected) in [
+            (r#"{"installed_updates":[]}"#, Unknown),
+            (r#"{"pending_update_count":3}"#, Detected),
+            (r#"{"pending_update_count":"0"}"#, Ok),
+            (r#"{"pending_updates":[{}]}"#, Detected),
+            (r#"{"pending_updates":[]}"#, Ok),
+            (
+                r#"{"pending_update_count":0,"pending_updates":[{}]}"#,
+                Unknown,
+            ),
+        ] {
+            let rows = HashMap::from([("windows_update".into(), evidence_row(value))]);
+            assert_eq!(
+                issue_for(&rows, "pending_windows_updates").status,
+                expected,
+                "{value}"
             );
         }
     }

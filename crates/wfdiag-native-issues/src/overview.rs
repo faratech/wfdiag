@@ -14,17 +14,20 @@ pub enum CheckGap {
     Administrator,
     /// The optional connectivity test is off.
     ConnectivityOff,
+    /// The Windows collector reports installed hotfixes. Live status is in Settings.
+    WindowsUpdate,
     /// A source failed, was incomplete, or could not be interpreted.
     Inconclusive,
 }
 
 impl CheckGap {
     /// Display order for coverage and retry guidance.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Inconclusive,
         Self::NotRun,
         Self::Administrator,
         Self::ConnectivityOff,
+        Self::WindowsUpdate,
     ];
 
     /// Plain-language label shared by the screen and report.
@@ -34,6 +37,7 @@ impl CheckGap {
             Self::NotRun => "Outside this scan",
             Self::Administrator => "Requires administrator",
             Self::ConnectivityOff => "Connectivity tests off",
+            Self::WindowsUpdate => "Check in Windows Update",
             Self::Inconclusive => "Failed or incomplete",
         }
     }
@@ -100,6 +104,7 @@ impl ScanOverview {
                         CheckGap::NotRun => 1,
                         CheckGap::Administrator => 2,
                         CheckGap::ConnectivityOff => 3,
+                        CheckGap::WindowsUpdate => 4,
                     })
                     .unwrap_or(CheckGap::Inconclusive);
                 if let Some(tasks) = match gap {

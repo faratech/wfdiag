@@ -66,6 +66,13 @@ impl ScanSnapshot {
                         .any(|task| task.id == id && task.admin_required)
                 {
                     CheckGap::Administrator
+                } else if id == "windows_update"
+                    && self
+                        .results
+                        .iter()
+                        .any(|row| row.task_id == id && row.success)
+                {
+                    CheckGap::WindowsUpdate
                 } else if self.results.iter().any(|row| row.task_id == id) {
                     CheckGap::Inconclusive
                 } else {

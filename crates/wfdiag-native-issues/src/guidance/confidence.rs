@@ -84,6 +84,9 @@ fn missing_reason(gap: CheckGap) -> &'static str {
         CheckGap::ConnectivityOff => {
             "Live connection testing is off. A connection test needs your permission."
         }
+        CheckGap::WindowsUpdate => {
+            "Installed hotfixes do not show what is pending. Check Windows Update in Settings for live status."
+        }
         CheckGap::Inconclusive => {
             "The source failed or returned incomplete evidence. Review the task in Results and retry it."
         }

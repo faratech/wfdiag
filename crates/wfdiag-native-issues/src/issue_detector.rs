@@ -270,20 +270,26 @@ pub fn detect_high_memory_usage(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
+/// Installed hotfixes are historical. Only a count or list from a live
+/// source can establish how many updates are pending.
+pub(crate) fn pending_update_count(report: &Value) -> Option<u64> {
+    match (
+        report.get("pending_update_count"),
+        report.get("pending_updates"),
+    ) {
+        (Some(count), Some(list)) => {
+            let count = json_u64(count)?;
+            (count == list.as_array()?.len() as u64).then_some(count)
+        }
+        (Some(count), None) => json_u64(count),
+        (None, Some(list)) => Some(list.as_array()?.len() as u64),
+        (None, None) => None,
+    }
+}
+
 pub fn detect_pending_windows_updates(ctx: &DetectCtx) -> Option<Detection> {
     let update_info = task_object(ctx, "windows_update")?;
-    // Installed-update history cannot prove that updates are pending. Only
-    // flag an issue if a source explicitly reports pending updates; the
-    // current Win32_QuickFixEngineering source intentionally produces no
-    // detection and the UI directs users to Windows Update for live status.
-    let pending_count = update_info["pending_update_count"]
-        .as_u64()
-        .or_else(|| {
-            update_info["pending_updates"]
-                .as_array()
-                .map(|updates| updates.len() as u64)
-        })
-        .unwrap_or(0);
+    let pending_count = pending_update_count(&update_info)?;
     if pending_count > 0 {
         return Some(Detection::new(format!(
             "Windows reports {} pending update(s).",
