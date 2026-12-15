@@ -1698,7 +1698,8 @@ fn storage_growth_uses_the_selected_known_good_scan_and_stays_out_of_raw_changes
     mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
     let mut h = boot_with("storage_growth", mocks);
     let run = |h: &mut Harness, n: u64| {
-        let value = serde_json::json!({"drive":"C:","total_bytes":90000,"free_bytes":50000-n,"consumers":[
+        let value = serde_json::json!({"drive":"C:","total_bytes":90000,"free_bytes":50000-n,
+            "measured_at": format!("2026-12-15T0{}:00:00Z", n/100),"consumers":[
             {"id":"downloads","label":"Downloads","bytes":n,"truncated":false,"access_denied":false,"missing":false}
         ]});
         h.mocks
@@ -1723,6 +1724,7 @@ fn storage_growth_uses_the_selected_known_good_scan_and_stays_out_of_raw_changes
     let growth = h.service.snapshot().guidance.storage.as_ref().unwrap();
     assert!(growth.summary.contains("Known-good"));
     assert!(growth.growth[0].contains("300 B"));
+    assert!(growth.summary.contains("05:00:00 UTC") && growth.summary.contains("08:00:00 UTC"));
     assert!(
         !h.service
             .snapshot()

@@ -325,7 +325,7 @@ impl AppService {
         self.persist_case();
     }
 
-    pub(super) fn project_case(&mut self, id: &str, insights: Insights) {
+    pub(super) fn project_case(&mut self, id: &str, mut insights: Insights) {
         let is_admin = self.snapshot.is_admin();
         let view = &mut self.snapshot.guidance;
         let scan = self.scan.snapshot();
@@ -336,6 +336,8 @@ impl AppService {
             let current = Arc::make_mut(case);
             if self.cases.rechecked.is_empty() {
                 current.rules = issue_states(&self.snapshot.issues);
+                // Refreshing issue projections does not collect new data.
+                insights.storage = current.insights.storage.take();
                 current.insights = insights;
             } else {
                 let mut coverage = Coverage {

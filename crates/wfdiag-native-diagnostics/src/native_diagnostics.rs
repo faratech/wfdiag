@@ -1616,8 +1616,14 @@ impl NativeDiagnostics {
             &std::time::Instant::now,
             &placeholder,
         );
-        serde_json::to_value(report)
-            .map_err(|error| anyhow::anyhow!("disk usage report did not serialise: {error}"))
+        // Keep the actual completion time in the immutable raw evidence too.
+        // Rebuilding a known-good baseline must never use a later case edit.
+        let mut value = serde_json::to_value(report)
+            .map_err(|error| anyhow::anyhow!("disk usage report did not serialise: {error}"))?;
+        value["measured_at"] = wfdiag_native_issues::Timestamp::now()
+            .to_iso_string()
+            .into();
+        Ok(value)
     }
 
     fn on_report_drive(root: &Path, drive_root: &Path) -> bool {

@@ -1,6 +1,7 @@
 //! Compare bounded measurements from the same drive by typed category.
 //! Never use a display label, a partial walk or a missing path as a zero.
-use super::Case;
+use super::{Case, Coverage};
+use crate::Timestamp;
 use crate::evidence::size::format_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,6 +87,16 @@ pub struct StorageReading {
     free: Option<u64>,
     categories: BTreeMap<ConsumerId, u64>,
     partial: bool,
+    #[serde(default)]
+    measured_at: Option<Timestamp>,
+    #[serde(default)]
+    historical: bool,
+    // Last complete values of categories missed by a partial refresh.
+    // They are never candidates for a current growth calculation.
+    #[serde(default)]
+    missing: BTreeMap<ConsumerId, (u64, Option<Timestamp>)>,
+    #[serde(default)]
+    missing_free: Option<(u64, Option<Timestamp>)>,
 }
 
 impl StorageReading {
@@ -105,6 +116,12 @@ impl StorageReading {
             free,
             categories: BTreeMap::new(),
             partial: report["budget_exhausted"] == true,
+            measured_at: report["measured_at"]
+                .as_str()
+                .and_then(|s| Timestamp::from_iso_string(s).ok()),
+            historical: false,
+            missing: BTreeMap::new(),
+            missing_free: None,
         };
         let mut seen = BTreeSet::new();
         for row in report["consumers"].as_array()? {
@@ -128,6 +145,93 @@ impl StorageReading {
         }
         Some(reading)
     }
+    /// Reprojecting a merged scan cannot refresh a reading. Only the
+    /// freshly requested collector may replace it.
+    pub(super) fn refresh(
+        slot: &mut Option<Self>,
+        previous: Option<&Self>,
+        at: Timestamp,
+        coverage: &Coverage,
+    ) {
+        let collected = coverage.collected.iter().any(|id| id == "disk_usage");
+        let attempted = collected
+            || coverage
+                .failed
+                .iter()
+                .chain(&coverage.incomplete)
+                .chain(&coverage.skipped)
+                .any(|id| id == "disk_usage");
+        if !collected
+            || slot
+                .as_ref()
+                .is_none_or(|r| r.categories.is_empty() && r.free.is_none())
+        {
+            *slot = previous.cloned();
+            if attempted && let Some(last) = slot {
+                last.historical = true;
+            }
+            return;
+        }
+        let Some(current) = slot else { return };
+        current.measured_at.get_or_insert(at);
+        current.historical = false;
+        if let Some(old) =
+            previous.filter(|old| old.drive == current.drive && old.capacity == current.capacity)
+        {
+            current.missing.clone_from(&old.missing);
+            for (&id, &bytes) in &old.categories {
+                current.missing.insert(id, (bytes, old.measured_at));
+            }
+            current
+                .missing
+                .retain(|id, _| !current.categories.contains_key(id));
+            current.missing_free = current
+                .free
+                .is_none()
+                .then(|| {
+                    old.free
+                        .map(|bytes| (bytes, old.measured_at))
+                        .or(old.missing_free)
+                })
+                .flatten();
+        }
+    }
+
+    fn timing(at: Option<Timestamp>) -> String {
+        at.map_or_else(
+            || "Measurement time unavailable".into(),
+            |t| format!("{} UTC", t.format("%Y-%m-%d %H:%M:%S")),
+        )
+    }
+
+    fn description(&self) -> String {
+        let mut text = format!("{} · {}", self.drive, Self::timing(self.measured_at));
+        if self.historical {
+            text.push_str(" · Historical reading. The latest disk check could not refresh it.");
+            if let Some(free) = self.free {
+                let _ = write!(text, "\nLast free space {}", format_bytes(free));
+            }
+            for (id, n) in &self.categories {
+                let _ = write!(text, "\n{} · {}", id.label(), format_bytes(*n));
+            }
+        }
+        let mut historical = |name: &str, (bytes, time)| {
+            let _ = write!(
+                text,
+                "\nHistorical · {name} · {} · {}",
+                format_bytes(bytes),
+                Self::timing(time)
+            );
+        };
+        if let Some(old) = self.missing_free {
+            historical("Free space", old);
+        }
+        for (id, &last) in &self.missing {
+            historical(id.label(), last);
+        }
+        text
+    }
+
     fn matches(&self, previous: &Self) -> bool {
         self.drive == previous.drive
             && self.capacity == previous.capacity
@@ -172,9 +276,13 @@ impl Case {
                 partial: true,
             })
         };
+        if current.historical {
+            return unavailable(current.description());
+        }
         let Some(case) = previous else {
             return unavailable(format!(
-                "Run Low disk space again after saving a complete scan of {} to compare categories.",
+                "{}\nRun Low disk space again after saving a complete scan of {} to compare categories.",
+                current.description(),
                 current.drive
             ));
         };
@@ -185,7 +293,8 @@ impl Case {
             .filter(|old| current.matches(old))
         else {
             return unavailable(format!(
-                "{label} has no comparable storage categories for {}.",
+                "{}\n{label} has no comparable storage categories for {}.",
+                current.description(),
                 current.drive
             ));
         };
@@ -210,7 +319,16 @@ impl Case {
                 )
             })
             .collect();
-        let mut summary = format!("{} · {label} · {}", current.drive, case.caption());
+        let mut summary = format!(
+            "{label} · {}{}\nCurrent · {}",
+            StorageReading::timing(old.measured_at),
+            if old.historical {
+                " · Historical reading"
+            } else {
+                ""
+            },
+            current.description()
+        );
         if let (Some(was), Some(now)) = (old.free, current.free) {
             let _ = write!(
                 summary,
@@ -225,7 +343,10 @@ impl Case {
         Some(StorageComparison {
             summary,
             growth,
-            partial: old.partial
+            partial: old.historical
+                || !current.missing.is_empty()
+                || current.missing_free.is_some()
+                || old.partial
                 || current.partial
                 || !old.categories.keys().eq(current.categories.keys()),
         })
@@ -251,6 +372,88 @@ mod tests {
             &json!({"consumers":consumers,"drive":drive,"total_bytes":10000,"free_bytes":100}),
         );
         case
+    }
+
+    #[test]
+    fn actual_measurement_times_survive_reprojection_failure_and_partial_rechecks() {
+        let mut old = scan("C:", &[("desktop", 1, false)]);
+        let mut now = scan("C:", &[("desktop", 50, false), ("videos", 100, false)]);
+        assert_eq!(
+            now.storage_comparison(Some(&old), "Last")
+                .unwrap()
+                .summary
+                .matches("Measurement time unavailable")
+                .count(),
+            2
+        );
+        old.insights.storage.as_mut().unwrap().measured_at = Some(Timestamp::from_secs(0));
+        now.insights.storage.as_mut().unwrap().measured_at = Some(Timestamp::from_secs(60));
+        let requested = |source: &str| Coverage {
+            collected: vec![source.into()],
+            ..Coverage::default()
+        };
+        let at = Timestamp::from_secs;
+        old.recheck(
+            at(3600),
+            &[],
+            super::super::Insights::default(),
+            requested("performance"),
+        );
+        now.recheck(
+            at(7200),
+            &[],
+            super::super::Insights::default(),
+            requested("performance"),
+        );
+        let check = |case: &Case| case.storage_comparison(Some(&old), "Last").unwrap();
+        let compared = check(&now);
+        assert!(
+            compared.summary.contains("00:00:00 UTC") && compared.summary.contains("00:01:00 UTC")
+        );
+        assert!(
+            !compared.summary.contains("01:00:00 UTC")
+                && !compared.summary.contains("02:00:00 UTC")
+        );
+        now.recheck(
+            at(7500),
+            &[],
+            super::super::Insights::default(),
+            Coverage {
+                failed: vec!["disk_usage".into()],
+                ..Coverage::default()
+            },
+        );
+        let failed = check(&now);
+        assert!(
+            failed.summary.contains("Historical")
+                && failed.summary.contains("00:01:00 UTC")
+                && failed.summary.contains("50 B")
+        );
+        assert_eq!(failed.growth, [] as [String; 0]);
+        let mut now: Case = serde_json::from_slice(&serde_json::to_vec(&now).unwrap()).unwrap();
+        now.recheck(
+            at(7600),
+            &[],
+            old.insights.clone(),
+            requested("performance"),
+        );
+        assert_eq!(check(&now), failed);
+        let fresh = scan("C:", &[("desktop", 70, false), ("videos", 999, true)]);
+        now.recheck(at(10800), &[], fresh.insights, requested("disk_usage"));
+        let partial = check(&now);
+        assert!(partial.summary.contains("03:00:00 UTC"));
+        assert!(
+            partial
+                .summary
+                .contains("Historical · Videos · 100 B · 1970-01-01 00:01:00 UTC")
+        );
+        assert_eq!(partial.growth.len(), 1);
+        let all = scan("C:", &[("desktop", 80, false), ("videos", 200, false)]);
+        now.recheck(at(14400), &[], all.insights, requested("disk_usage"));
+        let updated = check(&now);
+        assert!(
+            !updated.summary.contains("Historical") && updated.summary.contains("04:00:00 UTC")
+        );
     }
 
     #[test]

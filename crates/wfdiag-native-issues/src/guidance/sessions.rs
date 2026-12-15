@@ -238,6 +238,12 @@ impl Case {
                 }
             }
         }
+        super::StorageReading::refresh(
+            &mut self.insights.storage,
+            old.storage.as_ref(),
+            at,
+            &coverage,
+        );
         self.record_readings(at, &mut coverage);
         let changes = compare_states(known_pairs(&previous, &self.rules), &old, self)
             .map(|(change, _)| change)
