@@ -23,7 +23,7 @@ pub(crate) fn preserve_unchecked_verdicts(
 ) {
     // RefreshIssues reuses all collector inputs, so an empty list protects
     // every task-backed verdict. Source-less checks such as the temporary-file
-    // count are sampled on every request and may still change.
+    // count can change on regular requests. Checklists disable sampling.
     for issue in incoming {
         if let Some(sources) = &issue.source_tasks
             && !sources.is_empty()
@@ -65,6 +65,8 @@ pub struct IssueTracker {
     projected_epoch: Option<Epoch>,
     session_id: Option<String>,
     evidence: Option<SharedScanEvidence>,
+    /// Bound to the committed evidence even if a replacement is starting.
+    checklist: bool,
     pending: Option<PendingDetection>,
 }
 
@@ -114,11 +116,23 @@ impl IssueTracker {
         session_id: String,
         evidence: SharedScanEvidence,
     ) -> Result<Epoch, DetectionRefusal> {
+        self.commit_for_scan(session_id, evidence, None)
+    }
+
+    /// Commit the kind alongside the evidence so refreshes observe the same
+    /// collection scope while another session is starting or rolling back.
+    pub(crate) fn commit_for_scan(
+        &mut self,
+        session_id: String,
+        evidence: SharedScanEvidence,
+        kind: Option<wfdiag_native_diagnostics::ScanKind>,
+    ) -> Result<Epoch, DetectionRefusal> {
         let epoch = self
             .epochs
             .issue()
             .ok_or(DetectionRefusal::IdentityExhausted)?;
         self.committed_epoch = Some(epoch);
+        self.checklist = kind == Some(wfdiag_native_diagnostics::ScanKind::Checklist);
         self.session_id = Some(session_id);
         self.evidence = Some(evidence);
         self.pending = None;
@@ -160,6 +174,7 @@ impl IssueTracker {
             results: evidence,
             now,
             temp_file_count,
+            sample_temp_files: !self.checklist,
         })
     }
 

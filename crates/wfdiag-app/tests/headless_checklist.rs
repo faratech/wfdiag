@@ -241,3 +241,38 @@ fn a_checklist_with_no_runnable_selection_never_expands_to_a_full_scan() {
     assert_eq!(h.mocks.executor.executed().len(), 0);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_reviewed_list_cannot_silently_add_a_temp_folder_check() {
+    use wfdiag_native_issues::IssueStatus;
+    let mut h = boot("checklist_scope");
+    h.mocks.environment.set_temp_file_count(Some(501));
+    let temp = |h: &Harness| {
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .find(|r| r.id == "temp_files")
+            .unwrap()
+            .status
+    };
+    // A regular scan collects this source. The reviewed scan must not
+    // inherit or resample it, even after a refresh or overlay recheck.
+    h.commit_scan();
+    assert_eq!(temp(&h), IssueStatus::Detected);
+    let r = review(&mut h, "WFDIAG/1 os_info");
+    assert!(dispatch(&mut h, r.run(Permission::LocalOnly)));
+    finish(&mut h);
+    assert_eq!(temp(&h), IssueStatus::Unknown);
+    h.mocks.environment.set_temp_file_count(Some(1));
+    for action in [AppCommand::RefreshIssues, AppCommand::RecheckCase] {
+        assert!(h.service.dispatch(action).is_accepted());
+        h.pump_for("new projection", |e| {
+            matches!(e, AppEvent::Issues(wfdiag_app::IssuesEvent::Updated { .. }))
+        });
+        assert_eq!(temp(&h), IssueStatus::Unknown);
+    }
+    h.commit_scan();
+    assert_eq!(temp(&h), IssueStatus::Ok);
+    h.shutdown(Duration::from_secs(2));
+}

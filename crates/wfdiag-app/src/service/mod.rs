@@ -1217,7 +1217,11 @@ impl AppService {
         self.snapshot.derived_invalidated = Invalidation::on_targeted_commit();
         self.apply_derived_invalidation(Invalidation::on_targeted_commit());
         self.advance_evidence_generation();
-        if self.issues.commit_evidence(session_id, evidence).is_err() {
+        if self
+            .issues
+            .commit_for_scan(session_id, evidence, self.scan.snapshot().scan_kind)
+            .is_err()
+        {
             self.stop_issue_delivery("native issue evidence identity was exhausted");
             // A verification rerun that commits but cannot produce a
             // projection must still release the automation session

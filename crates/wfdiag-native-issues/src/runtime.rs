@@ -17,6 +17,9 @@ pub struct IssueDetectionRequest {
     pub results: SharedScanEvidence,
     pub now: Timestamp,
     pub temp_file_count: Option<usize>,
+    /// Permit a fresh local count in addition to the supplied scan outputs.
+    /// A reviewed checklist never authorizes a side measurement.
+    pub sample_temp_files: bool,
 }
 
 /// Worker response carrying the exact shipping Issue projection.
@@ -164,7 +167,11 @@ impl IssueRuntime {
                                 parsed_cache: std::cell::RefCell::new(HashMap::new()),
                                 results: request.results.as_ref(),
                                 now: request.now,
-                                temp_file_count: request.temp_file_count.or_else(&temp_count),
+                                temp_file_count: if request.sample_temp_files {
+                                    request.temp_file_count.or_else(&temp_count)
+                                } else {
+                                    None
+                                },
                             };
                             let resolve = |id: &str| summaries_for_worker.get(id).cloned();
                             let issues = detect_all_with(&ctx, &resolve);
@@ -307,6 +314,7 @@ mod tests {
             )])),
             now: Timestamp::from_secs(1_781_264_000),
             temp_file_count: Some(1),
+            sample_temp_files: true,
         }
     }
 
@@ -322,6 +330,7 @@ mod tests {
                 results: Arc::new(std::collections::HashMap::new()),
                 now: Timestamp::from_secs(0),
                 temp_file_count: None,
+                sample_temp_files: true,
             }),
             Err(IssueRuntimeError::Disconnected)
         );
@@ -336,6 +345,32 @@ mod tests {
             "drop blocked the caller: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_restricted_request_cannot_probe_or_reuse_a_count() {
+        let (runtime, replies) =
+            IssueRuntime::start_with_temp_count(complete_remediation_catalog(), || {
+                panic!("unexpected folder read")
+            })
+            .unwrap();
+        for supplied in [None, Some(999)] {
+            let mut request = low_disk_request(1);
+            request.sample_temp_files = false;
+            request.temp_file_count = supplied;
+            runtime.enqueue(request).unwrap();
+            let result = replies.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                result
+                    .issues
+                    .iter()
+                    .find(|row| row.id == "temp_files")
+                    .unwrap()
+                    .status,
+                IssueStatus::Unknown
+            );
+        }
+        runtime.shutdown(Duration::from_secs(2)).unwrap();
     }
 
     #[test]

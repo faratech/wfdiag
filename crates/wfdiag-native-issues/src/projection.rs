@@ -52,6 +52,7 @@ pub fn prepare_issue_detection(
             results,
             now,
             temp_file_count,
+            sample_temp_files: true,
         },
     }
 }
