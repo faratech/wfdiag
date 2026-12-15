@@ -736,13 +736,13 @@ impl Insights {
         {
             let errors: Vec<_> = rows
                 .iter()
-                .filter(|row| json_u64(&row["ConfigManagerErrorCode"]).is_some_and(|n| n != 0))
+                .filter(|row| crate::issue_detector::device_code(row).is_some_and(|n| n != 0))
                 .collect();
             self.detail(Symptom::Audio,"Sound and Bluetooth",format!("{} devices listed · {} with a problem code. Confirm the correct device is selected.",rows.len(),errors.len()));
             let mut groups = BTreeMap::new();
             for row in errors {
                 let name = string(&row["Name"]).unwrap_or_else(|| "Device".into());
-                let code = json_u64(&row["ConfigManagerErrorCode"]).unwrap_or_default();
+                let code = crate::issue_detector::device_code(row).unwrap_or_default();
                 *groups.entry((name, code)).or_insert(0usize) += 1;
             }
             for ((name, code), count) in groups.into_iter().take(3) {

@@ -113,7 +113,9 @@ impl FocusEvidence {
                     continue;
                 };
                 let key = DeviceKey { kind, name };
-                let code = json_u64(&row["ConfigManagerErrorCode"]).filter(|code| *code > 0);
+                let code = crate::issue_detector::device_code(row)
+                    .filter(|code| *code > 0)
+                    .map(u64::from);
                 if let Some(existing) = evidence.devices.iter_mut().find(|d| d.key == key) {
                     existing.code = existing.code.or(code);
                 } else if evidence

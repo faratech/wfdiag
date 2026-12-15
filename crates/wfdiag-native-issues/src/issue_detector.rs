@@ -162,9 +162,13 @@ const ALTERNATE_SPACE_REMEDIATIONS: [&str; 7] = [
     "open_disk_cleanup",
 ];
 
+pub(crate) fn fragmentation(row: &Value) -> Option<u64> {
+    json_u64(&row["fragmentation_percent"]).filter(|percent| *percent <= 100)
+}
+
 pub fn detect_disk_fragmentation(ctx: &DetectCtx) -> Option<Detection> {
     for disk in &task_array(ctx, "disk_fragmentation")? {
-        if let Some(fragmentation) = json_u64(&disk["fragmentation_percent"])
+        if let Some(fragmentation) = fragmentation(disk)
             && fragmentation > 20
         {
             return Some(Detection::new(format!(
@@ -894,23 +898,31 @@ pub fn detect_service_crash_loops(ctx: &DetectCtx) -> Option<Detection> {
 // Devices, security, system state
 // ============================================================================
 
+pub(crate) fn device_code(row: &Value) -> Option<u32> {
+    u32::try_from(json_u64(&row["ConfigManagerErrorCode"])?).ok()
+}
+
 pub fn detect_device_manager_errors(ctx: &DetectCtx) -> Option<Detection> {
     let devices = task_array(ctx, "device_errors")?;
-    if devices.is_empty() {
+    let problems = devices
+        .iter()
+        .filter_map(|row| {
+            let code = device_code(row)?;
+            (code != 0).then_some((row, code))
+        })
+        .collect::<Vec<_>>();
+    if problems.is_empty() {
         return None;
     }
-    // ConfigManagerErrorCode 22 = device disabled by the user - informational
-    let all_disabled = devices
+    let all_disabled = problems.iter().all(|(_, code)| *code == 22);
+    let names = problems
         .iter()
-        .all(|d| json_u64(&d["ConfigManagerErrorCode"]) == Some(22));
-    let names: Vec<&str> = devices
-        .iter()
-        .filter_map(|d| d["Name"].as_str())
+        .filter_map(|(device, _)| device["Name"].as_str())
         .take(3)
-        .collect();
+        .collect::<Vec<_>>();
     let description = format!(
         "{} device(s) report a Device Manager problem code{}{}",
-        devices.len(),
+        problems.len(),
         if names.is_empty() { "" } else { ": " },
         names.join(", ")
     );

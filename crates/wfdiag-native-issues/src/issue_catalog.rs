@@ -213,7 +213,7 @@ pub fn catalog() -> &'static [IssueSpec] {
             default_severity: IssueSeverity::Warning,
             title: "High Disk Fragmentation",
             ok_title: "Disk Fragmentation",
-            ok_description: "Disk fragmentation is within normal levels (<20%).",
+            ok_description: "No measured drive exceeds 20% fragmentation.",
             recommendation: "Optimize the drive. Windows normally does this weekly; running it now brings the schedule up to date.",
             source_tasks: &["disk_fragmentation"],
             remediation_id: Some("optimize_drives"),
@@ -790,6 +790,17 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
                     .as_array()
                     .is_some_and(|rows| det::dns_configured(rows))
             }),
+        "unsigned_drivers" | "disk_fragmentation" | "device_manager_errors" => {
+            let (task, usable): (&str, fn(&serde_json::Value) -> bool) = match id {
+                "unsigned_drivers" => ("drivers_list", |row| row["IsSigned"].is_boolean()),
+                "disk_fragmentation" => ("disk_fragmentation", |row| {
+                    det::fragmentation(row).is_some()
+                }),
+                _ => ("device_errors", |row| det::device_code(row).is_some()),
+            };
+            ctx.cached_task_json(task)
+                .is_some_and(|data| data.as_array().is_some_and(|rows| rows.iter().all(usable)))
+        }
         "outdated_drivers" => ctx.cached_task_json("drivers_list").is_some_and(|drivers| {
             drivers.as_array().is_some_and(|rows| {
                 rows.iter().all(|row| {
@@ -1008,15 +1019,10 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
                         })
                     })
         }
-        "disk_fragmentation" => nonempty_array("disk_fragmentation")?
-            .iter()
-            .all(|disk| disk.get("fragmentation_percent").is_some_and(numeric)),
-        "unsigned_drivers" => nonempty_array("drivers_list")?.iter().all(|driver| {
-            driver
-                .get("IsSigned")
-                .and_then(serde_json::Value::as_bool)
-                .is_some()
-        }),
+        "disk_fragmentation" | "unsigned_drivers" => {
+            nonempty_array(spec.source_tasks[0])?;
+            true
+        }
         "event_log_errors" | "startup_bloat" => array(spec.source_tasks[0])?
             .iter()
             .all(serde_json::Value::is_object),
@@ -1140,9 +1146,10 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
                         && event.get("count").is_some_and(numeric)
                 })
             }),
-        "device_manager_errors" => array("device_errors")?
-            .iter()
-            .all(|device| device.get("ConfigManagerErrorCode").is_some_and(numeric)),
+        "device_manager_errors" => {
+            array("device_errors")?;
+            true
+        }
         "pending_reboot" => {
             let reboot = object("pending_reboot")?;
             let pending = reboot
@@ -1502,6 +1509,64 @@ mod tests {
             error: None,
             duration_ms: 1,
         }
+    }
+
+    #[test]
+    fn individual_measurements_survive_unavailable_neighbors() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let evaluate = |task: &str, id: &str, data: serde_json::Value| {
+            let rows = HashMap::from([(task.to_owned(), evidence_row(&data.to_string()))]);
+            issue_for(&rows, id)
+        };
+        for (id, task, measured, clear, missing) in [
+            (
+                "unsigned_drivers",
+                "drivers_list",
+                json!({"IsSigned":false}),
+                json!({"IsSigned":true}),
+                json!({"IsSigned":null}),
+            ),
+            (
+                "disk_fragmentation",
+                "disk_fragmentation",
+                json!({"drive":"C:","fragmentation_percent":31}),
+                json!({"drive":"C:","fragmentation_percent":20}),
+                json!({"drive":"D:","fragmentation_percent":null}),
+            ),
+            (
+                "device_manager_errors",
+                "device_errors",
+                json!({"Name":"Graphics","ConfigManagerErrorCode":"43"}),
+                json!({"Name":"OK","ConfigManagerErrorCode":0}),
+                json!({"Name":"Unreadable"}),
+            ),
+        ] {
+            for (evidence, status) in [
+                (json!([missing, measured]), Detected),
+                (json!([measured, missing]), Detected),
+                (json!([clear, missing]), Unknown),
+                (json!([missing]), Unknown),
+                (json!([clear]), Ok),
+            ] {
+                let result = evaluate(task, id, evidence.clone());
+                assert_eq!(result.status, status, "{id} {evidence}");
+                assert!(!result.description.contains("Unreadable"));
+            }
+        }
+        let disabled = evaluate(
+            "device_errors",
+            "device_manager_errors",
+            json!([{"ConfigManagerErrorCode":22},{}]),
+        );
+        assert_eq!(disabled.severity, IssueSeverity::Info);
+        assert!(disabled.description.contains("1 device"));
+        let bad = evaluate(
+            "disk_fragmentation",
+            "disk_fragmentation",
+            json!([{"drive":"D:","fragmentation_percent":101}]),
+        );
+        assert_eq!(bad.status, Unknown);
     }
 
     #[test]
