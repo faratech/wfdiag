@@ -401,10 +401,14 @@ impl Insights {
             return;
         };
         let summary = &value["battery_summary"];
-        let Some(health) = summary["battery_health_percentage"]
-            .as_f64()
-            .filter(|v| (0.0..=150.0).contains(v))
-        else {
+        let Some(health) = crate::issue_detector::battery_capacity_percent(summary) else {
+            if !crate::issue_detector::no_battery(ctx, summary) {
+                self.detail(
+                    Symptom::Battery,
+                    "Long-term capacity unavailable",
+                    "The report did not provide a usable capacity measurement. Current charge alone cannot measure battery wear.".into(),
+                );
+            }
             return;
         };
         self.observe(

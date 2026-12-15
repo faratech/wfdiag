@@ -777,6 +777,12 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             });
     }
     match id {
+        "battery_degraded" => ctx
+            .cached_task_json("battery_report")
+            .is_some_and(|report| {
+                let summary = &report["battery_summary"];
+                det::battery_capacity_percent(summary).is_some() || det::no_battery(ctx, summary)
+            }),
         "bsod_recent" => ctx.cached_task_json("minidump").is_some_and(|report| {
             report["dumps"].as_array().is_some_and(|dumps| {
                 dumps
@@ -1507,6 +1513,45 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn a_generated_report_or_charge_level_cannot_certify_battery_capacity() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (summary, power, expected) in [
+            (
+                r#"{"report_generated":true,"batteries":[{"property":"Chemistry","value":"Li-ion"}]}"#,
+                r#"[{"EstimatedChargeRemaining":75}]"#,
+                Unknown,
+            ),
+            ("{}", "[]", Ok),
+            ("{}", "null", Unknown),
+            (r#"{"battery_health_percentage":200}"#, "[]", Unknown),
+            (r#"{"battery_health_percentage":85.5}"#, "null", Ok),
+            (r#"{"battery_health_percentage":42}"#, "null", Detected),
+            (r#"{"battery_health_status":"Poor"}"#, "null", Detected),
+        ] {
+            let rows = HashMap::from([
+                (
+                    "battery_report".into(),
+                    evidence_row(&format!(r#"{{"battery_summary":{summary}}}"#)),
+                ),
+                ("power_status".into(), evidence_row(power)),
+            ]);
+            assert_eq!(
+                issue_for(&rows, "battery_degraded").status,
+                expected,
+                "{summary}"
+            );
+            if expected == Unknown {
+                let details = crate::guidance::Insights::collect(&test_support::ctx(&rows)).details;
+                assert!(
+                    details
+                        .iter()
+                        .any(|d| d.title == "Long-term capacity unavailable")
+                );
+            }
         }
     }
 

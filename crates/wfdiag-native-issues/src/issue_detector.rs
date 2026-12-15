@@ -989,16 +989,32 @@ pub fn detect_page_file_pressure(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
+pub(crate) fn battery_capacity_percent(summary: &Value) -> Option<f64> {
+    summary["battery_health_percentage"]
+        .as_f64()
+        .filter(|v| (0.0..=150.0).contains(v))
+}
+
+pub(crate) fn no_battery(ctx: &DetectCtx, summary: &Value) -> bool {
+    summary.get("battery_health_percentage").is_none()
+        && summary.get("battery_health_status").is_none()
+        && ["batteries", "battery_capacity_history"].iter().all(|key| {
+            summary
+                .get(*key)
+                .is_none_or(|rows| rows.as_array().is_some_and(Vec::is_empty))
+        })
+        && ctx
+            .cached_task_json("power_status")
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+}
+
 pub fn detect_battery_degraded(ctx: &DetectCtx) -> Option<Detection> {
     let report = task_object(ctx, "battery_report")?;
     let summary = &report["battery_summary"];
-    let health = summary["battery_health_percentage"].as_f64();
+    let health = battery_capacity_percent(summary);
     let status = summary["battery_health_status"].as_str();
-    // Desktops have no battery fields - absent data is fine
-    if health.is_none() && status.is_none() {
-        return None;
-    }
-    let poor = status.is_some_and(|s| s.eq_ignore_ascii_case("poor"));
+    // Earlier summaries may have a health label without a percentage.
+    let poor = health.is_none() && status.is_some_and(|s| s.eq_ignore_ascii_case("poor"));
     if poor || health.is_some_and(|h| h < 60.0) {
         return Some(Detection::new(format!(
             "Battery holds {}% of its design capacity.",
