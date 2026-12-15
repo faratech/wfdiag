@@ -522,3 +522,75 @@ fn an_asynchronous_scan_start_failure_ends_the_deferred_request_once() {
     assert_eq!(h.mocks.ai.report.chat.requests().len(), 0);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn cancel_pending_only_stops_the_queued_domain() {
+    use wfdiag_app::ChatEvent;
+    for chat_running in [true, false] {
+        let mut h = boot_ai("independent_cancel");
+        h.commit_scan();
+        let chat = || AppCommand::ChatSend {
+            prompt: "Explain the latest result".into(),
+        };
+        let report = || AppCommand::GenerateReport {
+            force_refresh: true,
+        };
+        let hold = if chat_running {
+            h.mocks.ai.chat.script(
+                AIProvider::Ollama,
+                vec![ScriptedTurn::text("Still chatting")],
+            );
+            h.mocks.ai.chat.hold()
+        } else {
+            script(&h, 1);
+            h.mocks.ai.report.chat.hold()
+        };
+        assert!(
+            h.service
+                .dispatch(if chat_running { chat() } else { report() })
+                .is_accepted()
+        );
+        h.pump_for("active request", |e| {
+            matches!(
+                e,
+                AppEvent::Chat(ChatEvent::Delta { .. })
+                    | AppEvent::Report(ReportEvent::Delta { .. })
+            )
+        });
+        assert!(
+            h.service
+                .dispatch(AppCommand::RequestProviderStatus)
+                .is_accepted()
+        );
+        assert!(
+            h.service
+                .dispatch(if chat_running { report() } else { chat() })
+                .is_accepted()
+        );
+        let intent = h.service.snapshot().ai.pending_intent.clone().unwrap();
+        assert_eq!(intent.is_report(), chat_running);
+        assert!(h.service.dispatch(intent.cancel_command()).is_accepted());
+        assert!(h.service.snapshot().ai.pending_intent.is_none());
+        let events = h.pump_briefly();
+        let cancelled = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    AppEvent::Chat(ChatEvent::Cancelled) | AppEvent::Report(ReportEvent::Cancelled)
+                )
+            })
+            .count();
+        assert_eq!(cancelled, 1, "cancel only the pending request");
+        assert_eq!(h.service.snapshot().ai.chat.streaming, chat_running);
+        assert_eq!(h.service.snapshot().ai.report.generating, !chat_running);
+        hold.cancel();
+        h.pump_for("other work finishes", |ev| {
+            matches!(
+                ev,
+                AppEvent::Chat(ChatEvent::Done { .. }) | AppEvent::Report(ReportEvent::Done { .. })
+            )
+        });
+        h.shutdown(Duration::from_secs(2));
+    }
+}

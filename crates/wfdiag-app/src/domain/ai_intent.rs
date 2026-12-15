@@ -29,6 +29,15 @@ pub enum PendingAiIntent {
 }
 
 impl PendingAiIntent {
+    /// Cancelling this queued request must leave any other active work alone.
+    #[must_use]
+    pub const fn cancel_command(&self) -> crate::AppCommand {
+        match self {
+            Self::Chat { .. } => crate::AppCommand::ChatCancel,
+            Self::Report { .. } => crate::AppCommand::CancelReport,
+        }
+    }
+
     /// Whether this is a chat message.
     #[must_use]
     pub const fn is_chat(&self) -> bool {

@@ -519,13 +519,15 @@ impl AiScreen {
     }
 
     pub(crate) fn cancel_pending_intent(&mut self, cx: &mut ScreenCx<'_>) {
-        if self.pending_intent.is_none() {
+        let Some(intent) = self.pending_intent.as_ref() else {
+            return;
+        };
+        let busy = cx.scan.busy;
+        let outcome = cx.dispatch(intent.cancel_command());
+        if !outcome.is_accepted() {
+            cx.report_rejection(&outcome);
             return;
         }
-        let busy = cx.scan.busy;
-        // A parked intent is dropped by cancelling whichever turn owns it.
-        let _ = cx.dispatch(AppCommand::ChatCancel);
-        let _ = cx.dispatch(AppCommand::CancelReport);
         cx.status(if busy {
             "AI request cancelled · the active diagnostic scan will continue".to_string()
         } else {
