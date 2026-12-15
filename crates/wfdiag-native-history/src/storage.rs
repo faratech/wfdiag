@@ -615,7 +615,7 @@ impl ScanStorage {
         // write that failed after the full scan was committed. Checking only
         // that indexed entries still existed missed orphaned scan files and
         // made otherwise valid history permanently invisible.
-        let stored_scan_ids: std::collections::HashSet<String> = self
+        let mut stored_scan_ids: std::collections::HashSet<String> = self
             .encrypted_storage
             .list_files()
             .map_err(|e| DiagError::storage("list_scans", e.to_string()))?
@@ -631,10 +631,10 @@ impl ScanStorage {
                 .encrypted_storage
                 .load_internal::<Vec<String>>(UNREADABLE_INDEX_ID)
             && summaries.len() + unreadable.len() == stored_scan_ids.len()
-            && summaries
-                .iter()
-                .all(|summary| stored_scan_ids.contains(&summary.id))
-            && unreadable.iter().all(|id| stored_scan_ids.contains(id))
+            // Consume each ID once: duplicate rows or a readable/unreadable
+            // overlap must never hide another scan with the same total count.
+            && summaries.iter().all(|summary| stored_scan_ids.remove(&summary.id))
+            && unreadable.iter().all(|id| stored_scan_ids.remove(id))
         {
             summaries.sort_by_key(|summary| std::cmp::Reverse(summary.timestamp));
             return Ok(summaries);
@@ -646,11 +646,22 @@ impl ScanStorage {
     fn rebuild_summary_index(&self) -> Result<Vec<ScanSummary>, String> {
         let mut summaries = Vec::new();
 
-        let scan_ids = self
+        let mut scan_ids = self
             .encrypted_storage
             .list_files()
             .map_err(|e| DiagError::storage("list_scans", e.to_string()))?;
 
+        // Timestamps have whole-second precision. Preserve the previous
+        // order for ties, even when another scan caused a rebuild.
+        let order: HashMap<_, _> = self
+            .encrypted_storage
+            .load_internal::<Vec<ScanSummary>>(SUMMARY_INDEX_ID)
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| (row.id, index))
+            .collect();
+        scan_ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
         let mut unreadable = Vec::new();
         for scan_id in scan_ids
             .into_iter()
@@ -1732,6 +1743,57 @@ mod tests {
         assert!(storage.update_case(case).is_err());
         assert_eq!(storage.list_scans().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn index_fixture(label: &str, limit: u32) -> (PathBuf, ScanStorage) {
+        let dir = std::env::temp_dir().join(format!(
+            "wfdiag_history_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = ScanStorage::new_in(dir.clone(), move || (true, limit), Vec::new).unwrap();
+        (dir, storage)
+    }
+
+    #[test]
+    fn recovery_keeps_tied_scan_order_and_retains_the_right_neighbor() {
+        let (dir, storage) = index_fixture("same_second_recovery", 2);
+        for name in ["a_older", "z_newer"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        assert_eq!(storage.list_scans().unwrap()[0].id, "z_newer");
+        fs::write(dir.join("unreadable.enc"), b"broken").unwrap();
+        assert_eq!(storage.list_scans().unwrap()[0].id, "z_newer");
+        storage
+            .save_scan(&scan("latest", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        assert!(storage.load_scan("z_newer").is_ok());
+        assert!(storage.load_scan("a_older").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn duplicate_index_entries_cannot_hide_an_existing_scan() {
+        let (dir, storage) = index_fixture("duplicate", 30);
+        for name in ["a", "b"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        let entry = storage.list_scans().unwrap()[0].clone();
+        storage
+            .encrypted_storage
+            .store_internal(SUMMARY_INDEX_ID, &vec![entry.clone(), entry])
+            .unwrap();
+        let rows = storage.list_scans().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].id, rows[1].id);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
