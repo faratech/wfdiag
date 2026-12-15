@@ -123,6 +123,8 @@ pub fn render_email_compose_uri(payload: &EmailPayload) -> String {
 /// Typed request variants supported by the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportRequestKind {
+    /// A consent preview. No delivery happens in the renderer.
+    Review(Box<crate::sharing::ShareRequest>),
     /// Report payload used by support-package generation and other callers
     /// that need the renderer's undecorated JSON, text, or HTML output.
     Report {
@@ -221,7 +223,7 @@ pub fn format_json_value(value: &serde_json::Value, indent_level: usize) -> Stri
     }
 }
 
-fn html_escape(value: &str) -> String {
+pub(crate) fn html_escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -245,7 +247,7 @@ where
             let result = result.borrow();
             let value = serde_json::json!({
                 "success": result.success,
-                "error": result.error,
+                "error": result.error.as_ref().map(|_|"Details withheld"),
                 "duration_ms": result.duration_ms,
             });
             (task_id.clone(), value)
@@ -322,7 +324,7 @@ where
                                 }
                             }
                         }
-                    } else if let Some(error) = &result.error {
+                    } else if include_raw && let Some(error) = &result.error {
                         text.push_str(&format!("  Error: {error}\n"));
                     }
 
@@ -402,7 +404,7 @@ where
                             }
                             html.push_str("</div>\n");
                         }
-                    } else if let Some(error) = &result.error {
+                    } else if include_raw && let Some(error) = &result.error {
                         html.push_str(&format!(
                             "<div class=\"error-msg\">Error: {}</div>\n",
                             html_escape(error)
@@ -467,7 +469,7 @@ where
     R: Borrow<TaskResult> + Serialize,
 {
     let report = render_report(format, include_raw, results, tasks)?;
-    if format != ReportFormat::Text {
+    if format != ReportFormat::Text || !include_raw {
         return Ok(report);
     }
 
@@ -530,18 +532,13 @@ where
     forum_post(metadata, &render_text(results, &task_map(tasks), false))
 }
 
-fn forum_post(metadata: &ExportMetadata, content: &str) -> String {
+fn forum_post(_: &ExportMetadata, content: &str) -> String {
     format!(
-        "[B]WindowsForum Diagnostic Report[/B]\n[CODE]\nGenerated: {}\nComputer: {}\nOS: {}\nAdmin Mode: {}\n\n{}\n[/CODE]\n\n[I]Generated using WindowsForum Diagnostics Tool[/I]",
-        metadata.generated,
-        metadata.computer_name,
-        metadata.os_version,
-        if metadata.is_admin { "Yes" } else { "No" },
-        content
+        "[B]WindowsForum Diagnostic Report[/B]\\n[CODE]\\n{content}\\n[/CODE]\\n\\n[I]Generated using WindowsForum Diagnostics Tool[/I]"
     )
 }
 
-/// Render the raw `[CODE]` clipboard payload used by Copy Report.
+/// Copy Report has the same privacy floor as a public forum post.
 #[must_use]
 pub fn render_forum_clipboard<R>(
     metadata: &ExportMetadata,
@@ -551,15 +548,7 @@ pub fn render_forum_clipboard<R>(
 where
     R: Borrow<TaskResult>,
 {
-    let content = render_text(results, &task_map(tasks), true);
-    format!(
-        "[CODE]\n=== WindowsForum Diagnostic Report ===\nGenerated: {}\nComputer: {}\nOS: {}\nAdmin Mode: {}\n{}\n[/CODE]",
-        metadata.generated,
-        metadata.computer_name,
-        metadata.os_version,
-        if metadata.is_admin { "Yes" } else { "No" },
-        content
-    )
+    render_windows_forum_post(metadata, results, tasks)
 }
 
 /// Render the shipping email subject, clipboard body, and short mail body.
@@ -575,16 +564,10 @@ where
     email_payload(metadata, &render_text(results, &task_map(tasks), false))
 }
 
-fn email_payload(metadata: &ExportMetadata, content: &str) -> EmailPayload {
+fn email_payload(_: &ExportMetadata, content: &str) -> EmailPayload {
     EmailPayload {
-        subject: format!(
-            "Diagnostic Report - {} - {}",
-            metadata.computer_name, metadata.local_date
-        ),
-        clipboard_body: format!(
-            "WindowsForum Diagnostic Report\n\nGenerated: {}\nComputer: {}\nOS: {}\n\n{}",
-            metadata.generated, metadata.computer_name, metadata.os_version, content
-        ),
+        subject: "WindowsForum Diagnostic Report".into(),
+        clipboard_body: format!("WindowsForum Diagnostic Report\\n\\n{content}"),
         mailto_body: "[Report copied to clipboard - paste here with Ctrl+V]".to_string(),
     }
 }
@@ -619,6 +602,7 @@ where
     R: Borrow<TaskResult> + Serialize,
 {
     match kind {
+        ExportRequestKind::Review(request) => request.render(results, tasks, overview),
         ExportRequestKind::Report {
             format,
             include_raw,
@@ -892,52 +876,29 @@ mod tests {
     }
 
     #[test]
-    fn forum_and_email_payloads_match_shipping_goldens() {
-        let results = results("ignored when redacted");
-        let forum = render_windows_forum_post(&metadata(), &results, &tasks());
-        assert_eq!(
-            forum,
-            concat!(
-                "[B]WindowsForum Diagnostic Report[/B]\n",
-                "[CODE]\n",
-                "Generated: 8/30/2026, 1:02:03 PM\n",
-                "Computer: TEST-PC\n",
-                "OS: Windows 11 Pro (25H2)\n",
-                "Admin Mode: Yes\n",
-                "\n",
-                "\n=== System ===\n\n",
-                "Operating System:\n",
-                "  Status: Collected\n",
-                "  Duration: 12 ms\n",
-                "\n",
-                "\n[/CODE]\n",
-                "\n",
-                "[I]Generated using WindowsForum Diagnostics Tool[/I]"
-            )
-        );
-
+    fn public_envelopes_exclude_host_identity_and_error_text() {
+        let mut results = results("private task payload");
+        let task = results.get_mut("os_info").unwrap();
+        task.success = false;
+        task.error = Some("C:\\\\Users\\\\secret-user".into());
         let email = render_email(&metadata(), &results, &tasks());
+        assert_eq!(email.subject, "WindowsForum Diagnostic Report");
+        let post = render_windows_forum_post(&metadata(), &results, &tasks());
+        assert!(post.starts_with("[B]WindowsForum Diagnostic Report[/B]\\n[CODE]"));
+        assert!(post.contains("Status: Failed"));
         assert_eq!(
-            email,
-            EmailPayload {
-                subject: "Diagnostic Report - TEST-PC - 8/30/2026".to_string(),
-                clipboard_body: concat!(
-                    "WindowsForum Diagnostic Report\n",
-                    "\n",
-                    "Generated: 8/30/2026, 1:02:03 PM\n",
-                    "Computer: TEST-PC\n",
-                    "OS: Windows 11 Pro (25H2)\n",
-                    "\n",
-                    "\n=== System ===\n\n",
-                    "Operating System:\n",
-                    "  Status: Collected\n",
-                    "  Duration: 12 ms\n",
-                    "\n"
-                )
-                .to_string(),
-                mailto_body: "[Report copied to clipboard - paste here with Ctrl+V]".to_string(),
-            }
+            post,
+            render_forum_clipboard(&metadata(), &results, &tasks())
         );
+        let mut all = vec![post, email.subject, email.clipboard_body, email.mailto_body];
+        for format in [ReportFormat::Html, ReportFormat::Text, ReportFormat::Json] {
+            all.push(render_saved_report(format, false, &metadata(), &results, &tasks()).unwrap());
+        }
+        for output in all {
+            for private in ["TEST-PC", "secret-user", "private task payload", "25H2"] {
+                assert!(!output.contains(private));
+            }
+        }
     }
 
     #[test]
@@ -982,26 +943,11 @@ mod tests {
     }
 
     #[test]
-    fn copy_report_payload_keeps_raw_output_and_exact_code_envelope() {
+    fn copy_report_never_includes_private_output() {
         let clipboard = render_forum_clipboard(&metadata(), &results("raw payload"), &tasks());
-        assert_eq!(
-            clipboard,
-            concat!(
-                "[CODE]\n",
-                "=== WindowsForum Diagnostic Report ===\n",
-                "Generated: 8/30/2026, 1:02:03 PM\n",
-                "Computer: TEST-PC\n",
-                "OS: Windows 11 Pro (25H2)\n",
-                "Admin Mode: Yes\n",
-                "\n=== System ===\n\n",
-                "Operating System:\n",
-                "  Status: Collected\n",
-                "  Duration: 12 ms\n",
-                "raw payload\n",
-                "\n",
-                "\n[/CODE]"
-            )
-        );
+        assert!(!clipboard.contains("raw payload"));
+        assert!(!clipboard.contains("TEST-PC"));
+        assert!(clipboard.contains("Status: Collected"));
     }
 
     #[test]

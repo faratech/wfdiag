@@ -1,0 +1,582 @@
+//! Public and support profiles construct an allowlisted document. They do
+//! not search and replace secrets in arbitrary WMI output. Private files are
+//! a separate, local-only choice and never the default.
+use crate::{
+    EmailPayload, ExportError, ExportMetadata, ExportPayload, ExportTask, ReportFormat, TaskResult,
+    render_saved_report, render_support_package, renderer::html_escape,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{borrow::Borrow, collections::HashMap, sync::Arc};
+use wfdiag_native_issues::{IssueSeverity, catalog, guidance::Case, overview::ScanOverview};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Privacy {
+    #[default]
+    Public,
+    Support,
+    Private,
+}
+impl Privacy {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Public => "Public",
+            Self::Support => "Support",
+            Self::Private => "Private file",
+        }
+    }
+    #[must_use]
+    pub const fn disclosure(self) -> &'static str {
+        match self {
+            Self::Public => {
+                "Excludes computer and user names, IP addresses, paths, serial numbers, raw errors and output, personal notes, exact times and AI conversations."
+            }
+            Self::Support => {
+                "Adds numeric build and hardware details, diagnostic codes and check status. Excludes computer and user names, IP addresses, paths, serial numbers, raw errors and output, personal notes and AI conversations."
+            }
+            Self::Private => {
+                "Local file only. Includes original diagnostic output and errors. It may reveal names, addresses, paths, serial numbers and environment values. Keep it private."
+            }
+        }
+    }
+    #[must_use]
+    pub const fn sections(self) -> &'static [Section] {
+        use Section::{Attempts, Checks, Codes, Coverage, Findings, Symptom, System};
+        match self {
+            Self::Public => &[Symptom, Findings, Coverage, Attempts],
+            Self::Support => &[Symptom, Findings, Coverage, Attempts, System, Codes, Checks],
+            Self::Private => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    System,
+    Symptom,
+    Findings,
+    Coverage,
+    Attempts,
+    Codes,
+    Checks,
+}
+impl Section {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "System basics",
+            Self::Symptom => "Symptom",
+            Self::Findings => "Findings",
+            Self::Coverage => "Coverage",
+            Self::Attempts => "Steps and results",
+            Self::Codes => "Diagnostic codes",
+            Self::Checks => "Check status",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Forum,
+    Clipboard,
+    Email,
+    File(ReportFormat),
+    Package,
+}
+impl Destination {
+    #[must_use]
+    pub const fn allows_private(self) -> bool {
+        matches!(self, Self::File(_) | Self::Package)
+    }
+    #[must_use]
+    pub const fn confirm_label(self) -> &'static str {
+        match self {
+            Self::Forum => "Copy and open forum",
+            Self::Clipboard => "Copy report",
+            Self::Email => "Copy and open draft",
+            Self::File(_) => "Save this file",
+            Self::Package => "Save all three files",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Selection {
+    pub privacy: Privacy,
+    pub excluded: Vec<Section>,
+}
+impl Selection {
+    #[must_use]
+    pub fn includes(&self, section: Section) -> bool {
+        self.privacy.sections().contains(&section) && !self.excluded.contains(&section)
+    }
+    /// Keep at least one meaningful section selected.
+    pub fn toggle(&mut self, section: Section) {
+        if self.includes(section) {
+            if self
+                .privacy
+                .sections()
+                .iter()
+                .any(|&other| other != section && self.includes(other))
+            {
+                self.excluded.push(section);
+            }
+        } else {
+            self.excluded.retain(|s| *s != section);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareRequest {
+    pub target: Destination,
+    pub selection: Selection,
+    metadata: ExportMetadata,
+    case: Option<Arc<Case>>,
+}
+impl ShareRequest {
+    #[must_use]
+    pub const fn new(target: Destination, selection: Selection, metadata: ExportMetadata) -> Self {
+        Self {
+            target,
+            selection,
+            metadata,
+            case: None,
+        }
+    }
+    pub fn attach_case(&mut self, case: Option<Arc<Case>>) {
+        self.case = case;
+    }
+
+    pub(crate) fn render<R: Borrow<TaskResult> + Serialize>(
+        &self,
+        results: &HashMap<String, R>,
+        tasks: &[ExportTask],
+        overview: &ScanOverview,
+    ) -> Result<ExportPayload, ExportError> {
+        if self.selection.privacy == Privacy::Private {
+            return match self.target {
+                Destination::File(format) => {
+                    render_saved_report(format, true, &self.metadata, results, tasks)
+                        .map(ExportPayload::Report)
+                }
+                Destination::Package => {
+                    render_support_package(true, results, tasks).map(ExportPayload::SupportPackage)
+                }
+                _ => Err(ExportError::InvalidSelection),
+            };
+        }
+        let mut sections = Vec::new();
+        for &section in self.selection.privacy.sections() {
+            if self.selection.includes(section) {
+                let lines = section_lines(section, self.case.as_deref(), overview, results, tasks);
+                sections.push((section.label(), lines));
+            }
+        }
+        if sections.is_empty() {
+            return Err(ExportError::InvalidSelection);
+        }
+        let mut body = String::from("WindowsForum Diagnostics\n");
+        for (label, lines) in &sections {
+            body.push('\n');
+            body.push_str(label);
+            body.push('\n');
+            for line in lines {
+                body.push_str("• ");
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        let document = |format| match format {
+            ReportFormat::Text => Ok(body.clone()),
+            ReportFormat::Html => Ok(format!(
+                "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>WindowsForum Diagnostics</title><pre>{}</pre></html>",
+                html_escape(&body)
+            )),
+            ReportFormat::Json => serde_json::to_string_pretty(
+                &sections
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
+            .map_err(|e| ExportError::Serialization(e.to_string())),
+        };
+        Ok(match self.target {
+            Destination::Forum => ExportPayload::WindowsForumPost(format!(
+                "[B]Help with my PC[/B]\n[CODE]\n{body}[/CODE]\n\nWhat should I try next?"
+            )),
+            Destination::Clipboard => ExportPayload::ForumClipboard(body),
+            Destination::Email => ExportPayload::Email(EmailPayload {
+                subject: "WindowsForum Diagnostics".into(),
+                clipboard_body: body,
+                mailto_body: "Paste the reviewed diagnostic summary here with Ctrl+V.".into(),
+            }),
+            Destination::File(format) => ExportPayload::Report(document(format)?),
+            Destination::Package => ExportPayload::SupportPackage(crate::SupportPackagePayload {
+                json: document(ReportFormat::Json)?,
+                text: document(ReportFormat::Text)?,
+                html: document(ReportFormat::Html)?,
+            }),
+        })
+    }
+}
+
+/// Project counters only. Computer, adapter, account and device strings
+/// must never be copied from WMI into a support summary.
+fn system_basics<R: Borrow<TaskResult>>(results: &HashMap<String, R>) -> Vec<String> {
+    let data = |id: &str| -> Option<Value> {
+        let task = results.get(id)?.borrow();
+        task.success
+            .then(|| serde_json::from_str::<Value>(&task.output).ok())
+            .flatten()
+    };
+    let number = |v: &Value| {
+        v.as_u64()
+            .or_else(|| v.as_str()?.trim().parse::<u64>().ok())
+    };
+    let mut facts = vec![];
+    if let Some(os) = data("os_info")
+        && let Some(row) = os.get(0)
+        && let Some(build) = number(&row["BuildNumber"])
+            .or_else(|| number(&row["CurrentBuild"]))
+            .filter(|n| (1_000..=999_999).contains(n))
+    {
+        let revision = number(&row["UBR"])
+            .filter(|v| *v <= 999_999)
+            .map_or_else(String::new, |v| format!(".{v}"));
+        facts.push(format!("Windows build {build}{revision}"));
+    }
+    if let Some(computer) = data("comp_system")
+        && let Some(row) = computer.get(0)
+    {
+        if let Some(n) =
+            number(&row["NumberOfLogicalProcessors"]).filter(|n| (1..=4096).contains(n))
+        {
+            facts.push(format!("{n} logical processors"));
+        }
+        if let Some(bytes) = number(&row["TotalPhysicalMemory"])
+            .filter(|n| (1_073_741_824..=1_u64 << 53).contains(n))
+        {
+            facts.push(format!("{} GiB RAM (rounded)", (bytes + (1 << 29)) >> 30));
+        }
+    }
+    if facts.is_empty() {
+        facts.push("No verified system measurements available.".into());
+    }
+    facts
+}
+
+fn section_lines<R: Borrow<TaskResult>>(
+    section: Section,
+    case: Option<&Case>,
+    overview: &ScanOverview,
+    results: &HashMap<String, R>,
+    tasks: &[ExportTask],
+) -> Vec<String> {
+    let mut lines = vec![];
+    match section {
+        Section::System => return system_basics(results),
+        Section::Symptom => {
+            lines.push(case.map_or("General PC check", Case::title).into());
+            if case.is_some_and(|c| c.symptom_resolved) {
+                lines.push("Marked resolved by the user.".into());
+            }
+        }
+        Section::Findings => {
+            // Use only static catalog labels even if a caller supplied free text.
+            for row in &overview.findings {
+                if let Some(spec) = catalog().iter().find(|s| s.id == row.issue_id) {
+                    let label = match row.severity {
+                        IssueSeverity::Critical => "Critical",
+                        IssueSeverity::Warning => "Warning",
+                        IssueSeverity::Info => "Information",
+                        IssueSeverity::Ok => "Clear",
+                    };
+                    lines.push(format!("{label} · {}", spec.title));
+                }
+            }
+            if lines.is_empty() {
+                lines.push("No findings in the completed checks.".into());
+            }
+        }
+        Section::Coverage => {
+            lines.push(format!(
+                "{} tasks collected · {} failed · {} checks unverified",
+                overview.collected, overview.failed, overview.counts.unknown
+            ));
+            let coverage = overview.coverage_text();
+            if !coverage.is_empty() {
+                lines.push(coverage);
+            }
+        }
+        Section::Attempts => {
+            for action in case.into_iter().flat_map(|c| c.attempts.iter()).take(24) {
+                lines.push(format!("{} · {}", action.label(), action.outcome.label()));
+            }
+            if lines.is_empty() {
+                lines.push("No actions recorded by the app.".into());
+            }
+        }
+        Section::Codes => {
+            for code in case
+                .into_iter()
+                .flat_map(|c| c.insights.codes.iter())
+                .take(12)
+            {
+                if let Some(hex) = code.strip_prefix("0x")
+                    && hex.len() == 8
+                    && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    lines.push(code.clone());
+                }
+            }
+            if lines.is_empty() {
+                lines.push("No diagnostic codes recorded.".into());
+            }
+        }
+        Section::Checks => {
+            // Task names come from the immutable product catalog. Never
+            // iterate dynamic result keys or include errors or durations.
+            for t in tasks {
+                if let Some(r) = results.get(&t.id) {
+                    lines.push(format!(
+                        "{} · {}",
+                        t.name,
+                        if r.borrow().success {
+                            "Collected"
+                        } else {
+                            "Failed"
+                        }
+                    ));
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// Slice one immutable payload for a native, selectable text preview. Every
+/// byte is available, including all three documents of a package. A large
+/// private file must not require a multi-megabyte text control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewPosition {
+    pub document: usize,
+    pub page: usize,
+}
+
+pub struct PreviewPage<'a> {
+    pub label: &'static str,
+    pub text: &'a str,
+    pub pages: usize,
+    pub documents: usize,
+}
+
+impl PreviewPosition {
+    #[must_use]
+    pub fn show(self, payload: &ExportPayload) -> PreviewPage<'_> {
+        let docs = match payload {
+            ExportPayload::ForumClipboard(s) | ExportPayload::WindowsForumPost(s) => {
+                vec![("Clipboard", s.as_str())]
+            }
+            ExportPayload::Email(email) => vec![
+                ("Clipboard", email.clipboard_body.as_str()),
+                ("Draft subject", &email.subject),
+                ("Draft body", &email.mailto_body),
+            ],
+            ExportPayload::SupportPackage(pkg) => vec![
+                ("Text", pkg.text.as_str()),
+                ("JSON", &pkg.json),
+                ("HTML", &pkg.html),
+            ],
+            ExportPayload::Report(s) => vec![("File", s.as_str())],
+        };
+        let (label, body) = docs[self.document.min(docs.len() - 1)];
+        let pages = body.len().div_ceil(4096).max(1);
+        let start = self.page.min(pages - 1) * 4096;
+        let text = &body[body.floor_char_boundary(start)
+            ..body.floor_char_boundary((start + 4096).min(body.len()))];
+        PreviewPage {
+            label,
+            text,
+            pages,
+            documents: docs.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wfdiag_native_issues::{
+        Timestamp,
+        guidance::{Attempt, Insights, Outcome, Symptom},
+        overview::Finding,
+    };
+
+    fn request(target: Destination, privacy: Privacy) -> ShareRequest {
+        let mut request = ShareRequest::new(
+            target,
+            Selection {
+                privacy,
+                excluded: vec![],
+            },
+            ExportMetadata {
+                computer_name: "PRIVATE".into(),
+                is_admin: true,
+                os_version: "PRIVATE".into(),
+                generated: "PRIVATE".into(),
+                local_date: "PRIVATE".into(),
+            },
+        );
+        let mut case = Case::new(
+            "PRIVATE".into(),
+            Timestamp::from_secs(555),
+            Some(Symptom::Update),
+            &[],
+            Insights::default(),
+        );
+        case.note = "PRIVATE".into();
+        case.recording = Some(wfdiag_native_issues::guidance::RecordingNote {
+            at: case.at,
+            summary: "PRIVATE".into(),
+            marks: vec![],
+            nearby: vec![],
+        });
+        case.insights.codes = vec!["0x80070002".into(), "0xPRIVATE!".into()];
+        case.log(Attempt {
+            at: case.at,
+            action_id: "PRIVATE".into(),
+            issue_id: Some("PRIVATE".into()),
+            outcome: Outcome::StillDetected,
+        });
+        request.attach_case(Some(Arc::new(case)));
+        request
+    }
+    fn render(r: &ShareRequest) -> Result<ExportPayload, ExportError> {
+        let tasks = [ExportTask::new("os_info", "Operating system", "System")];
+        let results = HashMap::from([(
+            "os_info".into(),
+            TaskResult {
+                success: false,
+                output: "PRIVATE <tag> [/CODE] 192.0.2.4".into(),
+                error: Some("PRIVATE user path".into()),
+                duration_ms: 917,
+            },
+        )]);
+        let overview = ScanOverview {
+            findings: vec![Finding {
+                title: "PRIVATE".into(),
+                issue_id: "pending_reboot".into(),
+                severity: IssueSeverity::Warning,
+            }],
+            ..ScanOverview::default()
+        };
+        r.render(&results, &tasks, &overview)
+    }
+
+    #[test]
+    fn all_external_and_redacted_file_payloads_drop_dynamic_text() {
+        for target in [
+            Destination::Forum,
+            Destination::Email,
+            Destination::Clipboard,
+            Destination::Package,
+            Destination::File(ReportFormat::Text),
+            Destination::File(ReportFormat::Html),
+            Destination::File(ReportFormat::Json),
+        ] {
+            for privacy in [Privacy::Public, Privacy::Support] {
+                let result = render(&request(target, privacy)).unwrap();
+                let output = format!("{result:?}");
+                for forbidden in ["PRIVATE", "192.0.2.4", "917"] {
+                    assert!(!output.contains(forbidden), "{output}");
+                }
+                assert!(output.contains("Windows Update"));
+                assert!(output.contains("Still detected"));
+                assert!(output.contains("Warning"));
+                assert_eq!(output.contains("0x80070002"), privacy == Privacy::Support);
+                assert_eq!(
+                    output.contains("Operating system"),
+                    privacy == Privacy::Support
+                );
+            }
+        }
+    }
+    #[test]
+    fn system_basics_use_only_bounded_numbers() {
+        let raw = |output: &str| TaskResult {
+            success: true,
+            output: output.into(),
+            error: None,
+            duration_ms: 1,
+        };
+        let evidence = HashMap::from([
+            (
+                "os_info".into(),
+                raw(r#"[{"BuildNumber":"26100","UBR":4610,"UserName":"PRIVATE"}]"#),
+            ),
+            (
+                "comp_system".into(),
+                raw(
+                    r#"[{"NumberOfLogicalProcessors":"8","TotalPhysicalMemory":"17000000000","SerialNumber":"PRIVATE"}]"#,
+                ),
+            ),
+        ]);
+        assert_eq!(
+            system_basics(&evidence),
+            [
+                "Windows build 26100.4610",
+                "8 logical processors",
+                "16 GiB RAM (rounded)"
+            ]
+        );
+        let export = |privacy| {
+            request(Destination::Clipboard, privacy)
+                .render(&evidence, &[], &ScanOverview::default())
+                .unwrap()
+        };
+        assert!(!format!("{:?}", export(Privacy::Public)).contains("26100"));
+        assert!(!format!("{:?}", export(Privacy::Support)).contains("PRIVATE"));
+    }
+
+    #[test]
+    fn raw_output_cannot_be_routed_to_public_destinations() {
+        for target in [
+            Destination::Forum,
+            Destination::Email,
+            Destination::Clipboard,
+        ] {
+            assert_eq!(
+                render(&request(target, Privacy::Private)),
+                Err(ExportError::InvalidSelection)
+            );
+        }
+        let ExportPayload::SupportPackage(pkg) =
+            render(&request(Destination::Package, Privacy::Private)).unwrap()
+        else {
+            panic!("expected package")
+        };
+        assert!(pkg.json.contains("192.0.2.4"));
+    }
+    #[test]
+    fn sections_can_be_omitted_and_all_parts_of_a_package_can_be_reviewed() {
+        let mut req = request(Destination::Package, Privacy::Support);
+        req.selection.toggle(Section::Attempts);
+        req.selection.toggle(Section::Codes);
+        let result = render(&req).unwrap();
+        let mut pos = PreviewPosition::default();
+        for i in 0..3 {
+            pos.document = i;
+            let doc = pos.show(&result);
+            assert_eq!(doc.documents, 3);
+            assert!(doc.text.contains("Windows Update"));
+            assert!(!doc.text.contains("0x80070002") && !doc.text.contains("Still detected"));
+        }
+        let input = "€😄".repeat(5109);
+        let report = ExportPayload::Report(input.clone());
+        let joined = (0..pos.show(&report).pages)
+            .map(|page| PreviewPosition { document: 0, page }.show(&report).text)
+            .collect::<String>();
+        assert_eq!(joined, input);
+    }
+}

@@ -250,6 +250,7 @@ impl WfdiagShell {
             || self.ai.full_scan_consent.is_some()
             || self.ai.cloud_fallback_consent.is_some()
             || self.action_review.open()
+            || self.export.review.is_some()
             || self.settings.subscription_install_prompt.is_some()
             || self.history.clear_confirm
             || self.update_notice.visible

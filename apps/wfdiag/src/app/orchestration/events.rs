@@ -45,6 +45,13 @@ impl WfdiagShell {
             // (status text, focus, notifications, navigation).
             self.fan_out_app_event(&event, context);
             self.sync_ai_stream_timer(context);
+            if matches!(
+                &event,
+                AppEvent::Scan(ScanEvent::Started { .. })
+                    | AppEvent::History(wfdiag_app::HistoryEvent::Cleared)
+            ) {
+                self.dismiss_preview();
+            }
             match event {
                 AppEvent::Started { .. } | AppEvent::Terminated => {}
                 AppEvent::Scan(event) => self.apply_scan_event(&event, context),
@@ -63,7 +70,7 @@ impl WfdiagShell {
                     }
                 }
                 AppEvent::Settings(event) => self.apply_settings_event(event),
-                AppEvent::Export(event) => self.apply_export_event(event, context),
+                AppEvent::Export(event) => self.apply_export_event(event),
                 AppEvent::Update(event) => self.apply_update_event(event, context),
                 AppEvent::System(event) => self.apply_system_event(event, context),
                 AppEvent::WorkerStopped { worker, unexpected } => {
@@ -413,9 +420,9 @@ impl WfdiagShell {
 
     // ---- export --------------------------------------------------------------
 
-    fn apply_export_event(&mut self, event: ExportEvent, context: &ComponentContext<Self>) {
+    fn apply_export_event(&mut self, event: ExportEvent) {
         match event {
-            ExportEvent::Completed { payload } => self.deliver_export_payload(*payload, context),
+            ExportEvent::Completed { payload } => self.receive_preview(*payload),
             ExportEvent::Failed { error } => {
                 self.export.pending = None;
                 self.export.error = Some(error);

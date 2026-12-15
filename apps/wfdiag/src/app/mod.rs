@@ -472,7 +472,7 @@ impl Component for WfdiagShell {
             Message::About(message) => self.route_about(message, context),
             Message::UpdateNotice(message) => self.route_update_notice(message, context),
             Message::Notice(message) => self.route_notice(message),
-            Message::Export(message) => self.route_export(message),
+            Message::Export(message) => self.route_export(message, context),
             Message::Ai(message) => self.route_ai(message, context),
             Message::Diagnostics(message) => self.route_diagnostics(message, context),
             Message::Monitor(message) => self.route_monitor(message, context),
@@ -848,6 +848,7 @@ impl Component for WfdiagShell {
                     action_review_dialog,
                     repair_dialog,
                     subscription_install_dialog,
+                    self.export.preview(&env, context),
                 )),
             ))
             .into()

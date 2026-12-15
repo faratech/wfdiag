@@ -31,6 +31,7 @@ enum WorkerCommand {
 /// Rendering/runtime error independent of any UI framework.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportError {
+    InvalidSelection,
     UnsupportedFormat(String),
     Serialization(String),
     Spawn(String),
@@ -41,6 +42,9 @@ pub enum ExportError {
 impl fmt::Display for ExportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidSelection => formatter.write_str(
+                "Select at least one report section and save private reports to a file.",
+            ),
             Self::UnsupportedFormat(format) => {
                 write!(formatter, "unsupported export format: {format}")
             }

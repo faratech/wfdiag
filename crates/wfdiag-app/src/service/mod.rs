@@ -2041,7 +2041,7 @@ impl AppService {
 
     // ---- export --------------------------------------------------------
 
-    fn export_results(&mut self, kind: ExportRequestKind) -> DispatchOutcome {
+    fn export_results(&mut self, mut kind: ExportRequestKind) -> DispatchOutcome {
         if let Err(reason) = self.require_current_findings() {
             return DispatchOutcome::Rejected(reason);
         }
@@ -2064,6 +2064,9 @@ impl AppService {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let results = self.scan.snapshot().evidence();
+        if let ExportRequestKind::Review(review) = &mut kind {
+            review.attach_case(self.snapshot.guidance.current.clone());
+        }
         match runtime.enqueue(ExportRequest {
             request_id: request.get(),
             kind,

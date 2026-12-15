@@ -12,7 +12,7 @@
 //! 2. cancellation is a silent no-op, a typed failure keeps its status text;
 //! 3. only then dispatch [`AppCommand::ExportResults`], which renders the
 //!    committed evidence on the export worker;
-//! 4. write the payload on a background task.
+//! 4. preview the rendered payload and deliver those exact bytes only on confirmation.
 //!
 //! The clipboard and external-launch deliveries need no destination, so they
 //! go straight to step 3.
@@ -46,10 +46,11 @@ impl WfdiagShell {
             && (self.diagnostics.overview.is_some()
                 || (self.shell.deterministic_visual && !self.diagnostics.results.is_empty()))
             && self.export.pending.is_none()
+            && self.export.review.is_none()
             && !self.export.picker_busy
     }
 
-    fn check_export_readiness(&mut self) -> bool {
+    pub(super) fn check_export_readiness(&mut self) -> bool {
         if self.export_ready() {
             return true;
         }
@@ -62,7 +63,7 @@ impl WfdiagShell {
     }
 
     /// The machine metadata every decorated export carries.
-    fn export_metadata(&mut self) -> Option<ExportMetadata> {
+    pub(super) fn export_metadata(&mut self) -> Option<ExportMetadata> {
         match current_export_date_strings() {
             Ok(dates) => Some(ExportMetadata {
                 generated: dates.generated,
@@ -96,7 +97,11 @@ impl WfdiagShell {
     }
 
     /// Render one payload and remember what to do with it.
-    fn begin_export(&mut self, action: PendingExportAction, kind: ExportRequestKind) -> bool {
+    pub(super) fn begin_export(
+        &mut self,
+        action: PendingExportAction,
+        kind: ExportRequestKind,
+    ) -> bool {
         match self.dispatch(AppCommand::ExportResults {
             kind: Box::new(kind),
         }) {
@@ -121,18 +126,7 @@ impl WfdiagShell {
         ) {
             return;
         }
-        let Some(metadata) = self.export_metadata() else {
-            self.shell.status = "Failed to prepare share. Please try again.".to_string();
-            return;
-        };
-        if self.begin_export(
-            PendingExportAction::ShareToWindowsForum,
-            ExportRequestKind::WindowsForumPost { metadata },
-        ) {
-            self.shell.status = "Preparing report for WindowsForum…".to_string();
-        } else {
-            self.shell.status = "Failed to prepare share. Please try again.".to_string();
-        }
+        self.review_export(PendingExportAction::ShareToWindowsForum);
     }
 
     pub(crate) fn request_email_report(&mut self) {
@@ -142,25 +136,7 @@ impl WfdiagShell {
         ) {
             return;
         }
-        let Some(metadata) = self.export_metadata() else {
-            self.shell.status =
-                "Failed to prepare email. Please try exporting the report instead.".to_string();
-            self.show_notice(NoticeRequest::new(
-                NoticeKind::Error,
-                "Email failed",
-                "Please try exporting the report instead",
-            ));
-            return;
-        };
-        if self.begin_export(
-            PendingExportAction::EmailReport,
-            ExportRequestKind::Email { metadata },
-        ) {
-            self.shell.status = "Preparing email report…".to_string();
-        } else {
-            self.shell.status =
-                "Failed to prepare email. Please try exporting the report instead.".to_string();
-        }
+        self.review_export(PendingExportAction::EmailReport);
     }
 
     pub(crate) fn request_copy_diagnostic_report(&mut self) {
@@ -170,20 +146,7 @@ impl WfdiagShell {
         ) {
             return;
         }
-        let Some(metadata) = self.export_metadata() else {
-            self.shell.status =
-                "Failed to prepare the clipboard report. Please try again.".to_string();
-            return;
-        };
-        if self.begin_export(
-            PendingExportAction::CopyDiagnosticReport,
-            ExportRequestKind::ForumClipboard { metadata },
-        ) {
-            self.shell.status = "Preparing diagnostic report for the clipboard…".to_string();
-        } else {
-            self.shell.status =
-                "Failed to prepare the clipboard report. Please try again.".to_string();
-        }
+        self.review_export(PendingExportAction::CopyDiagnosticReport);
     }
 
     pub(crate) fn request_support_package(&mut self) {
@@ -270,36 +233,10 @@ impl WfdiagShell {
                 };
             }
             (ExportPickerKind::File, SavePickerReply::Export(path)) => {
-                let format = path.format();
-                let Some(metadata) = self.export_metadata() else {
-                    self.shell.status = "Failed to prepare export. Please try again.".to_string();
-                    return;
-                };
-                if self.begin_export(
-                    PendingExportAction::SaveToFile { path },
-                    ExportRequestKind::SavedReport {
-                        format,
-                        include_raw: true,
-                        metadata,
-                    },
-                ) {
-                    self.shell.status =
-                        format!("Preparing {} export…", export_format_label(format));
-                } else {
-                    self.shell.status = "Failed to prepare export. Please try again.".to_string();
-                }
+                self.review_export(PendingExportAction::SaveToFile { path });
             }
             (ExportPickerKind::SupportPackage, SavePickerReply::SupportPackage(paths)) => {
-                if self.begin_export(
-                    PendingExportAction::SupportPackage { paths },
-                    ExportRequestKind::SupportPackage { include_raw: true },
-                ) {
-                    self.shell.status =
-                        "Preparing JSON, TXT, and HTML support reports…".to_string();
-                } else {
-                    self.shell.status =
-                        "Failed to prepare the support package. Please try again.".to_string();
-                }
+                self.review_export(PendingExportAction::SupportPackage { paths });
             }
             // A picker answers only the request it was given; a mismatched
             // pair cannot be produced by `SavePickerHost`.
@@ -309,14 +246,12 @@ impl WfdiagShell {
 
     /// Deliver a rendered payload to the destination chosen before it ran.
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn deliver_export_payload(
+    pub(super) fn deliver_export_payload(
         &mut self,
+        action: PendingExportAction,
         payload: ExportPayload,
         context: &ComponentContext<Self>,
     ) {
-        let Some(action) = self.export.pending.take() else {
-            return;
-        };
         match (action, payload) {
             (PendingExportAction::ShareToWindowsForum, ExportPayload::WindowsForumPost(post)) => {
                 match write_text_to_clipboard(&post) {

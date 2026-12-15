@@ -16,6 +16,11 @@ pub(crate) enum ExportPickerKind {
 /// Everything the export surface can report.
 #[derive(Clone)]
 pub(crate) enum ExportMsg {
+    Profile(wfdiag_native_export::sharing::Privacy),
+    Toggle(wfdiag_native_export::sharing::Section),
+    Preview(wfdiag_native_export::sharing::PreviewPosition),
+    Confirm,
+    Dismiss,
     /// The off-UI-thread save picker answered (#140, #196). The epoch rejects
     /// an answer from a request the user has already superseded.
     PickerFinished {

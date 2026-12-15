@@ -8,8 +8,21 @@ use crate::dialogs::notice::state::{NoticeKind, NoticeRequest};
 
 impl WfdiagShell {
     /// One export message: a finished picker, or a finished write.
-    pub(crate) fn route_export(&mut self, message: ExportMsg) {
+    pub(crate) fn route_export(
+        &mut self,
+        message: ExportMsg,
+        context: &windows_reactor::ComponentContext<Self>,
+    ) {
         match message {
+            ExportMsg::Dismiss => self.dismiss_preview(),
+            ExportMsg::Profile(profile) => self.set_profile(profile),
+            ExportMsg::Toggle(section) => self.toggle_section(section),
+            ExportMsg::Preview(position) => {
+                if let Some(review) = self.export.review.as_mut() {
+                    review.position = position;
+                }
+            }
+            ExportMsg::Confirm => self.confirm_preview(context),
             ExportMsg::PickerFinished {
                 epoch,
                 kind,

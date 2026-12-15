@@ -10,6 +10,8 @@ mod external;
 pub mod path_policy;
 mod renderer;
 mod runtime;
+/// Privacy profiles and immutable report previews.
+pub mod sharing;
 
 pub use external::{ExportDateStrings, ExportExternalAction, resolve_export_external_url};
 pub use renderer::{
