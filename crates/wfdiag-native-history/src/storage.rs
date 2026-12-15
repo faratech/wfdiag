@@ -29,10 +29,8 @@ pub enum KnownGood {
 }
 
 const SUMMARY_INDEX_ID: &str = "_scan_summary_index";
-/// Files that failed to load during the last full rebuild. Recorded so the
-/// fast-path count can still match the file set even when one scan is
-/// permanently unreadable; without it every `list_scans` degraded to a full
-/// decrypt of the whole history directory.
+/// Failed reads are cached separately. An unchanged bad envelope should
+/// not require a full decryption pass over every other scan.
 const UNREADABLE_INDEX_ID: &str = "_scan_unreadable_index";
 
 /// An acknowledged write may have been skipped by the live retention
@@ -78,6 +76,30 @@ pub struct ScanSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub tags: Vec<String>,
+}
+
+/// A cheap change detector for the encrypted index only. Never used as
+/// authorization to open, delete or overwrite a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct FileStamp {
+    bytes: u64,
+    modified: std::time::Duration,
+}
+
+/// Retain the old summary fields for older readers. Entries from an older
+/// cache have no stamp, so each is refreshed once from the actual envelope.
+#[derive(Clone, Serialize, Deserialize)]
+struct IndexedScan {
+    #[serde(flatten)]
+    summary: ScanSummary,
+    #[serde(default)]
+    stamp: Option<FileStamp>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UnreadableScan {
+    id: String,
+    stamp: Option<FileStamp>,
 }
 
 // Simplified comparison result
@@ -609,117 +631,128 @@ impl ScanStorage {
     }
 
     pub fn list_scans(&self) -> Result<Vec<ScanSummary>, String> {
-        println!("Listing encrypted scans");
+        Ok(self
+            .indexed_scans()?
+            .into_iter()
+            .map(|row| row.summary)
+            .collect())
+    }
 
-        // Listing encrypted filenames is cheap and lets us detect an index
-        // write that failed after the full scan was committed. Checking only
-        // that indexed entries still existed missed orphaned scan files and
-        // made otherwise valid history permanently invisible.
-        let mut stored_scan_ids: std::collections::HashSet<String> = self
+    // Called only for an enumerated file or a successfully stored scan ID.
+    fn file_stamp(&self, id: &str) -> Option<FileStamp> {
+        let info = fs::metadata(self.storage_dir.join(format!("{id}.enc"))).ok()?;
+        Some(FileStamp {
+            bytes: info.len(),
+            modified: info
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?,
+        })
+    }
+
+    fn indexed_scans(&self) -> Result<Vec<IndexedScan>, String> {
+        let mut stored: std::collections::BTreeSet<String> = self
             .encrypted_storage
             .list_files()
             .map_err(|e| DiagError::storage("list_scans", e.to_string()))?
             .into_iter()
             .filter(|id| id != SUMMARY_INDEX_ID && id != UNREADABLE_INDEX_ID && id != KNOWN_GOOD_ID)
             .collect();
-
-        if self.encrypted_storage.exists_internal(SUMMARY_INDEX_ID)
-            && let Ok(mut summaries) = self
-                .encrypted_storage
-                .load_internal::<Vec<ScanSummary>>(SUMMARY_INDEX_ID)
-            && let Ok(unreadable) = self
-                .encrypted_storage
-                .load_internal::<Vec<String>>(UNREADABLE_INDEX_ID)
-            && summaries.len() + unreadable.len() == stored_scan_ids.len()
-            // Consume each ID once: duplicate rows or a readable/unreadable
-            // overlap must never hide another scan with the same total count.
-            && summaries.iter().all(|summary| stored_scan_ids.remove(&summary.id))
-            && unreadable.iter().all(|id| stored_scan_ids.remove(id))
-        {
-            summaries.sort_by_key(|summary| std::cmp::Reverse(summary.timestamp));
-            return Ok(summaries);
-        }
-
-        self.rebuild_summary_index()
-    }
-
-    fn rebuild_summary_index(&self) -> Result<Vec<ScanSummary>, String> {
-        let mut summaries = Vec::new();
-
-        let mut scan_ids = self
+        let cached = self
             .encrypted_storage
-            .list_files()
-            .map_err(|e| DiagError::storage("list_scans", e.to_string()))?;
-
-        // Timestamps have whole-second precision. Preserve the previous
-        // order for ties, even when another scan caused a rebuild.
-        let order: HashMap<_, _> = self
+            .load_internal::<Vec<IndexedScan>>(SUMMARY_INDEX_ID);
+        let unavailable = self
             .encrypted_storage
-            .load_internal::<Vec<ScanSummary>>(SUMMARY_INDEX_ID)
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| (row.id, index))
-            .collect();
-        scan_ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+            .load_internal::<Vec<UnreadableScan>>(UNREADABLE_INDEX_ID);
+        let mut changed = cached.is_err() || unavailable.is_err();
+        let mut rows = Vec::new();
         let mut unreadable = Vec::new();
-        for scan_id in scan_ids
-            .into_iter()
-            .filter(|id| id != SUMMARY_INDEX_ID && id != UNREADABLE_INDEX_ID && id != KNOWN_GOOD_ID)
-        {
-            match self.load_scan(&scan_id) {
-                Ok(scan) => {
-                    summaries.push(Self::summary_for(&scan));
-                }
-                Err(_) => {
-                    // Keep going: one unreadable scan must not fail the whole
-                    // history listing. Recording the id keeps the summary and
-                    // unreadable counts aligned with the file set so the fast
-                    // path stays usable.
-                    unreadable.push(scan_id);
-                }
+        // Consume each ID once. Keep the previous order for same-second
+        // scans even if another entry is damaged, replaced or restored.
+        for row in cached.unwrap_or_default() {
+            let id = &row.summary.id;
+            if !stored.remove(id) {
+                changed = true;
+                continue;
+            }
+            let stamp = self.file_stamp(id);
+            if stamp.is_some() && stamp == row.stamp {
+                rows.push(row);
+            } else {
+                changed = true;
+                self.index_one(id, stamp, &mut rows, &mut unreadable);
             }
         }
+        for item in unavailable.unwrap_or_default() {
+            if !stored.remove(&item.id) {
+                changed = true;
+                continue;
+            }
+            let stamp = self.file_stamp(&item.id);
+            if stamp.is_some() && stamp == item.stamp {
+                unreadable.push(item);
+            } else {
+                changed = true;
+                self.index_one(&item.id, stamp, &mut rows, &mut unreadable);
+            }
+        }
+        for id in stored {
+            changed = true;
+            self.index_one(&id, self.file_stamp(&id), &mut rows, &mut unreadable);
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.summary.timestamp));
+        if changed {
+            self.encrypted_storage
+                .store_internal(SUMMARY_INDEX_ID, &rows)
+                .map_err(|e| DiagError::storage("write_summary_index", e.to_string()))?;
+            self.encrypted_storage
+                .store_internal(UNREADABLE_INDEX_ID, &unreadable)
+                .map_err(|e| DiagError::storage("write_unreadable_index", e.to_string()))?;
+        }
+        Ok(rows)
+    }
 
-        // Sort by timestamp (newest first)
-        summaries.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
-
-        self.encrypted_storage
-            .store_internal(SUMMARY_INDEX_ID, &summaries)
-            .map_err(|error| DiagError::storage("write_summary_index", error.to_string()))?;
-        self.encrypted_storage
-            .store_internal(UNREADABLE_INDEX_ID, &unreadable)
-            .map_err(|error| DiagError::storage("write_unreadable_index", error.to_string()))?;
-
-        Ok(summaries)
+    fn index_one(
+        &self,
+        id: &str,
+        stamp: Option<FileStamp>,
+        rows: &mut Vec<IndexedScan>,
+        unreadable: &mut Vec<UnreadableScan>,
+    ) {
+        match self.load_scan(id) {
+            Ok(scan) => rows.push(IndexedScan {
+                summary: Self::summary_for(&scan),
+                stamp,
+            }),
+            Err(_) => unreadable.push(UnreadableScan {
+                id: id.to_owned(),
+                stamp,
+            }),
+        }
     }
 
     fn upsert_summary(&self, summary: ScanSummary, new_scan: bool) -> Result<(), String> {
-        let mut summaries = if self.encrypted_storage.exists_internal(SUMMARY_INDEX_ID) {
-            match self
-                .encrypted_storage
-                .load_internal::<Vec<ScanSummary>>(SUMMARY_INDEX_ID)
-            {
-                Ok(summaries) => summaries,
-                Err(_) => self.rebuild_summary_index()?,
-            }
-        } else {
-            self.rebuild_summary_index()?
+        let mut rows = self
+            .encrypted_storage
+            .load_internal::<Vec<IndexedScan>>(SUMMARY_INDEX_ID)
+            .unwrap_or_default();
+        let row = IndexedScan {
+            stamp: self.file_stamp(&summary.id),
+            summary,
         };
-        // The envelope stores whole seconds. Preserve insertion order
-        // within a tie across saves, metadata edits and subsequent loads.
         if new_scan {
-            summaries.retain(|existing| existing.id != summary.id);
-            summaries.insert(0, summary);
-        } else if let Some(existing) = summaries.iter_mut().find(|entry| entry.id == summary.id) {
-            *existing = summary;
+            rows.retain(|old| old.summary.id != row.summary.id);
+            rows.insert(0, row);
+        } else if let Some(old) = rows.iter_mut().find(|old| old.summary.id == row.summary.id) {
+            *old = row;
         } else {
-            summaries.push(summary);
+            rows.push(row);
         }
-        summaries.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
+        rows.sort_by_key(|item| std::cmp::Reverse(item.summary.timestamp));
         self.encrypted_storage
-            .store_internal(SUMMARY_INDEX_ID, &summaries)
-            .map_err(|error| DiagError::storage("write_summary_index", error.to_string()).into())
+            .store_internal(SUMMARY_INDEX_ID, &rows)
+            .map_err(|e| DiagError::storage("write_summary_index", e.to_string()).into())
     }
 
     pub fn compare_scans(
@@ -1228,7 +1261,7 @@ impl ScanStorage {
     }
 
     fn cleanup_old_scans(&self) -> Result<(), String> {
-        let summaries = self.list_scans()?;
+        let summaries = self.indexed_scans()?;
         let (_, configured_limit) = (self.retention_provider)();
         let max_scans = configured_limit.clamp(1, 500) as usize;
 
@@ -1241,7 +1274,8 @@ impl ScanStorage {
 
             // Remove oldest scans (summaries are already sorted newest first)
             let mut failed_deletions = Vec::new();
-            for summary in summaries.iter().skip(max_scans) {
+            for entry in summaries.iter().skip(max_scans) {
+                let summary = &entry.summary;
                 if let Err(e) = self.encrypted_storage.delete(&summary.id) {
                     println!(
                         "Warning: Failed to remove old encrypted scan '{}': {}",
@@ -1250,18 +1284,18 @@ impl ScanStorage {
                     // Keep the summary visible so a later cleanup can retry;
                     // dropping it from the index would strand an encrypted
                     // file that users could no longer see or clear normally.
-                    failed_deletions.push(summary.clone());
+                    failed_deletions.push(entry.clone());
                 } else {
                     println!("Removed old encrypted scan: {}", summary.id);
                 }
             }
 
-            let mut retained: Vec<ScanSummary> = summaries.into_iter().take(max_scans).collect();
+            let mut retained: Vec<IndexedScan> = summaries.into_iter().take(max_scans).collect();
             if self.encrypted_storage.exists_internal(KNOWN_GOOD_ID)
                 && let Ok(id) = self
                     .encrypted_storage
                     .load_internal::<String>(KNOWN_GOOD_ID)
-                && !retained.iter().any(|row| row.id == id)
+                && !retained.iter().any(|row| row.summary.id == id)
             {
                 self.encrypted_storage
                     .delete_internal(KNOWN_GOOD_ID)
@@ -1285,10 +1319,10 @@ impl ScanStorage {
         if original.timestamp != at {
             return Err("This session changed. Refresh History and review it again.".into());
         }
-        let mut rows = self.list_scans()?;
+        let mut rows = self.indexed_scans()?;
         let Some(index) = rows
             .iter()
-            .position(|row| row.id == id && row.timestamp == at)
+            .position(|row| row.summary.id == id && row.summary.timestamp == at)
         else {
             return Err("Select a saved session from History.".into());
         };
@@ -1299,7 +1333,7 @@ impl ScanStorage {
                 .load_internal::<String>(KNOWN_GOOD_ID)
                 .is_ok_and(|chosen| chosen == id);
         // Write the smaller index first. Any interruption before unlinking
-        // leaves the original file recoverable via list_scans' count check.
+        // leaves the original file recoverable via the next directory reconciliation.
         storage
             .store_internal(SUMMARY_INDEX_ID, &rows)
             .map_err(|e| e.to_string())?;
@@ -1793,6 +1827,98 @@ mod tests {
         let rows = storage.list_scans().unwrap();
         assert_eq!(rows.len(), 2);
         assert_ne!(rows[0].id, rows[1].id);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_history_indexes_upgrade_without_touching_the_saved_scan() {
+        let (dir, storage) = index_fixture("old_index", 30);
+        let row = scan("original", vec![("logical_disk", result(true, "original"))]);
+        storage.save_scan(&row).unwrap();
+        let old = storage.list_scans().unwrap();
+        let data = fs::read(dir.join("original.enc")).unwrap();
+        // An older writer stored plain summaries and a list of unreadable IDs.
+        storage
+            .encrypted_storage
+            .store_internal(SUMMARY_INDEX_ID, &old)
+            .unwrap();
+        storage
+            .encrypted_storage
+            .store_internal(UNREADABLE_INDEX_ID, &vec!["missing"])
+            .unwrap();
+        assert_eq!(storage.list_scans().unwrap()[0].id, "original");
+        let index = dir.join(format!("{SUMMARY_INDEX_ID}.enc"));
+        let upgraded = fs::read(&index).unwrap();
+        let rows: Vec<IndexedScan> = storage
+            .encrypted_storage
+            .load_internal(SUMMARY_INDEX_ID)
+            .unwrap();
+        assert!(rows[0].stamp.is_some());
+        let legacy: Vec<ScanSummary> = storage
+            .encrypted_storage
+            .load_internal(SUMMARY_INDEX_ID)
+            .unwrap();
+        assert_eq!(legacy[0].id, row.id);
+        let reopened = ScanStorage::new_in(dir.clone(), || (true, 30), Vec::new).unwrap();
+        assert_eq!(reopened.list_scans().unwrap()[0].id, "original");
+        assert_eq!(fs::read(index).unwrap(), upgraded);
+        assert_eq!(fs::read(dir.join("original.enc")).unwrap(), data);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replacing_a_saved_envelope_updates_its_summary_without_changing_neighbors() {
+        let (dir, storage) = index_fixture("replaced_index_entry", 30);
+        let mut current = scan("current", vec![("os_info", result(true, "ok"))]);
+        storage.save_scan(&current).unwrap();
+        storage
+            .save_scan(&scan("neighbor", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        current.label = Some("restored label".into());
+        storage
+            .encrypted_storage
+            .store(&current.id, &current)
+            .unwrap();
+        let rows = storage.list_scans().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "neighbor");
+        assert_eq!(rows[1].label, current.label);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovered_history_is_visible_even_when_the_file_name_never_changed() {
+        let (dir, storage) = index_fixture("restored_entry", 30);
+        let value = scan("restored", vec![("os_info", result(true, "restored"))]);
+        storage.save_scan(&value).unwrap();
+        let path = dir.join("restored.enc");
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, b"broken").unwrap();
+        storage
+            .encrypted_storage
+            .delete_internal(SUMMARY_INDEX_ID)
+            .unwrap();
+        assert!(storage.list_scans().unwrap().is_empty());
+        fs::write(&path, &original).unwrap();
+        assert_eq!(storage.list_scans().unwrap()[0].id, "restored");
+        assert_eq!(fs::read(path).unwrap(), original);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_damaged_indexed_scan_cannot_evict_a_good_record() {
+        let (dir, storage) = index_fixture("damaged_retention", 2);
+        for name in ["reference", "newer"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        fs::write(dir.join("newer.enc"), b"bad").unwrap();
+        storage
+            .save_scan(&scan("last", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        assert!(storage.load_scan("reference").is_ok());
+        assert_eq!(storage.list_scans().unwrap().len(), 2);
         let _ = fs::remove_dir_all(dir);
     }
 
