@@ -33,9 +33,15 @@ pub fn parse_wmi_datetime(s: &str) -> Option<Timestamp> {
     // rest = ".ffffff-300" | ".ffffff+***" | "" — the offset sign is the LAST
     // sign per the CIM grammar (the fractional part has none), so rfind avoids
     // mistaking a stray sign in the fraction for the offset delimiter.
-    if let Some(sign_pos) = rest.rfind(['+', '-'])
-        && let Ok(offset_minutes) = rest[sign_pos..].parse::<i64>()
-    {
+    if let Some(sign_pos) = rest.rfind(['+', '-']) {
+        let offset = &rest[sign_pos..];
+        if matches!(offset, "+***" | "-***") {
+            return Some(ts);
+        }
+        if offset.len() != 4 || !offset.as_bytes()[1..].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let offset_minutes = offset.parse::<i64>().ok()?;
         // CIM datetime is local time; UTC = local - offset
         ts.secs -= offset_minutes * 60;
     }
@@ -448,6 +454,8 @@ mod wmi_datetime_tests {
 
     #[test]
     fn rejects_garbage() {
+        assert!(parse_wmi_datetime("20240612153045.000000+bad").is_none());
+        assert!(parse_wmi_datetime("20240612153045.000000-1234").is_none());
         assert!(parse_wmi_datetime("").is_none());
         assert!(parse_wmi_datetime("2024-06-12T15:30:45Z").is_none());
         assert!(parse_wmi_datetime("notadate").is_none());

@@ -1037,15 +1037,19 @@ pub fn detect_startup_bloat(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
+pub(crate) fn driver_age_applies(class: &str) -> bool {
+    class.eq_ignore_ascii_case("DISPLAY") || class.eq_ignore_ascii_case("NET")
+}
+
 pub fn detect_outdated_drivers(ctx: &DetectCtx) -> Option<Detection> {
     let drivers = task_array(ctx, "drivers_list")?;
-    let five_years_ago = ctx.now.secs - 5 * 365 * 24 * 3600;
+    let five_years_ago = ctx.now.secs.saturating_sub(5 * 365 * 24 * 3600);
     let mut outdated: Vec<String> = Vec::new();
     for driver in &drivers {
-        let class_matches = driver["DeviceClass"]
+        if !driver["DeviceClass"]
             .as_str()
-            .is_some_and(|c| c.eq_ignore_ascii_case("DISPLAY") || c.eq_ignore_ascii_case("NET"));
-        if !class_matches {
+            .is_some_and(driver_age_applies)
+        {
             continue;
         }
         if let Some(date) = driver["DriverDate"].as_str()

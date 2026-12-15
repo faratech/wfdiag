@@ -777,6 +777,21 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             });
     }
     match id {
+        "outdated_drivers" => ctx.cached_task_json("drivers_list").is_some_and(|drivers| {
+            drivers.as_array().is_some_and(|rows| {
+                rows.iter().all(|row| {
+                    let Some(class) = row["DeviceClass"].as_str().filter(|s| !s.trim().is_empty())
+                    else {
+                        return false;
+                    };
+                    !det::driver_age_applies(class)
+                        || row["DriverDate"]
+                            .as_str()
+                            .and_then(crate::timestamp::parse_wmi_datetime)
+                            .is_some()
+                })
+            })
+        }),
         "battery_degraded" => ctx
             .cached_task_json("battery_report")
             .is_some_and(|report| {
@@ -1207,28 +1222,8 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .and_then(serde_json::Value::as_object)
             .is_some(),
         "outdated_drivers" => {
-            let drivers = nonempty_array("drivers_list")?;
-            drivers
-                .iter()
-                .filter(|driver| {
-                    driver
-                        .get("DeviceClass")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|class| {
-                            class.eq_ignore_ascii_case("DISPLAY")
-                                || class.eq_ignore_ascii_case("NET")
-                        })
-                })
-                .all(|driver| {
-                    driver
-                        .get("DriverDate")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some()
-                        && driver
-                            .get("DeviceName")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some()
-                })
+            nonempty_array("drivers_list")?;
+            true
         }
         "hosts_file_hijack" => object("hosts_file")?
             .get("entries")
@@ -1513,6 +1508,33 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn partial_driver_dates_do_not_certify_package_age_or_mask_an_old_driver() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let old = json!({"DeviceName":"Display", "DeviceClass":"DISPLAY","DriverDate":"20190101000000.000000+***"});
+        let new = json!({"DeviceName":"LAN", "DeviceClass":"Net","DriverDate":"20250301000000.000000+000"});
+        let missing = json!({"DeviceName":"Wi-Fi", "DeviceClass":"NET","DriverDate":"unknown"});
+        for (drivers, expected) in [
+            (json!([missing]), Unknown),
+            (json!([new, missing]), Unknown),
+            (json!([old, missing]), Detected),
+            (json!([old,{"DeviceClass":"NET"}]), Detected),
+            (json!([new,{"DeviceClass":"PRINTER"}]), Ok),
+            (
+                json!([{"DeviceClass":"NET","DriverDate":"20250231000000.000000+000"}]),
+                Unknown,
+            ),
+        ] {
+            let rows = HashMap::from([("drivers_list".into(), evidence_row(&drivers.to_string()))]);
+            assert_eq!(
+                issue_for(&rows, "outdated_drivers").status,
+                expected,
+                "{drivers}"
+            );
         }
     }
 
