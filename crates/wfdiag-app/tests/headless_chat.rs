@@ -368,6 +368,7 @@ fn a_tool_call_reads_the_real_committed_scan_evidence() {
         ],
     );
     harness.commit_scan();
+    harness.mocks.environment.advance(47 * 60 * 1000);
 
     assert!(
         harness
@@ -398,6 +399,16 @@ fn a_tool_call_reads_the_real_committed_scan_evidence() {
     assert!(
         preview.contains("SCAN_SCOPE"),
         "the tool answered from the committed scan, not from an empty snapshot: {preview}"
+    );
+    let requests = harness.mocks.ai.chat.requests();
+    assert!(
+        requests
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.content.contains("47 minute")),
+        "the assistant must see the age of the measured scan"
     );
     assert_eq!(deltas(&events).concat(), "Your scan looks healthy.");
     harness.shutdown(Duration::from_secs(2));

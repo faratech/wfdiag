@@ -53,7 +53,7 @@ use crate::ports::chat_tools::{ChatScanSnapshot, ChatToolSnapshot};
 use crate::snapshot_ai::{CloudFallbackPrompt, FullScanRequest, StagedProposalRequest};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use wfdiag_native_ai_analysis::{
     AnalysisRoute, AnalysisWorkerEvent, DiagnosticAnalysisGeneration, FixPlanGeneration,
     FixPlanRoute, FixPlanWorkerEvent, IssuePrioritizationGeneration, initial_fix_plan_route,
@@ -1084,7 +1084,10 @@ impl AppService {
         let running = self.snapshot.scan_busy();
         let chat_scan = session_id.as_ref().map(|session_id| ChatScanSnapshot {
             session_id: session_id.clone(),
-            started_at: SystemTime::now(),
+            age_minutes: scan.captured_at.and_then(|at| {
+                let seconds = self.ports.environment.now().secs.checked_sub(at.secs)?;
+                u64::try_from(seconds).ok().map(|elapsed| elapsed / 60)
+            }),
             scan_kind: scan
                 .scan_kind
                 .unwrap_or(wfdiag_native_diagnostics::ScanKind::Targeted),
@@ -1093,6 +1096,7 @@ impl AppService {
             running,
         });
         let current_history_scan = session_id.as_ref().and_then(|session_id| {
+            let captured_at = scan.captured_at?;
             (!scan.results.is_empty() && !running).then(|| {
                 build_scan_record(
                     session_id.clone(),
@@ -1102,7 +1106,7 @@ impl AppService {
                     scan.scan_kind
                         .map_or("Diagnostic Scan", scan_kind_history_tag)
                         .to_string(),
-                    self.ports.environment.now(),
+                    captured_at,
                 )
             })
         });
@@ -1295,6 +1299,9 @@ impl AppService {
         };
         let identity = self.host_identity();
         let scan = self.scan.snapshot();
+        let Some(captured_at) = scan.captured_at else {
+            return false;
+        };
         let record = build_scan_record(
             generation.scan.session_id.clone(),
             &identity,
@@ -1303,7 +1310,7 @@ impl AppService {
             scan.scan_kind
                 .map_or("Diagnostic Scan", scan_kind_history_tag)
                 .to_string(),
-            self.ports.environment.now(),
+            captured_at,
         );
         let Ok(reply) = history.request_compare_current_to_latest(Arc::new(record)) else {
             return false;

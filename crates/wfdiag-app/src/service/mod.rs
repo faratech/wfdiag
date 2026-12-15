@@ -1422,7 +1422,10 @@ impl AppService {
             &self.scan.snapshot().results,
             self.scan.snapshot().duration_ms,
             tag,
-            self.ports.environment.now(),
+            self.scan
+                .snapshot()
+                .captured_at
+                .unwrap_or_else(|| self.ports.environment.now()),
         );
         match history.request_tracked_save(record) {
             Ok(reply) => {
@@ -1626,6 +1629,16 @@ impl AppService {
                 detail: "no scan has been committed yet".to_string(),
             });
         };
+        let Some(captured_at) = self
+            .scan
+            .snapshot()
+            .captured_at
+            .filter(|_| !self.scan.is_busy())
+        else {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "Wait for a completed scan before comparing History.".into(),
+            });
+        };
         let identity =
             self.snapshot
                 .system_info
@@ -1644,7 +1657,7 @@ impl AppService {
                 || "Scan".to_string(),
                 |kind| scan_kind_history_tag(kind).to_string(),
             ),
-            self.ports.environment.now(),
+            captured_at,
         );
         let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
@@ -3020,6 +3033,7 @@ impl AppService {
                 evidence,
                 auto_save,
             } => {
+                self.scan.mark_captured(self.ports.environment.now());
                 self.begin_case(&session_id, auto_save);
                 // A verification that had no committed session to overlay
                 // runs as a replacement; its commit is still the rerun's.

@@ -24,6 +24,9 @@ use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgress, TaskProgressStatus};
 /// Everything the UI shows about one committed or in-flight scan.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanSnapshot {
+    /// When the original evidence committed. Targeted rechecks keep this
+    /// time and record their own fresh measurement times in the case.
+    pub captured_at: Option<wfdiag_native_issues::Timestamp>,
     /// This scan and its overlays stay out of History for this session only.
     pub private: bool,
     /// Per-task results in catalog order.
@@ -231,6 +234,7 @@ impl TargetedOverlay {
         let completed = results.len();
         let errors = results.iter().filter(|result| !result.success).count();
         Ok(ScanSnapshot {
+            captured_at: self.base.captured_at,
             private: self.base.private,
             results,
             scan_kind: self.base.scan_kind,
@@ -471,6 +475,10 @@ impl ScanState {
         &self.snapshot
     }
 
+    pub(crate) fn mark_captured(&mut self, at: wfdiag_native_issues::Timestamp) {
+        self.snapshot.captured_at = Some(at);
+    }
+
     /// The current phase.
     #[must_use]
     pub const fn phase(&self) -> ScanPhase {
@@ -531,6 +539,7 @@ impl ScanState {
             TargetedOverlay::for_committed_session(scan_kind, &task_ids, previous.clone());
         let replacement = self.overlay.is_none();
         if replacement {
+            self.snapshot.captured_at = None;
             self.snapshot.private = policy.private;
             self.previous = Some(previous);
         }

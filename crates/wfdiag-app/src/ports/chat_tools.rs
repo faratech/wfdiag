@@ -13,7 +13,6 @@
 
 use crate::domain::scan::task_allowed_by_privacy;
 use std::sync::Arc;
-use std::time::SystemTime;
 use tokio_util::sync::CancellationToken;
 use wfdiag_native_ai_chat::tools::{
     FixText, FixTextTier, IssueText, IssueTextSeverity, IssueTextStatus, ScanText, ScanTextKind,
@@ -39,8 +38,8 @@ use wfdiag_ui_core::{DiagnosticTaskResult, SystemStats};
 pub struct ChatScanSnapshot {
     /// The session the evidence came from.
     pub session_id: String,
-    /// When the scan started, for the age the model is told about.
-    pub started_at: SystemTime,
+    /// Age of the committed scan at turn capture, shared by all retries.
+    pub age_minutes: Option<u64>,
     /// Which scan produced it.
     pub scan_kind: ScanKind,
     /// The tasks the scan selected.
@@ -399,10 +398,7 @@ fn scan_text(scan: &ChatScanSnapshot) -> ScanText<'_> {
         },
         running: scan.running,
         selected_tasks: scan.selected_tasks.len(),
-        age_minutes: scan
-            .started_at
-            .elapsed()
-            .map_or(0, |duration| duration.as_secs() / 60),
+        age_minutes: scan.age_minutes,
         results: scan
             .results
             .iter()
@@ -473,7 +469,7 @@ fn ondevice_evidence(snapshot: &ChatToolSnapshot, question: &str, limit: usize) 
             question,
             scan_id: None,
             captured_at: None,
-            age_minutes: None,
+            age_minutes: scan.and_then(|s| s.age_minutes),
             results: &results,
             issues: &snapshot.issues,
             comparison: None,
@@ -693,7 +689,7 @@ mod windows_evidence_tests {
             scan: Some(ChatScanSnapshot {
                 scan_kind: ScanKind::Quick,
                 session_id: "test".into(),
-                started_at: SystemTime::now(),
+                age_minutes: Some(47),
                 running: false,
                 selected_tasks: vec!["storage".into()],
                 results: vec![DiagnosticTaskResult::new(

@@ -424,7 +424,8 @@ impl AppService {
             };
             let mut current = Case::new(
                 id.to_owned(),
-                self.ports.environment.now(),
+                scan.captured_at
+                    .unwrap_or_else(|| self.ports.environment.now()),
                 symptom,
                 &self.snapshot.issues,
                 insights,

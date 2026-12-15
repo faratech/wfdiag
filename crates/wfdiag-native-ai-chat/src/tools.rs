@@ -95,8 +95,8 @@ pub struct ScanText<'a> {
     pub kind: ScanTextKind,
     pub running: bool,
     pub selected_tasks: usize,
-    /// Whole minutes since the scan started, as measured by the host clock.
-    pub age_minutes: u64,
+    /// Age of the original scan when the turn was prepared.
+    pub age_minutes: Option<u64>,
     pub results: Vec<TaskResultText<'a>>,
 }
 
@@ -132,9 +132,12 @@ pub fn scan_summary_text(overview: Option<&str>, scan: Option<&ScanText<'_>>) ->
     let state = if scan.running { "running" } else { "complete" };
     let collected = scan.results.iter().filter(|result| result.success).count();
     let failures = scan.results.len().saturating_sub(collected);
-    let age_minutes = scan.age_minutes;
+    let age = scan.age_minutes.map_or_else(
+        || "Scan age unavailable".into(),
+        |n| format!("Scan from {n} minute(s) ago"),
+    );
     let mut lines = vec![format!(
-        "{overview}SCAN_SCOPE kind={kind} state={state} selected={} completed={}. Scan from {age_minutes} minute(s) ago: {collected} collected, {failures} collection failures.",
+        "{overview}SCAN_SCOPE kind={kind} state={state} selected={} completed={}. {age} · {collected} collected, {failures} collection failures.",
         scan.selected_tasks,
         scan.results.len(),
     )];
@@ -419,7 +422,7 @@ mod tests {
             kind,
             running,
             selected_tasks: 1,
-            age_minutes: 3,
+            age_minutes: Some(3),
             results: vec![TaskResultText {
                 task_id: "os_info",
                 success: true,
@@ -466,6 +469,15 @@ mod tests {
         );
         let long = summarize_tool_arguments(&json!({"query": "x".repeat(200)}));
         assert_eq!(long.chars().count(), TOOL_ARGS_SUMMARY_CHARS);
+    }
+
+    #[test]
+    fn an_unknown_scan_age_is_not_displayed_as_fresh() {
+        let mut evidence = scan(ScanTextKind::Full, false);
+        evidence.age_minutes = None;
+        let text = scan_summary_text(None, Some(&evidence));
+        assert!(text.contains("Scan age unavailable"));
+        assert!(!text.contains("0 minute"));
     }
 
     #[test]

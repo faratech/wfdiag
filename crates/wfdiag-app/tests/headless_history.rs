@@ -693,3 +693,34 @@ fn enabling_retention_after_the_review_cannot_store_an_in_memory_checklist() {
     assert_eq!(h.service.snapshot().history.summaries.len(), 1);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn comparing_an_open_scan_uses_its_commit_time_across_a_recheck() {
+    use wfdiag_app::ports::EnvironmentPort;
+    let mut h = boot("scan_time");
+    run_scan(&mut h);
+    h.mocks.environment.advance(3000);
+    let captured = h.mocks.environment.now();
+    let (id, _) = run_scan(&mut h);
+    h.mocks.environment.advance(1_800_000);
+    h.pump_until(|h, _| h.service.snapshot().scan_overview.is_some(), "ready");
+    assert!(h.service.dispatch(AppCommand::RecheckCase).is_accepted());
+    assert!(
+        !h.service
+            .dispatch(AppCommand::CompareCurrentToLatest)
+            .is_accepted()
+    );
+    h.pump_for("targeted recheck", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::TargetedCommitted { .. }))
+    });
+    assert!(
+        h.service
+            .dispatch(AppCommand::CompareCurrentToLatest)
+            .is_accepted()
+    );
+    let events = h.pump_for("dated comparison", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::ComparedToLatest { .. }))
+    });
+    assert!(events.iter().any(|e|matches!(e,AppEvent::History(HistoryEvent::ComparedToLatest{comparison:Some(c)}) if c.current_scan.timestamp==captured && c.current_scan.id==id)));
+    h.shutdown(Duration::from_secs(2));
+}
