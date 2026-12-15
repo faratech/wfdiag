@@ -15,6 +15,29 @@ use wfdiag_native_diagnostics::ScanKind;
 impl DiagnosticsScreen {
     pub(crate) fn update(&mut self, message: DiagnosticsMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            DiagnosticsMsg::Checklist(action) => {
+                use wfdiag_app::domain::checklist::Action;
+                if cx.shell.deterministic_visual {
+                    return;
+                }
+                let run = matches!(action, Action::Run(..));
+                let result = cx.dispatch(AppCommand::Checklist(action));
+                if !result.is_accepted() {
+                    cx.report_rejection(&result);
+                } else if run {
+                    cx.status("Running the reviewed checks…");
+                }
+            }
+            DiagnosticsMsg::CopyChecklist => {
+                if !cx.shell.deterministic_visual
+                    && let Some(review) = &self.checklist.review
+                {
+                    cx.effect(Effect::CopyText {
+                        text: review.code().to_owned(),
+                        label: "Checklist",
+                    });
+                }
+            }
             DiagnosticsMsg::Application(choice) => {
                 let result = cx.dispatch(AppCommand::InspectApplication(choice));
                 if result.is_accepted() {
@@ -99,9 +122,22 @@ impl DiagnosticsScreen {
                 }
             }
             DiagnosticsMsg::Resume(session_id) => {
+                let checklist = self
+                    .guidance
+                    .current
+                    .iter()
+                    .chain(&self.guidance.recent)
+                    .any(|c| c.session_id == session_id && !c.checklist.is_empty());
                 let result = cx.dispatch(AppCommand::ResumeCase { session_id });
+                if checklist {
+                    self.tab = GuideTab::Checklist;
+                }
                 if result.is_accepted() {
-                    cx.status("Refreshing this session with a new scan…");
+                    cx.status(if checklist {
+                        "Review the saved checks before running them."
+                    } else {
+                        "Refreshing this session with a new scan…"
+                    });
                 } else {
                     cx.report_rejection(&result);
                 }

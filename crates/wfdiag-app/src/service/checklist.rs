@@ -1,0 +1,88 @@
+//! The renderer can answer one checklist preview. The service alone derives
+//! what will run. A checklist does not grant permissions to any other action.
+use super::{AppService, DispatchOutcome, RejectReason, ScanKind};
+use crate::{
+    SnapshotChanges,
+    domain::checklist::{Action, Approval, Checklist, PREFIX, Permission},
+};
+
+impl AppService {
+    pub(super) fn review_saved_checklist(&mut self, ids: &[String]) -> DispatchOutcome {
+        let text = format!("{PREFIX}{}", ids.join(","));
+        self.snapshot.checklist = Checklist::default();
+        self.snapshot.checklist.edit(&text);
+        self.queue.mark_changes(SnapshotChanges::SCAN);
+        self.checklist_action(Action::Review)
+    }
+
+    fn checklist_saves(&self) -> bool {
+        self.snapshot.settings.retain_history
+            && self.snapshot.settings.auto_save
+            && !self.snapshot.next_scan_private
+    }
+
+    pub(super) fn checklist_action(&mut self, action: Action) -> DispatchOutcome {
+        let admin = self.snapshot.is_admin();
+        let save = self.checklist_saves();
+        let editor = &mut self.snapshot.checklist;
+        editor.error = None;
+        let result = match action {
+            Action::Edit(text) => {
+                editor.edit(&text);
+                Ok(())
+            }
+            Action::Toggle(id) => editor.toggle(&id),
+            Action::Clear => {
+                *editor = Checklist::default();
+                Ok(())
+            }
+            Action::Review => editor.preview(&self.snapshot.catalog, admin, save),
+            Action::Back => {
+                editor.review = None;
+                Ok(())
+            }
+            Action::Run(token, permission) => return self.run_checklist(&token, permission),
+        };
+        match result {
+            Ok(()) => DispatchOutcome::accepted(),
+            Err(msg) => self.checklist_error(msg),
+        }
+    }
+
+    pub(super) fn checklist_error(&mut self, message: &str) -> DispatchOutcome {
+        self.snapshot.checklist.error = Some(message.to_owned());
+        DispatchOutcome::Rejected(RejectReason::Invalid {
+            detail: message.to_owned(),
+        })
+    }
+
+    fn run_checklist(&mut self, token: &Approval, permission: Permission) -> DispatchOutcome {
+        if self.pending_intent.is_some()
+            || self.automation.active()
+            || self.verification.is_some()
+            || self.action_pending.is_some()
+            || self.scan.is_busy()
+        {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Finish the current operation before starting a checklist.".into(),
+            });
+        }
+        let admin = self.snapshot.is_admin();
+        let save = self.checklist_saves();
+        let tasks = match self.snapshot.checklist.take_tasks(
+            token,
+            permission,
+            &self.snapshot.catalog,
+            admin,
+            save,
+        ) {
+            Ok(tasks) => tasks,
+            Err(error) => return self.checklist_error(error),
+        };
+        self.start_scoped_scan(
+            ScanKind::Checklist,
+            Some(tasks),
+            permission == Permission::IncludeOneConnectionTest,
+        )
+    }
+}

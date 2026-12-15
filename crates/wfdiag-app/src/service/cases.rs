@@ -421,6 +421,9 @@ impl AppService {
                 &self.snapshot.issues,
                 insights,
             );
+            if scan.scan_kind == Some(ScanKind::Checklist) {
+                current.checklist.clone_from(&scan.task_ids);
+            }
             current.full = scan.scan_kind == Some(ScanKind::Full);
             if let Some(old) = self.cases.continuing.take() {
                 current.resumed_from = Some(old.session_id.clone());
@@ -514,6 +517,9 @@ impl AppService {
                 detail: "This troubleshooting session is no longer available.".into(),
             });
         };
+        if !old.checklist.is_empty() {
+            return self.review_saved_checklist(&old.checklist);
+        }
         if self.scan.snapshot().private && self.scan.snapshot().session_id.as_deref() == Some(id) {
             // A recheck must never copy a private note into a new saved case.
             return self.recheck_case();

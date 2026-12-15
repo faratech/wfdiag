@@ -152,6 +152,8 @@ pub struct AppSnapshot {
     pub architecture: Option<ArchitectureSnapshot>,
     /// The most recent system-identity failure.
     pub system_error: Option<String>,
+    /// Versioned, inert checklist editor and its one-shot preview.
+    pub checklist: crate::domain::checklist::Checklist,
     /// In-memory choice consumed when the next new session starts.
     pub next_scan_private: bool,
     /// The committed (or in-flight) scan.

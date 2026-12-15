@@ -39,6 +39,7 @@ impl DeleteReview {
 #[must_use]
 pub fn scan_kind_history_tag(scan_kind: ScanKind) -> &'static str {
     match scan_kind {
+        ScanKind::Checklist => "WindowsForum checklist",
         ScanKind::Quick => "Quick Scan",
         ScanKind::Full => "Full Scan",
         ScanKind::Guided(symptom) => symptom.guide().label,
@@ -50,6 +51,7 @@ pub fn scan_kind_history_tag(scan_kind: ScanKind) -> &'static str {
 #[must_use]
 pub fn scan_kind_label(scan_kind: ScanKind) -> &'static str {
     match scan_kind {
+        ScanKind::Checklist => "WindowsForum checklist",
         ScanKind::Quick => "Quick Scan",
         ScanKind::Full => "Full Scan",
         ScanKind::Guided(symptom) => symptom.guide().label,

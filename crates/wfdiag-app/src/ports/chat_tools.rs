@@ -393,7 +393,9 @@ fn scan_text(scan: &ChatScanSnapshot) -> ScanText<'_> {
         kind: match scan.scan_kind {
             ScanKind::Quick => ScanTextKind::Quick,
             ScanKind::Full => ScanTextKind::Full,
-            ScanKind::Targeted | ScanKind::Guided(_) => ScanTextKind::Targeted,
+            ScanKind::Checklist | ScanKind::Targeted | ScanKind::Guided(_) => {
+                ScanTextKind::Targeted
+            }
         },
         running: scan.running,
         selected_tasks: scan.selected_tasks.len(),
@@ -428,6 +430,7 @@ fn ondevice_evidence(snapshot: &ChatToolSnapshot, question: &str, limit: usize) 
             let kind = match scan.scan_kind {
                 ScanKind::Quick => "quick",
                 ScanKind::Full => "full",
+                ScanKind::Checklist => "checklist",
                 ScanKind::Guided(_) | ScanKind::Targeted => "targeted",
             };
             let state = if scan.running { "running" } else { "complete" };

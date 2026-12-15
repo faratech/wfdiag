@@ -60,6 +60,8 @@ pub trait DiagnosticExecutor: Send + Sync {
 pub enum ScanKind {
     Quick,
     Full,
+    /// A fresh, explicitly reviewed list of built-in read-only checks.
+    Checklist,
     /// A fresh, symptom-specific session with its own identity.
     Guided(wfdiag_native_issues::guidance::Symptom),
     #[default]
@@ -191,11 +193,14 @@ impl DiagnosticRuntime {
             .into_iter()
             .map(|task| task.id)
             .collect();
+        let requested_count = task_ids.len();
         let selected_tasks: Vec<String> = task_ids
             .into_iter()
             .filter(|task_id| available.contains(task_id))
             .collect();
-        if selected_tasks.is_empty() {
+        if selected_tasks.is_empty()
+            || (scan_kind == ScanKind::Checklist && selected_tasks.len() != requested_count)
+        {
             return Err(DiagnosticRuntimeError::NoValidTasks);
         }
 

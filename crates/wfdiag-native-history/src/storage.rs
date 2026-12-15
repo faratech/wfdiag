@@ -375,6 +375,10 @@ impl ScanStorage {
             &issues,
             Insights::collect(&ctx),
         );
+        if scan.tags.iter().any(|t| t == "WindowsForum checklist") {
+            case.checklist = scan.results.keys().cloned().collect();
+            case.checklist.sort();
+        }
         case.full = scan.tags.iter().any(|t| t == "Full Scan");
         case
     }

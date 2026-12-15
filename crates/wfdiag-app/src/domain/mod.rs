@@ -11,6 +11,7 @@ pub mod applications;
 pub mod automation;
 pub mod cases;
 pub mod catalog;
+pub mod checklist;
 pub mod consent;
 pub mod dropout;
 pub mod follow_up;

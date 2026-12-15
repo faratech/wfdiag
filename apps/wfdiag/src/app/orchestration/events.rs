@@ -137,6 +137,7 @@ impl WfdiagShell {
                 if self.diagnostics.catalog.is_empty() && !snapshot.catalog.is_empty() {
                     self.diagnostics.catalog.clone_from(&snapshot.catalog);
                 }
+                self.diagnostics.checklist.clone_from(&snapshot.checklist);
                 self.diagnostics.next_scan_private = snapshot.next_scan_private;
                 self.diagnostics.private_scan = snapshot.scan.private;
                 self.diagnostics.results.clone_from(&snapshot.scan.results);

@@ -99,6 +99,8 @@ pub enum ProviderCredentialCommand {
 pub enum AppCommand {
     /// Native `ChatGPT` account, consent, model, and sign-out control.
     ChatGptAccount(wfdiag_native_chatgpt::AccountCommand),
+    /// Create, paste, review, or run a `WindowsForum` diagnostic checklist.
+    Checklist(crate::domain::checklist::Action),
     /// Keep the next new scan and its rechecks out of History. This
     /// control is never written to the settings document.
     KeepNextScanPrivate(bool),

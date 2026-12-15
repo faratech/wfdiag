@@ -109,6 +109,9 @@ pub struct Case {
     /// Resume full scans at full scope, with current permissions.
     #[serde(default)]
     pub full: bool,
+    /// IDs only. A resumed checklist must be reviewed with fresh consent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checklist: Vec<String>,
     #[serde(default)]
     pub rechecks: Vec<Recheck>,
     /// Monotone within this scan, including after bounded retention rolls.
@@ -198,6 +201,7 @@ impl Case {
             symptom,
             device: None,
             full: false,
+            checklist: vec![],
             rechecks: vec![],
             recheck_sequence: 0,
             feedback: Vec::new(),
@@ -215,7 +219,11 @@ impl Case {
     }
     #[must_use]
     pub fn title(&self) -> &'static str {
-        self.symptom.map_or("PC health", |s| s.guide().label)
+        if self.checklist.is_empty() {
+            self.symptom.map_or("PC health", |s| s.guide().label)
+        } else {
+            "WindowsForum checklist"
+        }
     }
     /// Retire annotations and follow-ups when removing a saved session.
     /// Live diagnostic results are still visible in this window.

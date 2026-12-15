@@ -1094,6 +1094,7 @@ pub(crate) fn load_live_test_settings() -> Result<AppSettings, String> {
 
 pub(crate) fn scan_kind_label(scan_kind: ScanKind) -> &'static str {
     match scan_kind {
+        ScanKind::Checklist => "WindowsForum checklist",
         ScanKind::Quick => "Quick Scan",
         ScanKind::Full => "Full Scan",
         ScanKind::Guided(symptom) => symptom.guide().label,

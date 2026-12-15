@@ -2,6 +2,7 @@
 //! recommended checks and verdicts. These controls only select and render them.
 #![deny(unsafe_code)]
 
+mod checklist;
 use super::state::{DiagnosticsMsg as Msg, DiagnosticsScreen, GuideTab as Tab};
 use super::view::{meta_text, overview_band, scan_actions};
 use crate::app::{
@@ -312,6 +313,13 @@ impl DiagnosticsScreen {
                 ));
                 cells.push(tile(
                     p,
+                    FaIcon::ListCheck,
+                    "WindowsForum checklist",
+                    "Choose checks for a helper or review a checklist you received.",
+                    link(vc, Tab::Checklist),
+                ));
+                cells.push(tile(
+                    p,
                     FaIcon::Stethoscope,
                     "Check everything",
                     "Run the full scan with your current permissions and connectivity preferences.",
@@ -341,6 +349,7 @@ impl DiagnosticsScreen {
             Tab::Health => self.health_view(env, vc, &mut views),
             Tab::Timeline => self.timeline_view(env, vc, &mut views),
             Tab::Cases => self.sessions_view(env, vc, &mut views),
+            Tab::Checklist => self.checklist_view(env, vc, &mut views),
             Tab::Applications => self.application_view(env, vc, &mut views),
         }
         StackPanel::new()
@@ -430,6 +439,14 @@ impl DiagnosticsScreen {
             return;
         };
         views.push(heading(p, case.title()));
+        if !case.checklist.is_empty() {
+            views.push(text(p,"Only the approved checks ran. Automatic fixes were off for this session. To send results, open Review sharing and choose what to include.").into());
+            views.push(button(
+                p,
+                "Review this checklist again",
+                vc.message(Message::Diagnostics(Msg::Resume(case.session_id.clone()))),
+            ));
+        }
         let advanced = env.settings.advanced_diagnostics;
         let modes = [(false, "Simplified"), (true, "Advanced")]
             .into_iter()

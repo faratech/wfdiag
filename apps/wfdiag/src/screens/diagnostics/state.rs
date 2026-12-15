@@ -19,6 +19,7 @@ pub(crate) enum GuideTab {
     Timeline,
     Cases,
     Applications,
+    Checklist,
     Details,
 }
 
@@ -27,6 +28,7 @@ pub(crate) enum GuideTab {
 pub(crate) struct DiagnosticsScreen {
     pub(crate) next_scan_private: bool,
     pub(crate) private_scan: bool,
+    pub(crate) checklist: wfdiag_app::domain::checklist::Checklist,
     pub(crate) tab: GuideTab,
     pub(crate) guidance: wfdiag_app::domain::cases::CaseSnapshot,
     pub(crate) note: Option<(String, String)>,
@@ -80,6 +82,8 @@ impl DiagnosticsScreen {
 /// Everything the Diagnostics page can ask for.
 #[derive(Clone)]
 pub(crate) enum DiagnosticsMsg {
+    Checklist(wfdiag_app::domain::checklist::Action),
+    CopyChecklist,
     KeepNextPrivate(bool),
     Section(GuideTab),
     Application(wfdiag_app::domain::applications::Selection),

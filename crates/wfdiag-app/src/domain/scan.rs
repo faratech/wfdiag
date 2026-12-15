@@ -1257,6 +1257,8 @@ pub fn select_scan_tasks(
                 matches!(task.id.as_str(), "comp_system" | "os_info")
                     || symptom.guide().checks.contains(&task.id.as_str())
             }
+            // No default scope. Only a review can produce a checklist.
+            ScanKind::Checklist => false,
             ScanKind::Full | ScanKind::Targeted => true,
         })
         .map(|task| task.id.clone())

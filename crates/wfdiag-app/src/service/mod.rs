@@ -21,6 +21,7 @@
 
 mod ai;
 mod cases;
+mod checklist;
 mod dropout;
 mod local_setup;
 mod ondevice_setup;
@@ -534,7 +535,9 @@ impl AppService {
             }
         }
         self.queue.mark_changes(match &command {
-            AppCommand::KeepNextScanPrivate(_) => crate::SnapshotChanges::SCAN,
+            AppCommand::Checklist(_) | AppCommand::KeepNextScanPrivate(_) => {
+                crate::SnapshotChanges::SCAN
+            }
             AppCommand::Dropout(_)
             | AppCommand::MonitorPresentation { .. }
             | AppCommand::StartMinimizedRecording
@@ -616,6 +619,7 @@ impl AppService {
             AppCommand::WindowVisibility { visible } => self.set_window_visible(visible),
             AppCommand::Shutdown => self.begin_shutdown(),
 
+            AppCommand::Checklist(action) => self.checklist_action(action),
             AppCommand::KeepNextScanPrivate(enabled) => {
                 if self.scan.is_busy() {
                     DispatchOutcome::Rejected(RejectReason::Busy {
@@ -986,7 +990,50 @@ impl AppService {
     }
 
     fn start_scan(&mut self, kind: ScanKind, task_ids: Option<Vec<String>>) -> DispatchOutcome {
+        if kind == ScanKind::Checklist {
+            return self.checklist_error("Review your checklist before starting this scan.");
+        }
         self.start_scoped_scan(kind, task_ids, false)
+    }
+
+    fn scan_targets(
+        &self,
+        kind: ScanKind,
+        task_ids: Option<Vec<String>>,
+        connectivity_once: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        match task_ids {
+            Some(requested) => {
+                // A reviewed list always needs its own network choice.
+                // Even a recheck of that session cannot reuse the grant.
+                let network = match kind {
+                    ScanKind::Checklist => connectivity_once,
+                    ScanKind::Targeted
+                        if self.scan.snapshot().scan_kind == Some(ScanKind::Checklist) =>
+                    {
+                        false
+                    }
+                    _ => self.snapshot.settings.network_tests_enabled,
+                };
+                crate::domain::scan::targeted_tasks(
+                    requested,
+                    &self.snapshot.catalog,
+                    self.snapshot.is_admin(),
+                    network,
+                    connectivity_once,
+                )
+            }
+            None => (
+                select_scan_tasks(
+                    &self.snapshot.catalog,
+                    kind,
+                    self.snapshot.is_admin(),
+                    self.snapshot.settings.quick_scan_tasks.as_deref(),
+                    self.snapshot.settings.network_tests_enabled,
+                ),
+                vec![],
+            ),
+        }
     }
 
     fn start_scoped_scan(
@@ -1019,25 +1066,7 @@ impl AppService {
             Ok(runtime) => runtime,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let (task_ids, skipped) = match task_ids {
-            Some(requested) => crate::domain::scan::targeted_tasks(
-                requested,
-                &self.snapshot.catalog,
-                self.snapshot.is_admin(),
-                self.snapshot.settings.network_tests_enabled,
-                connectivity_once,
-            ),
-            None => (
-                select_scan_tasks(
-                    &self.snapshot.catalog,
-                    kind,
-                    self.snapshot.is_admin(),
-                    self.snapshot.settings.quick_scan_tasks.as_deref(),
-                    self.snapshot.settings.network_tests_enabled,
-                ),
-                vec![],
-            ),
-        };
+        let (task_ids, skipped) = self.scan_targets(kind, task_ids, connectivity_once);
         if task_ids.is_empty() {
             return DispatchOutcome::Rejected(RejectReason::Invalid {
                 detail: if skipped.iter().any(|task| task == "network_path") {
@@ -1062,6 +1091,7 @@ impl AppService {
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
+        self.snapshot.checklist.review = None;
         self.cases.skipped = skipped;
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
         self.after_scan_pending = None;
@@ -1335,6 +1365,7 @@ impl AppService {
         if let Some(epoch) = self.after_scan_pending.take()
             && !self.terminating
             && self.snapshot.settings.auto_fix_safe_issues
+            && self.scan.snapshot().scan_kind != Some(ScanKind::Checklist)
             && self.issues.committed_epoch() == Some(epoch)
             && !self.automation.active()
         {
@@ -3467,6 +3498,7 @@ impl AppService {
                 self.automation.await_projection = false;
                 self.continue_automation();
             } else if new_session
+                && self.scan.snapshot().scan_kind != Some(ScanKind::Checklist)
                 && !resuming
                 && self.snapshot.settings.auto_fix_safe_issues
                 && !self.automation.active()
