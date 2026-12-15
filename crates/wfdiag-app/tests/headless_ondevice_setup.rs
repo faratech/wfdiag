@@ -279,3 +279,82 @@ fn preview_setup_requires_a_separate_explicit_confirmation() {
     assert_eq!(h.mocks.ai.chat.resolved(), []);
     h.shutdown(Duration::from_secs(2));
 }
+
+fn ready_for_test() -> MockPorts {
+    let mocks = eligible();
+    mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        phi_silica_available: true,
+        phi_silica_ready: true,
+        openai_available: true,
+        ..Default::default()
+    });
+    mocks
+}
+
+#[test]
+fn local_test_never_provisions_or_sends_a_chat_and_never_uses_a_cached_answer() {
+    let mut unready = boot_ai_with("not_prepared", eligible());
+    assert!(
+        !unready
+            .service
+            .dispatch(AppCommand::TestWindowsAi)
+            .is_accepted()
+    );
+    assert_eq!(unready.mocks.ondevice_setup.tests(), 0);
+    assert_eq!(unready.mocks.ondevice_setup.runs(), []);
+    unready.shutdown(Duration::from_secs(2));
+    let mut mocks = ready_for_test();
+    mocks.ondevice_setup.fail_once = true;
+    let mut h = boot_ai_with("local_model_test", mocks);
+    let before = h.mocks.settings_storage.document();
+    for attempt in 1..=3 {
+        assert!(h.service.dispatch(AppCommand::TestWindowsAi).is_accepted());
+        h.pump_until(
+            |h, _| matches!(state(h), OnDeviceSetup::TestResult(_)),
+            "test response",
+        );
+        let OnDeviceSetup::TestResult(result) = state(&h) else {
+            panic!()
+        };
+        if attempt == 1 {
+            assert!(result.is_err());
+        } else {
+            let report = result.as_ref().unwrap();
+            assert!(report.summary().contains("Synthetic model (1)"));
+            assert_eq!(report.first_text_ms, 21);
+            assert_eq!(report.completed_ms, 65);
+        }
+        assert_eq!(h.mocks.ondevice_setup.tests(), attempt);
+    }
+    assert_eq!(h.mocks.ondevice_setup.runs(), []);
+    assert_eq!(h.mocks.ai.chat.resolved(), []);
+    assert_eq!(h.mocks.ai.report.chat.resolved(), []);
+    assert_eq!(h.mocks.settings_storage.document(), before);
+    assert!(h.service.snapshot().ai.chat.provider.is_none());
+    assert!(!h.service.snapshot().provider_loading);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn cancelling_local_test_is_terminal_and_does_not_change_the_preferred_provider() {
+    let mut mocks = ready_for_test();
+    mocks.ondevice_setup.hold = true;
+    let mut h = boot_ai_with("local_test_cancel", mocks);
+    let before = h.mocks.provider_backend.preference();
+    assert!(h.service.dispatch(AppCommand::TestWindowsAi).is_accepted());
+    assert!(!h.service.dispatch(AppCommand::TestWindowsAi).is_accepted());
+    assert!(
+        !h.service
+            .dispatch(AppCommand::ReviewOnDeviceSetup(RETAIL))
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::CancelOnDeviceSetup)
+            .is_accepted()
+    );
+    h.pump_until(|h,_| matches!(state(h),OnDeviceSetup::TestResult(Err(message)) if message.contains("cancelled")),"cancelled test");
+    assert_eq!(h.mocks.provider_backend.preference(), before);
+    assert_eq!(h.mocks.ai.chat.resolved(), []);
+    h.shutdown(Duration::from_secs(2));
+}

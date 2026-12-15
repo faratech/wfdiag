@@ -26,9 +26,83 @@ impl PreparationStage {
 
 pub type PreparationProgress = Arc<dyn Fn(PreparationStage) + Send + Sync>;
 
+/// The local test has no prompt, transcript, tool, account or settings input.
+pub const LOCAL_TEST_QUESTION: &str = "What is two plus two? Answer in one short sentence.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsAiTest {
+    pub model: Option<String>,
+    pub first_text_ms: u128,
+    pub completed_ms: u128,
+}
+
+impl WindowsAiTest {
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let model = self.model.as_deref().unwrap_or("Model name unavailable");
+        format!(
+            "Windows AI (on device) · {model}\nFirst text in {} ms · completed in {} ms. This fresh test used no scan or conversation.",
+            self.first_text_ms, self.completed_ms
+        )
+    }
+}
+
+/// The fixed prompt goes straight to the installed retail model. No provider
+/// resolver, conversation, network, response cache or download port is involved.
+async fn test_installed_model(cancel: CancellationToken) -> Result<WindowsAiTest, String> {
+    let engine = OnDeviceModelEngine::PhiSilica;
+    let started = std::time::Instant::now();
+    let load_cancel = cancel.clone();
+    let context = crate::prepare_model_context(engine, move || load_cancel.is_cancelled()).await?;
+    let generate_cancel = cancel.clone();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let response = generate_prepared(
+        engine,
+        LOCAL_TEST_QUESTION,
+        Some(context.clone()),
+        move || generate_cancel.is_cancelled(),
+        Some(tx),
+    );
+    measure_test(response, rx, cancel, started, context.label).await
+}
+
+async fn measure_test(
+    response: impl std::future::Future<Output = Result<String, GenerationFailure>>,
+    mut deltas: tokio::sync::mpsc::Receiver<String>,
+    cancel: CancellationToken,
+    started: std::time::Instant,
+    model: Option<String>,
+) -> Result<WindowsAiTest, String> {
+    tokio::pin!(response);
+    let mut first = None;
+    let mut open = true;
+    loop {
+        tokio::select! {
+            biased;
+            ()=cancel.cancelled()=>return Err("Windows AI test cancelled.".into()),
+            chunk=deltas.recv(), if open=>{
+                if let Some(text)=chunk {
+                    if first.is_none() && !text.trim().is_empty(){first=Some(started.elapsed().as_millis());}
+                } else {open=false;}
+            }
+            answer=&mut response=>{
+                let answer=answer.map_err(GenerationFailure::into_message)?;
+                if answer.trim().is_empty() {return Err("Windows AI returned no final text. Check the model and try again.".into());}
+                let completed_ms=started.elapsed().as_millis();
+                return Ok(WindowsAiTest {model,first_text_ms:first.unwrap_or(completed_ms),completed_ms});
+            }
+        }
+    }
+}
+
 /// Only an explicitly confirmed setup request uses this port. Normal
 /// inference may load an installed retail model but cannot provision it.
 pub trait OnDeviceSetupBackend: Send + Sync {
+    fn test_local(
+        &self,
+        cancel: CancellationToken,
+    ) -> BackendFuture<'_, Result<WindowsAiTest, String>>;
+
     fn provision(
         &self,
         engine: OnDeviceModelEngine,
@@ -38,6 +112,13 @@ pub trait OnDeviceSetupBackend: Send + Sync {
 }
 
 impl OnDeviceSetupBackend for crate::WindowsPhiStatusSource {
+    fn test_local(
+        &self,
+        cancel: CancellationToken,
+    ) -> BackendFuture<'_, Result<WindowsAiTest, String>> {
+        Box::pin(test_installed_model(cancel))
+    }
+
     fn provision(
         &self,
         engine: OnDeviceModelEngine,
@@ -166,5 +247,42 @@ struct Abandoned(std::sync::Arc<std::sync::atomic::AtomicBool>);
 impl Drop for Abandoned {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_test_requires_final_text_and_never_stores_the_answer() {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for (result, success) in [
+                    (Ok("PRIVATE simulated answer".into()), true),
+                    (Ok("   ".into()), false),
+                    (Err(GenerationFailure::Refused("blocked".into())), false),
+                ] {
+                    let (tx, rx) = tokio::sync::mpsc::channel(1);
+                    tx.send("PRIVATE partial".into()).await.unwrap();
+                    drop(tx);
+                    let summary = measure_test(
+                        async { result },
+                        rx,
+                        CancellationToken::new(),
+                        std::time::Instant::now(),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(summary.is_ok(), success);
+                    if let Ok(report) = summary {
+                        assert!(report.first_text_ms <= report.completed_ms);
+                        assert!(report.summary().contains("Model name unavailable"));
+                        assert!(!report.summary().contains("PRIVATE"));
+                    }
+                }
+            });
     }
 }

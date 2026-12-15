@@ -49,6 +49,7 @@ pub(crate) enum SettingsDialogAction {
     CodexModelSelectionChanged(Option<usize>),
     ReviewWindowsAi(wfdiag_native_phi::OnDeviceModelEngine),
     ConfirmWindowsAi(wfdiag_native_phi::OnDeviceModelEngine),
+    TestWindowsAi,
     CancelWindowsAi,
     CheckWindowsAi,
     ProviderSetupSelectionChanged(Option<usize>),
@@ -75,6 +76,7 @@ impl SettingsDialogAction {
                 | Self::ProviderModelSelectionChanged(None)
                 | Self::ReviewWindowsAi(_)
                 | Self::ConfirmWindowsAi(_)
+                | Self::TestWindowsAi
                 | Self::CancelWindowsAi
                 | Self::CheckWindowsAi
                 | Self::ProviderSetupSelectionChanged(_)

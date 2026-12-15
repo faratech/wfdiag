@@ -1012,6 +1012,7 @@ pub fn device_review_ports() -> AppPorts {
 /// Test backend for an explicitly approved Windows AI download.
 #[derive(Clone, Default)]
 pub struct MockOnDeviceSetup {
+    tests: Arc<AtomicU64>,
     runs: Arc<Mutex<Vec<wfdiag_native_phi::OnDeviceModelEngine>>>,
     /// Leave a worker pending until cancellation.
     pub hold: bool,
@@ -1020,6 +1021,12 @@ pub struct MockOnDeviceSetup {
 }
 
 impl MockOnDeviceSetup {
+    /// Number of isolated tests requested.
+    #[must_use]
+    pub fn tests(&self) -> u64 {
+        self.tests.load(Ordering::Relaxed)
+    }
+
     /// Engines submitted after confirmation, in order.
     #[must_use]
     pub fn runs(&self) -> Vec<wfdiag_native_phi::OnDeviceModelEngine> {
@@ -1028,6 +1035,30 @@ impl MockOnDeviceSetup {
 }
 
 impl wfdiag_native_phi::OnDeviceSetupBackend for MockOnDeviceSetup {
+    fn test_local(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> wfdiag_native_ai_provider::BackendFuture<
+        '_,
+        Result<wfdiag_native_phi::WindowsAiTest, String>,
+    > {
+        Box::pin(async move {
+            let ordinal = self.tests.fetch_add(1, Ordering::Relaxed);
+            if self.hold {
+                cancel.cancelled().await;
+                return Err("Cancelled".into());
+            }
+            if self.fail_once && ordinal == 0 {
+                return Err("Local inference failed.".into());
+            }
+            Ok(wfdiag_native_phi::WindowsAiTest {
+                model: Some("Synthetic model (1)".into()),
+                first_text_ms: 21,
+                completed_ms: 65,
+            })
+        })
+    }
+
     fn provision(
         &self,
         engine: wfdiag_native_phi::OnDeviceModelEngine,

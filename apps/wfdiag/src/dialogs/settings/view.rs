@@ -1794,6 +1794,12 @@ pub(crate) fn ondevice_setup_view(
                     .into(),
             );
         }
+        OnDeviceSetup::Testing => {
+            rows.push(line(
+                "Testing the installed Windows AI model on this device…",
+            ));
+            rows.push(button("Cancel local test", true, Action::CancelWindowsAi));
+        }
         OnDeviceSetup::Running(engine, _) | OnDeviceSetup::Cancelling(engine) => {
             let (message, running) = if let OnDeviceSetup::Running(_, stage) = setup {
                 (stage.message(), true)
@@ -1818,6 +1824,12 @@ pub(crate) fn ondevice_setup_view(
             ));
         }
         _ => {
+            if let OnDeviceSetup::TestResult(result) = setup {
+                rows.push(line(&match result {
+                    Ok(test) => test.summary(),
+                    Err(message) => format!("Local test · {message}"),
+                }));
+            }
             if let OnDeviceSetup::Notice(_, notice) = setup {
                 rows.push(line(notice));
             }
@@ -1829,6 +1841,14 @@ pub(crate) fn ondevice_setup_view(
                         .and_then(|s| s.phi_silica_message.as_deref())
                         .unwrap_or("Check Windows AI availability on this PC."),
                 ));
+                if status.is_some_and(|s| s.phi_silica_ready) {
+                    rows.push(line(&format!("Try a fixed question on this PC. No scan, chat history, web access or cloud fallback. “{}”",wfdiag_native_phi::LOCAL_TEST_QUESTION)));
+                    rows.push(button(
+                        "Test Windows AI locally",
+                        true,
+                        Action::TestWindowsAi,
+                    ));
+                }
                 if status.is_some_and(|s| s.phi_silica_available) {
                     let label = if matches!(setup, OnDeviceSetup::Notice(Engine::PhiSilica, _)) {
                         "Retry preparation"

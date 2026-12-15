@@ -14,7 +14,7 @@ validation = ["wfdiag-native-ai-provider/validation"]
 [dependencies]
 tokio-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["rt", "sync"] }
+tokio = { workspace = true, features = ["rt", "sync","macros"] }
 wfdiag-native-ai-chat = { workspace = true }
 wfdiag-native-ai-provider = { workspace = true }
 

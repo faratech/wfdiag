@@ -210,6 +210,9 @@ impl WfdiagShell {
             SettingsDialogAction::ConfirmWindowsAi(engine) => {
                 self.windows_ai_action(AppCommand::ConfirmOnDeviceSetup(engine))
             }
+            SettingsDialogAction::TestWindowsAi => {
+                self.windows_ai_action(AppCommand::TestWindowsAi)
+            }
             SettingsDialogAction::CancelWindowsAi => {
                 self.windows_ai_action(AppCommand::CancelOnDeviceSetup)
             }

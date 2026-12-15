@@ -270,6 +270,8 @@ pub enum AppCommand {
     // ---- providers -----------------------------------------------------
     /// Refresh AI provider availability.
     RequestProviderStatus,
+    /// Ask the already available retail model one fixed, local question.
+    TestWindowsAi,
     /// Review installing/loading a Windows AI model. No model is loaded yet.
     ReviewOnDeviceSetup(wfdiag_native_phi::OnDeviceModelEngine),
     /// Consent applies only to the reviewed model.

@@ -217,6 +217,10 @@ pub enum OnDeviceSetup {
     /// No reviewed setup.
     #[default]
     Idle,
+    /// One isolated, cancellable local inference. No model provisioning.
+    Testing,
+    /// Timing and verified identity only. The answer is discarded.
+    TestResult(Result<wfdiag_native_phi::WindowsAiTest, String>),
     /// Waiting for approval of a possible download.
     Review(wfdiag_native_phi::OnDeviceModelEngine),
     /// Windows is working on the selected engine.
@@ -236,7 +240,10 @@ impl OnDeviceSetup {
     /// Whether the worker owns the setup slot.
     #[must_use]
     pub const fn busy(&self) -> bool {
-        matches!(self, Self::Running(..) | Self::Cancelling(_))
+        matches!(
+            self,
+            Self::Testing | Self::Running(..) | Self::Cancelling(_)
+        )
     }
 }
 

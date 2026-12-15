@@ -26,8 +26,8 @@ mod ondevice;
 #[cfg(any(windows, test))]
 mod stream;
 pub use ondevice::{
-    OnDeviceSetupBackend, PreparationProgress, PreparationStage, generate_loaded_response,
-    generate_ondevice_response, prepare_ondevice,
+    LOCAL_TEST_QUESTION, OnDeviceSetupBackend, PreparationProgress, PreparationStage,
+    WindowsAiTest, generate_loaded_response, generate_ondevice_response, prepare_ondevice,
 };
 
 // WinRT/COM work lives here; unsafe is scoped to this module and the

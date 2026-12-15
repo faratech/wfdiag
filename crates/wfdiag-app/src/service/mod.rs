@@ -558,7 +558,8 @@ impl AppService {
             | AppCommand::SaveSettings { .. }
             | AppCommand::UpdateSetting { .. }
             | AppCommand::ProviderCredential { .. } => crate::SnapshotChanges::SETTINGS,
-            AppCommand::ReviewOnDeviceSetup(_)
+            AppCommand::TestWindowsAi
+            | AppCommand::ReviewOnDeviceSetup(_)
             | AppCommand::ConfirmOnDeviceSetup(_)
             | AppCommand::CancelOnDeviceSetup
             | AppCommand::PrepareLocalSetup
@@ -662,6 +663,7 @@ impl AppService {
             AppCommand::RequestProcessDetail { pid } => self.request_process_detail(pid),
 
             AppCommand::ChatGptAccount(command) => self.chatgpt_account(command),
+            AppCommand::TestWindowsAi => self.test_windows_ai(),
             AppCommand::ReviewOnDeviceSetup(engine) => self.review_ondevice_setup(engine),
             AppCommand::ConfirmOnDeviceSetup(engine) => self.confirm_ondevice_setup(engine),
             AppCommand::CancelOnDeviceSetup => self.cancel_ondevice_setup(),

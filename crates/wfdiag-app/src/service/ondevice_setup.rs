@@ -11,6 +11,7 @@ use wfdiag_native_phi::{OnDeviceModelEngine as Engine, PreparationStage};
 const SETUP_LIMIT: Duration = Duration::from_mins(13);
 
 pub(super) enum Reply {
+    Tested(RequestId, Result<wfdiag_native_phi::WindowsAiTest, String>),
     Progress(RequestId, PreparationStage),
     Done(RequestId, Result<(), String>),
 }
@@ -80,6 +81,46 @@ impl AppService {
         Ok(())
     }
 
+    pub(super) fn test_windows_ai(&mut self) -> DispatchOutcome {
+        let engine = Engine::PhiSilica;
+        if let Err(reason) = self.ondevice_eligibility(engine) {
+            return DispatchOutcome::Rejected(reason);
+        }
+        if !self
+            .snapshot
+            .provider_status
+            .as_ref()
+            .is_some_and(|s| s.phi_silica_ready)
+        {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "Prepare Windows AI before testing it.".into(),
+            });
+        }
+        let Some(id) = self.requests.issue() else {
+            return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
+        };
+        let cancel = CancellationToken::new();
+        self.ondevice_setup.active = Some((id, engine, cancel.clone()));
+        self.show_ondevice(OnDeviceSetup::Testing);
+        let backend = Arc::clone(&self.ports.ondevice_setup);
+        let tx = self.internal_tx.clone();
+        let queue = Arc::clone(&self.queue);
+        self.spawn(async move {
+            let result=tokio::select! {
+                biased;
+                ()=cancel.cancelled()=>Err("Windows AI test cancelled.".into()),
+                result=tokio::time::timeout(Duration::from_mins(5),backend.test_local(cancel.clone()))=>
+                    result.unwrap_or_else(|_|{
+                        cancel.cancel();
+                        Err("Windows AI did not finish the local test in five minutes. Try again.".into())
+                    }),
+            };
+            let _=tx.send(Internal::OnDeviceSetup(Reply::Tested(id,result)));
+            queue.wake();
+        });
+        DispatchOutcome::accepted_request(id)
+    }
+
     pub(super) fn review_ondevice_setup(&mut self, engine: Engine) -> DispatchOutcome {
         if let Err(reason) = self.ondevice_eligibility(engine) {
             return DispatchOutcome::Rejected(reason);
@@ -140,7 +181,7 @@ impl AppService {
     }
 
     pub(super) fn apply_ondevice_setup(&mut self, reply: Reply) {
-        let (Reply::Progress(id, _) | Reply::Done(id, _)) = &reply;
+        let (Reply::Progress(id, _) | Reply::Done(id, _) | Reply::Tested(id, _)) = &reply;
         let Some((active, engine, _)) = &self.ondevice_setup.active else {
             return;
         };
@@ -153,6 +194,14 @@ impl AppService {
             OnDeviceSetup::Cancelling(_)
         );
         match reply {
+            Reply::Tested(_, result) => {
+                self.ondevice_setup.active = None;
+                self.show_ondevice(OnDeviceSetup::TestResult(if cancelling {
+                    Err("Windows AI test cancelled.".into())
+                } else {
+                    result
+                }));
+            }
             Reply::Progress(_, stage) => {
                 if !cancelling {
                     self.show_ondevice(OnDeviceSetup::Running(engine, stage));
