@@ -802,13 +802,14 @@ impl SettingsService {
     }
 
     pub fn load(&self) -> Result<AppSettings, SettingsError> {
+        let _guard = self.lock_provider_credentials()?;
         let mut settings = self.load_nonsecret_settings()?;
         // Availability only: never hydrate plaintext secret fields.
-        settings.open_ai_api_key_set = self.provider_key_is_set(ProviderKeyId::OpenAI)?;
-        settings.anthropic_api_key_set = self.provider_key_is_set(ProviderKeyId::Anthropic)?;
-        settings.gemini_api_key_set = self.provider_key_is_set(ProviderKeyId::Gemini)?;
-        settings.deepseek_api_key_set = self.provider_key_is_set(ProviderKeyId::DeepSeek)?;
-        settings.custom_api_key_set = self.provider_key_is_set(ProviderKeyId::Custom)?;
+        settings.open_ai_api_key_set = self.credentials.is_set(ProviderKeyId::OpenAI)?;
+        settings.anthropic_api_key_set = self.credentials.is_set(ProviderKeyId::Anthropic)?;
+        settings.gemini_api_key_set = self.credentials.is_set(ProviderKeyId::Gemini)?;
+        settings.deepseek_api_key_set = self.credentials.is_set(ProviderKeyId::DeepSeek)?;
+        settings.custom_api_key_set = self.credentials.is_set(ProviderKeyId::Custom)?;
         Ok(settings)
     }
 
@@ -850,17 +851,25 @@ impl SettingsService {
                 credentials.stage_store(provider, value);
             }
         }
-        let snapshots = Self::commit_provider_credentials_snapshotting(self, &credentials)
-            .map_err(|error| SettingsError::Credential(error.to_string()))?;
         let serialized = serde_json::to_vec_pretty(&normalized.for_disk())
             .map_err(|error| SettingsError::Serialization(error.to_string()))?;
+        if credentials.is_empty() {
+            return self.settings.save(&serialized);
+        }
+        // A second writer must not change a key between the first edit
+        // and a possible restoration of the pre-save snapshot.
+        let guard = self.lock_provider_credentials()?;
+        let snapshots = self
+            .apply_credentials(&credentials, &guard)
+            .map_err(|error| SettingsError::Credential(error.to_string()))?;
         if let Err(error) = self.settings.save(&serialized) {
-            // Compensate the already-committed credentials so storage stays
-            // consistent with the unchanged settings file; without this, keys
-            // could exist while their availability flags never persisted. The
-            // save can simply be retried.
-            let rollback_failures = self.rollback_provider_credentials(&snapshots);
-            let _ = rollback_failures;
+            let failures = self.rollback_provider_credentials(&snapshots);
+            if !failures.is_empty() {
+                return Err(SettingsError::Credential(format!(
+                    "Settings could not be saved. Could not restore {} provider credential(s). Review your saved keys before retrying.",
+                    failures.len()
+                )));
+            }
             return Err(error);
         }
         Ok(())
@@ -910,6 +919,7 @@ impl SettingsService {
 
     /// Return credential availability without exposing or decrypting it.
     pub fn provider_key_is_set(&self, provider: ProviderKeyId) -> Result<bool, SettingsError> {
+        let _guard = self.lock_provider_credentials()?;
         self.credentials.is_set(provider)
     }
 
@@ -924,28 +934,22 @@ impl SettingsService {
         &self,
         transaction: &ProviderCredentialTransaction,
     ) -> Result<(), ProviderCredentialTransactionError> {
-        Self::commit_provider_credentials_snapshotting(self, transaction).map(|_| ())
+        if transaction.is_empty() {
+            return Ok(());
+        }
+        let guard = self
+            .lock_provider_credentials()
+            .map_err(|error| ProviderCredentialTransactionError::Coordination { error })?;
+        self.apply_credentials(transaction, &guard).map(|_| ())
     }
 
-    /// Like [`Self::commit_provider_credentials`], but returns the pre-mutation
-    /// snapshots so a caller with a later failure step can compensate (see
-    /// `SettingsService::save`, which must not leave committed keys behind a
-    /// settings file that was never updated).
-    fn commit_provider_credentials_snapshotting(
+    /// Keep the caller's coordination lock alive until it has committed
+    /// the document or finished restoring the previous values.
+    fn apply_credentials(
         &self,
         transaction: &ProviderCredentialTransaction,
+        _guard: &std::sync::MutexGuard<'_, ()>,
     ) -> Result<CredentialSnapshots, ProviderCredentialTransactionError> {
-        if transaction.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let _guard = self.credential_transaction_lock.lock().map_err(|_| {
-            ProviderCredentialTransactionError::Coordination {
-                error: SettingsError::Runtime(
-                    "provider credential transaction lock is unavailable".to_string(),
-                ),
-            }
-        })?;
         let mut snapshots = Vec::with_capacity(transaction.len());
         for (provider, _) in transaction.iter() {
             let value = self.credentials.load(provider).map_err(|error| {
@@ -1765,6 +1769,66 @@ mod tests {
                 Err(SettingsError::Storage("test write failed".into()))
             }
         }
+    }
+
+    #[test]
+    fn saving_keys_keeps_the_transaction_lock_until_the_document_write_finishes() {
+        struct DuringSave(Arc<Mutex<()>>);
+        impl SettingsStorage for DuringSave {
+            fn load(&self) -> Result<Option<Vec<u8>>, SettingsError> {
+                Ok(None)
+            }
+
+            fn save(&self, _: &[u8]) -> Result<(), SettingsError> {
+                assert!(matches!(
+                    self.0.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                Err(SettingsError::Storage("full".into()))
+            }
+        }
+        let lock = Arc::new(Mutex::new(()));
+        let mut service = SettingsService::new(
+            Arc::new(DuringSave(lock.clone())),
+            Arc::new(MemoryCredentials::default()),
+            Arc::new(AllowAllSettings),
+        );
+        service.credential_transaction_lock = lock;
+        let payload = AppSettings {
+            open_ai_api_key: Some("transient".into()),
+            ..AppSettings::default()
+        };
+        assert!(matches!(
+            service.save(&payload),
+            Err(SettingsError::Storage(_))
+        ));
+        assert!(!service.provider_key_is_set(ProviderKeyId::OpenAI).unwrap());
+    }
+
+    #[test]
+    fn a_failed_rollback_after_a_document_error_warns_without_echoing_key_values() {
+        let credentials = Arc::new(FaultInjectingCredentials::default());
+        // The store succeeds, but clearing it after a failed settings write fails.
+        credentials.fail(
+            CredentialCall::Clear(ProviderKeyId::OpenAI),
+            FailureTiming::Before,
+        );
+        let service = SettingsService::new(
+            Arc::new(RejectFirstWrite::default()),
+            credentials.clone(),
+            Arc::new(AllowAllSettings),
+        );
+        let payload = AppSettings {
+            open_ai_api_key: Some("mock-private-value".into()),
+            anthropic_api_key: Some("another".into()),
+            ..AppSettings::default()
+        };
+        let error = service.save(&payload).unwrap_err();
+        assert!(credentials.values().contains_key(&ProviderKeyId::OpenAI));
+        assert!(!credentials.values().contains_key(&ProviderKeyId::Anthropic));
+        assert!(matches!(error, SettingsError::Credential(_)));
+        assert!(error.to_string().contains("restore"));
+        assert!(!error.to_string().contains("mock-private-value"));
     }
 
     #[test]
