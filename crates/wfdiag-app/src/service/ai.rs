@@ -345,19 +345,24 @@ impl AppService {
         {
             return;
         }
-        let report = intent.is_report();
-        self.pending_intent = None;
-        self.snapshot.ai.pending_intent = None;
         let message = "The required scan could not complete. Run a new scan before trying again.";
-        self.snapshot.ai.preparation_error = (!cancelled).then(|| message.to_owned());
-        self.queue.push(match (report, cancelled) {
-            (true, true) => AppEvent::Report(ReportEvent::Cancelled),
-            (false, true) => AppEvent::Chat(ChatEvent::Cancelled),
-            (true, false) => AppEvent::Report(ReportEvent::Failed {
-                message: message.into(),
-            }),
-            (false, false) => AppEvent::Chat(ChatEvent::Failed {
-                message: message.into(),
+        self.finish_deferred_work((!cancelled).then(|| message.to_owned()));
+    }
+
+    /// Finish exactly the operation waiting on a failed prerequisite.
+    /// In particular, a timed-out probe cannot arm a new probe on each drain.
+    pub(super) fn finish_deferred_work(&mut self, failure: Option<String>) {
+        let Some(intent) = self.pending_intent.take() else {
+            return;
+        };
+        self.snapshot.ai.pending_intent = None;
+        self.snapshot.ai.preparation_error.clone_from(&failure);
+        self.queue.push(match (intent.is_report(), failure) {
+            (true, None) => AppEvent::Report(ReportEvent::Cancelled),
+            (false, None) => AppEvent::Chat(ChatEvent::Cancelled),
+            (true, Some(message)) => AppEvent::Report(ReportEvent::Failed { message }),
+            (false, Some(message)) => AppEvent::Chat(ChatEvent::Failed {
+                message,
                 refused: false,
             }),
         });
@@ -381,21 +386,7 @@ impl AppService {
         if !scan_busy {
             let outcome = self.start_scan(wfdiag_native_diagnostics::ScanKind::Quick, None);
             if let Some(message) = dropped_request_text(&outcome) {
-                self.pending_intent = None;
-                self.snapshot.ai.pending_intent = None;
-                self.snapshot.ai.preparation_error = Some(message.clone());
-                match intent {
-                    PendingAiIntent::Chat { .. } => {
-                        self.queue.push(AppEvent::Chat(ChatEvent::Failed {
-                            message,
-                            refused: false,
-                        }));
-                    }
-                    PendingAiIntent::Report { .. } => {
-                        self.queue
-                            .push(AppEvent::Report(ReportEvent::Failed { message }));
-                    }
-                }
+                self.finish_deferred_work(Some(message));
                 return true;
             }
         }
@@ -482,41 +473,12 @@ impl AppService {
                 // retried on every drain forever, so it ends the parked
                 // request instead of spinning.
                 if !self.request_provider_status().is_accepted() {
-                    let reason = "Native AI provider discovery is unavailable".to_string();
-                    self.pending_intent = None;
-                    self.snapshot.ai.pending_intent = None;
-                    self.snapshot.ai.preparation_error = Some(reason.clone());
-                    match intent {
-                        PendingAiIntent::Chat { .. } => {
-                            self.queue.push(AppEvent::Chat(ChatEvent::Failed {
-                                message: reason,
-                                refused: false,
-                            }));
-                        }
-                        PendingAiIntent::Report { .. } => {
-                            self.queue
-                                .push(AppEvent::Report(ReportEvent::Failed { message: reason }));
-                        }
-                    }
+                    self.finish_deferred_work(Some(
+                        "Native AI provider discovery is unavailable".into(),
+                    ));
                 }
             }
-            IntentAction::Fail { reason } => {
-                self.pending_intent = None;
-                self.snapshot.ai.pending_intent = None;
-                self.snapshot.ai.preparation_error = Some(reason.clone());
-                match intent {
-                    PendingAiIntent::Chat { .. } => {
-                        self.queue.push(AppEvent::Chat(ChatEvent::Failed {
-                            message: reason,
-                            refused: false,
-                        }));
-                    }
-                    PendingAiIntent::Report { .. } => {
-                        self.queue
-                            .push(AppEvent::Report(ReportEvent::Failed { message: reason }));
-                    }
-                }
-            }
+            IntentAction::Fail { reason } => self.finish_deferred_work(Some(reason)),
         }
     }
 

@@ -2778,6 +2778,9 @@ impl AppService {
                         self.project_subscription_accounts(&status, preference);
                     }
                     Err(error) => {
+                        self.finish_deferred_work(Some(
+                            "Could not check the AI provider. Check your setup and retry.".into(),
+                        ));
                         self.queue.push(AppEvent::Provider(ProviderEvent::Failed {
                             source: crate::event::ProviderFailureSource::Status,
                             error,
@@ -2846,6 +2849,9 @@ impl AppService {
                         }
                     }
                     Err(error) => {
+                        self.finish_deferred_work(Some(
+                            "The requested provider change failed. Review your selection and retry.".into()
+                        ));
                         self.queue
                             .push(AppEvent::Provider(ProviderEvent::PreferenceRejected {
                                 reason: error,
@@ -4143,6 +4149,53 @@ mod pending_death_tests {
                     .any(|r| r.detected && r.id == "defender_definitions_stale")
             );
             assert_eq!(service.after_scan_pending.is_some(), !stop);
+            let _ = service.shutdown(Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn a_provider_timeout_ends_deferred_work_once_instead_of_starting_another_probe() {
+        for report in [false, true] {
+            let mut service = started_service();
+            let old = service.requests.issue().unwrap();
+            let current = service.requests.issue().unwrap();
+            service.provider_status_request = Some(current);
+            service.snapshot.provider_loading = true;
+            let command = if report {
+                AppCommand::GenerateReport {
+                    force_refresh: false,
+                }
+            } else {
+                AppCommand::ChatSend {
+                    prompt: "What is a driver?".into(),
+                }
+            };
+            assert!(service.dispatch(command).is_accepted());
+            let timeout = |request| Internal::ProviderStatus {
+                request,
+                status: Err("test timeout".into()),
+            };
+            service.apply_internal(timeout(old));
+            assert!(service.snapshot.ai.pending_intent.is_some());
+            service.apply_internal(timeout(current));
+            service.resume_pending_intent();
+            assert!(service.snapshot.ai.pending_intent.is_none());
+            assert!(!service.snapshot.provider_loading);
+            assert!(service.provider_status_request.is_none());
+            let events = service.queue.take();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(
+                        (report, e),
+                        (false, AppEvent::Chat(crate::ChatEvent::Failed { .. }))
+                            | (true, AppEvent::Report(crate::ReportEvent::Failed { .. }))
+                    ))
+                    .count(),
+                1
+            );
+            service.resume_pending_intent();
+            assert!(service.queue.take().is_empty());
             let _ = service.shutdown(Duration::from_secs(2));
         }
     }
