@@ -15,6 +15,23 @@ use wfdiag_native_diagnostics::ScanKind;
 impl DiagnosticsScreen {
     pub(crate) fn update(&mut self, message: DiagnosticsMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            DiagnosticsMsg::Advanced(value) => {
+                let result = cx.dispatch(AppCommand::UpdateSetting(
+                    wfdiag_native_settings::SettingsUpdate::AdvancedDiagnostics(value),
+                ));
+                if let DispatchOutcome::Rejected(_) = result {
+                    cx.report_rejection(&result);
+                }
+            }
+            DiagnosticsMsg::Inspect(id) => {
+                if self.results.iter().any(|r| r.task_id == id) {
+                    self.filter.clear();
+                    self.selected_task_id = Some(id);
+                    self.raw_output = false;
+                    self.tab = GuideTab::Details;
+                    cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
+                }
+            }
             DiagnosticsMsg::Section(tab) => {
                 self.tab = tab;
                 self.more_timeline = false;

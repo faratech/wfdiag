@@ -59,6 +59,9 @@ pub struct AppSettings {
     /// Watch for sustained resource pressure while the app is visible.
     #[serde(default)]
     pub proactive_monitoring: bool,
+    /// Expand source links and detailed evidence on the PC health page.
+    #[serde(default)]
+    pub advanced_diagnostics: bool,
     #[serde(default)]
     pub custom_export_path: Option<String>,
     #[serde(default = "default_true")]
@@ -160,6 +163,7 @@ impl Default for AppSettings {
             nav_rail_collapsed: false,
             show_notifications: true,
             proactive_monitoring: false,
+            advanced_diagnostics: false,
             custom_export_path: None,
             retain_history: true,
             history_limit: default_history_limit(),
@@ -607,6 +611,7 @@ pub enum SettingsUpdate {
     Theme(String),
     ShowNotifications(bool),
     ProactiveMonitoring(bool),
+    AdvancedDiagnostics(bool),
     CloseToTray(bool),
     PreferredAiProvider(String),
     NetworkGrounding(bool),
@@ -638,6 +643,7 @@ impl SettingsUpdate {
             Self::Theme(value) => settings.theme = value,
             Self::ShowNotifications(value) => settings.show_notifications = value,
             Self::ProactiveMonitoring(value) => settings.proactive_monitoring = value,
+            Self::AdvancedDiagnostics(value) => settings.advanced_diagnostics = value,
             Self::CloseToTray(value) => settings.close_to_tray = value,
             Self::PreferredAiProvider(value) => settings.preferred_ai_provider = value,
             Self::NetworkGrounding(value) => settings.network_grounding_enabled = value,

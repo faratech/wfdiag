@@ -76,6 +76,8 @@ impl DiagnosticsScreen {
 #[derive(Clone)]
 pub(crate) enum DiagnosticsMsg {
     Section(GuideTab),
+    Advanced(bool),
+    Inspect(String),
     CheckSymptom(wfdiag_native_issues::guidance::Symptom),
     Recheck,
     FollowUp(String, wfdiag_app::domain::follow_up::CheckChoice),

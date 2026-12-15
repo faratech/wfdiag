@@ -826,3 +826,41 @@ fn elevated_follow_up_offers_only_the_named_missing_task_after_reopening() {
     assert_eq!(next.mocks.elevation.requests(), 0);
     next.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn diagnostic_view_choice_is_persisted_without_changing_scan_or_permissions() {
+    use wfdiag_native_settings::{AppSettings, SettingsUpdate};
+    let mut h = boot_with("diagnostic_view", setup());
+    scan(&mut h, start(Symptom::Space));
+    let before = h.service.snapshot().scan.clone();
+    let critical = h
+        .service
+        .snapshot()
+        .guidance
+        .conclusions
+        .iter()
+        .find(|r| r.critical)
+        .unwrap();
+    assert!(critical.visible(5, false) && critical.visible(5, true));
+    assert!(critical.sources().contains(&"logical_disk"));
+    assert!(!h.service.snapshot().settings.advanced_diagnostics);
+    for advanced in [true, false] {
+        assert!(
+            h.service
+                .dispatch(AppCommand::UpdateSetting(
+                    SettingsUpdate::AdvancedDiagnostics(advanced)
+                ))
+                .is_accepted()
+        );
+        h.pump_until(
+            |h, _| h.service.snapshot().settings.advanced_diagnostics == advanced,
+            "view changed",
+        );
+        let stored: AppSettings =
+            serde_json::from_slice(&h.mocks.settings_storage.document().unwrap()).unwrap();
+        assert_eq!(stored.advanced_diagnostics, advanced);
+        assert!(!stored.network_tests_enabled && !stored.auto_fix_safe_issues);
+        assert_eq!(h.service.snapshot().scan, before);
+    }
+    h.shutdown(Duration::from_secs(2));
+}

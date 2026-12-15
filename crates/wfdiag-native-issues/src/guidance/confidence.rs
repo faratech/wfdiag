@@ -33,6 +33,23 @@ pub struct Conclusion {
     pub critical: bool,
 }
 
+impl Conclusion {
+    /// The filter changes presentation only. Every critical conclusion
+    /// remains visible even when there are more than two.
+    #[must_use]
+    pub fn visible(&self, index: usize, advanced: bool) -> bool {
+        advanced || self.critical || index < 2
+    }
+
+    #[must_use]
+    pub fn sources(&self) -> &'static [&'static str] {
+        catalog()
+            .iter()
+            .find(|s| s.id == self.issue_id)
+            .map_or(&[], |s| s.source_tasks)
+    }
+}
+
 /// A single busy sample or a nearby event cannot sustain a causal claim.
 #[must_use]
 pub fn confidence(id: &str, status: IssueStatus) -> Confidence {

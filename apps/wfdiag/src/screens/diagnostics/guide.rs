@@ -325,6 +325,35 @@ impl DiagnosticsScreen {
             return;
         };
         views.push(heading(p, case.title()));
+        let advanced = env.settings.advanced_diagnostics;
+        let modes = [(false, "Simplified"), (true, "Advanced")]
+            .into_iter()
+            .map(|(v, label)| {
+                segment_button(
+                    p,
+                    label,
+                    advanced == v,
+                    vc.message(Message::Diagnostics(Msg::Advanced(v))),
+                )
+            })
+            .collect();
+        views.push(
+            StackPanel::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .children((
+                    segmented(p, modes),
+                    text(
+                        p,
+                        if advanced {
+                            "Advanced view · inspect sources and detailed evidence."
+                        } else {
+                            "Simplified view · essential findings and next steps."
+                        },
+                    )
+                    .font_size(CAPTION),
+                ))
+                .into(),
+        );
         views.push(
             Border::new()
                 .margin(Thickness::new(0.0, 16.0, 0.0, -16.0))
@@ -415,11 +444,17 @@ impl DiagnosticsScreen {
                 .details
                 .iter()
                 .filter(|o| o.symptom == symptom)
-                .take(8)
+                .take(if advanced { usize::MAX } else { 2 })
             {
                 facts.push(pair(p, &item.title, &item.detail));
             }
-            facts.push(pair(p, "What to try next", g.next));
+            if self.guidance.recommendation.is_none()
+                && self.guidance.suggestion.is_none()
+                && case.device_advice().is_none()
+                && !case.symptom_resolved
+            {
+                facts.push(pair(p, "What to try next", g.next));
+            }
             views.push(panel(p, facts));
         }
         let mut buttons = vec![
@@ -503,7 +538,11 @@ impl DiagnosticsScreen {
             } else if latest.changes.is_empty() {
                 views.push(text(p, "No changes were recorded in this earlier recheck.").into());
             }
-            for change in latest.changes.iter().take(6) {
+            for change in latest
+                .changes
+                .iter()
+                .take(if advanced { usize::MAX } else { 3 })
+            {
                 let label = match change.kind {
                     ChangeKind::New => "New finding",
                     ChangeKind::Resolved => "Verified clear",
@@ -515,7 +554,12 @@ impl DiagnosticsScreen {
         if let Some(label) = &self.guidance.comparison_label {
             views.push(section_label(p, "Scan comparison").into());
             views.push(text(p, label).into());
-            for change in self.guidance.changes.iter().take(6) {
+            for change in self
+                .guidance
+                .changes
+                .iter()
+                .take(if advanced { usize::MAX } else { 3 })
+            {
                 let label = match change.kind {
                     ChangeKind::New => "New finding",
                     ChangeKind::Resolved => "Verified clear",
@@ -564,17 +608,54 @@ impl DiagnosticsScreen {
         ));
         if !self.guidance.conclusions.is_empty() {
             views.push(section_label(p, "What the evidence shows").into());
-            for row in &self.guidance.conclusions {
+            let mut shown = 0;
+            for (index, row) in self.guidance.conclusions.iter().enumerate() {
+                if !row.visible(index, advanced) {
+                    continue;
+                }
+                shown += 1;
                 views.push(pair(
                     p,
                     format!("{} · {}", row.confidence.label(), row.title),
                     &row.reason,
                 ));
+                if advanced {
+                    for &id in row.sources() {
+                        if let Some(source) = self.catalog.iter().find(|task| task.id == id) {
+                            if self.results.iter().any(|r| r.task_id == id) {
+                                views.push(button(
+                                    p,
+                                    &format!("Inspect · {}", source.name),
+                                    vc.message(Message::Diagnostics(Msg::Inspect(id.to_owned()))),
+                                ));
+                            } else {
+                                views.push(
+                                    text(p, format!("{} · no result in this scan", source.name))
+                                        .font_size(CAPTION)
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let hidden = self.guidance.conclusions.len() - shown;
+            if hidden > 0 {
+                views.push(button(
+                    p,
+                    &format!("Show {hidden} more in Advanced"),
+                    vc.message(Message::Diagnostics(Msg::Advanced(true))),
+                ));
             }
         }
         if case.symptom.is_none() && !case.insights.details.is_empty() {
             views.push(section_label(p, "Evidence from this scan").into());
-            for fact in case.insights.details.iter().take(20) {
+            for fact in case
+                .insights
+                .details
+                .iter()
+                .take(if advanced { usize::MAX } else { 3 })
+            {
                 views.push(pair(p, &fact.title, &fact.detail));
             }
         }

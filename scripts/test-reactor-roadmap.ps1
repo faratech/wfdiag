@@ -105,6 +105,11 @@ try {
         $null = Find-RoadmapButton "Check $label"
         $report.health += $label
     }
+    Invoke-RoadmapButton "Advanced"
+    $null = Wait-RoadmapText "Advanced view"
+    Invoke-RoadmapButton "Simplified"
+    $null = Wait-RoadmapText "Simplified view"
+    $report.features += "Simplified and advanced views"
     Invoke-RoadmapButton "Check Performance"
     $null = Wait-RoadmapText "LAST RECHECK" 90
     $report.features += "Targeted recheck"
