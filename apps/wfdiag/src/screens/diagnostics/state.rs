@@ -78,6 +78,7 @@ pub(crate) enum DiagnosticsMsg {
     Section(GuideTab),
     CheckSymptom(wfdiag_native_issues::guidance::Symptom),
     Recheck,
+    RestartCheck(Option<String>),
     Resume(String),
     WriteNote(String, String),
     SaveNote(String, bool),

@@ -31,6 +31,15 @@ impl DiagnosticsScreen {
                     cx.report_rejection(&result);
                 }
             }
+            DiagnosticsMsg::RestartCheck(id) => {
+                let action = id.map_or(AppCommand::DismissRestartCheck, |session_id| {
+                    AppCommand::CheckAfterRestart { session_id }
+                });
+                let result = cx.dispatch(action);
+                if !result.is_accepted() {
+                    cx.report_rejection(&result);
+                }
+            }
             DiagnosticsMsg::Resume(session_id) => {
                 let result = cx.dispatch(AppCommand::ResumeCase { session_id });
                 if result.is_accepted() {

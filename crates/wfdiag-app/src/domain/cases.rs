@@ -1,5 +1,6 @@
 //! Local troubleshooting read model. None of these records authorize actions.
 use std::sync::Arc;
+use wfdiag_native_issues::Timestamp;
 use wfdiag_native_issues::guidance::{
     AreaStatus, Case, Change, TimelineItem, comparison, health, timeline,
 };
@@ -7,6 +8,11 @@ use wfdiag_native_issues::guidance::{
 /// The current assessment and a bounded window of local scan history.
 #[derive(Clone, Debug, Default)]
 pub struct CaseSnapshot {
+    /// A local boot observation, deliberately absent from shared summaries.
+    pub(crate) boot: Option<Timestamp>,
+    pub(crate) dismissed_restarts: std::collections::HashSet<String>,
+    /// Most recent retained session that can now be checked after a restart.
+    pub restart_offer: Option<Arc<Case>>,
     /// Last committed projection. A pending or failed scan never edits it.
     pub current: Option<Arc<Case>>,
     /// Previous saved scans, newest first. Never includes the current scan.
@@ -29,6 +35,32 @@ pub struct CaseSnapshot {
 
 impl CaseSnapshot {
     pub(crate) fn project(&mut self) {
+        self.restart_offer = {
+            let mut seen = std::collections::HashSet::new();
+            // Resumed cases copy prior attempts. Only the newest observation
+            // of each attempt may prompt, even if the older file still exists.
+            self.current
+                .iter()
+                .chain(&self.recent)
+                .find(|case| {
+                    let mut pending = false;
+                    for step in case.attempts.iter().rev() {
+                        if seen.insert((
+                            step.at.secs,
+                            step.action_id.clone(),
+                            step.issue_id.clone(),
+                        )) && step.restarted(self.boot)
+                        {
+                            pending = true;
+                        }
+                    }
+                    pending
+                        && !case.symptom_resolved
+                        && !self.dismissed_restarts.contains(&case.session_id)
+                        && !case.restart_tasks(self.boot).is_empty()
+                })
+                .cloned()
+        };
         self.health = self
             .current
             .as_ref()

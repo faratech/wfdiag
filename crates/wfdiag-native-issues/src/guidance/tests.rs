@@ -83,6 +83,7 @@ fn areas_are_exhaustive_and_partial_runs_are_never_all_clear() {
 fn rechecks_need_coverage_and_keep_the_previous_attempt() {
     let mut case = example();
     let step = Attempt {
+        boot: None,
         at: case.at,
         issue_id: Some("low_disk_space".into()),
         action_id: "clear_temp_files".into(),
@@ -277,6 +278,7 @@ fn recommendations_do_not_repeat_an_unresolved_attempt_or_confuse_network_and_de
     let step = case.recommendation(&issues).unwrap();
     assert_eq!(step.issue_id, "low_disk_space");
     case.log(Attempt {
+        boot: None,
         at: case.at,
         issue_id: Some(step.issue_id),
         action_id: step.remediation.unwrap().id,
@@ -318,4 +320,48 @@ fn incomplete_update_logs_never_count_as_a_clean_check() {
             IssueStatus::Unknown
         );
     }
+}
+
+#[test]
+fn a_clean_check_only_verifies_a_restart_after_a_later_observed_boot() {
+    let stamp = Timestamp::from_secs;
+    let mut case = example();
+    let raw = json!({"action_id":"network_reset", "issue_id":"no_internet",
+        "outcome":"RestartNeeded", "at": stamp(400)});
+    let legacy: Attempt = serde_json::from_value(raw).unwrap();
+    case.log(legacy);
+    let rule = |case: &mut Case, status| {
+        case.rules
+            .iter_mut()
+            .find(|r| r.id == "no_internet")
+            .unwrap()
+            .status = status;
+    };
+    rule(&mut case, IssueStatus::Ok);
+    let tasks = case.pending_tasks();
+    assert_eq!(tasks, ["network_path"]);
+    case.reconcile_on_boot(&tasks, Some(stamp(500)));
+    assert_eq!(case.attempts[0].outcome, Outcome::RestartUnverified);
+    assert_eq!(case.restart_tasks(Some(stamp(500))), Vec::<String>::new());
+    case.attempts[0].boot = Some(stamp(100));
+    for boot in [None, Some(stamp(100)), Some(stamp(50)), Some(stamp(400))] {
+        case.reconcile_on_boot(&tasks, boot);
+        assert!(matches!(
+            case.attempts[0].outcome,
+            Outcome::RestartNeeded | Outcome::RestartUnverified
+        ));
+        assert_eq!(case.restart_tasks(boot), Vec::<String>::new());
+    }
+    let new_boot = Some(stamp(500));
+    case.reconcile_on_boot(&["os_info".into()], new_boot);
+    assert_eq!(case.restart_tasks(new_boot), tasks);
+    rule(&mut case, IssueStatus::Unknown);
+    case.reconcile_on_boot(&tasks, new_boot);
+    assert_eq!(case.attempts[0].outcome, Outcome::Unverified);
+    rule(&mut case, IssueStatus::Detected);
+    case.reconcile_on_boot(&tasks, new_boot);
+    assert_eq!(case.attempts[0].outcome, Outcome::StillDetected);
+    rule(&mut case, IssueStatus::Ok);
+    case.reconcile_on_boot(&tasks, new_boot);
+    assert_eq!(case.attempts[0].outcome, Outcome::Cleared);
 }

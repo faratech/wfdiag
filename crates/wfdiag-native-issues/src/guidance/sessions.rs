@@ -9,6 +9,7 @@ pub enum Outcome {
     AwaitingRecheck,
     ToolOpened,
     RestartNeeded,
+    RestartUnverified,
     Cleared,
     StillDetected,
     Unverified,
@@ -23,6 +24,7 @@ impl Outcome {
             Self::AwaitingRecheck => "Recheck needed",
             Self::ToolOpened => "Finish in Windows, then recheck",
             Self::RestartNeeded => "Recheck after restarting",
+            Self::RestartUnverified => "Restart unverified",
             Self::Cleared => "Verified clear",
             Self::StillDetected => "Still detected",
             Self::Unverified => "Could not verify",
@@ -41,6 +43,9 @@ impl Outcome {
             Self::RestartNeeded => {
                 "Save your work. After restarting, reopen this case and run the recheck."
             }
+            Self::RestartUnverified => {
+                "The boot time is unavailable. Check the symptom separately. A passing check cannot verify this restart."
+            }
             Self::ToolOpened => {
                 "Opening a tool does not change the verdict. Finish there, then recheck here."
             }
@@ -54,12 +59,29 @@ impl Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub at: Timestamp,
+    /// Local boot time at execution, only for changes requiring a restart.
+    /// Older history has no marker and cannot prove a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<Timestamp>,
     pub action_id: String,
     pub issue_id: Option<String>,
     pub outcome: Outcome,
 }
 
 impl Attempt {
+    /// A changed clock, stale result or missing observation must never be
+    /// enough to verify a restart. Only a later boot after this attempt counts.
+    #[must_use]
+    pub fn restarted(&self, boot: Option<Timestamp>) -> bool {
+        matches!(
+            self.outcome,
+            Outcome::RestartNeeded | Outcome::RestartUnverified
+        ) && self
+            .boot
+            .is_some_and(|start| start.secs > 0 && start <= self.at)
+            && boot.is_some_and(|start| start > self.at)
+    }
+
     #[must_use]
     pub fn label(&self) -> &'static str {
         crate::find_remediation_metadata(&self.action_id).map_or("Manual step", |m| m.label)
@@ -168,13 +190,26 @@ impl Case {
 
     #[must_use]
     pub fn pending_tasks(&self) -> Vec<String> {
+        self.tasks_for(None, false)
+    }
+
+    /// Only check pending restart actions on the next verified boot. A
+    /// handoff with no linked issue cannot be verified by a diagnostic.
+    #[must_use]
+    pub fn restart_tasks(&self, boot: Option<Timestamp>) -> Vec<String> {
+        self.tasks_for(boot, true)
+    }
+
+    fn tasks_for(&self, boot: Option<Timestamp>, restarts_only: bool) -> Vec<String> {
         let mut out = vec![];
         let mut seen = std::collections::HashSet::new();
         for attempt in self.attempts.iter().rev() {
             let Some(id) = &attempt.issue_id else {
                 continue;
             };
-            if !seen.insert(id) || matches!(attempt.outcome, Outcome::Cleared | Outcome::Cancelled)
+            if !seen.insert(id)
+                || matches!(attempt.outcome, Outcome::Cleared | Outcome::Cancelled)
+                || (restarts_only && !attempt.restarted(boot))
             {
                 continue;
             }
@@ -191,6 +226,12 @@ impl Case {
 
     /// Reconcile only attempts for checks that were actually requested.
     pub fn reconcile(&mut self, requested: &[String]) {
+        self.reconcile_on_boot(requested, None);
+    }
+
+    /// Only newly collected evidence from a confirmed later boot can
+    /// supersede a pending restart. The finding itself may change sooner.
+    pub fn reconcile_on_boot(&mut self, requested: &[String], boot: Option<Timestamp>) {
         let mut seen = std::collections::HashSet::new();
         for attempt in self.attempts.iter_mut().rev() {
             let Some(id) = &attempt.issue_id else {
@@ -203,6 +244,7 @@ impl Case {
                         | Outcome::AwaitingRecheck
                         | Outcome::ToolOpened
                         | Outcome::RestartNeeded
+                        | Outcome::RestartUnverified
                         | Outcome::StillDetected
                 )
             {
@@ -218,6 +260,18 @@ impl Case {
                     .iter()
                     .all(|task| requested.iter().any(|t| t == task))
             {
+                continue;
+            }
+            if matches!(
+                attempt.outcome,
+                Outcome::RestartNeeded | Outcome::RestartUnverified
+            ) && !attempt.restarted(boot)
+            {
+                attempt.outcome = if attempt.boot.is_none() || boot.is_none() {
+                    Outcome::RestartUnverified
+                } else {
+                    Outcome::RestartNeeded
+                };
                 continue;
             }
             attempt.outcome = match self.rules.iter().find(|r| &r.id == id).map(|r| r.status) {

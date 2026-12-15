@@ -444,6 +444,7 @@ mod tests {
         });
         case.insights.codes = vec!["0x80070002".into(), "0xPRIVATE!".into()];
         case.log(Attempt {
+            boot: None,
             at: case.at,
             action_id: "PRIVATE".into(),
             issue_id: Some("PRIVATE".into()),

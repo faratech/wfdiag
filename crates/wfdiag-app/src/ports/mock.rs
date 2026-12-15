@@ -758,6 +758,7 @@ impl MonitorPort for ScriptedMonitor {
 /// A clock a test can set.
 #[derive(Clone, Debug)]
 pub struct MockEnvironment {
+    boot: Arc<Mutex<Option<Timestamp>>>,
     now_millis: Arc<AtomicU64>,
     temp_file_count: Arc<Mutex<Option<usize>>>,
 }
@@ -766,12 +767,18 @@ impl Default for MockEnvironment {
     fn default() -> Self {
         Self {
             now_millis: Arc::new(AtomicU64::new(1_750_000_000_000)),
+            boot: Arc::default(),
             temp_file_count: Arc::new(Mutex::new(Some(0))),
         }
     }
 }
 
 impl MockEnvironment {
+    /// Set a host boot observation before starting the service.
+    pub fn set_boot_time(&self, time: Option<Timestamp>) {
+        *lock(&self.boot) = time;
+    }
+
     /// Move the clock forward.
     pub fn advance(&self, millis: u64) {
         self.now_millis.fetch_add(millis, Ordering::Relaxed);
@@ -784,6 +791,10 @@ impl MockEnvironment {
 }
 
 impl EnvironmentPort for MockEnvironment {
+    fn boot_time(&self) -> Option<Timestamp> {
+        *lock(&self.boot)
+    }
+
     fn now(&self) -> Timestamp {
         let millis = self.now_millis.load(Ordering::Relaxed);
         Timestamp::from_secs(i64::try_from(millis / 1000).unwrap_or(i64::MAX))

@@ -209,6 +209,16 @@ impl DiagnosticsScreen {
             scan_actions(p, None, quick, full.clone()),
         );
         let mut views = vec![self.sections(env, tab, vc)];
+        if let Some(case) = &self.guidance.restart_offer {
+            views.push(panel(p, vec![
+                pair(p, format!("Windows restarted · {}", case.title()),
+                    "Recheck the affected items with your current permissions and connectivity settings. No repair will run."),
+                button(p, "Recheck after restart", vc.message(Message::Diagnostics(
+                    Msg::RestartCheck(Some(case.session_id.clone()))
+                ))),
+                button(p, "Remind me next launch", vc.message(Message::Diagnostics(Msg::RestartCheck(None)))),
+            ]));
+        }
         if let Some(error) = &self.guidance.error {
             views.push(
                 text(p, format!("Session history unavailable · {error}"))

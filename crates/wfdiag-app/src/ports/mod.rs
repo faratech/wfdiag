@@ -31,6 +31,11 @@ pub use monitor::{MonitorPort, MonitorProfileKind, NoopMonitor};
 /// Issue detection is a pure function of scan evidence plus these two values,
 /// so they are read here rather than inside a detector.
 pub trait EnvironmentPort: Send + Sync {
+    /// UTC boot time, read once on a blocking worker. Missing data never
+    /// authorizes a restart verdict.
+    fn boot_time(&self) -> Option<Timestamp> {
+        None
+    }
     /// The current UTC time used for issue detection and history records.
     fn now(&self) -> Timestamp;
     /// Milliseconds since the Unix epoch, for the update throttle.
@@ -44,6 +49,24 @@ pub trait EnvironmentPort: Send + Sync {
 pub struct SystemEnvironment;
 
 impl EnvironmentPort for SystemEnvironment {
+    #[cfg(windows)]
+    fn boot_time(&self) -> Option<Timestamp> {
+        let rows = wfdiag_native_diagnostics::native_diagnostics::NativeDiagnostics::new()
+            .ok()?
+            .run_wmi_custom_query("SELECT LastBootUpTime FROM Win32_OperatingSystem", None)
+            .ok()?;
+        let raw = rows[0]["LastBootUpTime"].as_str()?;
+        // Require a concrete CIM UTC offset, including across daylight
+        // saving changes. An unspecified offset is not a boot observation.
+        if raw.len() != 25
+            || !matches!(raw.as_bytes()[21], b'+' | b'-')
+            || !raw.as_bytes()[22..].iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        wfdiag_native_issues::timestamp::parse_wmi_datetime(raw)
+    }
+
     fn now(&self) -> Timestamp {
         Timestamp::now()
     }

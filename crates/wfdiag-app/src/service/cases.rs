@@ -20,6 +20,42 @@ pub(super) struct CaseState {
 }
 
 impl AppService {
+    /// One observation per process. A boot ends the process, so normal
+    /// rechecks never need another WMI round trip on the UI thread.
+    pub(super) fn observe_boot(&self) {
+        let env = Arc::clone(&self.ports.environment);
+        let sender = self.internal_tx.clone();
+        let queue = Arc::clone(&self.queue);
+        self.spawn(async move {
+            let boot = tokio::task::spawn_blocking(move || env.boot_time())
+                .await
+                .ok()
+                .flatten();
+            let _ = sender.send(Internal::BootObserved(boot));
+            queue.wake();
+        });
+    }
+
+    pub(super) fn check_after_restart(&mut self, id: &str) -> DispatchOutcome {
+        let view = &self.snapshot.guidance;
+        let Some(old) = view
+            .restart_offer
+            .clone()
+            .filter(|case| case.session_id == id)
+        else {
+            return DispatchOutcome::Rejected(RejectReason::Invalid {
+                detail: "This follow-up is no longer available.".into(),
+            });
+        };
+        let tasks = old.restart_tasks(view.boot);
+        let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
+        let result = self.start_scan(kind, Some(tasks));
+        if result.is_accepted() {
+            self.cases.continuing = Some(old);
+        }
+        result
+    }
+
     pub(super) fn restore_cases(&mut self) {
         if !self.snapshot.settings.retain_history {
             return;
@@ -79,7 +115,10 @@ impl AppService {
         self.clear_recording_link();
         let view = &mut self.snapshot.guidance;
         let current = view.current.take();
-        *view = crate::domain::cases::CaseSnapshot::default();
+        *view = crate::domain::cases::CaseSnapshot {
+            boot: view.boot,
+            ..Default::default()
+        };
         // The current scan remains open, just as it does in Diagnostics.
         if let Some(mut case) = current {
             let c = Arc::make_mut(&mut case);
@@ -102,16 +141,16 @@ impl AppService {
         {
             view.recent.insert(0, previous);
         }
-        let retaining = save && self.snapshot.settings.retain_history;
+        let will_save = save && self.snapshot.settings.retain_history;
         let limit = self.snapshot.settings.history_limit.clamp(1, 12) as usize;
         view.recent
-            .truncate(limit.saturating_sub(usize::from(retaining)));
+            .truncate(limit.saturating_sub(usize::from(will_save)));
         view.recommendation = None;
         view.retained = false;
         view.saving = false;
         view.error = None;
         self.cases.write = None;
-        self.cases.awaiting_save = retaining.then(|| id.to_owned());
+        self.cases.awaiting_save = will_save.then(|| id.to_owned());
         self.cases
             .rechecked
             .clone_from(&self.scan.snapshot().task_ids);
@@ -170,7 +209,7 @@ impl AppService {
         // Only actual re-collection can resolve a prior attempt. The broker's
         // own verdict is applied separately, including the sampled temp count.
         if self.verification.is_none() {
-            case.reconcile(&self.cases.rechecked);
+            case.reconcile_on_boot(&self.cases.rechecked, view.boot);
         }
         self.cases.rechecked.clear();
         view.project();
@@ -276,6 +315,7 @@ impl AppService {
             .filter(|c| !c.is_control() || *c == '\n')
             .collect();
         case.symptom_resolved = resolved;
+        self.snapshot.guidance.project();
         self.persist_case();
         DispatchOutcome::accepted()
     }
@@ -320,6 +360,7 @@ impl AppService {
             };
             Arc::make_mut(case).log(Attempt {
                 at: now,
+                boot: view.boot.filter(|_| outcome == Outcome::RestartNeeded),
                 action_id: item.remediation.id.clone(),
                 issue_id: item.issue_id.clone(),
                 outcome,

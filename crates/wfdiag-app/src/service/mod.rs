@@ -184,6 +184,7 @@ enum Internal {
         request: RequestId,
         events: Option<Vec<wfdiag_native_issues::guidance::TimelineItem>>,
     },
+    BootObserved(Option<wfdiag_native_issues::Timestamp>),
     RecentCases {
         request: RequestId,
         result: Result<Vec<wfdiag_native_issues::guidance::Case>, String>,
@@ -568,6 +569,16 @@ impl AppService {
                 resolved,
             } => self.update_case(&session_id, &note, resolved),
             AppCommand::RecheckCase => self.recheck_case(),
+            AppCommand::CheckAfterRestart { session_id } => self.check_after_restart(&session_id),
+            AppCommand::DismissRestartCheck => {
+                if let Some(offer) = self.snapshot.guidance.restart_offer.take() {
+                    self.snapshot
+                        .guidance
+                        .dismissed_restarts
+                        .insert(offer.session_id.clone());
+                }
+                DispatchOutcome::accepted()
+            }
             AppCommand::ListHistory => self.history_request(HistoryRequest::List),
             AppCommand::LoadHistoryScan { scan_id } => self.history_load(scan_id),
             AppCommand::CompareHistory {
@@ -805,6 +816,7 @@ impl AppService {
             self.startup_gate.consume();
         }
         self.update_startup_due = Some(Instant::now() + START_DELAY);
+        self.observe_boot();
         self.settings_load();
         self.restore_cases();
         self.snapshot.scan_phase = self.scan.phase();
@@ -2326,6 +2338,13 @@ impl AppService {
             Internal::RecordingExpired(request) => self.recording_expired(request),
             Internal::RecordingEvents { request, events } => self.recording_events(request, events),
             Internal::RecentCases { request, result } => self.restored_cases(request, result),
+            Internal::BootObserved(boot) => {
+                let now = self.ports.environment.now();
+                let view = &mut self.snapshot.guidance;
+                view.boot = boot.filter(|time| time.secs > 0 && *time <= now);
+                view.project();
+                self.queue.mark_changes(crate::SnapshotChanges::HISTORY);
+            }
             Internal::CaseSaved { request, result } => self.case_saved(request, result),
             Internal::HistoryAutoSave { session_id, result } => {
                 if result.is_ok() {
@@ -3110,6 +3129,7 @@ impl AppService {
                 newly_critical(&self.snapshot.issues, &completion.issues)
             };
             self.snapshot.issues.clone_from(&completion.issues);
+            let resuming = self.cases.continuing.is_some();
             self.project_case(&pending.session_id, completion.insights);
             self.snapshot.issue_error = None;
             self.snapshot.derived_invalidated = Invalidation::on_issue_projection();
@@ -3153,6 +3173,7 @@ impl AppService {
                 self.automation.await_projection = false;
                 self.continue_automation();
             } else if new_session
+                && !resuming
                 && self.snapshot.settings.auto_fix_safe_issues
                 && !self.automation.active()
             {

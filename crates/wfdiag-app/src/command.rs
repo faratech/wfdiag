@@ -149,6 +149,13 @@ pub enum AppCommand {
     },
     /// Collect the source tasks for unresolved attempts or repeat this scan's checks.
     RecheckCase,
+    /// Recollect only the sources of the offered restart follow-up.
+    CheckAfterRestart {
+        /// Identity shown in the offer.
+        session_id: String,
+    },
+    /// Defer the restart reminder until another launch.
+    DismissRestartCheck,
     /// List stored scans, newest first.
     ListHistory,
     /// Load one stored scan in full.

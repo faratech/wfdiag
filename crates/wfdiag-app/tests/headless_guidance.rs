@@ -293,3 +293,79 @@ fn a_health_area_refresh_keeps_other_results_and_full_scan_scope() {
     assert_eq!(h.service.snapshot().scan.results.len(), count);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
+    use wfdiag_native_issues::{
+        Timestamp,
+        guidance::{Attempt, Outcome},
+    };
+    let mut h = boot_with("before_boot", setup());
+    let id = scan(&mut h, start(Symptom::Update));
+    let mut saved = (*h.service.snapshot().guidance.current.clone().unwrap()).clone();
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    saved.log(Attempt {
+        at: Timestamp::from_secs(1_749_998_000),
+        boot: Some(Timestamp::from_secs(1_749_990_000)),
+        issue_id: Some("pending_reboot".into()),
+        action_id: "restart_system".into(),
+        outcome: Outcome::RestartNeeded,
+    });
+    let dir = h.directory.path();
+    wfdiag_native_history::ScanStorage::new_in(dir.to_owned(), || (true, 30), Vec::new)
+        .unwrap()
+        .update_case(saved)
+        .unwrap();
+    let reopen = |label| {
+        let mut ports = setup();
+        ports
+            .environment
+            .set_boot_time(Some(Timestamp::from_secs(1_749_999_000)));
+        ports.executor =
+            ScriptedExecutor::with_tasks(&["os_info", "pending_reboot", "logical_disk"]);
+        ports.executor.script(
+            "pending_reboot",
+            TaskScript::ok(r#"{"pending":false,"reasons":[]}"#),
+        );
+        let mut run = support::start_with(label, ports, |c| c.with_history_dir(dir));
+        run.service.dispatch(AppCommand::Start {
+            startup_scan: false,
+        });
+        run.pump_until(
+            |h, _| {
+                let s = h.service.snapshot();
+                s.guidance.restart_offer.is_some() && !s.settings_loading && s.system_info.is_some()
+            },
+            "after-restart offer",
+        );
+        assert_eq!(run.mocks.executor.executed(), Vec::<String>::new());
+        run
+    };
+    let mut later = reopen("dismiss_after_boot");
+    assert!(
+        later
+            .service
+            .dispatch(AppCommand::DismissRestartCheck)
+            .is_accepted()
+    );
+    assert!(later.service.snapshot().guidance.restart_offer.is_none());
+    assert!(
+        !later
+            .service
+            .dispatch(AppCommand::CheckAfterRestart {
+                session_id: id.clone()
+            })
+            .is_accepted()
+    );
+    later.shutdown(Duration::from_secs(2));
+    let mut next = reopen("after_boot");
+    scan(&mut next, AppCommand::CheckAfterRestart { session_id: id });
+    assert_eq!(next.mocks.executor.executed(), ["pending_reboot"]);
+    let view = &next.service.snapshot().guidance;
+    assert!(view.restart_offer.is_none());
+    assert_eq!(
+        view.current.as_ref().unwrap().attempts[0].outcome,
+        Outcome::Cleared
+    );
+    next.shutdown(Duration::from_secs(2));
+}
