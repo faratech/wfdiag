@@ -1019,19 +1019,18 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .get("cpu_performance")
             .and_then(serde_json::Value::as_object)
             .and_then(|cpu| cpu.get("LoadPercentage"))
-            .is_some_and(numeric),
+            .and_then(det::usage_percent)
+            .is_some(),
         "high_memory_usage" => object("performance")?
             .get("memory_performance")
             .and_then(serde_json::Value::as_object)
             .and_then(|memory| memory.get("UsedPercent"))
-            .is_some_and(numeric),
+            .and_then(det::usage_percent)
+            .is_some(),
         "page_file_pressure" => object("performance")?
             .get("memory_performance")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|memory| {
-                memory.get("TotalPageFileMBytes").is_some_and(numeric)
-                    && memory.get("AvailablePageFileMBytes").is_some_and(numeric)
-            }),
+            .and_then(det::commit_counters)
+            .is_some(),
         "pending_windows_updates" => object("windows_update")?
             .get("installed_updates")
             .and_then(serde_json::Value::as_array)
@@ -1508,6 +1507,32 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn performance_checks_share_the_live_boundary_and_require_valid_counters() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (cpu, ram, limit, remaining, expected) in [
+            (89, 90, 100, 10, [Ok, Detected, Ok]),
+            (90, 89, 100, 9, [Detected, Ok, Detected]),
+            (100, 100, 100, 0, [Detected, Detected, Detected]),
+            (101, 200, 0, 0, [Unknown, Unknown, Unknown]),
+            (0, 45, 100, 101, [Ok, Ok, Unknown]),
+        ] {
+            let payload = serde_json::json!({
+                "cpu_performance": {"LoadPercentage":cpu},
+                "memory_performance": {"UsedPercent":ram.to_string(), "TotalPageFileMBytes":limit,
+                                       "AvailablePageFileMBytes":remaining}
+            });
+            let results =
+                HashMap::from([("performance".into(), evidence_row(&payload.to_string()))]);
+            assert_eq!(
+                ["high_cpu_usage", "high_memory_usage", "page_file_pressure"]
+                    .map(|id| issue_for(&results, id).status),
+                expected,
+                "{payload}"
+            );
         }
     }
 

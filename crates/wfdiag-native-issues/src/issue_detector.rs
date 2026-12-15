@@ -229,13 +229,26 @@ fn is_supported_core_service(name: &str) -> bool {
     )
 }
 
+/// A single scan and each live observation use the same CPU and RAM threshold.
+pub const HIGH_USAGE_PERCENT: u8 = 90;
+
+pub(crate) fn usage_percent(value: &Value) -> Option<u64> {
+    json_u64(value).filter(|v| *v <= 100)
+}
+
+pub(crate) fn commit_counters(memory: &Value) -> Option<(u64, u64)> {
+    let total = json_u64(&memory["TotalPageFileMBytes"])?;
+    let available = json_u64(&memory["AvailablePageFileMBytes"])?;
+    (total > 0 && available <= total).then_some((total, available))
+}
+
 /// FIXED in the catalog refactor: the performance task emits
 /// `cpu_performance.LoadPercentage` (native_diagnostics get_performance_data),
 /// not `PercentProcessorTime` — the old detector never fired on real data.
 pub fn detect_high_cpu_usage(ctx: &DetectCtx) -> Option<Detection> {
     let performance = task_object(ctx, "performance")?;
-    let cpu_usage = json_u64(&performance["cpu_performance"]["LoadPercentage"])?;
-    if cpu_usage > 90 {
+    let cpu_usage = usage_percent(&performance["cpu_performance"]["LoadPercentage"])?;
+    if cpu_usage >= u64::from(HIGH_USAGE_PERCENT) {
         return Some(Detection::new(format!("CPU usage is at {}%.", cpu_usage)));
     }
     None
@@ -247,8 +260,8 @@ pub fn detect_high_cpu_usage(ctx: &DetectCtx) -> Option<Detection> {
 /// fired on real data.
 pub fn detect_high_memory_usage(ctx: &DetectCtx) -> Option<Detection> {
     let performance = task_object(ctx, "performance")?;
-    let used_percent = json_u64(&performance["memory_performance"]["UsedPercent"])?;
-    if used_percent > 90 {
+    let used_percent = usage_percent(&performance["memory_performance"]["UsedPercent"])?;
+    if used_percent >= u64::from(HIGH_USAGE_PERCENT) {
         return Some(Detection::new(format!(
             "Memory usage is at {}%.",
             used_percent
@@ -961,11 +974,7 @@ pub fn detect_pending_reboot(ctx: &DetectCtx) -> Option<Detection> {
 
 pub fn detect_page_file_pressure(ctx: &DetectCtx) -> Option<Detection> {
     let performance = task_object(ctx, "performance")?;
-    let total = json_u64(&performance["memory_performance"]["TotalPageFileMBytes"])?;
-    let available = json_u64(&performance["memory_performance"]["AvailablePageFileMBytes"])?;
-    if total == 0 {
-        return None;
-    }
+    let (total, available) = commit_counters(&performance["memory_performance"])?;
     let available_percent = (available as f64 / total as f64) * 100.0;
     if available_percent < 10.0 {
         // ullTotalPageFile/ullAvailPageFile report the commit LIMIT and

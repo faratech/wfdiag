@@ -117,7 +117,7 @@ impl Insights {
                 ("CPU", &perf["cpu_performance"]["LoadPercentage"]),
                 ("Memory", &perf["memory_performance"]["UsedPercent"]),
             ] {
-                if let Some(p) = json_u64(value).filter(|p| *p <= 100) {
+                if let Some(p) = crate::issue_detector::usage_percent(value) {
                     out.detail(Symptom::Slow,&format!("{name} · {p}% in use"),"One sample cannot establish a persistent slowdown. Use Live Monitor to record the problem.".into());
                 }
             }

@@ -274,7 +274,7 @@ fn live_and_recorded_cpu_pressure_agree_across_sampling_gaps() {
                 // publish already advances the clock by one second.
                 h.mocks.environment.advance(extra_ms);
             }
-            alerts += publish(&mut h, 99.0)
+            alerts += publish(&mut h, 90.0)
                 .iter()
                 .filter(|e| matches!(e, AppEvent::Monitor(MonitorEvent::Pressure(_))))
                 .count();

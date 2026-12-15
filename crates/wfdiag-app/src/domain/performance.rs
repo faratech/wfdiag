@@ -4,6 +4,7 @@ use std::sync::Arc;
 use wfdiag_native_issues::{
     Timestamp,
     guidance::{PressureRecord, RecordingNote, TimelineItem},
+    issue_detector::HIGH_USAGE_PERCENT,
 };
 use wfdiag_ui_core::SystemStats;
 
@@ -21,8 +22,8 @@ fn consecutive(previous: i64, current: i64) -> bool {
 fn usable(s: &SystemStats) -> bool {
     s.memory_total_gb.is_finite()
         && s.memory_total_gb > 0.0
-        && s.cpu_utilization.is_finite()
-        && s.memory_utilization.is_finite()
+        && (0.0..=100.0).contains(&s.cpu_utilization)
+        && (0.0..=100.0).contains(&s.memory_utilization)
 }
 
 /// The small projection the UI observes. Per-second rows are not cloned or
@@ -80,8 +81,8 @@ impl Resource {
     }
     fn under_pressure(self, s: &SystemStats) -> bool {
         match self {
-            Self::Cpu => s.cpu_utilization >= 90.0,
-            Self::Ram => s.memory_utilization >= 90.0,
+            Self::Cpu => s.cpu_utilization >= f32::from(HIGH_USAGE_PERCENT),
+            Self::Ram => s.memory_utilization >= f32::from(HIGH_USAGE_PERCENT),
             Self::Gpu => s
                 .gpu_utilization
                 .is_some_and(|v| v.is_finite() && v >= 95.0),
