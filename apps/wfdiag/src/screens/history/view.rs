@@ -1521,7 +1521,7 @@ pub(crate) fn history_json_difference_rows(
         .iter()
         .enumerate()
         .map(|(index, difference)| {
-            let formatted = difference.formatted();
+            let formatted = difference.formatted_for_history();
             let path = if difference.path.is_empty() {
                 "(root)".to_string()
             } else {

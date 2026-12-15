@@ -271,7 +271,7 @@ fn task_differences(
     let mut old = comparable_json(task, previous)?;
     let new = comparable_json(task, current)?;
     align_rows(&mut old, &new);
-    Some(wfdiag_native_projection::json_diff::compare_json_values(
+    Some(wfdiag_native_projection::json_diff::compare_stored_values(
         &old, &new,
     ))
 }
@@ -1066,7 +1066,9 @@ impl ScanStorage {
         match (val1, val2) {
             (Value::Null, Value::Null) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
-            (Value::Number(a), Value::Number(b)) => Self::json_numbers_equal(a, b),
+            (Value::Number(a), Value::Number(b)) => {
+                wfdiag_native_projection::json_diff::stored_numbers_equal(a, b)
+            }
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => {
                 fn keyed(items: &[Value]) -> Option<std::collections::BTreeMap<String, &Value>> {
@@ -1155,42 +1157,6 @@ impl ScanStorage {
             }
         }
         None
-    }
-
-    fn json_numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
-        const MAX_SAFE_F64_INTEGER: u64 = 9_007_199_254_740_991;
-
-        if a == b {
-            return true;
-        }
-
-        let a_is_integer = a.as_i64().is_some() || a.as_u64().is_some();
-        let b_is_integer = b.as_i64().is_some() || b.as_u64().is_some();
-
-        // Distinct JSON integers must stay distinct even when they are larger
-        // than f64 can represent exactly.
-        if a_is_integer && b_is_integer {
-            return false;
-        }
-
-        let integer_is_safe = |n: &serde_json::Number| {
-            n.as_i64()
-                .map(|i| i.unsigned_abs() <= MAX_SAFE_F64_INTEGER)
-                .or_else(|| n.as_u64().map(|u| u <= MAX_SAFE_F64_INTEGER))
-                .unwrap_or(true)
-        };
-
-        if !integer_is_safe(a) || !integer_is_safe(b) {
-            return false;
-        }
-
-        match (a.as_f64(), b.as_f64()) {
-            // Exact equality is the point: this decides whether two stored JSON
-            // numbers are the SAME value, not whether they are close enough.
-            #[allow(clippy::float_cmp)]
-            (Some(left), Some(right)) => left == right,
-            _ => false,
-        }
     }
 
     /// Replace metadata tags on a stored scan. Kept for compatibility; user
@@ -1522,6 +1488,21 @@ mod tests {
         assert_eq!(changes[0].old_value, Some(serde_json::json!(2)));
         assert_eq!(changes[0].new_value, Some(serde_json::json!(3)));
         assert_eq!(view.previous_output, old);
+    }
+
+    #[test]
+    fn the_native_history_diff_keeps_integer_precision_and_collection_shapes() {
+        let before = r#"{"samples":[{"bytes":9007199254740992}],"probe":[],"n":1}"#;
+        let after = r#"{"samples":[{"bytes":9007199254740993}],"probe":{},"n":1.0}"#;
+        let detail = TaskDiffDetail {
+            previous_error: None,
+            current_error: None,
+            task_id: "disk".into(),
+            previous_output: before.into(),
+            current_output: after.into(),
+        };
+        assert_eq!(detail.differences().unwrap().len(), 2);
+        assert_eq!(changed_field_count(true, before, after), Some(2));
     }
 
     #[test]

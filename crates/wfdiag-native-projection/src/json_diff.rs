@@ -1,6 +1,6 @@
 //! Pure JSON leaf-diff projection for the native History screen.
 //!
-//! This mirrors the observable contract of the shipping React
+//! The legacy projection mirrors the observable contract of the shipping React
 //! `useJsonDiff.ts` hook: malformed input has no structured projection,
 //! objects use dot paths, arrays use bracketed indexes, null changes are
 //! modifications, and type changes use JavaScript `typeof` names. The raw
@@ -10,6 +10,12 @@
 
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    JavaScript,
+    Stored,
+}
 
 /// The shipping History screen shows at most twelve structured changes before
 /// its "more changes" summary.
@@ -41,6 +47,12 @@ impl JsonDifference {
     pub fn formatted(&self) -> String {
         format_difference(self)
     }
+
+    /// Render stored values without rounding 64-bit Windows counters.
+    #[must_use]
+    pub fn formatted_for_history(&self) -> String {
+        format_with(self, Value::to_string)
+    }
 }
 
 /// Parse and compare two JSON strings.
@@ -63,13 +75,79 @@ pub fn find_json_differences(
 #[must_use]
 pub fn compare_json_values(previous: &Value, current: &Value) -> Vec<JsonDifference> {
     let mut differences = Vec::new();
-    compare_values(Some(previous), Some(current), "", &mut differences);
+    compare_values(
+        Some(previous),
+        Some(current),
+        "",
+        &mut differences,
+        Comparison::JavaScript,
+    );
     differences
+}
+
+/// Compare persisted diagnostic results using the same numeric and
+/// container semantics as the History summary.
+#[must_use]
+pub fn compare_stored_values(previous: &Value, current: &Value) -> Vec<JsonDifference> {
+    let mut differences = Vec::new();
+    compare_values(
+        Some(previous),
+        Some(current),
+        "",
+        &mut differences,
+        Comparison::Stored,
+    );
+    differences
+}
+
+/// Retain exact integer comparisons. A float spelling such as 1.0 can still
+/// match an integer within the lossless range.
+#[must_use]
+pub fn stored_numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    const MAX_SAFE_F64_INTEGER: u64 = 9_007_199_254_740_991;
+
+    if a == b {
+        return true;
+    }
+
+    let a_is_integer = a.as_i64().is_some() || a.as_u64().is_some();
+    let b_is_integer = b.as_i64().is_some() || b.as_u64().is_some();
+
+    // Distinct JSON integers must stay distinct even when they are larger
+    // than f64 can represent exactly.
+    if a_is_integer && b_is_integer {
+        return false;
+    }
+
+    let integer_is_safe = |n: &serde_json::Number| {
+        n.as_i64()
+            .map(|i| i.unsigned_abs() <= MAX_SAFE_F64_INTEGER)
+            .or_else(|| n.as_u64().map(|u| u <= MAX_SAFE_F64_INTEGER))
+            .unwrap_or(true)
+    };
+
+    if !integer_is_safe(a) || !integer_is_safe(b) {
+        return false;
+    }
+
+    match (a.as_f64(), b.as_f64()) {
+        // Exact equality is the point: this decides whether two stored JSON
+        // numbers are the SAME value, not whether they are close enough.
+        #[allow(clippy::float_cmp)]
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 /// Format one difference exactly as the shipping History screen does.
 #[must_use]
 pub fn format_difference(difference: &JsonDifference) -> String {
+    format_with(difference, javascript_stringify)
+}
+
+fn format_with(difference: &JsonDifference, stringify: fn(&Value) -> String) -> String {
+    let stringify_optional =
+        |value: Option<&Value>| value.map_or_else(|| "undefined".to_string(), stringify);
     match difference.kind {
         JsonDifferenceKind::Added => format!(
             "Added: {} = {}",
@@ -112,6 +190,7 @@ fn compare_values(
     current: Option<&Value>,
     path: &str,
     differences: &mut Vec<JsonDifference>,
+    mode: Comparison,
 ) {
     let (Some(previous), Some(current)) = (previous, current) else {
         let (kind, old_value, new_value) = match (previous, current) {
@@ -129,13 +208,7 @@ fn compare_values(
         return;
     };
 
-    // Fast path: serde-equal values are recursively JavaScript-equal, so the
-    // walk below could only find no differences. `Value` equality is a subset
-    // of `javascript_strict_equal` (serde-equal numbers share a representation
-    // and are therefore f64-equal; map equality is key-order-insensitive in
-    // both `serde_json` map implementations), so this skip never hides a
-    // change the walk would report. Numbers that are only f64-equal
-    // (`1` vs `1.0`) fall through to the strict check below.
+    // Serde equality implies identical values for both comparison modes.
     // Fast-path top-level equality only; running `previous == current` at every
     // recursion level would re-scan unchanged siblings O(depth) times along any
     // differing branch.
@@ -143,7 +216,16 @@ fn compare_values(
         return;
     }
 
-    if javascript_strict_equal(previous, current) {
+    if mode == Comparison::Stored
+        && matches!(
+            (previous, current),
+            (Value::Array(_), Value::Object(_)) | (Value::Object(_), Value::Array(_))
+        )
+    {
+        differences.push(modified(path, previous, current));
+        return;
+    }
+    if scalar_equal(previous, current, mode) {
         return;
     }
 
@@ -173,6 +255,7 @@ fn compare_values(
                 current.get(index),
                 &current_path,
                 differences,
+                mode,
             );
         }
         return;
@@ -194,6 +277,7 @@ fn compare_values(
                 object_like_get(current, &key),
                 &current_path,
                 differences,
+                mode,
             );
         }
         return;
@@ -227,10 +311,13 @@ fn root_path(path: &str) -> String {
     }
 }
 
-fn javascript_strict_equal(left: &Value, right: &Value) -> bool {
+fn scalar_equal(left: &Value, right: &Value, mode: Comparison) -> bool {
     match (left, right) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::Number(left), Value::Number(right)) if mode == Comparison::Stored => {
+            stored_numbers_equal(left, right)
+        }
         // Exact bit-equality is the contract here: JavaScript `===` on two
         // numbers is an exact comparison, so an epsilon would report equal
         // values that the shipping hook reports as changed.
@@ -324,10 +411,6 @@ fn javascript_array_index(key: &str) -> Option<u32> {
     }
     let index = key.parse::<u32>().ok()?;
     (index != u32::MAX && index.to_string() == key).then_some(index)
-}
-
-fn stringify_optional(value: Option<&Value>) -> String {
-    value.map_or_else(|| "undefined".to_string(), javascript_stringify)
 }
 
 /// JSON.stringify-compatible rendering for parsed JSON values.
@@ -592,6 +675,26 @@ mod tests {
             r#"Changed: changed from "before" to "after""#
         );
         assert_eq!(differences[2].formatted(), r#"Added: new = {"ok":true}"#);
+    }
+
+    #[test]
+    fn native_changes_render_exact_values_even_inside_an_added_object() {
+        use serde_json::json;
+        let old = json!({"max": u64::MAX, "min": i64::MIN, "shape": [], "same": 1});
+        let current = json!({"max": u64::MAX - 1, "min": i64::MIN + 1, "shape": {}, "same": 1.0, "new": {"counter": u64::MAX}});
+        let changes = compare_stored_values(&old, &current);
+        assert_eq!(changes.len(), 4);
+        let display = |key| {
+            changes
+                .iter()
+                .find(|d| d.path == key)
+                .unwrap()
+                .formatted_for_history()
+        };
+        assert!(display("max").contains("18446744073709551615 to 18446744073709551614"));
+        assert!(display("min").contains("-9223372036854775808 to -9223372036854775807"));
+        assert!(display("shape").contains("[] to {}"));
+        assert!(display("new").contains("18446744073709551615"));
     }
 
     #[test]
