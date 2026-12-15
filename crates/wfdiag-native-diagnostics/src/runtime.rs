@@ -43,6 +43,8 @@ pub trait DiagnosticExecutor: Send + Sync {
 pub enum ScanKind {
     Quick,
     Full,
+    /// A fresh, symptom-specific session with its own identity.
+    Guided(wfdiag_native_issues::guidance::Symptom),
     #[default]
     Targeted,
 }

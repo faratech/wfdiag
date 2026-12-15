@@ -6,6 +6,7 @@ use wfdiag_native_history::{
 
 fn scan(id: &str, timestamp: &str, success: bool) -> ScanRecord {
     ScanRecord {
+        case: None,
         id: id.to_string(),
         timestamp: Timestamp::from_iso_string(timestamp).expect("valid smoke timestamp"),
         computer_name: "HISTORY-SMOKE".to_string(),

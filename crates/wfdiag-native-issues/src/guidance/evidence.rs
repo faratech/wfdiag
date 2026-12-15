@@ -1,0 +1,739 @@
+//! Worker-side extraction of bounded, display-ready evidence. Driver release
+//! dates are not installation dates. Only an observed version change between
+//! scans belongs on the local change timeline.
+use super::Symptom;
+use crate::evidence::windows_update::{decode_hresult, format_code, parse_error_code};
+use crate::issue_detector::{disk_free_percent, json_u64};
+use crate::{DetectCtx, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceDetail {
+    pub symptom: Symptom,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineItem {
+    pub at: Timestamp,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observation {
+    pub key: String,
+    pub value: String,
+}
+
+/// These text fields may contain device, application and driver names.
+/// Only the local UI and an explicitly private report may display them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Insights {
+    pub details: Vec<EvidenceDetail>,
+    pub events: Vec<TimelineItem>,
+    pub observations: Vec<Observation>,
+    /// Only canonical, numerically parsed codes, never event data or messages.
+    pub codes: Vec<String>,
+}
+
+fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .take(96)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn string(value: &Value) -> Option<String> {
+    value.as_str().map(clean).filter(|s| !s.is_empty())
+}
+
+fn time(value: &Value) -> Option<Timestamp> {
+    let t = if let Some(n) = value.as_i64() {
+        Timestamp::from_secs(n)
+    } else {
+        let date = value.as_str()?.trim();
+        if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) {
+            Timestamp::from_iso_string(&format!(
+                "{}-{}-{}T00:00:00Z",
+                &date[..4],
+                &date[4..6],
+                &date[6..]
+            ))
+            .ok()?
+        } else {
+            Timestamp::from_iso_string(date).ok()?
+        }
+    };
+    (t.secs > 0 && t.secs < 253_402_300_800).then_some(t)
+}
+
+fn entries(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+impl Insights {
+    /// Built on the issue worker alongside the verdicts, sharing the JSON cache.
+    #[must_use]
+    pub fn collect(ctx: &DetectCtx<'_>) -> Self {
+        let mut out = Self::default();
+        if let Some(rows) = ctx.cached_task_json("logical_disk") {
+            for disk in entries(&rows).iter().take(16) {
+                if let (Some((drive, percent)), Some(free)) =
+                    (disk_free_percent(disk), json_u64(&disk["FreeSpace"]))
+                {
+                    let available = crate::evidence::size::format_bytes(free);
+                    out.observe(format!("Free space on {}", clean(drive)), available.clone());
+                    out.detail(
+                        Symptom::Space,
+                        &format!("{} · {available} free", clean(drive)),
+                        format!("{percent:.1}% of capacity is available."),
+                    );
+                }
+            }
+        }
+        if let Some(perf) = ctx.cached_task_json("performance") {
+            for (name, value) in [
+                ("CPU", &perf["cpu_performance"]["LoadPercentage"]),
+                ("Memory", &perf["memory_performance"]["UsedPercent"]),
+            ] {
+                if let Some(p) = json_u64(value).filter(|p| *p <= 100) {
+                    out.detail(Symptom::Slow,&format!("{name} · {p}% in use"),"One sample cannot establish a persistent slowdown. Use Live Monitor to record the problem.".into());
+                }
+            }
+        }
+        out.connectivity(ctx);
+        out.protection(ctx);
+        out.storage_consumers(ctx);
+        out.startup(ctx);
+        out.battery(ctx);
+        out.update(ctx);
+        out.devices(ctx);
+        out.crashes(ctx);
+        out.critical_events(ctx);
+        out.software(ctx);
+        out.events
+            .retain(|e| e.at.secs <= ctx.now.secs.saturating_add(300));
+        out.events.sort_by(|a, b| {
+            b.at.cmp(&a.at)
+                .then(a.title.cmp(&b.title))
+                .then(a.detail.cmp(&b.detail))
+        });
+        out.events.dedup();
+        out.events.truncate(64);
+        out.details.truncate(48);
+        out.codes.sort();
+        out.codes.dedup();
+        out.codes.truncate(12);
+        out
+    }
+
+    fn detail(&mut self, symptom: Symptom, title: &str, detail: String) {
+        self.details.push(EvidenceDetail {
+            symptom,
+            title: title.to_owned(),
+            detail,
+        });
+    }
+
+    fn event(&mut self, at: Timestamp, title: &str, detail: String) {
+        self.events.push(TimelineItem {
+            at,
+            title: title.to_owned(),
+            detail,
+        });
+    }
+
+    fn observe(&mut self, key: String, value: String) {
+        self.observations.push(Observation { key, value });
+    }
+
+    fn connectivity(&mut self, ctx: &DetectCtx<'_>) {
+        let Some(adapters) = ctx.cached_task_json("network_adapter") else {
+            return;
+        };
+        let Some(rows) = adapters.as_array() else {
+            return;
+        };
+        let field_count = |key: &str| {
+            rows.iter()
+                .filter(|row| {
+                    entries(&row[key])
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                })
+                .count()
+        };
+        self.detail(
+            Symptom::Internet,
+            "Adapter configuration",
+            format!(
+                "{} IP-enabled adapters · {} with a gateway · {} with DNS servers.",
+                rows.len(),
+                field_count("DefaultIPGateway"),
+                field_count("DNSServerSearchOrder")
+            ),
+        );
+        if let Some(test) = ctx.cached_task_json("network_path") {
+            let outcome = |key: &str| match test["probes"][key].as_str() {
+                Some("ok") => "responded",
+                Some("failed") => "failed",
+                _ => "unverified",
+            };
+            let verdict =
+                string(&test["verdict_label"]).unwrap_or_else(|| "Live connectivity".into());
+            let tcp = entries(&test["probes"]["tcp"]);
+            let reachable = tcp
+                .iter()
+                .filter(|pair| pair.get(1).is_some_and(|v| v == "ok"))
+                .count();
+            self.detail(Symptom::Internet,&verdict,format!("Router {} · DNS {} · {reachable} of {} internet targets answered. Some networks filter these probes.",outcome("gateway_ping"),outcome("dns"),tcp.len()));
+        } else {
+            self.detail(Symptom::Internet,"Live connectivity unverified","Adapter settings alone cannot prove internet access. Check the connectivity preference in Settings and any failed results.".into());
+        }
+    }
+
+    fn protection(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(value) = ctx.cached_task_json("defender_health") {
+            let defender = &value["defender"];
+            let mode = string(&defender["AMRunningMode"]).unwrap_or_else(|| "Mode unknown".into());
+            let realtime = match defender["RealTimeProtectionEnabled"].as_bool() {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "unknown",
+            };
+            let age = json_u64(&defender["AntivirusSignatureAge"])
+                .filter(|v| *v < 65_535)
+                .map_or_else(|| "unknown".to_owned(), |days| format!("{days} days"));
+            self.detail(Symptom::Security,"Microsoft Defender",format!("{mode} · real-time protection {realtime} · definition age {age}. Check for another active antivirus if Defender is passive."));
+        }
+        if let Some(value) = ctx.cached_task_json("defender_status")
+            && let Some(rows) = value.as_array()
+        {
+            self.detail(Symptom::Security,"Security Center",format!("{} antivirus products registered. Registration alone does not confirm that protection is running.",rows.len()));
+        }
+    }
+
+    fn storage_consumers(&mut self, ctx: &DetectCtx<'_>) {
+        let Some(usage) = ctx.cached_task_json("disk_usage") else {
+            return;
+        };
+        let mut complete = entries(&usage["consumers"])
+            .iter()
+            .filter(|item| {
+                !["missing", "truncated", "access_denied"]
+                    .iter()
+                    .any(|key| item[key] == true)
+            })
+            .filter_map(|item| Some((json_u64(&item["bytes"])?, string(&item["label"])?)))
+            .collect::<Vec<_>>();
+        complete.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+        for (bytes, label) in complete.into_iter().filter(|(n, _)| *n > 0).take(3) {
+            self.detail(
+                Symptom::Space,
+                &label,
+                format!(
+                    "{} measured. Review the contents before deleting anything.",
+                    crate::evidence::size::format_bytes(bytes)
+                ),
+            );
+        }
+        if usage["budget_exhausted"] == true {
+            self.detail(
+                Symptom::Space,
+                "Partial breakdown",
+                "The size check reached its time limit. Some folders were not measured.".into(),
+            );
+        }
+    }
+
+    fn startup(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(rows) = ctx.cached_task_json("startup_command")
+            && let Some(list) = rows.as_array()
+        {
+            let mut names: Vec<_> = list.iter().filter_map(|r| string(&r["Name"])).collect();
+            names.sort();
+            names.dedup();
+            self.observe("Startup entries".into(), list.len().to_string());
+            self.detail(
+                Symptom::Startup,
+                &format!("{} startup entries", list.len()),
+                if names.is_empty() {
+                    "No named startup entries returned.".to_owned()
+                } else {
+                    format!(
+                        "Examples include {}. Use the measured delays below when available.",
+                        names.into_iter().take(5).collect::<Vec<_>>().join(", ")
+                    )
+                },
+            );
+        }
+        let Some(data) = ctx.cached_task_json("boot_performance") else {
+            if ctx.cached_task_json("startup_command").is_some() {
+                self.detail(Symptom::Startup,"Boot timing unavailable","Startup entries alone cannot measure delay. Run Startup Impact as administrator to read the Windows performance log when available.".into());
+            }
+            return;
+        };
+        let mut boots: Vec<_> = entries(&data["boots"])
+            .iter()
+            .filter_map(|v| {
+                Some((
+                    time(&v["time"])?,
+                    json_u64(&v["boot_ms"]).filter(|n| *n > 0)?,
+                ))
+            })
+            .collect();
+        boots.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        if let Some((at, ms)) = boots.first() {
+            let comparison = boots.get(1).map_or_else(
+                || "No earlier boot to compare.".to_string(),
+                |(_, old)| format!("Previous boot took {} s.", old / 1000),
+            );
+            self.detail(
+                Symptom::Startup,
+                &format!("Last boot · {} s", ms / 1000),
+                format!("{} UTC. {comparison}", at.format("%Y-%m-%d %H:%M")),
+            );
+            self.observe("Last boot duration".into(), format!("{} s", ms / 1000));
+        } else {
+            self.detail(Symptom::Startup,"No measured boot duration","Windows did not report a recent boot duration. Startup entries alone cannot identify a delay.".into());
+        }
+        let mut by_name = BTreeMap::<String, (u64, u64)>::new();
+        for v in entries(&data["delays"]) {
+            if let (Some(name), Some(ms)) = (
+                string(&v["name"]),
+                json_u64(&v["delay_ms"]).filter(|ms| *ms > 0),
+            ) {
+                let entry = by_name.entry(name).or_default();
+                entry.0 = entry.0.max(ms);
+                entry.1 += 1;
+            }
+        }
+        let mut top: Vec<_> = by_name.into_iter().collect();
+        top.sort_by_key(|(_, stats)| std::cmp::Reverse(stats.0));
+        for (name, (ms, count)) in top.into_iter().take(4) {
+            self.detail(Symptom::Startup,&name,format!("Windows reported {count} delayed starts in 30 days. Largest additional delay was {ms} ms."));
+        }
+    }
+
+    fn battery(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(status) = ctx.cached_task_json("power_status")
+            && let Some(rows) = status.as_array()
+        {
+            if rows.is_empty() {
+                self.detail(
+                    Symptom::Battery,
+                    "No battery reported",
+                    "Windows did not return a battery for this PC.".into(),
+                );
+            }
+            for (index, b) in rows.iter().take(4).enumerate() {
+                let state = match json_u64(&b["BatteryStatus"]) {
+                    Some(1) => "Discharging",
+                    Some(2) => "External power",
+                    Some(3) => "Fully charged",
+                    Some(4) => "Low",
+                    Some(5) => "Critical",
+                    Some(6..=9) => "Charging",
+                    _ => "Power state not reported",
+                };
+                let level = json_u64(&b["EstimatedChargeRemaining"])
+                    .filter(|v| *v <= 100)
+                    .map_or_else(|| "charge unknown".into(), |n| format!("{n}% charged"));
+                let remaining = json_u64(&b["EstimatedRunTime"])
+                    .filter(|v| {
+                        (1..71_582_788).contains(v) && json_u64(&b["BatteryStatus"]) == Some(1)
+                    })
+                    .map_or_else(String::new, |n| format!(" · about {n} min remaining"));
+                self.detail(
+                    Symptom::Battery,
+                    &format!("Battery {} · {level}", index + 1),
+                    format!("{state}{remaining}. The estimate changes with workload."),
+                );
+            }
+        }
+        let Some(value) = ctx.cached_task_json("battery_report") else {
+            if ctx
+                .cached_task_json("power_status")
+                .is_some_and(|v| !entries(&v).is_empty())
+            {
+                self.detail(Symptom::Battery,"Long-term capacity unavailable","For a capacity comparison, run Battery Report as administrator. Current charge alone cannot measure battery wear.".into());
+            }
+            return;
+        };
+        let summary = &value["battery_summary"];
+        let Some(health) = summary["battery_health_percentage"]
+            .as_f64()
+            .filter(|v| (0.0..=150.0).contains(v))
+        else {
+            return;
+        };
+        self.observe("Full charge vs design".into(), format!("{health:.0}%"));
+        let history = entries(&summary["battery_capacity_history"]);
+        let text = history
+            .last()
+            .and_then(|row| {
+                Some(format!(
+                    "A full charge holds {} of the original {}.",
+                    string(&row["full_charge_capacity"])?,
+                    string(&row["design_capacity"])?
+                ))
+            })
+            .unwrap_or_else(|| {
+                "This measures capacity over time, separate from the charge level now.".into()
+            });
+        self.detail(
+            Symptom::Battery,
+            &format!("{health:.0}% of original capacity"),
+            text,
+        );
+        if history.len() >= 2 {
+            let points = history
+                .iter()
+                .filter_map(|row| {
+                    Some(format!(
+                        "{} · {}",
+                        string(&row["period"])?,
+                        string(&row["full_charge_capacity"])?
+                    ))
+                })
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>();
+            if points.len() > 1 {
+                self.detail(
+                    Symptom::Battery,
+                    "Full charge history · most recent first",
+                    points.join("\n"),
+                );
+            }
+        }
+        if let Some(cycles) = entries(&summary["batteries"])
+            .iter()
+            .find(|row| {
+                string(&row["property"]).is_some_and(|key| key.to_lowercase().contains("cycle"))
+            })
+            .and_then(|row| json_u64(&row["value"]))
+        {
+            self.detail(Symptom::Battery,"Reported cycle count",format!("{cycles} charge cycles. Compare with the battery maker’s guidance for your model."));
+        }
+    }
+
+    fn update(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(update) = ctx.cached_task_json("windows_update")
+            && let Some(count) = update["installed_updates"].as_array().map(Vec::len)
+        {
+            self.detail(
+                Symptom::Update,
+                "Update history",
+                format!(
+                    "{count} installed hotfix records. Check Windows Update for live availability."
+                ),
+            );
+        }
+        if let Some(reboot) = crate::issue_detector::detect_pending_reboot(ctx) {
+            self.detail(Symptom::Update, "Restart needed", reboot.description);
+        }
+        if let Some(drives) = ctx.cached_task_json("logical_disk") {
+            for disk in entries(&drives).iter().take(3) {
+                if let (Some((name, _)), Some(bytes)) =
+                    (disk_free_percent(disk), json_u64(&disk["FreeSpace"]))
+                {
+                    self.detail(
+                        Symptom::Update,
+                        &format!("Free space on {}", clean(name)),
+                        format!(
+                            "{} available for staging and other work. Space needs vary by update.",
+                            crate::evidence::size::format_bytes(bytes)
+                        ),
+                    );
+                }
+            }
+        }
+        let Some(events) = ctx.cached_task_json("windows_update_events") else {
+            return;
+        };
+        if events["incomplete"] == true {
+            self.detail(Symptom::Update,"Partial update history","One log was unavailable or reached its limit. Verify the result in Windows Update before considering a repair.".into());
+        } else if let (Some(failures), Some(successes)) = (
+            events["failures"].as_array(),
+            events["successes"].as_array(),
+        ) {
+            self.detail(Symptom::Update,"Installation events",format!("{} successful · {} failed in the last 30 days. A later installation of the same update resolves the earlier failure.",successes.len(),failures.len()));
+        }
+        for row in entries(&events["successes"]).iter().take(24) {
+            if let Some(at) = time(&row["time_secs"]) {
+                self.event(
+                    at,
+                    "Update installed",
+                    string(&row["update_title"])
+                        .unwrap_or_else(|| "Windows Update reported success".into()),
+                );
+            }
+        }
+        let mut by_update = BTreeMap::<String, (u32, i64, String, String)>::new();
+        for row in entries(&events["failures"]).iter().take(100) {
+            let Some(at) = time(&row["time_secs"]) else {
+                continue;
+            };
+            let title =
+                string(&row["update_title"]).unwrap_or_else(|| "Unidentified update".into());
+            let code = row["error_code"].as_str().and_then(parse_error_code);
+            let status = code.map_or_else(|| "Code unavailable".into(), format_code);
+            let installed = crate::issue_detector::update_recovered(&events, row);
+            self.event(
+                at,
+                if installed {
+                    "Update failed, later installed"
+                } else {
+                    "Update failed"
+                },
+                format!("{title} · {status}"),
+            );
+            if installed {
+                continue;
+            }
+            if code.is_some() {
+                self.codes.push(status.clone());
+            }
+            let key = string(&row["update_guid"])
+                .map_or_else(|| title.clone(), |id| id.to_ascii_lowercase());
+            let entry = by_update.entry(key).or_default();
+            entry.0 += 1;
+            if entry.1 <= at.secs {
+                let reason = code.map_or("Check the update history for the complete error.", |n| {
+                    decode_hresult(n).plain
+                });
+                entry.1 = at.secs;
+                entry.2 = title;
+                entry.3 = format!("{status} · {reason}");
+            }
+        }
+        let mut pending: Vec<_> = by_update.into_values().collect();
+        pending.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+        for (count, _, title, reason) in pending.into_iter().take(5) {
+            self.detail(Symptom::Update,&title,format!("{reason} {count} failure events without a matching later success. Recheck after retrying this update."));
+        }
+    }
+
+    fn devices(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(services) = ctx.cached_task_json("services") {
+            for (name, label, symptom) in [
+                ("Audiosrv", "Windows Audio", Symptom::Audio),
+                ("bthserv", "Bluetooth Support", Symptom::Audio),
+                ("Spooler", "Print Spooler", Symptom::Printer),
+                ("wuauserv", "Windows Update", Symptom::Update),
+            ] {
+                if let Some(s) = entries(&services).iter().find(|s| {
+                    s["Name"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                }) {
+                    let state = string(&s["State"]).unwrap_or_else(|| "Unknown".into());
+                    let mode = string(&s["StartMode"]).unwrap_or_else(|| "unknown".into());
+                    self.detail(symptom,label,format!("Service state is {state}. Startup mode is {mode}. Manual services may stop when idle."));
+                }
+            }
+        }
+        if let Some(printers) = ctx.cached_task_json("printer")
+            && let Some(rows) = printers.as_array()
+        {
+            let offline = rows
+                .iter()
+                .filter(|row| {
+                    row["WorkOffline"] == true || json_u64(&row["PrinterStatus"]) == Some(7)
+                })
+                .count();
+            self.detail(Symptom::Printer,"Print queues",format!("{} listed · {offline} marked offline. Check the selected queue and connection.",rows.len()));
+        }
+        if let Some(devices) = ctx.cached_task_json("media_devices")
+            && let Some(rows) = devices.as_array()
+        {
+            let errors: Vec<_> = rows
+                .iter()
+                .filter(|row| json_u64(&row["ConfigManagerErrorCode"]).is_some_and(|n| n != 0))
+                .collect();
+            self.detail(Symptom::Audio,"Sound and Bluetooth",format!("{} devices listed · {} with a problem code. Confirm the correct device is selected.",rows.len(),errors.len()));
+            let mut groups = BTreeMap::new();
+            for row in errors {
+                let name = string(&row["Name"]).unwrap_or_else(|| "Device".into());
+                let code = json_u64(&row["ConfigManagerErrorCode"]).unwrap_or_default();
+                *groups.entry((name, code)).or_insert(0usize) += 1;
+            }
+            for ((name, code), count) in groups.into_iter().take(3) {
+                let instances = if count > 1 {
+                    format!(" across {count} devices")
+                } else {
+                    String::new()
+                };
+                self.detail(Symptom::Audio,&name,format!("Device Manager code {code}{instances}. A disabled device may be intentional."));
+            }
+        }
+    }
+
+    fn crashes(&mut self, ctx: &DetectCtx<'_>) {
+        let mut grouped = BTreeMap::<String, (usize, String)>::new();
+        if let Some(dumps) = ctx.cached_task_json("minidump") {
+            for row in entries(&dumps["dumps"]).iter().take(10) {
+                let Some(at) = crate::issue_detector::dump_time(row)
+                    .map(Timestamp::from_secs)
+                    .filter(|t| t.secs <= ctx.now.secs.saturating_add(300))
+                else {
+                    continue;
+                };
+                let decoded = &row["bugcheck"];
+                let code = decoded["code"]
+                    .as_str()
+                    .and_then(parse_error_code)
+                    .map(format_code);
+                if let Some(code) = &code {
+                    self.codes.push(code.clone());
+                }
+                let name = string(&decoded["name"]).unwrap_or_else(|| "Undecoded crash".into());
+                let label = format!(
+                    "{name} · {}",
+                    code.unwrap_or_else(|| "stop code unavailable".into())
+                );
+                let module = string(&decoded["faulting_module"]).map_or_else(String::new, |m| {
+                    format!(
+                        "The dump mentions {m}. Its presence alone cannot establish the cause. "
+                    )
+                });
+                let next = string(&decoded["plain"]).unwrap_or_else(|| {
+                    "Check for device errors and Windows events from the same time.".into()
+                });
+                let action = string(&decoded["next_action"])
+                    .map_or_else(String::new, |action| format!(" {action}"));
+                self.event(at, "Blue screen", label.clone());
+                let group = grouped.entry(label).or_default();
+                group.0 += 1;
+                if group.1.is_empty() {
+                    group.1 = module + &next + &action;
+                }
+            }
+        }
+        if let Some(logs) = ctx.cached_task_json("event_logs") {
+            for row in entries(&logs).iter().take(100) {
+                let Some(at) = time(&row["TimeGenerated"]) else {
+                    continue;
+                };
+                let Some(code) = json_u64(&row["EventCode"]) else {
+                    continue;
+                };
+                let source = string(&row["SourceName"]).unwrap_or_default();
+                if row["LogFile"] == "Application"
+                    && matches!(code, 1000..=1002)
+                    && matches!(
+                        source.as_str(),
+                        "Application Error" | "Application Hang" | "Windows Error Reporting"
+                    )
+                {
+                    let name = string(&row["EventData"]["AppName"])
+                        .or_else(|| string(&row["EventData"]["Data1"]))
+                        .unwrap_or_else(|| source.clone());
+                    let event = if code == 1002 {
+                        "App stopped responding"
+                    } else if code == 1000 {
+                        "App crash"
+                    } else {
+                        "Windows error report"
+                    };
+                    let text = format!("{event} · {name}");
+                    self.event(at, event, name);
+                    let group = grouped.entry(text).or_default();
+                    group.0 += 1;
+                    group.1 = format!(
+                        "Application log event {code}. Check for an app update or repair the affected app before making system-wide changes."
+                    );
+                } else if source.eq_ignore_ascii_case("Display") && code == 4101 {
+                    self.event(
+                        at,
+                        "Display driver recovery",
+                        "Windows reported a graphics timeout.".into(),
+                    );
+                    self.detail(Symptom::Gaming,"Display timeout",format!("Driver recovery recorded at {} UTC. Compare with game stutters and recent driver changes.",at.format("%Y-%m-%d %H:%M")));
+                }
+            }
+        }
+        let mut groups: Vec<_> = grouped.into_iter().collect();
+        groups.sort_by_key(|(_, v)| std::cmp::Reverse(v.0));
+        for (title, (count, detail)) in groups.into_iter().take(6) {
+            self.detail(
+                Symptom::Crash,
+                &title,
+                format!("{count} recorded · {detail}"),
+            );
+        }
+    }
+
+    fn critical_events(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(value) = ctx.cached_task_json("event_codes_critical") {
+            for row in entries(&value["events"]).iter().take(30) {
+                if let (Some(at), Some(code), Some(source)) = (
+                    time(&row["last_seen"]),
+                    json_u64(&row["code"]),
+                    string(&row["source"]),
+                ) {
+                    self.event(
+                        at,
+                        &format!("{source} · event {code}"),
+                        format!(
+                            "Last of {} events in the checked window.",
+                            json_u64(&row["count"]).unwrap_or(1)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    fn software(&mut self, ctx: &DetectCtx<'_>) {
+        if let Some(apps) = ctx.cached_task_json("installed_programs") {
+            let mut changes: Vec<_> = entries(&apps)
+                .iter()
+                .take(4096)
+                .filter_map(|row| {
+                    let date = row["InstallDate"].as_str()?;
+                    (date.len() == 8 && date.bytes().all(|c| c.is_ascii_digit())).then_some(())?;
+                    Some((time(&row["InstallDate"])?, string(&row["DisplayName"])?))
+                })
+                .collect();
+            changes.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+            for (at, name) in changes.into_iter().take(20) {
+                self.event(at, "App install date", format!("{name} · date only"));
+            }
+        }
+        if let Some(drivers) = ctx.cached_task_json("drivers_list") {
+            let mut versions = BTreeMap::new();
+            for driver in entries(&drivers).iter().take(4096) {
+                let Some(kind) = string(&driver["DeviceClass"]) else {
+                    continue;
+                };
+                if !matches!(
+                    kind.to_ascii_lowercase().as_str(),
+                    "display" | "net" | "bluetooth" | "media" | "printer" | "scsiadapter" | "hdc"
+                ) {
+                    continue;
+                }
+                let Some(name) = string(&driver["DeviceName"]).or_else(|| string(&driver["Name"]))
+                else {
+                    continue;
+                };
+                if let Some(version) = string(&driver["DriverVersion"]) {
+                    if kind.eq_ignore_ascii_case("display") && versions.len() < 50 {
+                        self.detail(Symptom::Gaming,&name,format!("Installed graphics driver {version}. Compare changes against the start of the problem."));
+                    }
+                    versions.insert(name, version);
+                }
+            }
+            for (name, version) in versions.into_iter().take(64) {
+                self.observe(format!("Driver · {name}"), version);
+            }
+        }
+    }
+}

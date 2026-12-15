@@ -24,6 +24,7 @@ pub struct IssueDetectionRequest {
 pub struct IssueDetectionCompleted {
     pub request_id: u64,
     pub issues: Vec<Issue>,
+    pub insights: crate::guidance::Insights,
 }
 
 #[derive(Debug)]
@@ -171,6 +172,7 @@ impl IssueRuntime {
                                 .send(IssueDetectionCompleted {
                                     request_id: request.request_id,
                                     issues,
+                                    insights: crate::guidance::Insights::collect(&ctx),
                                 })
                                 .is_err()
                             {

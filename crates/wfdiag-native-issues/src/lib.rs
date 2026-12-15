@@ -11,6 +11,7 @@ pub mod correlation;
 mod diagnostics;
 pub mod evidence;
 mod fix_plan;
+pub mod guidance;
 // Pedantic stays exempt (these files predate the crate's lint baseline and
 // would need a wide style pass); the base lint set runs.
 #[allow(clippy::pedantic)]

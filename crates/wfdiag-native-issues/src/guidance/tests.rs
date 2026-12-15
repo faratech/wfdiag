@@ -1,0 +1,321 @@
+use super::*;
+use crate::{TaskResult, Timestamp, issue_catalog::test_support::ctx};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+fn evidence(values: &[(&str, Value)]) -> HashMap<String, TaskResult> {
+    values
+        .iter()
+        .map(|(k, v)| {
+            (
+                (*k).to_string(),
+                TaskResult {
+                    success: true,
+                    output: v.to_string(),
+                    error: None,
+                    duration_ms: 1,
+                },
+            )
+        })
+        .collect()
+}
+
+fn example() -> Case {
+    let results = evidence(&[(
+        "logical_disk",
+        json!([{"Name":"C:","FreeSpace":"5000","Size":"100000"}]),
+    )]);
+    let ctx = ctx(&results);
+    Case::new(
+        "example".into(),
+        ctx.now,
+        Some(Symptom::Space),
+        &crate::detect_all_with(&ctx, &|_| None),
+        Insights::collect(&ctx),
+    )
+}
+
+#[test]
+fn areas_are_exhaustive_and_partial_runs_are_never_all_clear() {
+    let case = example();
+    let stats = health(&case.rules);
+    assert_eq!(stats.len(), 7);
+    assert!(stats.iter().all(|s| s.total > 0));
+    assert_eq!(
+        stats.iter().map(|s| s.total).sum::<usize>(),
+        crate::catalog().len()
+    );
+    assert!(
+        stats
+            .iter()
+            .any(|s| s.area == Area::Storage && s.found == 1 && s.checked < s.total)
+    );
+    assert!(
+        stats
+            .iter()
+            .filter(|s| s.checked == 0)
+            .all(|s| s.message() == "Not assessed")
+    );
+    assert_eq!(
+        GUIDES
+            .iter()
+            .map(|g| g.symptom)
+            .collect::<HashSet<_>>()
+            .len(),
+        11
+    );
+    let shipping_tasks = crate::diagnostics::get_all_tasks();
+    for guide in GUIDES {
+        for id in guide.symptom.tasks() {
+            assert!(
+                shipping_tasks.iter().any(|task| task.id == id),
+                "{id} is not a diagnostic"
+            );
+        }
+        assert_eq!(guide.symptom.guide().label, guide.label);
+        let tasks = guide.symptom.tasks();
+        assert_eq!(tasks.iter().collect::<HashSet<_>>().len(), tasks.len());
+        assert_ne!(guide.next, "");
+    }
+}
+
+#[test]
+fn rechecks_need_coverage_and_keep_the_previous_attempt() {
+    let mut case = example();
+    let step = Attempt {
+        at: case.at,
+        issue_id: Some("low_disk_space".into()),
+        action_id: "clear_temp_files".into(),
+        outcome: Outcome::ToolOpened,
+    };
+    case.log(step.clone());
+    case.reconcile(&["os_info".into()]);
+    assert_eq!(case.attempts[0].outcome, Outcome::ToolOpened);
+    let tasks = case.pending_tasks();
+    case.reconcile(&tasks);
+    assert_eq!(case.attempts[0].outcome, Outcome::StillDetected);
+    case.log(step);
+    let status = |case: &mut Case, value| {
+        case.rules
+            .iter_mut()
+            .find(|r| r.id == "low_disk_space")
+            .unwrap()
+            .status = value;
+    };
+    let old = case.clone();
+    status(&mut case, IssueStatus::Unknown);
+    case.reconcile(&tasks);
+    assert_eq!(case.attempts[1].outcome, Outcome::Unverified);
+    assert_eq!(comparison(&old, &case).len(), 0);
+    status(&mut case, IssueStatus::Ok);
+    case.reconcile(&tasks);
+    assert_eq!(case.attempts[0].outcome, Outcome::StillDetected);
+    assert_eq!(case.attempts[1].outcome, Outcome::Cleared);
+    assert_eq!(case.pending_tasks().len(), 0);
+    assert_eq!(comparison(&old, &case)[0].kind, ChangeKind::Resolved);
+    assert_eq!(comparison(&case, &old)[0].kind, ChangeKind::New);
+    case.note = "SECRET_local_name".into();
+    assert!(!case.investigation(true).contains("SECRET"));
+    assert!(case.investigation(false).contains("Still detected"));
+}
+
+#[test]
+fn update_matching_requires_same_identity_and_later_time() {
+    let failed = json!({"update_guid":"aaa","update_title":"Same display name","time_secs":100,"error_code":"0x80070422"});
+    let mut report = json!({"window_days":30,"successes_after_last_failure":3,"failures":[failed],"successes":[
+        {"update_guid":"bbb","update_title":"Same display name","time_secs":120},
+        {"update_guid":"aaa","time_secs":100},
+        {"update_guid":"aaa","time_secs":80}
+    ]});
+    let result = evidence(&[("windows_update_events", report.clone())]);
+    assert!(crate::issue_detector::detect_windows_update_failing(&ctx(&result)).is_some());
+    let insights = Insights::collect(&ctx(&result));
+    assert_eq!(insights.codes, ["0x80070422"]);
+    report["successes"][0]["update_guid"] = json!("AAA");
+    let result = evidence(&[("windows_update_events", report)]);
+    assert!(crate::issue_detector::detect_windows_update_failing(&ctx(&result)).is_none());
+    assert_eq!(Insights::collect(&ctx(&result)).codes.len(), 0);
+}
+
+#[test]
+fn evidence_distinguishes_charge_capacity_measured_delays_and_repeated_crashes() {
+    let results = evidence(&[
+        (
+            "power_status",
+            json!([{"BatteryStatus":1,"EstimatedChargeRemaining":42,"EstimatedRunTime":71_582_788}]),
+        ),
+        (
+            "battery_report",
+            json!({"battery_summary":{"battery_health_percentage":75.4}}),
+        ),
+        (
+            "boot_performance",
+            json!({"boots":[{"time":22,"boot_ms":14500},{"time":17,"boot_ms":18000}],"delays":[{"name":"App","delay_ms":380},{"name":"App","delay_ms":1400}]}),
+        ),
+        (
+            "event_logs",
+            json!([{"TimeGenerated":32,"EventCode":1002,"LogFile":"Application","SourceName":"Application Hang","EventData":{"AppName":"Program"}},{"TimeGenerated":42,"EventCode":1002,"LogFile":"Application","SourceName":"Application Hang","EventData":{"AppName":"Program"}}]),
+        ),
+        (
+            "minidump",
+            json!({"dumps":[{"created":33,"bugcheck":{"code":"0x000000EF","name":"CRITICAL_PROCESS_DIED","faulting_module":"example.sys"}}]}),
+        ),
+        ("printer", json!([{"WorkOffline":true}])),
+        (
+            "media_devices",
+            json!([{"Name":"Speaker","ConfigManagerErrorCode":10}]),
+        ),
+    ]);
+    let info = Insights::collect(&ctx(&results));
+    let text = info
+        .details
+        .iter()
+        .map(|d| format!("{} {}", d.title, d.detail))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for s in [
+        "42% charged",
+        "75% of original capacity",
+        "Last boot · 14 s",
+        "Previous boot took 18 s",
+        "1400 ms",
+        "2 recorded",
+        "Program",
+        "example.sys",
+        "1 marked offline",
+        "1 with a problem code",
+    ] {
+        assert!(text.contains(s), "{s} missing from {text}");
+    }
+    assert!(!text.contains("min remaining"));
+    let mut case = example();
+    case.insights = info;
+    let line = timeline(&[&case, &case]);
+    assert!(line.windows(2).all(|w| w[0].at >= w[1].at));
+    assert_eq!(
+        line.iter()
+            .filter(|e| e.at == Timestamp::from_secs(33))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn copied_dump_uses_the_crash_time_and_future_timestamps_do_not_count() {
+    let results = evidence(&[(
+        "minidump",
+        json!({"dumps":[
+            {"created":1_781_251_200,"bugcheck":{"crash_time":"2024-10-02T10:15:00Z","name":"copied"}},
+            {"created":9_999_999_999_u64,"bugcheck":{"name":"future"}}
+        ]}),
+    )]);
+    let input = ctx(&results);
+    assert!(crate::issue_detector::detect_bsod_recent(&input).is_none());
+    let info = Insights::collect(&input);
+    assert_eq!(info.events.len(), 1);
+    assert_eq!(info.events[0].at.format("%Y-%m-%d"), "2024-10-02");
+}
+
+#[test]
+fn focused_network_security_battery_and_storage_have_actionable_evidence() {
+    let results = evidence(&[
+        (
+            "network_adapter",
+            json!([{"DefaultIPGateway":["10.0.0.1"],"DNSServerSearchOrder":["192.0.2.5"]}]),
+        ),
+        (
+            "network_path",
+            json!({"verdict_label":"Internet reachable, DNS failing","probes":{"gateway_ping":"ok","tcp":[["1","ok"]],"dns":"failed"}}),
+        ),
+        (
+            "defender_health",
+            json!({"defender":{"AMRunningMode":"Passive","AntivirusSignatureAge":"2","RealTimeProtectionEnabled":false}}),
+        ),
+        (
+            "battery_report",
+            json!({"battery_summary":{"battery_health_percentage":65,"batteries":[{"property":"Cycle count","value":"321"}],"battery_capacity_history":[
+                {"period":"Earlier","full_charge_capacity":"50,000 mWh","design_capacity":"60,000 mWh"},
+                {"period":"Now","full_charge_capacity":"39,000 mWh","design_capacity":"60,000 mWh"}
+            ]}}),
+        ),
+        (
+            "disk_usage",
+            json!({"consumers":[{"label":"Downloads","bytes":1_400_000_000},{"label":"Do not guess","bytes":10_000_000_000_u64,"truncated":true}]}),
+        ),
+    ]);
+    let details = Insights::collect(&ctx(&results)).details;
+    let descriptions = details
+        .iter()
+        .map(|d| format!("{} {}", d.title, d.detail))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for s in [
+        "DNS failed",
+        "1 with a gateway",
+        "Passive",
+        "2 days",
+        "321 charge cycles",
+        "Earlier",
+        "39,000 mWh",
+        "Downloads",
+    ] {
+        assert!(descriptions.contains(s), "{s} missing from {descriptions}");
+    }
+    assert!(!descriptions.contains("Do not guess") && !descriptions.contains("192.0.2.5"));
+}
+
+#[test]
+fn recommendations_do_not_repeat_an_unresolved_attempt_or_confuse_network_and_device_checks() {
+    let results = evidence(&[(
+        "logical_disk",
+        json!([{"Name":"C:","FreeSpace":"5000","Size":"100000"}]),
+    )]);
+    let issues = crate::detect_all_with(&ctx(&results), &|id| {
+        wfdiag_remediation_catalog::summary(id)
+    });
+    let mut case = example();
+    let step = case.recommendation(&issues).unwrap();
+    assert_eq!(step.issue_id, "low_disk_space");
+    case.log(Attempt {
+        at: case.at,
+        issue_id: Some(step.issue_id),
+        action_id: step.remediation.unwrap().id,
+        outcome: Outcome::StillDetected,
+    });
+    assert!(case.recommendation(&issues).is_none());
+    assert!(
+        Area::Hardware
+            .source_tasks()
+            .contains(&"battery_report".to_owned())
+    );
+    assert!(
+        Area::Storage
+            .source_tasks()
+            .contains(&"disk_fragmentation".to_owned())
+    );
+    assert!(
+        !Area::Hardware
+            .source_tasks()
+            .contains(&"network_path".to_owned())
+    );
+    assert!(risk("empty_recycle_bin").contains("permanently"));
+    assert!(recovery("clear_temp_files").contains("no in-app undo"));
+}
+
+#[test]
+fn incomplete_update_logs_never_count_as_a_clean_check() {
+    for events in [
+        json!({"incomplete":true,"successes_after_last_failure":0,"failures":[],"successes":[]}),
+        json!({"successes_after_last_failure":3,"failures":[{"time_secs":11,"error_code":"0x80070422"}]}),
+    ] {
+        let results = evidence(&[("windows_update_events", events)]);
+        let rows = crate::detect_all_with(&ctx(&results), &|_| None);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.id == "windows_update_failing")
+                .unwrap()
+                .status,
+            IssueStatus::Unknown
+        );
+    }
+}

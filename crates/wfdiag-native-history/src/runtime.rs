@@ -9,6 +9,7 @@ use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+use wfdiag_native_issues::guidance::Case;
 
 pub type HistoryReply<T> = oneshot::Receiver<Result<T, String>>;
 
@@ -65,6 +66,8 @@ impl HistoryRuntimeConfig {
 }
 
 enum HistoryCommand {
+    Cases(oneshot::Sender<Result<Vec<Case>, String>>),
+    UpdateCase(Box<Case>, oneshot::Sender<Result<(), String>>),
     Save {
         scan: ScanRecord,
         reply: oneshot::Sender<Result<(), String>>,
@@ -196,6 +199,12 @@ impl NativeHistoryRuntime {
                 runtime.block_on(async move {
                     while let Some(command) = command_receiver.recv().await {
                         match command {
+                            HistoryCommand::Cases(reply) => {
+                                let _ = reply.send(storage.recent_cases());
+                            }
+                            HistoryCommand::UpdateCase(case, reply) => {
+                                let _ = reply.send(storage.update_case(*case));
+                            }
                             HistoryCommand::Save { scan, reply } => {
                                 let _ = reply.send(storage.save_scan(&scan));
                             }
@@ -284,6 +293,24 @@ impl NativeHistoryRuntime {
         self.commands
             .send(command)
             .map_err(|_| HistoryRuntimeError::WorkerStopped)
+    }
+
+    /// Queue the most recent case summaries.
+    /// # Errors
+    /// Returns an error if the worker stopped.
+    pub fn request_cases(&self) -> Result<HistoryReply<Vec<Case>>, HistoryRuntimeError> {
+        let (tx, rx) = oneshot::channel();
+        self.send(HistoryCommand::Cases(tx))?;
+        Ok(rx)
+    }
+
+    /// Queue a case update for a scan that still exists.
+    /// # Errors
+    /// Returns an error if the worker stopped.
+    pub fn request_update_case(&self, case: Case) -> Result<HistoryReply<()>, HistoryRuntimeError> {
+        let (tx, rx) = oneshot::channel();
+        self.send(HistoryCommand::UpdateCase(Box::new(case), tx))?;
+        Ok(rx)
     }
 
     /// # Errors
@@ -461,6 +488,7 @@ mod tests {
 
     fn scan(id: &str, timestamp: &str, success: bool) -> ScanRecord {
         ScanRecord {
+            case: None,
             id: id.into(),
             timestamp: Timestamp::from_iso_string(timestamp).expect("timestamp"),
             computer_name: "TEST-PC".into(),

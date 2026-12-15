@@ -1,0 +1,478 @@
+//! A compact case file accompanies the original encrypted scan. Rechecks
+//! update the case without rewriting the evidence the user originally saved.
+use super::{Insights, RuleState, Symptom, TimelineItem, issue_states};
+use crate::{Issue, IssueStatus, Timestamp};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    AwaitingRecheck,
+    ToolOpened,
+    RestartNeeded,
+    Cleared,
+    StillDetected,
+    Unverified,
+    Failed,
+    Cancelled,
+}
+
+impl Outcome {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AwaitingRecheck => "Recheck needed",
+            Self::ToolOpened => "Finish in Windows, then recheck",
+            Self::RestartNeeded => "Recheck after restarting",
+            Self::Cleared => "Verified clear",
+            Self::StillDetected => "Still detected",
+            Self::Unverified => "Could not verify",
+            Self::Failed => "Action failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+    #[must_use]
+    pub const fn follow_up(self) -> &'static str {
+        match self {
+            Self::Cleared => "Try the original task again. A clear rule only verifies this check.",
+            Self::Failed | Self::StillDetected => {
+                "Avoid repeating a failed step. Check changes since the last working scan or prepare a support report."
+            }
+            Self::Cancelled => "Check what completed before you decide whether to try again.",
+            Self::RestartNeeded => {
+                "Save your work. After restarting, reopen this case and run the recheck."
+            }
+            Self::ToolOpened => {
+                "Opening a tool does not change the verdict. Finish there, then recheck here."
+            }
+            Self::Unverified | Self::AwaitingRecheck => {
+                "Run the source checks again before drawing a conclusion."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub at: Timestamp,
+    pub action_id: String,
+    pub issue_id: Option<String>,
+    pub outcome: Outcome,
+}
+
+impl Attempt {
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        crate::find_remediation_metadata(&self.action_id).map_or("Manual step", |m| m.label)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Case {
+    pub session_id: String,
+    pub at: Timestamp,
+    pub symptom: Option<Symptom>,
+    /// Resume full scans at full scope, with current permissions.
+    #[serde(default)]
+    pub full: bool,
+    #[serde(default)]
+    pub rechecks: Vec<Recheck>,
+    pub rules: Vec<RuleState>,
+    pub insights: Insights,
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
+    /// The human can distinguish their symptom from a detector's outcome.
+    #[serde(default)]
+    pub symptom_resolved: bool,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub recording: Option<RecordingNote>,
+}
+
+/// Only the finished summary and marked times are retained in history.
+/// The short-lived process sample buffer stays in the foreground runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingNote {
+    pub at: Timestamp,
+    pub summary: String,
+    pub marks: Vec<Timestamp>,
+    pub nearby: Vec<TimelineItem>,
+}
+
+impl Case {
+    #[must_use]
+    pub fn new(
+        session_id: String,
+        at: Timestamp,
+        symptom: Option<Symptom>,
+        issues: &[Issue],
+        insights: Insights,
+    ) -> Self {
+        Self {
+            session_id,
+            at,
+            symptom,
+            full: false,
+            rechecks: vec![],
+            rules: issue_states(issues),
+            insights,
+            attempts: vec![],
+            symptom_resolved: false,
+            note: String::new(),
+            recording: None,
+        }
+    }
+    #[must_use]
+    pub fn title(&self) -> &'static str {
+        self.symptom.map_or("PC health", |s| s.guide().label)
+    }
+    /// Keep the outcome of each independent recheck even if a later one
+    /// changes the same finding. Never mutate the original scan evidence.
+    pub fn recheck(&mut self, at: Timestamp, issues: &[Issue], insights: Insights) {
+        let previous = std::mem::replace(&mut self.rules, issue_states(issues));
+        let old = std::mem::replace(&mut self.insights, insights);
+        let mut changes = compare_states(&previous, &old, self);
+        changes.truncate(12);
+        self.rechecks.push(Recheck { at, changes });
+        let oldest = self.rechecks.len().saturating_sub(12);
+        self.rechecks.drain(..oldest);
+    }
+
+    pub fn log(&mut self, step: Attempt) {
+        self.attempts.push(step);
+        let oldest = self.attempts.len().saturating_sub(24);
+        self.attempts.drain(..oldest);
+    }
+    #[must_use]
+    pub fn recommendation(&self, issues: &[Issue]) -> Option<crate::next_steps::NextStep> {
+        if self.symptom_resolved {
+            return None;
+        }
+        let projection = crate::projection::project_issues(issues);
+        crate::next_steps::do_this_first(&projection, usize::MAX)
+            .into_iter()
+            .find(|step| {
+                (step.severity == crate::IssueSeverity::Critical
+                    || self.symptom.is_none_or(|s| s.includes_rule(&step.issue_id)))
+                    && (step.remediation.is_some() || step.in_app.is_some())
+                    && !self.attempts.iter().any(|attempt| {
+                        attempt.issue_id.as_ref() == Some(&step.issue_id)
+                            && step
+                                .remediation
+                                .as_ref()
+                                .is_some_and(|action| action.id == attempt.action_id)
+                            && !matches!(attempt.outcome, Outcome::Cleared | Outcome::Cancelled)
+                    })
+            })
+    }
+
+    #[must_use]
+    pub fn pending_tasks(&self) -> Vec<String> {
+        let mut out = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for attempt in self.attempts.iter().rev() {
+            let Some(id) = &attempt.issue_id else {
+                continue;
+            };
+            if !seen.insert(id) || matches!(attempt.outcome, Outcome::Cleared | Outcome::Cancelled)
+            {
+                continue;
+            }
+            if let Some(rule) = crate::catalog().iter().find(|r| r.id == id) {
+                for task in rule.source_tasks {
+                    if !out.iter().any(|candidate| candidate == task) {
+                        out.push((*task).to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Reconcile only attempts for checks that were actually requested.
+    pub fn reconcile(&mut self, requested: &[String]) {
+        let mut seen = std::collections::HashSet::new();
+        for attempt in self.attempts.iter_mut().rev() {
+            let Some(id) = &attempt.issue_id else {
+                continue;
+            };
+            if !seen.insert(id)
+                || !matches!(
+                    attempt.outcome,
+                    Outcome::Unverified
+                        | Outcome::AwaitingRecheck
+                        | Outcome::ToolOpened
+                        | Outcome::RestartNeeded
+                        | Outcome::StillDetected
+                )
+            {
+                continue;
+            }
+            let Some(spec) = crate::catalog().iter().find(|r| r.id == id) else {
+                continue;
+            };
+            if requested.is_empty()
+                || (spec.source_tasks.is_empty() && id != "temp_files")
+                || !spec
+                    .source_tasks
+                    .iter()
+                    .all(|task| requested.iter().any(|t| t == task))
+            {
+                continue;
+            }
+            attempt.outcome = match self.rules.iter().find(|r| &r.id == id).map(|r| r.status) {
+                Some(IssueStatus::Ok) => Outcome::Cleared,
+                Some(IssueStatus::Detected) => Outcome::StillDetected,
+                _ => Outcome::Unverified,
+            };
+        }
+    }
+
+    /// Give the user a useful answer without a model or any network call.
+    /// Only this local view can include measured details and device names.
+    #[must_use]
+    pub fn local_explanation(&self, beginner: bool) -> String {
+        let mut lines = vec![self.title().to_owned()];
+        let mut findings = self
+            .rules
+            .iter()
+            .filter(|r| {
+                r.status == IssueStatus::Detected
+                    && (r.severity == crate::IssueSeverity::Critical
+                        || self.symptom.is_none_or(|s| s.includes_rule(&r.id)))
+            })
+            .collect::<Vec<_>>();
+        findings.sort_by_key(|row| crate::next_steps::severity_rank(row.severity));
+        if findings.is_empty() {
+            lines.push("The completed checks did not pinpoint the cause. The problem may be intermittent or involve an unchecked area.".into());
+        }
+        for row in findings.iter().take(if beginner { 1 } else { 4 }) {
+            lines.push(format!("{}\n{}", row.title(), super::explain(&row.id)));
+        }
+        if !beginner {
+            for item in self
+                .insights
+                .details
+                .iter()
+                .filter(|item| self.symptom.is_none_or(|s| s == item.symptom))
+                .take(4)
+            {
+                lines.push(format!("{} · {}", item.title, item.detail));
+            }
+            if let Some(event) = self.insights.events.first() {
+                lines.push(format!("{} UTC · {}. Compare with the time the symptom first appeared. Timing alone cannot identify the cause.",event.at.format("%Y-%m-%d %H:%M"),event.title));
+            }
+        }
+        if let Some(step) = self.attempts.last() {
+            lines.push(format!(
+                "{} · {}. {}",
+                step.label(),
+                step.outcome.label(),
+                step.outcome.follow_up()
+            ));
+        } else if let Some(symptom) = self.symptom {
+            lines.push(symptom.guide().next.into());
+        } else {
+            lines.push("Review the first finding in PC health, then rerun its checks. If you can reproduce a slowdown, mark the moment in Live Monitor.".into());
+        }
+        lines.join("\n\n")
+    }
+
+    /// A bounded summary of trusted catalog text. Private notes, timestamps,
+    /// raw evidence and arbitrary names never enter this portable context.
+    #[must_use]
+    pub fn investigation(&self, beginner: bool) -> String {
+        let request = if beginner {
+            "Explain in everyday language. Define technical terms and give one concrete next step."
+        } else {
+            "Investigate this Windows problem. Distinguish observations from hypotheses and say which test could confirm the cause."
+        };
+        let mut parts = vec![request.to_owned(), format!("Problem is {}.", self.title())];
+        for issue in self
+            .rules
+            .iter()
+            .filter(|r| {
+                r.status == IssueStatus::Detected
+                    && self.symptom.is_none_or(|s| s.includes_rule(&r.id))
+            })
+            .take(8)
+        {
+            parts.push(format!("Detected {}.", issue.title()));
+        }
+        let checked = self
+            .rules
+            .iter()
+            .filter(|r| matches!(r.status, IssueStatus::Ok | IssueStatus::Detected))
+            .count();
+        parts.push(format!(
+            "Only {checked} of {} checks verified. Unchecked areas are unknown.",
+            self.rules.len()
+        ));
+        for code in self
+            .insights
+            .codes
+            .iter()
+            .filter(|v| {
+                v.strip_prefix("0x").is_some_and(|digits| {
+                    digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            })
+            .take(4)
+        {
+            parts.push(format!("Diagnostic code {code}."));
+        }
+        if self.symptom_resolved {
+            parts.push("The user marked the symptom resolved.".into());
+        }
+        for step in self.attempts.iter().rev().take(8) {
+            parts.push(format!(
+                "Tried {}. Outcome was {}.",
+                step.label(),
+                step.outcome.label()
+            ));
+        }
+        parts.push("Avoid repeating unsuccessful actions. Explain the risks and a recovery option. Do not assume that untested checks passed.".into());
+        parts.join("\n")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recheck {
+    pub at: Timestamp,
+    pub changes: Vec<Change>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeKind {
+    New,
+    Resolved,
+    Updated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub kind: ChangeKind,
+    pub text: String,
+}
+
+/// Only comparable checks can be called new or resolved. An omitted or
+/// failed source on either side is never an improvement.
+#[must_use]
+pub fn comparison(previous: &Case, current: &Case) -> Vec<Change> {
+    compare_states(&previous.rules, &previous.insights, current)
+}
+
+fn compare_states(rules: &[RuleState], insights: &Insights, current: &Case) -> Vec<Change> {
+    let mut result = vec![];
+    for new in &current.rules {
+        let Some(old) = rules.iter().find(|a| a.id == new.id) else {
+            continue;
+        };
+        let kind = match (old.status, new.status) {
+            (IssueStatus::Ok, IssueStatus::Detected) => ChangeKind::New,
+            (IssueStatus::Detected, IssueStatus::Ok) => ChangeKind::Resolved,
+            _ => continue,
+        };
+        result.push(Change {
+            kind,
+            text: new.title().into(),
+        });
+    }
+    for obs in &current.insights.observations {
+        if let Some(old) = insights.observations.iter().find(|o| o.key == obs.key)
+            && old.value != obs.value
+        {
+            result.push(Change {
+                kind: ChangeKind::Updated,
+                text: format!("{} · {} → {}", obs.key, old.value, obs.value),
+            });
+        }
+    }
+    result
+}
+
+#[must_use]
+pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
+    let mut items = vec![];
+    for (i, current) in cases.iter().enumerate() {
+        items.extend(current.insights.events.iter().cloned());
+        for recheck in &current.rechecks {
+            items.push(TimelineItem {
+                at: recheck.at,
+                title: "Rechecked".into(),
+                detail: format!(
+                    "{} · {} comparable changes",
+                    current.title(),
+                    recheck.changes.len()
+                ),
+            });
+            for delta in &recheck.changes {
+                let what = match delta.kind {
+                    ChangeKind::New => "Detected on recheck",
+                    ChangeKind::Resolved => "Verified clear on recheck",
+                    ChangeKind::Updated => "Changed on recheck",
+                };
+                items.push(TimelineItem {
+                    at: recheck.at,
+                    title: what.into(),
+                    detail: delta.text.clone(),
+                });
+            }
+        }
+        if let Some(clip) = &current.recording {
+            items.push(TimelineItem {
+                at: clip.at,
+                title: "Performance recording".into(),
+                detail: clip.summary.clone(),
+            });
+            items.extend(clip.nearby.iter().cloned());
+            items.extend(clip.marks.iter().map(|&at| TimelineItem {
+                at,
+                title: "Slowdown marked".into(),
+                detail: "Marked by the user during a performance recording.".into(),
+            }));
+        }
+        let findings = current
+            .rules
+            .iter()
+            .filter(|r| r.status == IssueStatus::Detected)
+            .count();
+        items.push(TimelineItem {
+            at: current.at,
+            title: current.title().into(),
+            detail: if current.rechecks.is_empty() {
+                format!("Scan · {findings} findings")
+            } else {
+                "Original scan · see later rechecks for changes".into()
+            },
+        });
+        for attempt in &current.attempts {
+            items.push(TimelineItem {
+                at: attempt.at,
+                title: attempt.label().into(),
+                detail: attempt.outcome.label().into(),
+            });
+        }
+        if let Some(previous) = cases.get(i + 1) {
+            for delta in comparison(previous, current) {
+                let label = match delta.kind {
+                    ChangeKind::New => "New finding",
+                    ChangeKind::Resolved => "Verified clear",
+                    ChangeKind::Updated => "Change observed at scan",
+                };
+                items.push(TimelineItem {
+                    at: current.rechecks.last().map_or(current.at, |r| r.at),
+                    title: label.into(),
+                    detail: delta.text,
+                });
+            }
+        }
+    }
+    items.sort_by(|a, b| {
+        b.at.cmp(&a.at)
+            .then(a.title.cmp(&b.title))
+            .then(a.detail.cmp(&b.detail))
+    });
+    items.dedup();
+    items.truncate(120);
+    items
+}

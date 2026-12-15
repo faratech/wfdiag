@@ -73,6 +73,9 @@ impl ScanSnapshot {
                 }
             },
         );
+        if let Some(ScanKind::Guided(symptom)) = self.scan_kind {
+            overview.focus = Some(symptom);
+        }
         let eligible = |id: &String| {
             catalog
                 .iter()
@@ -1206,6 +1209,10 @@ pub fn select_scan_tasks(
                         || QUICK_DETECTION_SOURCE_TASK_IDS.contains(&task.id.as_str())
                 },
             ),
+            ScanKind::Guided(symptom) => {
+                matches!(task.id.as_str(), "comp_system" | "os_info")
+                    || symptom.guide().checks.contains(&task.id.as_str())
+            }
             ScanKind::Full | ScanKind::Targeted => true,
         })
         .map(|task| task.id.clone())

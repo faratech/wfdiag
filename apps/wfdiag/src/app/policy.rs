@@ -1104,6 +1104,7 @@ pub(crate) fn scan_kind_label(scan_kind: ScanKind) -> &'static str {
     match scan_kind {
         ScanKind::Quick => "Quick Scan",
         ScanKind::Full => "Full Scan",
+        ScanKind::Guided(symptom) => symptom.guide().label,
         ScanKind::Targeted => "Targeted Scan",
     }
 }

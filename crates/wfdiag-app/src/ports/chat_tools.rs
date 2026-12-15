@@ -367,7 +367,7 @@ fn scan_text(scan: &ChatScanSnapshot) -> ScanText<'_> {
         kind: match scan.scan_kind {
             ScanKind::Quick => ScanTextKind::Quick,
             ScanKind::Full => ScanTextKind::Full,
-            ScanKind::Targeted => ScanTextKind::Targeted,
+            ScanKind::Targeted | ScanKind::Guided(_) => ScanTextKind::Targeted,
         },
         running: scan.running,
         selected_tasks: scan.selected_tasks.len(),

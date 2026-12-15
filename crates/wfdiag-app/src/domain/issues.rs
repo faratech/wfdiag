@@ -181,6 +181,7 @@ mod tests {
     fn completion(request_id: u64) -> IssueDetectionCompleted {
         IssueDetectionCompleted {
             request_id,
+            insights: wfdiag_native_issues::guidance::Insights::default(),
             issues: Vec::new(),
         }
     }

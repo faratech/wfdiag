@@ -101,6 +101,7 @@ mod contract_tests {
             duration_ms: 5,
         });
         let record = ScanRecord {
+            case: None,
             id: "scan_contract".to_string(),
             timestamp: Timestamp::from_iso_string("2026-08-30T12:00:00Z").expect("timestamp"),
             computer_name: "TEST-PC".to_string(),

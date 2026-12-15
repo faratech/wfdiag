@@ -361,6 +361,7 @@ mod tests {
     fn completion(request_id: u64) -> IssueDetectionCompleted {
         IssueDetectionCompleted {
             request_id,
+            insights: crate::guidance::Insights::default(),
             issues: Vec::new(),
         }
     }

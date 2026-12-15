@@ -23,6 +23,10 @@ const UNREADABLE_INDEX_ID: &str = "_scan_unreadable_index";
 // Simplified scan record for storage
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanRecord {
+    /// Latest assessment for this troubleshooting session. Existing v2 scans
+    /// without a case remain readable and can be assessed on the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<Box<wfdiag_native_issues::guidance::Case>>,
     pub id: String,
     pub timestamp: Timestamp,
     pub computer_name: String,
@@ -318,6 +322,62 @@ impl ScanStorage {
         }
 
         Ok(scan)
+    }
+
+    /// Update the small, evolving session in its original DPAPI envelope.
+    /// The worker serializes this with label/tag changes and history clearing.
+    /// Never recreate a cleared/expired scan or replace the original results.
+    pub fn update_case(&self, case: wfdiag_native_issues::guidance::Case) -> Result<(), String> {
+        if !(self.retention_provider)().0 {
+            return Ok(());
+        }
+        let mut scan = self.load_scan(&case.session_id)?;
+        scan.case = Some(Box::new(case));
+        self.encrypted_storage
+            .store(&scan.id, &scan)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Summaries only. Work is bounded and kept off the host thread.
+    pub fn recent_cases(&self) -> Result<Vec<wfdiag_native_issues::guidance::Case>, String> {
+        use wfdiag_native_issues::{
+            DetectCtx, detect_all_with,
+            guidance::{Case, Insights},
+        };
+        if !(self.retention_provider)().0 {
+            return Ok(Vec::new());
+        }
+        let mut recent = Vec::new();
+        for row in self.list_scans()?.into_iter().take(12) {
+            let Ok(mut scan) = self.load_scan(&row.id) else {
+                continue;
+            };
+            if let Some(case) = scan.case.take().filter(|c| c.session_id == scan.id) {
+                recent.push(*case);
+            } else {
+                let ctx = DetectCtx {
+                    results: &scan.results,
+                    now: scan.timestamp,
+                    temp_file_count: None,
+                    parsed_cache: std::cell::RefCell::default(),
+                };
+                let issues = detect_all_with(&ctx, &|_| None);
+                let symptom = wfdiag_native_issues::guidance::GUIDES
+                    .iter()
+                    .find(|g| scan.tags.iter().any(|tag| tag == g.label))
+                    .map(|g| g.symptom);
+                let mut case = Case::new(
+                    scan.id,
+                    scan.timestamp,
+                    symptom,
+                    &issues,
+                    Insights::collect(&ctx),
+                );
+                case.full = scan.tags.iter().any(|t| t == "Full Scan");
+                recent.push(case);
+            }
+        }
+        Ok(recent)
     }
 
     pub fn list_scans(&self) -> Result<Vec<ScanSummary>, String> {
@@ -1057,6 +1117,7 @@ mod tests {
             .collect();
         let success_count = results.values().filter(|r| r.success).count();
         ScanRecord {
+            case: None,
             id: id.to_string(),
             timestamp: Timestamp::from_iso_string("2026-06-12T10:00:00Z").unwrap(),
             computer_name: "TEST-PC".to_string(),
@@ -1247,6 +1308,59 @@ mod tests {
             r#"{"bytes": 9007199254740993}"#
         ));
         assert!(!ScanStorage::outputs_are_equivalent("abc", "abd"));
+    }
+
+    #[test]
+    fn case_updates_keep_the_original_data_labels_and_retention_boundary() {
+        use wfdiag_native_issues::guidance::{Case, Insights, Symptom};
+        let dir = std::env::temp_dir().join(format!(
+            "wfdiag_case_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = ScanStorage::new_in(dir.clone(), || (true, 2), Vec::new).unwrap();
+        let original = scan("example", vec![("os_info", result(true, "ORIGINAL"))]);
+        storage.save_scan(&original).unwrap();
+        storage
+            .update_tags("example", vec!["baseline".into()])
+            .unwrap();
+        storage
+            .update_label("example", Some("Before repair".into()))
+            .unwrap();
+        let mut case = Case::new(
+            "example".into(),
+            original.timestamp,
+            Some(Symptom::Crash),
+            &[],
+            Insights::default(),
+        );
+        case.note = "Unshared session note".into();
+        storage.update_case(case.clone()).unwrap();
+        storage
+            .update_label("example", Some("Keep me".into()))
+            .unwrap();
+        let loaded = storage.load_scan("example").unwrap();
+        assert_eq!(loaded.results["os_info"].output, "ORIGINAL");
+        assert_eq!(loaded.tags, ["baseline"]);
+        assert_eq!(loaded.label.as_deref(), Some("Keep me"));
+        assert_eq!(loaded.case.as_deref(), Some(&case));
+        assert_eq!(storage.recent_cases().unwrap(), [case.clone()]);
+        #[cfg(windows)]
+        {
+            let bytes = std::fs::read(dir.join("example.enc")).unwrap();
+            assert!(
+                !bytes
+                    .windows(case.note.len())
+                    .any(|s| s == case.note.as_bytes())
+            );
+        }
+        storage.clear_history().unwrap();
+        assert!(storage.update_case(case).is_err());
+        assert_eq!(storage.list_scans().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

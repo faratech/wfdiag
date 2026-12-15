@@ -57,7 +57,7 @@ pub struct NextStep {
     pub likely_cause: Option<String>,
 }
 
-const fn severity_rank(severity: IssueSeverity) -> u8 {
+pub(crate) const fn severity_rank(severity: IssueSeverity) -> u8 {
     match severity {
         IssueSeverity::Critical => 0,
         IssueSeverity::Warning => 1,

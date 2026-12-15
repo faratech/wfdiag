@@ -14,20 +14,22 @@ use wfdiag_ui_core::DiagnosticTaskResult;
 
 /// The history tag written with a saved scan.
 #[must_use]
-pub const fn scan_kind_history_tag(scan_kind: ScanKind) -> &'static str {
+pub fn scan_kind_history_tag(scan_kind: ScanKind) -> &'static str {
     match scan_kind {
         ScanKind::Quick => "Quick Scan",
         ScanKind::Full => "Full Scan",
+        ScanKind::Guided(symptom) => symptom.guide().label,
         ScanKind::Targeted => "Manual Diagnostic",
     }
 }
 
 /// The human label for a scan kind, used in status text.
 #[must_use]
-pub const fn scan_kind_label(scan_kind: ScanKind) -> &'static str {
+pub fn scan_kind_label(scan_kind: ScanKind) -> &'static str {
     match scan_kind {
         ScanKind::Quick => "Quick Scan",
         ScanKind::Full => "Full Scan",
+        ScanKind::Guided(symptom) => symptom.guide().label,
         ScanKind::Targeted => "Targeted Scan",
     }
 }
@@ -109,6 +111,7 @@ pub fn build_scan_record(
     let success_count = results.values().filter(|result| result.success).count();
     let failure_count = results.len().saturating_sub(success_count);
     ScanRecord {
+        case: None,
         id: session_id,
         timestamp: now,
         computer_name: system_info.computer_name.clone(),

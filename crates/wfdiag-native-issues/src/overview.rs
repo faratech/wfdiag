@@ -51,6 +51,8 @@ pub struct Finding {
 /// counts have separate denominators: one task can inform many rules.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanOverview {
+    /// A focused assessment still keeps the complete finding list.
+    pub focus: Option<crate::guidance::Symptom>,
     pub collected: usize,
     pub failed: usize,
     pub counts: IssueCounts,
@@ -113,6 +115,7 @@ impl ScanOverview {
             })
             .collect();
         Self {
+            focus: None,
             collected,
             failed,
             counts: projection.counts,
@@ -135,7 +138,12 @@ impl ScanOverview {
     /// out of the shareable summary and leave long diagnostic text in Issues.
     #[must_use]
     pub fn first_message<'a>(&'a self, issues: &'a [Issue]) -> Option<&'a str> {
-        let first = self.findings.first()?;
+        let first = self.findings.iter().find(|item| {
+            item.severity == IssueSeverity::Critical
+                || self
+                    .focus
+                    .is_none_or(|focus| focus.includes_rule(&item.issue_id))
+        })?;
         let detail = issues
             .iter()
             .find(|issue| issue.id == first.issue_id)
