@@ -255,12 +255,15 @@ impl AppService {
                 report.nearby = events;
             }
         }
-        if self
-            .snapshot
-            .guidance
-            .current
-            .as_ref()
-            .is_some_and(|c| Some(&c.session_id) == self.performance.session_id.as_ref())
+        // Finishing before the first usable sample must not overwrite the
+        // last real recording stored in this session.
+        if view.samples > 0
+            && self
+                .snapshot
+                .guidance
+                .current
+                .as_ref()
+                .is_some_and(|c| Some(&c.session_id) == self.performance.session_id.as_ref())
         {
             let completed = report.clone();
             self.store_recording(Some(completed));
@@ -290,6 +293,7 @@ impl AppService {
         }
         let view = &self.snapshot.monitor.performance;
         if let Some(report) = &view.report
+            && view.samples > 0
             && !view.checking_events
             && self.snapshot.guidance.current.is_some()
         {
@@ -297,7 +301,8 @@ impl AppService {
             return DispatchOutcome::accepted();
         }
         DispatchOutcome::Rejected(RejectReason::NotReady {
-            detail: "Finish a recording and run a scan first.".into(),
+            detail: "Finish a recording with at least one usable sample and run a scan first."
+                .into(),
         })
     }
 

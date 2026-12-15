@@ -86,6 +86,8 @@ impl MonitorScreen {
             }
             if state.checking_events {
                 lines.push(row("Checking nearby Windows events…".into()).into());
+            } else if state.samples == 0 {
+                lines.push(row("No recording was attached to the session.".into()).into());
             } else if state.attached {
                 lines.push(
                     row("Summary linked to the current troubleshooting session.".into()).into(),

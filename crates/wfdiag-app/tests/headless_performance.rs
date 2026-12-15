@@ -346,3 +346,65 @@ fn unusable_samples_cannot_extend_a_pressure_alert() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn an_empty_recording_cannot_replace_a_useful_session_summary() {
+    let mut h = boot("empty_recording");
+    h.commit_scan();
+    h.pump_until(
+        |h, _| {
+            h.service.snapshot().guidance.current.is_some() && !h.service.snapshot().guidance.saving
+        },
+        "case",
+    );
+    let linked = |h: &Harness| {
+        h.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .recording
+            .clone()
+    };
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    for _ in 0..8 {
+        publish(&mut h, 99.0);
+    }
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_until(
+        |h, _| {
+            let snapshot = h.service.snapshot();
+            snapshot.monitor.performance.attached && !snapshot.guidance.saving
+        },
+        "saved a usable report",
+    );
+    let prior = linked(&h);
+    assert!(prior.as_ref().unwrap().summary.contains("CPU pressure"));
+
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    let view = &h.service.snapshot().monitor.performance;
+    assert_eq!(view.samples, 0);
+    assert!(!view.attached);
+    assert!(
+        view.report
+            .as_ref()
+            .unwrap()
+            .summary
+            .contains("No usable samples")
+    );
+    assert!(
+        !h.service
+            .dispatch(AppCommand::AttachRecording)
+            .is_accepted()
+    );
+    assert_eq!(linked(&h), prior);
+    assert!(
+        h.service
+            .dispatch(AppCommand::DiscardRecording)
+            .is_accepted()
+    );
+    assert_eq!(linked(&h), prior);
+    h.shutdown(Duration::from_secs(2));
+}
