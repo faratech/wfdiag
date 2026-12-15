@@ -1,79 +1,44 @@
-# Optional Aion Instruct Preview deployment
+# Aion Instruct developer validation
 
-WFDiag supports the pinned preview SDK described in
-[AION_INTEGRATION_REVIEW.md](AION_INTEGRATION_REVIEW.md). This is a separate backend
-from retail Windows AI/Phi Silica. A future retail Aion release needs its own
-contract review; an OS build number does not identify the loaded model.
+Microsoft restricts the [standalone release](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2)
+to developer validation. Never ship its SDK, runtime, model, or the WFDiag validation
+binary to customers. Use the retail Windows AI path in production.
 
-## Supported profile
+## Reviewed profiles
 
-- ARM64 Snapdragon Copilot+ PC with compatible NPU drivers.
-- Registered WFDiag package identity (Store or the existing development identity protocol).
-- `Microsoft.AionInstructPreview.Framework.1.0` >= `1.0.0.0`.
-- `Microsoft.WindowsAppRuntime.1.8` >= `8000.836.2153.0`, supplying preview WinML.
-- Qualcomm QNN execution provider 1.8, prepared through Microsoft's WinML catalog tool.
+Use SDK 1.1.1 and a matching framework from Microsoft's release. The framework
+provides WinML and ONNX Runtime and can acquire the execution provider during
+model creation. WFDiag does not install the preview or its prerequisites.
 
-The production UI's Runtime 2 dependency remains pinned by
-`reactor-baselines/manifest.json`. Preview dependencies are optional process
-attachments checked before preview activation. They are not added to every Store
-installation, and the manifest renderer does not need a second hard-coded pin.
-Failure to attach a dependency reports its package family to the user and remains
-retryable after setup. Successful dependencies remain attached until process exit.
-The SDK handles QNN registration; the QNN package is a main package and must **not**
-be added as a static framework dependency.
+| Native Windows host | Minimum framework | Catalog provider |
+| --- | --- | --- |
+| ARM64 Snapdragon Copilot+ | 1.1.0.0 | QNN 2.2480.49+ |
+| x64 Intel Lunar Lake Copilot+ | 1.1.0.0 | OpenVINO 1.8.95+ |
+| x64 AMD Ryzen AI Copilot+ | 1.1.0.2 | VitisAI 1.8.80+ |
 
-WFDiag continues to require package identity for both providers. Microsoft's
-unpackaged sample demonstrates an additional deployment mode; WFDiag does not
-claim that mode. x64 preview availability is rejected explicitly. Legacy Phi
-continues to use its existing identity, activation and LAF path.
+The platform and provider matrix follows the [official sample](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/34912e760da049103b44dfa84d99f5f63036867f/README.md).
+Use the standard WFDiag Windows App Runtime 2 dependency. The preview no longer
+requires a Runtime 1.8 attachment. A processor vendor alone does not establish
+NPU compatibility.
 
-## Prepare a validation machine
+1. On a designated development machine, follow Microsoft's sample instructions
+   and review the preview license. Obtain approval for any installations or downloads.
+2. Run `scripts/check-aion-prerequisites.ps1` as the tester. This only checks
+   inventory. Verify a new answer using Microsoft's matching sample first.
+3. Build WFDiag with `wfdiag/validation` for the native architecture. Use the
+   development identity procedure on an isolated machine. Do not replace an
+   installed Store app. An unpackaged WFDiag executable must remain unavailable.
+4. Prepare the standalone preview from Settings. Discovery alone must not start
+   model creation or count as ready. Choose the preview explicitly. Auto never
+   selects the preview.
+5. Disable grounding and cloud fallback. After provisioning, test offline with
+   fresh synthetic prompts. Exercise streaming and final text, cold and warm
+   model loads, cancellation during preparation and inference, oversized input,
+   reset, chat, report, per-task analysis, prioritization and fix plans. Check
+   that blocked requests stop and that no repair runs. Record the device,
+   drivers, framework, app revision, timings and actual attribution.
+6. Test missing framework, failed model creation, unsupported hardware and
+   missing identity. Only claim success for an actual local generation.
+   Keep preview evidence separate from [signed retail validation](validation/clean-machine-protocol.md).
 
-1. Use Microsoft's [sample at the reviewed commit](https://github.com/microsoft/Aion-Instruct-Preview-Sample/tree/9d78b722323d573bafed410b250aa4ffd6e074f7)
-   and signed [release v1.0.0.0](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.0.0.0).
-   Follow its prerequisites to install the ARM64 preview framework and Runtime 1.8.
-2. From that checkout, run the official QNN acquisition tool:
-
-   ```powershell
-   dotnet run --project .\tools\AcquireQnnEp\AcquireQnnEp.csproj -c Release -p:Platform=ARM64
-   ```
-
-   This uses `ExecutionProviderCatalog`, prepares the QNN provider and verifies
-   registration. It can download/install components. WFDiag never runs this setup
-   tool automatically or extracts its source into an application command.
-3. From this repository, run the read-only check:
-
-   ```powershell
-   .\scripts\check-aion-prerequisites.ps1
-   ```
-
-4. Run Microsoft's sample first, then the current WFDiag build under registered
-   identity on the same machine. Package discovery alone does not validate the
-   runtime's DLL resolution, NPU drivers or ability to generate text.
-
-## Runtime behavior and evidence to capture
-
-The preview has no readiness or prompt-measurement API. Discovery checks the
-preview factory with its actual interface ID; it does not eagerly compile the
-model. Chat/report status displays preparation before the first response. The
-model-load budget is ten minutes, inside the eleven-minute preparation budget;
-only then does the 180-second chat/report turn budget begin. Native inference is
-bounded to 150 seconds. Cancellation or dropping the future cancels native work.
-
-Prompts contain the retained conversation and evidence. The prompt-only preview
-overload avoids shared native conversation state between chats, reports and
-analysis. A context-overflow status is reported explicitly; WFDiag does not call
-retail prompt-length or options APIs on the preview object.
-
-Record package versions and results for:
-
-- Cold preparation exceeding two minutes, warm load and cancellation during load.
-- Progress deltas before completion, exact final text without duplication, and cancellation during inference.
-- Separate chat sessions, reset, oversized context and recovery.
-- Chat, report, per-task analysis, prioritization and fix-plan generation.
-- Explicit Aion/Phi selection with both installed; a preview failure must not silently activate retail Phi.
-- Model attribution (`Aion Instruct Preview` after successful preview generation).
-- Missing framework/WinML/QNN, unsupported x64 and a loose executable.
-
-Store/package/readiness gates stay pending until that evidence exists. Cross-builds
-and hermetic tests do not close hardware gates.
+For projections see [metadata inputs](../crates/wfdiag-native-phi/metadata/README.md).

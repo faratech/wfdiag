@@ -168,12 +168,19 @@ impl PhiStatusSource for WindowsPhiStatusSource {
                 .await
                 .unwrap_or_else(|e| Err(format!("Aion probe failed: {e}")));
             #[cfg(not(windows))]
-            let result: Result<(), String> = Err("Aion Instruct requires Windows".into());
+            let result: Result<bool, String> = Err("Aion Instruct requires Windows".into());
             PhiStatusSnapshot {
-                available: result.is_ok(), ready: result.is_ok(),
-                message: Some(result.map_or_else(|error| error, |()|
-                    "Aion Preview is installed. Model preparation on first use can take several minutes; QNN prerequisites must be installed.".into())),
-                model_name: Some("Aion Instruct Preview".into()), is_aion: true,
+                available: result.is_ok(),
+                ready: matches!(result, Ok(true)),
+                message: Some(match result {
+                    Ok(true) => "Aion Instruct Preview loaded for developer validation.".into(),
+                    Ok(false) => {
+                        "Preview framework detected. Prepare the model to verify this PC.".into()
+                    }
+                    Err(error) => error,
+                }),
+                model_name: Some("Aion Instruct Preview".into()),
+                is_aion: true,
             }
         })
     }

@@ -1,27 +1,45 @@
-# Read-only check for the optional Aion Preview deployment profile.
-# Run as the same Windows user who runs WFDiag. No downloads or installs.
-$ErrorActionPreference = 'Stop'
-$checks = @()
+# Developer-only, read-only preflight. The sample is the model-load control.
+[CmdletBinding()]
+param()
+$ErrorActionPreference = "Stop"
 $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
-$checks += [pscustomobject]@{ Check = 'ARM64 host (Snapdragon NPU also required)'; Passed = ($arch -eq 'Arm64'); Detail = $arch }
+$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)
+$framework = [version]'1.1.0.0'
+if ($arch -eq 'Arm64' -and $cpu -match 'Snapdragon|Qualcomm') {
+    $provider = 'QNN 2.2480.49+'
+} elseif ($arch -eq 'X64' -and $cpu -match 'Intel') {
+    $provider = 'OpenVINO 1.8.95+ (Lunar Lake)'
+} elseif ($arch -eq 'X64' -and $cpu -match 'AMD|Ryzen') {
+    $provider = 'VitisAI 1.8.80+ (Ryzen AI)'
+    $framework = [version]'1.1.0.2'
+} else {
+    throw "No supported preview hardware profile for $arch / $cpu"
+}
+
+$checks = @()
+$npu = @(Get-CimInstance Win32_PnPEntity | Where-Object {
+    $_.ConfigManagerErrorCode -eq 0 -and
+        ($_.PNPClass -eq 'ComputeAccelerator' -or $_.Name -match 'Intel\(R\) AI Boost|AMD.*IPU|Qualcomm.*Hexagon|Neural Processing Unit')
+})
+$checks += [pscustomobject]@{ Check = 'NPU candidate'; Passed = $npu.Count -gt 0; Detail = $npu.Name -join ', ' }
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../reactor-baselines/manifest.json') | ConvertFrom-Json
 foreach ($requirement in @(
-    @{ Name = 'Microsoft.AionInstructPreview.Framework.1.0'; Floor = [version]'1.0.0.0' },
-    @{ Name = 'Microsoft.WindowsAppRuntime.1.8'; Floor = [version]'8000.836.2153.0' },
-    @{ Name = 'MicrosoftCorporationII.WinML.Qualcomm.QNN.EP.1.8*'; Floor = [version]'1.8.41.0' }
+    @{ Name = 'Microsoft.AionInstructPreview.Framework.1.0'; Floor = $framework },
+    @{ Name = $manifest.reactor_pin.windows_app_runtime_framework; Floor = [version]$manifest.reactor_pin.windows_app_runtime_min_version }
 )) {
     $packages = @(Get-AppxPackage -Name $requirement.Name | Where-Object {
-        $_.Architecture -eq 'Arm64' -and [version]$_.Version -ge $requirement.Floor
+        $_.Architecture -eq $arch -and [version]$_.Version -ge $requirement.Floor
     })
     $checks += [pscustomobject]@{
-        Check = $requirement.Name
+        Check = "$($requirement.Name) >= $($requirement.Floor)"
         Passed = ($packages.Count -gt 0)
         Detail = ($packages | ForEach-Object { $_.PackageFullName }) -join '; '
     }
 }
 $checks | Format-Table -AutoSize | Out-Host
+Write-Host "Expected execution provider for this architecture: $provider. The framework can acquire it during model creation."
 if (@($checks | Where-Object { -not $_.Passed }).Count -gt 0) {
-    Write-Host 'See docs/AION_PREVIEW_SETUP.md for the pinned Microsoft framework and QNN acquisition tool.'
+    Write-Host 'See docs/AION_PREVIEW_SETUP.md for developer prerequisites. No changes were made.'
     exit 1
 }
-Write-Host 'Package prerequisites found. Run the official sample and WFDiag under registered identity to verify NPU activation and inference.'
-exit 0
+Write-Host 'Inventory only. Confirm NPU compatibility and inference in the Microsoft sample, then the registered WFDiag validation build.'

@@ -1,28 +1,28 @@
-# Aion preview contract
+# Windows AI projection inputs
 
-`AionInstructPreview.Text.winmd` is the unmodified contract from Microsoft's
-[SDK release v1.0.0.0](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.0.0.0),
-asset `AionInstructPreview.Text.Framework.1.0.0.nupkg`, path
-`lib/uap10.0/AionInstructPreview.Text.winmd`.
+The standalone [Microsoft Aion Instruct developer preview](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2)
+is isolated behind the validation feature. Only the generated Rust declarations are
+tracked. Never distribute the preview package, model, or WinMD in product artifacts.
 
-Copyright (c) 2026 Microsoft Corporation (SDK package metadata).
-This is interface metadata only; no model or runtime binaries are redistributed.
+Generation uses the locked windows-bindgen 0.101.0 tool under
+`scripts/aion-bindings`. The verifier pins the official SDK 1.1.1 NuGet archive,
+its embedded Text WinMD, the referenced Windows App Runtime 2.7.2 x64 metadata
+and the resulting Rust source by SHA-256. Runtime metadata is a build input only.
+It does not change the framework floor.
 
-- SDK archive SHA-256: `208e739716ba35e87c8a7b0c10013fee63080c8cfb383793a706d0a5a73e7a7f`
-- WinMD SHA-256: `edafb7edb0ff7e93ef20bcef1fd8a5fb17048e6724ccebe4858e14f0cafc5fde`
-- Generator: `windows-bindgen = 0.100.0`, pinned independently under `scripts/aion-bindings`.
-
-Regenerate from the repository root:
+Run the source check on every host.
 
 ```sh
 python3 scripts/check-aion-bindings.py
-cargo run --locked --manifest-path scripts/aion-bindings/Cargo.toml
 ```
 
-Ordinary product builds use the checked-in generated file and need no downloads.
-The generator never edits `windows_ai_bindings.rs` (the separate retail contract).
-To verify reproducibility without editing the checked-in bindings:
+On a developer machine, supply the directory containing the Microsoft.Windows.AI
+WinMD files and the downloaded, unmodified SDK package to check reproduction.
 
 ```sh
-cargo run --locked --manifest-path scripts/aion-bindings/Cargo.toml -- --check
+python3 scripts/check-aion-bindings.py --runtime "$RUNTIME" --preview "$NUPKG"
 ```
+
+Pass `--write` only when regenerating the approved projections. When updating
+contracts, review the new SDK sources, method layouts and status values before
+changing the pinned hashes and tests. No model activation takes place.

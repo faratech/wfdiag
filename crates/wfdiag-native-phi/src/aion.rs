@@ -14,38 +14,43 @@ fn next_poll_delay(current: Duration) -> Duration {
     (current * 2).min(POLL_MAX)
 }
 static MODEL: Mutex<Option<LanguageModel>> = Mutex::new(None);
-const SETUP: &str = "Aion Preview requires a supported ARM64 Snapdragon Copilot+ PC, the Aion Preview framework, Windows App Runtime 1.8 and the QNN 1.8 execution provider. Install the prerequisites from Microsoft's Aion Instruct Preview sample and restart WFDiag.";
+const SETUP: &str = "Aion Preview needs the matching Microsoft preview framework, Windows App Runtime 2 and a supported Snapdragon, Intel Lunar Lake or AMD Ryzen AI Copilot+ NPU. Run the developer prerequisite check and Microsoft sample.";
 
 pub(crate) fn prerequisites() -> Result<(), String> {
     if !crate::has_package_identity() {
-        return Err("Aion Instruct in WFDiag requires the Microsoft Store version".into());
+        return Err("Use the registered WFDiag validation package for Aion Preview.".into());
     }
-    if !cfg!(target_arch = "aarch64") {
-        return Err("This Aion Preview SDK supports ARM64 Snapdragon devices only".into());
-    }
+    // The CPU vendor selects a minimum SDK version only. The framework and
+    // WinML validate the NPU and acquire the appropriate execution provider.
+    let amd = cfg!(target_arch = "x86_64")
+        && winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+            .open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+            .and_then(|key| key.get_value::<String, _>("VendorIdentifier"))
+            .is_ok_and(|vendor| vendor.eq_ignore_ascii_case("AuthenticAMD"));
     // Optional process dependencies preserve the production Runtime 2 pin.
     // Version fields are packed as major/minor/build/revision (16 bits each).
     attach_framework(
         "Microsoft.AionInstructPreview.Framework.1.0_8wekyb3d8bbwe",
-        1_u64 << 48,
-    )
-    .map_err(|error| format!("{error}. {SETUP}"))?;
-    attach_framework(
-        "Microsoft.WindowsAppRuntime.1.8_8wekyb3d8bbwe",
-        (8000_u64 << 48) | (836_u64 << 32) | (2153_u64 << 16),
+        framework_floor(amd),
     )
     .map_err(|error| format!("{error}. {SETUP}"))?;
     Ok(())
 }
 
-pub(crate) fn probe() -> Result<(), String> {
+const fn framework_floor(amd: bool) -> u64 {
+    // 1.1.0.0 supports Snapdragon and Lunar Lake. AMD needs 1.1.0.2.
+    (1_u64 << 48) | (1_u64 << 32) | if amd { 2 } else { 0 }
+}
+
+pub(crate) fn probe() -> Result<bool, String> {
     prerequisites()?;
     let _apartment = enter_winrt_apartment();
     crate::runtime::get_activation_factory_by_name::<crate::aion_bindings::ILanguageModelStatics>(
         "AionInstructPreview.Text.LanguageModel",
     )
-    .map(|_| ())
-    .map_err(|error| format!("Aion Preview activation failed: {error}. {SETUP}"))
+    .map_err(|error| format!("Aion Preview activation failed: {error}. {SETUP}"))?;
+    // The factory IID also exists in the incompatible 1.0 SDK.
+    Ok(MODEL.try_lock().is_ok_and(|model| model.is_some()))
 }
 
 fn model_lock(
@@ -96,10 +101,17 @@ pub(crate) fn prepare(cancel: &dyn Fn() -> bool) -> Result<(), String> {
         }
         match info.Status().map_err(|e| e.to_string())? {
             AsyncStatus::Completed => {
-                *cached = Some(
-                    op.GetResults()
-                        .map_err(|e| format!("Aion model preparation failed: {e}. {SETUP}"))?,
-                );
+                let loaded = op
+                    .GetResults()
+                    .map_err(|e| format!("Aion model preparation failed: {e}. {SETUP}"))?;
+                loaded
+                    .cast::<crate::aion_bindings::ILanguageModel>()
+                    .map_err(|_| "The installed Aion preview contract does not match SDK 1.1.1.")?;
+                if cancel() {
+                    let _ = loaded.Close();
+                    return Err("Aion model preparation cancelled".into());
+                }
+                *cached = Some(loaded);
                 return Ok(());
             }
             AsyncStatus::Started => {
@@ -230,7 +242,7 @@ mod tests {
         );
         assert_eq!(
             ILanguageModel::IID,
-            windows_core::GUID::from_u128(0x01216f3c_4cee_5f00_aedc_c705ed94c10e)
+            windows_core::GUID::from_u128(0x7d0da183_e790_5291_b280_94ef38b22e42)
         );
         assert_ne!(
             ILanguageModelStatics::IID,
@@ -240,7 +252,22 @@ mod tests {
             size_of::<ILanguageModelStatics_Vtbl>(),
             size_of::<windows_core::IInspectable_Vtbl>() + size_of::<usize>()
         );
-        assert_eq!(LanguageModelResponseStatus::Error.0, 2);
+        assert_eq!(
+            size_of::<crate::aion_bindings::ILanguageModel_Vtbl>(),
+            size_of::<windows_core::IInspectable_Vtbl>() + 6 * size_of::<usize>()
+        );
+        assert_eq!(super::framework_floor(true), 0x0001_0001_0000_0002);
+        assert_eq!(super::framework_floor(false), 0x0001_0001_0000_0000);
+        assert_eq!(LanguageModelResponseStatus::Error.0, 6);
+        assert_eq!(LanguageModelResponseStatus::BlockedByPolicy.0, 2);
+        assert_eq!(
+            LanguageModelResponseStatus::PromptBlockedByContentModeration.0,
+            4
+        );
+        assert_eq!(
+            LanguageModelResponseStatus::ResponseBlockedByContentModeration.0,
+            5
+        );
         assert_eq!(LanguageModelResponseStatus::PromptLargerThanContext.0, 3);
     }
 }
