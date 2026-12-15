@@ -100,7 +100,7 @@ Engine crates build and test on Linux with no Windows and no GUI (CI job `rust-p
 ### **Prerequisites**
 - **Windows 10/11** on x64 or ARM64
 - **Rust MSVC toolchain** (pinned in `rust-toolchain.toml`) and Visual Studio C++ build tools
-- **Windows App Runtime 2.4+** to run the native shell (the Store package declares it as a framework dependency)
+- **[Windows App Runtime 2.6.4](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads)** or later in the same family (minimum framework version 2.6.4.0) for the framework-dependent ZIP. The Store installs the dependency. Self-contained direct builds include it. <!-- wfdiag-runtime -->
 - **Optional Windows AI** requires the registered Microsoft Store build and a compatible Windows 11 device. Windows checks hardware, policy and AI component availability.
 
 ### **Development Setup**

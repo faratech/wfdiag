@@ -109,6 +109,9 @@ jobs:
       - name: Verify source and requested versions match
         run: python scripts/check-version-sync.py --expected "${{ steps.version.outputs.version }}"
 
+      - name: Check release content and runtime requirements
+        run: python scripts/release_content.py check
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.99.0
         with:
@@ -392,17 +395,7 @@ jobs:
 
           for ARCH in x64 arm64; do
             if [ -f "exe-$ARCH/wfdiag.exe" ]; then
-              # Native shell: framework-dependent, so the download is the exe
-              # plus instructions for installing the shared runtime.
-              cat > "exe-$ARCH/README.txt" <<'NOTE'
-          WindowsForum Diagnostics (native shell, framework-dependent build)
-
-          No app-local bootstrap DLL is required. The matching Windows App
-          Runtime 2.x framework must be installed:
-          https://aka.ms/windowsappsdk/2.4/latest/windowsappruntimeinstall-x64.exe
-          https://aka.ms/windowsappsdk/2.4/latest/windowsappruntimeinstall-arm64.exe
-          The Microsoft Store package installs it for you.
-          NOTE
+              python3 ../scripts/release_content.py instructions --arch "$ARCH" --output "exe-$ARCH/README.txt"
               (cd "exe-$ARCH" && zip -q "../WindowsForum_Diagnostics_${VERSION}_${ARCH}.zip" wfdiag.exe README.txt)
             fi
           done
@@ -438,7 +431,7 @@ jobs:
             echo
             echo "### Alternative Downloads"
             echo "- **MSIX Bundle**: Unsigned Store-submission artifact; it is not directly installable"
-            echo "- **Zip (x64 / ARM64)**: wfdiag.exe and runtime setup instructions; requires the Windows App Runtime 2.x framework (see README.txt inside)"
+            echo "- **Zip (x64 / ARM64)**: wfdiag.exe and runtime setup instructions; requires the Windows App Runtime version in README.txt. These ZIPs are framework-dependent"
           } > release/RELEASE_NOTES.md
 
       - name: Create Release
