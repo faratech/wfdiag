@@ -1,32 +1,17 @@
-name: Build and Publish to Microsoft Store
+name: Build an unsigned Store candidate
 
-# Trigger on version tags (e.g., v2.1.6)
-# All version tags will build, create release, AND publish to Microsoft Store
-#
-# Manual dispatch is available for testing without creating tags. The
-# packaged product is the native WinUI 3 shell (apps/wfdiag, wfdiag.exe,
-# framework-dependent on Microsoft.WindowsAppRuntime.2). The package
-# manifest, layout, and MSIX contract come from
-# scripts/build-reactor-msix-probe.py so the shipped package and the probe
-# can never disagree.
-
+# Manual runs and version tags only build, inspect and attest. A separate
+# reviewed promotion generates both ZIPs from the inspected bundle.
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'  # e.g., v2.1.6
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (e.g., 2.1.5)'
-        required: true
-      publish_to_store:
-        description: 'Publish to Microsoft Store'
-        type: boolean
-        default: true
-      create_release:
-        description: 'Create GitHub Release'
-        type: boolean
-        default: true
+        description: 'Candidate version (X.Y.Z, defaults to version.json)'
+        required: false
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
@@ -56,61 +41,29 @@ jobs:
       __COMPAT_LAYER: RunAsInvoker
     outputs:
       version: ${{ steps.version.outputs.version }}
-      publish_to_store: ${{ steps.version.outputs.publish_to_store }}
-      create_release: ${{ steps.version.outputs.create_release }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Determine version and release type
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify candidate version and release text
         id: version
         shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          $publishToStore = "false"
-          $createRelease = "false"
-
-          if ("${{ github.event.inputs.version }}" -ne "") {
-            # Manual dispatch
-            $version = "${{ github.event.inputs.version }}"
-            $publishToStore = "${{ github.event.inputs.publish_to_store }}"
-            $createRelease = "${{ github.event.inputs.create_release }}"
-          } elseif ("${{ github.ref_type }}" -eq "tag") {
-            # Tag push - always create release and publish to store
-            $tagName = "${{ github.ref_name }}"
-            $version = $tagName.TrimStart('v')
-            $createRelease = "true"
-            $publishToStore = "true"
-            Write-Host "Tag release detected: $tagName"
-          } else {
-            $version = (Get-Content version.json | ConvertFrom-Json).version
+          $version = (Get-Content version.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "The tag must match version.json"
           }
-
-          if ($version -notmatch '^\d+\.\d+\.\d+$') {
-            Write-Host "::error::Version must be X.Y.Z without a leading v; got '$version'."
-            exit 1
+          if ($env:REQUESTED_VERSION -and $env:REQUESTED_VERSION -cne $version) {
+            throw "The requested version must match version.json"
           }
-
-          # The publish-to-store job depends on create-release succeeding —
-          # requesting a store publish without a release silently no-ops
-          # both downstream jobs (create-release is skipped, which is not
-          # "success", so publish-to-store's condition never passes either)
-          # while the rest of the run still shows green. Fail loudly instead.
-          if ($publishToStore -eq "true" -and $createRelease -ne "true") {
-            Write-Host "::error::publish_to_store=true requires create_release=true (Store publish runs only after the GitHub Release is created)."
-            exit 1
-          }
-
-          echo "version=$version" >> $env:GITHUB_OUTPUT
-          echo "publish_to_store=$publishToStore" >> $env:GITHUB_OUTPUT
-          echo "create_release=$createRelease" >> $env:GITHUB_OUTPUT
-          Write-Host "Building version: $version"
-          Write-Host "Publish to store: $publishToStore"
-          Write-Host "Create release: $createRelease"
-
-      - name: Verify source and requested versions match
-        run: python scripts/check-version-sync.py --expected "${{ steps.version.outputs.version }}"
-
-      - name: Check release content and runtime requirements
-        run: python scripts/release_content.py check
+          python scripts/check-version-sync.py --expected "$version"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python scripts/release_content.py check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.99.0
@@ -293,33 +246,25 @@ jobs:
           }
           Write-Host "Validated native Store identity, capabilities, WindowsAppRuntime.2 dependency, payload, and both architectures."
 
+      - name: Record candidate hashes and validate the exact dual-architecture bundle
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build-x64.outputs.version }}
+        run: |
+          python scripts/store_candidate.py msix-build --version "$env:VERSION" `
+            --commit "$env:GITHUB_SHA" --run-id "$env:GITHUB_RUN_ID" --record candidate.json
+
       - name: Upload unsigned bundle
         uses: actions/upload-artifact@v4
         with:
           name: msixbundle-unsigned
           path: msix-build/*.msixbundle
-
-  # =============================================================================
-  # Publish to Microsoft Store (triggers separate workflow after release)
-  # =============================================================================
-  publish-to-store:
-    needs: [build-x64, create-release]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
-    if: needs.build-x64.outputs.publish_to_store == 'true' && needs.create-release.result == 'success'
-    steps:
-      - name: Trigger Store publish workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ needs.build-x64.outputs.version }}"
-          echo "Triggering publish-existing-to-store workflow for v$VERSION..."
-          gh workflow run publish-existing-to-store.yml \
-            --repo ${{ github.repository }} \
-            -f version="$VERSION"
-          echo "Store publish workflow triggered successfully"
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-record
+          path: candidate.json
+          if-no-files-found: error
 
   # =============================================================================
   # Generate Attestations for all artifacts
@@ -355,95 +300,3 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: artifacts/msixbundle-unsigned/*.msixbundle
-
-  # =============================================================================
-  # Create GitHub Release
-  # =============================================================================
-  create-release:
-    needs: [build-x64, create-msix-bundle, attest-artifacts]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    if: needs.build-x64.result == 'success' && needs.create-msix-bundle.result == 'success' && needs.build-x64.outputs.create_release == 'true'
-    env:
-      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download MSIX bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: msixbundle-unsigned
-          path: release
-
-      - name: Download x64 executable
-        uses: actions/download-artifact@v4
-        with:
-          name: exe-x64
-          path: release/exe-x64
-
-      - name: Download ARM64 executable
-        uses: actions/download-artifact@v4
-        with:
-          name: exe-arm64
-          path: release/exe-arm64
-
-      - name: Prepare release files
-        run: |
-          cd release
-          VERSION="${{ needs.build-x64.outputs.version }}"
-
-          for ARCH in x64 arm64; do
-            if [ -f "exe-$ARCH/wfdiag.exe" ]; then
-              python3 ../scripts/release_content.py instructions --arch "$ARCH" --output "exe-$ARCH/README.txt"
-              (cd "exe-$ARCH" && zip -q "../WindowsForum_Diagnostics_${VERSION}_${ARCH}.zip" wfdiag.exe README.txt)
-            fi
-          done
-
-          # Clean up staging directories
-          rm -rf exe-x64 exe-arm64
-
-          ls -la
-
-      - name: Prepare release notes
-        shell: bash
-        run: |
-          VERSION="${{ needs.build-x64.outputs.version }}"
-          python3 scripts/release_content.py notes --version "$VERSION" --output "$RUNNER_TEMP/notes.txt"
-          {
-            echo "## WindowsForum Diagnostics v${VERSION}"
-            echo
-            cat "$RUNNER_TEMP/notes.txt"
-            echo
-            echo
-            echo "### Recommended Installation"
-            echo "**[Get from Microsoft Store](https://apps.microsoft.com/detail/9nj59rh053pv)** - Signed by Microsoft, automatic updates"
-            echo
-            echo "### Alternative Downloads"
-            echo "- **MSIX Bundle**: Unsigned Store-submission artifact; it is not directly installable"
-            echo "- **Zip (x64 / ARM64)**: wfdiag.exe and runtime setup instructions; requires the Windows App Runtime version in README.txt. These ZIPs are framework-dependent"
-          } > release/RELEASE_NOTES.md
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ needs.build-x64.outputs.version }}
-          name: WindowsForum Diagnostics v${{ needs.build-x64.outputs.version }}
-          draft: false
-          prerelease: false
-          files: |
-            release/*.msixbundle
-            release/*.exe
-            release/*.zip
-          body_path: release/RELEASE_NOTES.md
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish to WinGet
-        if: env.WINGET_TOKEN != ''
-        uses: vedantmgoyal2009/winget-releaser@v2
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        with:
-          identifier: faratech.wfdiag
-          token: ${{ secrets.WINGET_TOKEN }}

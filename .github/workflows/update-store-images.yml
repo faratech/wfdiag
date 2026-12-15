@@ -10,8 +10,7 @@ name: Update Store Screenshots
 # on transient Partner Center 504s, while direct REST calls (same auth as
 # check-store-submission.yml) kept working. Flow per the docs
 # (learn.microsoft.com/windows/uwp/monetize/manage-app-submissions):
-#   1. GET the app → use the pending submission if one exists, else POST
-#      /submissions to create one (server-side clone of the last published).
+#   1. Stop if an existing submission is pending. Create a separate clone.
 #   2. Patch the listing's images array: keep non-Screenshot entries, add
 #      the new files as fileStatus=PendingUpload / imageType=Screenshot.
 #   3. PUT the full submission JSON back (the API replaces, never merges).
@@ -25,6 +24,11 @@ name: Update Store Screenshots
 on:
   workflow_dispatch:
     inputs:
+      confirm_submission:
+        description: 'Approve this live Partner Center operation'
+        type: boolean
+        default: false
+        required: true
       listing_language:
         description: 'Listing language key to update'
         required: false
@@ -42,6 +46,8 @@ env:
 
 jobs:
   update-images:
+    if: inputs.confirm_submission && github.ref == 'refs/heads/main'
+    environment: public-release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -112,6 +118,8 @@ jobs:
               fi
               echo "::warning::$method $url -> HTTP $code (attempt $attempt/5)" >&2
               head -c 600 /tmp/api_resp.json >&2 || true; echo >&2
+              # An ambiguous POST might already have reached Partner Center.
+              if [ "$method" = POST ]; then return 1; fi
               case "$code" in
                 429) sleep 90 ;;
                 5*|000) sleep 45 ;;
@@ -121,16 +129,13 @@ jobs:
             return 1
           }
 
-          # ---- 1. Pending submission or create one ----
+          # ---- 1. Leave any existing submission untouched ----
           app_json="$(api GET "$base")"
-          pending_id="$(echo "$app_json" | jq -r '.pendingApplicationSubmission.id // empty')"
-          if [ -n "$pending_id" ]; then
-            echo "Using existing pending submission: $pending_id"
-            sub_json="$(api GET "$base/submissions/$pending_id")"
-          else
-            echo "No pending submission — creating one (clone of last published)."
-            sub_json="$(api POST "$base/submissions")"
+          if ! jq -e --arg app "$APP_ID" '.id == $app and .pendingApplicationSubmission == null' <<<"$app_json" >/dev/null; then
+            echo "::error::Confirm app identity and resolve the pending submission in Partner Center first."
+            exit 1
           fi
+          sub_json="$(api POST "$base/submissions")"
           sub_id="$(echo "$sub_json" | jq -r '.id')"
           sub_status="$(echo "$sub_json" | jq -r '.status // empty')"
           upload_url="$(echo "$sub_json" | jq -r '.fileUploadUrl // empty')"
@@ -185,15 +190,12 @@ jobs:
             st="$(echo "$status_json" | jq -r '.status // empty')"
             echo "Poll $i: $st"
             case "$st" in
-              CommitStarted) continue ;;
-              CommitFailed)
-                echo "::error::Commit failed:"
-                echo "$status_json" | jq '.statusDetails'
-                exit 1 ;;
-              *)
-                echo "Submission moved to '$st' — screenshots accepted, now in Store processing/certification."
-                echo "$status_json" | jq '.statusDetails.warnings // empty'
+              PendingCommit|CommitStarted) continue ;;
+              PreProcessing|Certification|PendingCertification|CertificationPassed|PendingPublication|Publishing|Release|ReleaseReady|Published)
+                echo "Submission moved to '$st'."
                 exit 0 ;;
+              *) echo "::error::Unexpected or failed submission status '$st'."; exit 1 ;;
             esac
           done
-          echo "::warning::Still CommitStarted after 10 minutes — check Partner Center; commit was accepted."
+          echo "::error::Submission is still pending. Check its status in Partner Center."
+          exit 1

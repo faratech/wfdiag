@@ -763,6 +763,8 @@ def pack_bundle(makeappx: Path, packages_dir: Path, bundle: Path) -> None:
         [
             str(makeappx),
             "bundle",
+            "/bv",
+            canonical_version() + ".0",
             "/d",
             windows_path(packages_dir),
             "/p",

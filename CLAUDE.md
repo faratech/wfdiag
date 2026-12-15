@@ -201,16 +201,18 @@ and compares all three payloads. Device sign-off stays separate.
 
 ## Release
 
-Tag push (`v2.5.9`) → `.github/workflows/build-and-publish-store.yml`. `workflow_dispatch`
-takes version/publish/release inputs; the packaged product is always the native shell.
+Version tags and manual runs of `.github/workflows/build-and-publish-store.yml`
+only create an unsigned candidate. See [Store publishing](docs/STORE-PUBLISHING.md)
+for safe rehearsal and the separate, manually approved promotion process.
 
 1. Per-arch build: `cargo build --locked --release -p wfdiag --target {x86_64,aarch64}-pc-windows-msvc`.
 2. Package through the probe script, which is the single manifest renderer for both the
    shipped package and the alignment probe:
    `python scripts/build-reactor-msix-probe.py stage|pack|bundle|validate-msix`
    (plus `validate-layout`; bare invocation builds a standalone probe).
-3. Unsigned bundle uploaded — Microsoft signs the Store-delivered package. Attestations +
-   GitHub Release follow.
+3. Upload the unsigned bundle and candidate record, then attest the executable and bundle
+   digests. Microsoft signs the Store-delivered package. Public distribution requires
+   independent readiness evidence and approval.
 
 `AppxManifest.xml` launches `wfdiag.exe` and depends on `Microsoft.WindowsAppRuntime.2`
 (MinVersion `2.6.4.0`) with `runFullTrust` + `systemAIModels`. That framework name and floor

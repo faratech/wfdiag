@@ -7,14 +7,17 @@ name: Migrate Partner Center Draft and Publish
 on:
   workflow_dispatch:
     inputs:
+      confirm_submission:
+        description: 'Approve this live Partner Center operation'
+        type: boolean
+        default: false
+        required: true
       version:
         description: 'Released version to submit'
         required: true
-        default: '2.5.6'
       source_submission_id:
         description: 'Partner Center draft to preserve and replace'
         required: true
-        default: '1152921505701429049'
       snapshot_run_id:
         description: 'Optional prior migration run containing an encrypted snapshot'
         required: false
@@ -42,12 +45,16 @@ env:
 
 jobs:
   migrate-and-publish:
+    if: inputs.confirm_submission && github.ref == 'refs/heads/main'
+    environment: public-release
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
       - name: Checkout migration tooling
         uses: actions/checkout@v4
 
+      - name: Require the reviewed release gates before live migration
+        run: python3 scripts/check-reactor-readiness.py
       - name: Download exact GitHub release bundle
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,18 +1,10 @@
 # Microsoft Store Publishing Setup
 
-This document describes how to set up automated Microsoft Store publishing via GitHub Actions.
+## What gets published
 
-## Overview
+The candidate workflow builds, validates and attests unsigned Store artifacts. A manual build and a version tag have the same restricted behavior. Neither one creates a GitHub Release, calls Partner Center or starts WinGet publication.
 
-The `build-and-publish-store.yml` workflow automates:
-1. Building x64 and ARM64 executables
-2. Creating an unsigned MSIX bundle with framework-dependent x64 and ARM64 packages
-3. Validating the package identity, capabilities, framework dependency, contents, and architectures
-4. Generating GitHub artifact attestations
-5. Creating a GitHub Release
-6. Sending the bundle to Microsoft Store certification when requested
-
-The repository does not apply the production Store signature. Microsoft signs the package delivered to customers after Store certification.
+A separate workflow verifies the reviewed candidate and handles one selected operation. Only a restricted flight can request immediate distribution to its testers. General certification sets the Store publish mode to **Manual**. Check the readiness evidence before releasing the held submission in Partner Center. A Store submission ID, a successful workflow dispatch or a certification pass alone cannot establish availability.
 
 ## Required GitHub Secrets
 
@@ -23,7 +15,9 @@ The repository does not apply the production Store signature. Microsoft signs th
 | `AZURE_TENANT_ID` | Your Azure AD tenant ID |
 | `AZURE_CLIENT_ID` | Azure AD application (client) ID |
 | `AZURE_CLIENT_SECRET` | Azure AD application client secret |
-| `STORE_SELLER_ID` | Partner Center seller ID used by the Store CLI |
+
+
+Configure the `store-flight`, `store-certification` and `public-release` GitHub environments with appropriate reviewers and branch restrictions. Limit access to production credentials. The repository checks the selected operation and approval phrase independently. Only the final release job uses the optional `WINGET_TOKEN`. Keep candidate building and rehearsals free of production credentials.
 
 ## Setting Up Microsoft Store API Access
 
@@ -71,79 +65,43 @@ From your Azure AD app registration:
 2. The Product ID is in the URL: `https://partner.microsoft.com/dashboard/products/{PRODUCT_ID}`
 3. Or find it under **App overview** → **Product identity**
 
-## Workflow Triggers
+## Build-only rehearsal
 
-### Build-only rehearsal
-
-Before tagging, confirm that the reviewed commit has the intended version.
-Both manual publish switches default to true. Set both to false for a rehearsal.
+1. Run `build-and-publish-store.yml` on the reviewed source. Omitting the version uses `version.json`. A supplied version or tag must match. Record the workflow run ID, full commit and bundle SHA-256 from the build summary. Wait for the attestation job to finish.
+2. Run `test-store-publish.yml` with `run_id`, `source_commit` and `bundle_sha256` from that build. GitHub supplies the artifact and attestation. The package inspection and ZIP generation need no Store connection. The rehearsal has no submission step.
+3. Compare both archives with the reviewed candidate. The scripts check the version, bundle and nested identities, unsigned payloads, executable architectures, runtime dependency and contents. The downloads use the exact executables extracted from the bundle.
+4. Follow the [clean-machine protocol](validation/clean-machine-protocol.md). The [direct packaging rehearsal](../scripts/README.md#direct-packages) builds separate self-contained packages.
 
 ```bash
-VERSION="$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')"
-gh workflow run build-and-publish-store.yml \
-  -f version="$VERSION" \
-  -f publish_to_store=false \
-  -f create_release=false
+gh workflow run build-and-publish-store.yml --ref main
 ```
 
-Verify the artifact hashes and run the [clean-machine protocol](validation/clean-machine-protocol.md).
-Use [direct packaging](../scripts/README.md#direct-packages) for self-contained installers.
-The manual direct workflow has no release or Store submission step.
+For fully offline inspection of an already downloaded candidate, put only the unsigned bundle in `candidate/`. Set `VERSION`, `SOURCE_COMMIT`, `BUILD_RUN` and `BUNDLE_SHA256` to the reviewed values.
 
-### Tag-based publication
-
-Tags control what gets released:
-
-| Tag Format | Example | GitHub Release | Store Publish |
-|------------|---------|----------------|---------------|
-| `v{major}.{minor}.{patch}` | `v2.5.8` | Yes | Yes |
-
-The tag must match the version synchronized in `version.json` and every package/UI version source. CI and the release workflow enforce this before packaging.
-
-**Release to GitHub and Microsoft Store:**
 ```bash
-VERSION="$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')"
-git tag "v${VERSION}"
-git push origin "v${VERSION}"
+python3 scripts/store_candidate.py candidate --version "$VERSION" --commit "$SOURCE_COMMIT" \
+  --run-id "$BUILD_RUN" --sha256 "$BUNDLE_SHA256" --record inspection.json --downloads downloads
 ```
 
-### Manual Dispatch
+An offline inspection checks structure and bytes. The hosted workflows also check the build run and [GitHub attestation](https://cli.github.com/manual/gh_attestation_verify) against the selected workflow and source digest.
 
-For releases without creating a tag:
-```bash
-VERSION="$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')"
-gh workflow run build-and-publish-store.yml \
-  -f version="${VERSION}" \
-  -f publish_to_store=true \
-  -f create_release=true
-```
+## Reviewed promotion
 
-## Workflow Jobs
+Run `publish-existing-to-store.yml` from `main`. Supply the version, run ID, source commit and SHA-256 for the same successful build. Use a fresh candidate if the program or package inputs change. Enter the selected operation and version, separated by a space, to approve a write. For example, `flight 2.6.3` is limited to the flight operation. The result and ID are recorded directly in the workflow summary and the `store-receipt` artifact.
 
-```
-┌──────────────┐     ┌───────────────┐
-│  build-x64   │     │  build-arm64  │
-└──────┬───────┘     └───────┬───────┘
-       └──────────┬───────────┘
-                  ▼
-       ┌──────────────────────┐
-       │ create and validate  │
-       │ unsigned MSIX bundle │
-       └──────────┬───────────┘
-                  ▼
-       ┌──────────────────────┐
-       │ attest artifacts     │
-       └──────────┬───────────┘
-                  ▼
-       ┌──────────────────────┐
-       │ create GitHub release│
-       └──────────┬───────────┘
-                  ▼
-       ┌──────────────────────┐
-       │ optionally dispatch  │
-       │ Store publish        │
-       └──────────────────────┘
-```
+| Operation | Additional inputs | Effect |
+| --- | --- | --- |
+| `verify` (default) | None | Checks origin, hash and contents without Store access. |
+| `flight` | Existing restricted flight UUID and approval | Sends only to the chosen [Store package flight](https://learn.microsoft.com/en-us/windows/apps/publish/package-flights). Verify the audience in Partner Center first. |
+| `certify` | Approval | Submits the candidate and [reviewed notes](STORE_RELEASE_NOTES.md) for general certification. Holds distribution for manual release. |
+| `status` | Submission ID and, for a flight, its UUID | Reads Partner Center status. No new draft is created. |
+| `release` | Published general submission ID, successful `certify` workflow run ID in `certification_run` and approval | Verifies the receipt, readiness, exact published product and package. Creates the public GitHub release and optionally updates WinGet. |
+
+Use the [app submission API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions) and [flight API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-flight-submissions) status names when recording evidence. A run can finish after Partner Center accepts the commit while certification is still processing. Check the exact submission again using `status`. If the response is ambiguous or a draft is pending, inspect it in Partner Center before retrying. The promotion workflow never deletes a pending draft.
+
+Before broad distribution, complete all device, accessibility, package and certification evidence, including the separate direct-install checks. Run `python scripts/check-reactor-readiness.py` and resolve every blocker. Manually release the held general submission in Partner Center only after approval. Confirm publication before using `release`. A pre-existing tag must point at the reviewed commit. Avoid a new build between certification and announcement.
+
+Screenshot changes, release-note maintenance and the exceptional migration procedure have separate live confirmations. Do not run them as release rehearsals.
 
 ## Build Artifacts
 
@@ -154,6 +112,7 @@ The workflow produces:
 | `exe-x64` | x64 Windows executable |
 | `exe-arm64` | ARM64 Windows executable |
 | `msixbundle-unsigned` | Unsigned MSIX bundle |
+| `candidate-record` | Commit, workflow run, version, bundle digest and per-architecture package and executable digests |
 
 The unsigned bundle is the expected GitHub artifact and Store upload. The Microsoft-signed package is distributed by the Store and is not downloaded back into the workflow.
 
@@ -167,13 +126,12 @@ self-contained runtime manifest. Microsoft signs the delivered package.
 
 ## Attestations
 
-All artifacts are attested using GitHub's artifact attestation feature (Sigstore-based).
+GitHub attests the unsigned MSIX bundle and each executable. With the same source digest and bundle used in the rehearsal, check the origin locally.
 
-To verify an attestation:
 ```bash
-VERSION="$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')"
 gh attestation verify "WindowsForum_Diagnostics_${VERSION}.msixbundle" \
-  --owner faratech
+  --repo faratech/wfdiag --source-digest "$SOURCE_COMMIT" \
+  --signer-workflow github.com/faratech/wfdiag/.github/workflows/build-and-publish-store.yml
 ```
 
 ## Troubleshooting

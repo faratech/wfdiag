@@ -1,195 +1,214 @@
-name: Publish Existing Release to Microsoft Store
+name: Review and promote a Store candidate
+run-name: "${{ inputs.operation }} · ${{ inputs.version }} · build ${{ inputs.run_id }}"
 
-# Manual trigger only - publishes an existing GitHub release to the Store
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Version to publish (e.g., 2.1.9) - must have existing GitHub release'
+      operation:
+        description: 'Verification is read-only. Certification holds publication for a person.'
+        type: choice
+        options: [verify, flight, certify, status, release]
+        default: verify
         required: true
-      release_notes:
-        description: 'Store "What''s new" text (optional — defaults to the GitHub release body, plain-texted and truncated to the Store limit)'
-        required: false
-        default: ''
-
-env:
-  PROJECT_NAME: WindowsForum_Diagnostics
+      version:
+        description: 'Reviewed product version (X.Y.Z)'
+        type: string
+        required: true
+      run_id:
+        description: 'Successful unsigned candidate build run ID'
+        type: string
+        required: true
+      source_commit:
+        description: 'Full source commit for that candidate'
+        type: string
+        required: true
+      bundle_sha256:
+        description: 'Reviewed bundle SHA-256'
+        type: string
+        required: true
+      flight_id:
+        description: 'Existing restricted flight UUID for flight or flight status only'
+        type: string
+      submission_id:
+        description: 'Store submission ID for status or release'
+        type: string
+      certification_run:
+        description: 'Successful held certification workflow run ID for release'
+        type: string
+      approval:
+        description: 'For a write, type the operation and version, e.g. flight 2.6.3'
+        type: string
 
 permissions:
   contents: read
+  actions: read
+  attestations: read
 
 concurrency:
   group: microsoft-store-submission
   cancel-in-progress: false
 
 jobs:
-  publish-to-store:
-    runs-on: windows-latest
+  verify:
+    runs-on: ubuntu-latest
     steps:
-      # Don't checkout - we don't want the source code confusing msstore CLI
-      - name: Download release asset from GitHub
-        shell: pwsh
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check the selected operation and version
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPERATION: ${{ inputs.operation }}
+          VERSION: ${{ inputs.version }}
+          FLIGHT_ID: ${{ inputs.flight_id }}
+          SUBMISSION_ID: ${{ inputs.submission_id }}
+          APPROVAL: ${{ inputs.approval }}
         run: |
-          $version = "${{ github.event.inputs.version }}"
-          $bundleName = "${{ env.PROJECT_NAME }}_${version}.msixbundle"
-
-          Write-Host "Downloading $bundleName from GitHub release v$version..."
-
-          # Download using gh CLI (use repo flag since we didn't checkout)
-          gh release download "v$version" --repo ${{ github.repository }} --pattern "*.msixbundle"
-
-          # Verify download
-          $downloaded = Get-ChildItem -Filter "*.msixbundle"
-          if ($downloaded) {
-            Write-Host "Downloaded: $($downloaded.FullName) ($($downloaded.Length) bytes)"
-          } else {
-            throw "Failed to download msixbundle from release v$version"
-          }
-
-      - name: Setup Microsoft Store CLI
-        uses: microsoft/setup-msstore-cli@v1
-
-      - name: Configure Store credentials
-        shell: pwsh
-        run: |
-          msstore reconfigure `
-            --tenantId ${{ secrets.AZURE_TENANT_ID }} `
-            --sellerId ${{ secrets.STORE_SELLER_ID }} `
-            --clientId ${{ secrets.AZURE_CLIENT_ID }} `
-            --clientSecret ${{ secrets.AZURE_CLIENT_SECRET }}
-
-      - name: Prepare Store release notes
-        shell: pwsh
+          set -euo pipefail
+          python3 scripts/check-version-sync.py --expected "$VERSION"
+          python3 scripts/release_content.py check
+          python3 - <<'PY'
+          import os
+          from scripts.store_promotion import approval
+          approval(*(os.getenv(key, "") for key in ("OPERATION", "VERSION", "FLIGHT_ID", "SUBMISSION_ID", "APPROVAL")))
+          if os.environ["OPERATION"] != "verify" and os.environ["GITHUB_REF"] != "refs/heads/main":
+              raise SystemExit("Use main for reviewed Store operations.")
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: msixbundle-unsigned
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify source, architecture, bundle digest and signed attestation
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NOTES_INPUT: ${{ github.event.inputs.release_notes }}
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run_id }}
+          COMMIT: ${{ inputs.source_commit }}
+          VERSION: ${{ inputs.version }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
         run: |
-          $version = "${{ github.event.inputs.version }}"
-          $notes = $env:NOTES_INPUT
+          python3 scripts/store_candidate.py candidate --version "$VERSION" --commit "$COMMIT" \
+            --run-id "$BUILD_RUN" --sha256 "$BUNDLE_SHA256" --verify-origin --record inspection.json
+      - name: Require all evidence before announcing a public release
+        if: inputs.operation == 'release'
+        run: python3 scripts/check-reactor-readiness.py
 
-          if (-not $notes) {
-            # Default: the GitHub release body, converted to Store-friendly
-            # plain text (no markdown headings/links/emphasis)
-            #
-            # PowerShell captures a multi-line external command's stdout as
-            # an ARRAY of lines, not one string — -join forces a real single
-            # string (a no-op if gh already returned one) so IndexOf/Substring
-            # below are unambiguous String operations, not IList.IndexOf
-            # (which matches whole array ELEMENTS, not a text offset).
-            $bodyRaw = gh release view "v$version" --repo ${{ github.repository }} --json body -q .body
-            $body = $bodyRaw -join "`n"
-            if ($body) {
-              # Drop the install/download boilerplate the release template
-              # appends — Store "What's new" should be just the changelog.
-              # Ordinal comparison is required: the default culture-aware
-              # IndexOf can return an index that disagrees with Substring's
-              # UTF-16 code-unit counting once the text has em-dashes,
-              # curly quotes or bullets, throwing "Index and length must
-              # refer to a location within the string."
-              foreach ($marker in @('### Recommended Installation', '### Alternative Downloads', '### Manual MSIX')) {
-                $idx = $body.IndexOf($marker, [StringComparison]::Ordinal)
-                if ($idx -ge 0) { $body = $body.Substring(0, $idx) }
-              }
-              $notes = $body -replace '\[([^\]]+)\]\([^)]+\)', '$1'   # links -> text
-              $notes = ($notes -split "`n" | Where-Object {
-                $_ -notmatch '^\s*#' -and $_ -notmatch '^\s*---\s*$'
-              }) -join "`n"
-              $notes = $notes -replace '\*\*', '' -replace '`', ''
-              $notes = ($notes -replace "(\r?\n){3,}", "`n`n").Trim()
-            }
-          }
-          if (-not $notes) { $notes = "Bug fixes and improvements." }
-
-          # Partner Center caps release notes at 1500 characters
-          if ($notes.Length -gt 1490) { $notes = $notes.Substring(0, 1490) + "…" }
-
-          $notes | Out-File -Encoding utf8 store-release-notes.txt
-          Write-Host "Store release notes ($($notes.Length) chars):"
-          Write-Host $notes
-
-      - name: Upload package to draft submission
-        shell: pwsh
+  store:
+    needs: verify
+    if: inputs.operation != 'verify' && github.ref == 'refs/heads/main'
+    environment: ${{ inputs.operation == 'flight' && 'store-flight' || inputs.operation == 'release' && 'public-release' || 'store-certification' }}
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: msixbundle-unsigned
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Recheck the artifact after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run_id }}
+          COMMIT: ${{ inputs.source_commit }}
+          VERSION: ${{ inputs.version }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
         run: |
-          $version = "${{ github.event.inputs.version }}"
-          $bundleFile = Get-ChildItem -Filter "*.msixbundle" | Select-Object -First 1
+          python3 scripts/store_candidate.py candidate --version "$VERSION" --commit "$COMMIT" \
+            --run-id "$BUILD_RUN" --sha256 "$BUNDLE_SHA256" --verify-origin --record inspection.json
+      - name: Retrieve the approved certification receipt
+        if: inputs.operation == 'release'
+        uses: actions/download-artifact@v4
+        with:
+          name: store-receipt
+          path: certification
+          run-id: ${{ inputs.certification_run }}
+          github-token: ${{ github.token }}
+      - name: Run only the reviewed operation and record Partner Center status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          FLIGHT_ID: ${{ inputs.flight_id }}
+          SUBMISSION_ID: ${{ inputs.submission_id }}
+          CERTIFICATION_RUN: ${{ inputs.certification_run }}
+          APPROVAL: ${{ inputs.approval }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: python3 scripts/store_promotion.py --operation "$OPERATION"
+      - name: Keep the submission ID and observed status even on a failed poll
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-receipt
+          path: store-receipt.json
+          if-no-files-found: warn
 
-          if (-not $bundleFile) {
-            throw "No msixbundle file found!"
-          }
-
-          Write-Host "Bundle file: $($bundleFile.FullName)"
-
-          # Use the bundle file as the positional argument (pathOrUrl); the
-          # --appId flag bypasses project detection. --noCommit keeps the
-          # submission in draft so the next step can set the release notes.
-          #
-          # When a pending submission already exists, msstore CLI deletes it
-          # server-side before creating a fresh one. That delete call has been
-          # observed to 504 after 80s and return an HTML error page, which
-          # crashes the CLI with an unhandled JSON parse exception instead of
-          # a clean non-zero exit. Retry a few times with backoff — this is a
-          # transient Partner Center gateway issue, not something the CLI or
-          # this workflow can fix directly. If it keeps failing, the pending
-          # submission is likely stuck and needs to be cancelled manually in
-          # the Partner Center portal before any retry here can succeed.
-          $maxAttempts = 3
-          $succeeded = $false
-          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            Write-Host "msstore publish attempt $attempt of $maxAttempts..."
-            # --uploadTimeout is REQUIRED since msstore CLI v0.4.0: omitting it
-            # defaults the Azure SDK network timeout to 0 seconds
-            # (microsoft/msstore-cli#162), so every blob upload dies at 1%
-            # with "Error while uploading the application package." Passing
-            # the flag explicitly engages the option parser and sets a real
-            # timeout on v0.4.x, and remains harmless on versions that gain
-            # the corrected default.
-            msstore publish "$($bundleFile.FullName)" --appId 9NJ59RH053PV --noCommit --uploadTimeout 600
-            if ($LASTEXITCODE -eq 0) { $succeeded = $true; break }
-            Write-Warning "msstore publish failed (exit $LASTEXITCODE)."
-            if ($attempt -lt $maxAttempts) {
-              Write-Host "Retrying in 60s..."
-              Start-Sleep -Seconds 60
-            }
-          }
-          if (-not $succeeded) {
-            throw "msstore publish --noCommit failed after $maxAttempts attempts. If this keeps happening, a pending submission on Partner Center is likely stuck (undeletable via API) and needs to be cancelled manually from the Store portal before retrying."
-          }
-
-      - name: Set release notes on draft submission
-        shell: pwsh
+  announce:
+    needs: store
+    if: inputs.operation == 'release' && needs.store.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: msixbundle-unsigned
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Publish the reviewed bundle and matching executables to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run_id }}
+          COMMIT: ${{ inputs.source_commit }}
+          VERSION: ${{ inputs.version }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
         run: |
-          # Best-effort: release notes are cosmetic — a failure here must not
-          # block the release, the commit step below still ships the package.
-          try {
-            $raw = (msstore submission get 9NJ59RH053PV | Out-String)
-            $start = $raw.IndexOf('{')
-            $end = $raw.LastIndexOf('}')
-            if ($start -lt 0 -or $end -le $start) { throw "No JSON in 'submission get' output" }
-            $submission = $raw.Substring($start, $end - $start + 1) | ConvertFrom-Json
+          set -euo pipefail
+          python3 scripts/check-reactor-readiness.py
+          python3 scripts/store_candidate.py candidate --version "$VERSION" --commit "$COMMIT" \
+            --run-id "$BUILD_RUN" --sha256 "$BUNDLE_SHA256" --verify-origin \
+            --record inspection.json --downloads downloads
+          python3 scripts/release_content.py notes --version "$VERSION" --output release-notes.md
+          cat >>release-notes.md <<'NOTES'
 
-            $notes = (Get-Content -Raw store-release-notes.txt).Trim()
-            $langs = @($submission.listings.PSObject.Properties.Name)
-            if ($langs.Count -eq 0) { throw "Submission has no listings" }
-            foreach ($lang in $langs) {
-              $submission.listings.$lang.baseListing.releaseNotes = $notes
-            }
-
-            # The packaged-app update API REPLACES the submission body, so the
-            # full get -> patch -> update round-trip is required (per msstore
-            # CLI docs) — never send a partial JSON here.
-            $json = $submission | ConvertTo-Json -Depth 64 -Compress
-            msstore submission update 9NJ59RH053PV $json --skipInitialPolling
-            if ($LASTEXITCODE -ne 0) { throw "msstore submission update failed" }
-            Write-Host "Release notes applied to $($langs.Count) listing(s): $($langs -join ', ')"
-          } catch {
-            Write-Warning "Could not set Store release notes (continuing with release): $_"
-          }
-
-      - name: Commit submission to the Store
-        shell: pwsh
-        run: |
-          msstore submission publish 9NJ59RH053PV
-          if ($LASTEXITCODE -ne 0) { throw "msstore submission publish failed" }
-          msstore submission poll 9NJ59RH053PV
+          ### Installation
+          [Install from the Microsoft Store](https://apps.microsoft.com/detail/9nj59rh053pv) for the signed app and automatic updates.
+          The x64 and ARM64 ZIPs require the shared runtime described in README.txt.
+          The unsigned MSIX bundle is the Store submission artifact and cannot be installed directly.
+          NOTES
+          tag="v$VERSION"
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$COMMIT"
+          fi
+          gh release create "$tag" --target "$COMMIT" --title "WindowsForum Diagnostics $tag" \
+            --notes-file release-notes.md candidate/*.msixbundle downloads/*.zip inspection.json
+      - name: Check whether WinGet publication is configured
+        id: winget
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: if [ -n "$WINGET_TOKEN" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Publish to WinGet
+        if: steps.winget.outputs.enabled == 'true'
+        uses: vedantmgoyal2009/winget-releaser@v2
+        with:
+          identifier: faratech.wfdiag
+          token: ${{ secrets.WINGET_TOKEN }}

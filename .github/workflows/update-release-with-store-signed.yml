@@ -15,7 +15,6 @@ on:
         required: true
 
 env:
-  APP_ID: 9NJ59RH053PV
   STORE_URL: https://apps.microsoft.com/detail/9nj59rh053pv
 
 permissions:
@@ -23,6 +22,8 @@ permissions:
 
 jobs:
   update-release:
+    if: github.ref == 'refs/heads/main'
+    environment: public-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,9 +31,10 @@ jobs:
       - name: Verify release exists
         id: release
         env:
+          VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ github.event.inputs.version }}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then exit 1; fi
           TAG="v${VERSION}"
 
           echo "Checking for release $TAG..."
@@ -46,94 +48,17 @@ jobs:
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
-      - name: Get Partner Center access token
-        id: auth
-        run: |
-          RESPONSE=$(curl -s -X POST \
-            "https://login.microsoftonline.com/${{ secrets.AZURE_TENANT_ID }}/oauth2/token" \
-            -H "Content-Type: application/x-www-form-urlencoded" \
-            -d "grant_type=client_credentials" \
-            -d "client_id=${{ secrets.AZURE_CLIENT_ID }}" \
-            -d "client_secret=${{ secrets.AZURE_CLIENT_SECRET }}" \
-            -d "resource=https://manage.devcenter.microsoft.com")
-
-          TOKEN=$(echo "$RESPONSE" | jq -r '.access_token')
-
-          if [ "$TOKEN" = "null" ] || [ -z "$TOKEN" ]; then
-            echo "::error::Failed to get access token"
-            echo "$RESPONSE" | jq .
-            exit 1
-          fi
-
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> $GITHUB_OUTPUT
-          echo "✅ Got Partner Center access token"
-
-      - name: Get application info
-        id: app-info
-        run: |
-          echo "Fetching application list..."
-
-          APPS=$(curl -s -X GET \
-            "https://manage.devcenter.microsoft.com/v1.0/my/applications" \
-            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}")
-
-          # Find our app
-          APP_ID=$(echo "$APPS" | jq -r '.value[] | select(.primaryName | test("WindowsForum|Diagnostics"; "i")) | .id' | head -1)
-
-          if [ -z "$APP_ID" ] || [ "$APP_ID" = "null" ]; then
-            echo "Available applications:"
-            echo "$APPS" | jq -r '.value[] | "  - \(.id): \(.primaryName)"'
-            echo "::error::Could not find WindowsForum Diagnostics app"
-            exit 1
-          fi
-
-          echo "✅ Found app ID: $APP_ID"
-          echo "app_id=$APP_ID" >> $GITHUB_OUTPUT
-
-      - name: Check submission status
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check the published submission and exact package
         id: submission
-        run: |
-          APP_ID="${{ steps.app-info.outputs.app_id }}"
-          VERSION="${{ steps.release.outputs.version }}"
-
-          echo "Fetching submission info..."
-
-          APP_DETAILS=$(curl -s -X GET \
-            "https://manage.devcenter.microsoft.com/v1.0/my/applications/$APP_ID" \
-            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}")
-
-          # Get last published submission
-          SUBMISSION_ID=$(echo "$APP_DETAILS" | jq -r '.lastPublishedApplicationSubmission.id // empty')
-
-          if [ -z "$SUBMISSION_ID" ]; then
-            echo "::warning::No published submission found"
-            echo "published=false" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          echo "Last published submission: $SUBMISSION_ID"
-
-          # Get submission details
-          SUBMISSION=$(curl -s -X GET \
-            "https://manage.devcenter.microsoft.com/v1.0/my/applications/$APP_ID/submissions/$SUBMISSION_ID" \
-            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}")
-
-          # Get version from packages
-          STORE_VERSION=$(echo "$SUBMISSION" | jq -r '.applicationPackages[0].version // "unknown"')
-          echo "Store version: $STORE_VERSION"
-
-          # Check if versions match (store has X.Y.Z.0, we have X.Y.Z)
-          EXPECTED="${VERSION}.0"
-          if [ "$STORE_VERSION" = "$EXPECTED" ]; then
-            echo "✅ Version match confirmed!"
-            echo "published=true" >> $GITHUB_OUTPUT
-            echo "store_version=$STORE_VERSION" >> $GITHUB_OUTPUT
-          else
-            echo "::warning::Version mismatch - Store: $STORE_VERSION, Expected: $EXPECTED"
-            echo "published=false" >> $GITHUB_OUTPUT
-            echo "store_version=$STORE_VERSION" >> $GITHUB_OUTPUT
-          fi
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: python3 scripts/store_metadata.py --check-version "$VERSION"
 
       - name: Update release notes
         if: steps.submission.outputs.published == 'true'

@@ -4,7 +4,12 @@ Use fresh Windows 11 snapshots on **native x64 and ARM64**. Keep the Store,
 MSI, NSIS and portable runs separate. A developer build, a compiler check or
 an unsigned ZIP cannot establish installation, hardware or certification results.
 
-The [2.6.3 preflight record](2.6.3-preflight.json) identifies the local and
+Use the candidate run's `candidate-record` and the workflow results for the exact
+commit under review. Preserve the version, build mode, per-architecture executable
+and package hashes, bundle digest, run links and any skipped checks. Keep
+the signed installation results separate. The following earlier runs are historical.
+
+The [earlier 2.6.3 preflight record](2.6.3-preflight.json) identifies the local and
 hosted binaries, development results and unsigned package hashes.
 [Hosted validation](https://github.com/faratech/wfdiag/actions/runs/49217867488)
 passed the seven requested checks on each architecture. It used a loopback
@@ -40,7 +45,7 @@ Track [#519](https://github.com/faratech/wfdiag/issues/519) and
 | Capabilities | The installed manifest matches the canonical capability set, including `runFullTrust` and `systemAIModels`. |
 | Runtime | Loaded XAML belongs to a registered Windows App Runtime satisfying the pinned dependency. Check Application Error and Windows Error Reporting for crashes. |
 | Live flows | Live system details, chat, report generation, regeneration and repair review pass on the same binary. |
-| Upgrade | The new build preserves saved test scans and settings. |
+| Upgrade | Upgrade from 2.6.2 with synthetic encrypted history, a known-good reference, labels, local notes and disabled connection tests, web searches and automatic fixes. Confirm that data remains accessible, permissions stay off and an unreadable test record leaves the others usable. Check that no new scan, repair or probe starts without authorization. Compare startup and scan durations on the same machine before and after upgrade. |
 | Removal | Removal succeeds and credential retention follows the documented policy. |
 | Certification | Record the submission, package hashes, result, date and any outstanding notes. |
 
