@@ -86,6 +86,9 @@ impl DiagnosticsScreen {
                 self.more_timeline = false;
                 cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
             }
+            DiagnosticsMsg::FindSymptom(query) => {
+                self.symptom_query = query;
+            }
             DiagnosticsMsg::CheckSymptom(symptom) => {
                 cx.effect(Effect::BeginScan(ScanKind::Guided(symptom)))
             }
@@ -368,6 +371,7 @@ impl DiagnosticsScreen {
             } => {
                 if self.tab != GuideTab::Applications || self.scan_kind != Some(ScanKind::Targeted)
                 {
+                    self.symptom_query = Default::default();
                     self.tab = GuideTab::Health;
                 }
                 self.note = None;

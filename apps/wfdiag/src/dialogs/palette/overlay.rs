@@ -203,7 +203,7 @@ impl PaletteDialog {
                                                 .text(self.query.clone())
                                                 .automation_name("Search commands")
                                                 .placeholder_text(
-                                                    "Search commands, screens and diagnostics…",
+                                                    "Search commands, symptoms and diagnostics…",
                                                 )
                                                 .background(Color::transparent())
                                                 .border_thickness(Thickness::uniform(0.0))

@@ -17,7 +17,7 @@ use crate::widgets::{
 };
 use wfdiag_native_issues::{
     IssueSeverity,
-    guidance::{self, Case, ChangeKind, GUIDES, Symptom},
+    guidance::{self, Case, ChangeKind, Symptom, SymptomQuery},
 };
 use windows_reactor::*;
 
@@ -94,7 +94,7 @@ fn grid(cells: Vec<View>, columns: usize) -> View {
         )
         .into()
 }
-fn tile(p: Palette, icon: FaIcon, label: &str, detail: &str, click: Callback<()>) -> View {
+fn tile(p: Palette, icon: FaIcon, label: &str, detail: &str, click: Callback<()>) -> Button {
     Button::new()
         .tone(p, Tone::SecondaryAccentIcon)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -102,6 +102,7 @@ fn tile(p: Palette, icon: FaIcon, label: &str, detail: &str, click: Callback<()>
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .padding(Thickness::xy(14.0, 12.0))
         .automation_name(label)
+        .automation_help_text(detail)
         .on_click(click)
         .content(
             Grid::new()
@@ -114,7 +115,6 @@ fn tile(p: Palette, icon: FaIcon, label: &str, detail: &str, click: Callback<()>
                     Border::new().grid_column(1).content(pair(p, label, detail)),
                 )),
         )
-        .into()
 }
 fn icon(symptom: Symptom) -> FaIcon {
     match symptom {
@@ -336,49 +336,7 @@ impl DiagnosticsScreen {
                         vc.message(Message::Diagnostics(Msg::Resume(last.session_id.clone()))),
                     ));
                 }
-                let mut cells = GUIDES
-                    .iter()
-                    .map(|g| {
-                        tile(
-                            p,
-                            icon(g.symptom),
-                            g.label,
-                            g.goal,
-                            vc.message(Message::Diagnostics(Msg::CheckSymptom(g.symptom))),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                cells.push(tile(
-                    p,
-                    FaIcon::Processes,
-                    "Troubleshoot this app",
-                    "Check an app that stopped responding or select a running process.",
-                    link(vc, Tab::Applications),
-                ));
-                cells.push(tile(
-                    p,
-                    FaIcon::ListCheck,
-                    "WindowsForum checklist",
-                    "Choose checks for a helper or review a checklist you received.",
-                    link(vc, Tab::Checklist),
-                ));
-                cells.push(tile(
-                    p,
-                    FaIcon::Stethoscope,
-                    "Check everything",
-                    "Run the full scan with your current permissions and connectivity preferences.",
-                    full,
-                ));
-                views.push(grid(
-                    cells,
-                    if width(env) >= 840.0 {
-                        3
-                    } else if width(env) >= 510.0 {
-                        2
-                    } else {
-                        1
-                    },
-                ));
+                self.symptom_finder(env, vc, full, &mut views);
                 if !env.settings.network_tests_enabled {
                     views.push(
                         text(
@@ -400,6 +358,125 @@ impl DiagnosticsScreen {
         StackPanel::new()
             .children((header, StackPanel::new().spacing(14.0).children(views)))
             .into()
+    }
+
+    fn symptom_finder(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        full: Callback<()>,
+        views: &mut Vec<View>,
+    ) {
+        let p = env.palette;
+        let guides = self.symptom_query.matches();
+        let first = self.first_guide.clone();
+        let has_matches = !guides.is_empty();
+        let edit = vc.callback(|value: std::rc::Rc<str>| {
+            Message::Diagnostics(Msg::FindSymptom(SymptomQuery::new(&value)))
+        });
+        views.push(Border::new()
+            .on_preview_key_down(RoutedCallback::new(move |event: KeyEventInfo| {
+                has_matches && event.modifiers == InputModifiers::NONE
+                    && matches!(event.key, VirtualKey::DOWN | VirtualKey::ENTER)
+                    && first.request_focus()
+            }))
+            .content(
+                filter_field(p,"Find a symptom, such as blue screen or battery dies")
+                    .automation_name("Find a symptom")
+                    .automation_help_text("Search local guides. Down arrow moves to the first match. Activate a guide to run its checks.")
+                    .text(self.symptom_query.text()).on_text_changed(edit)
+            ).into());
+        let searching = !self.symptom_query.is_empty();
+        if searching {
+            let label = match guides.as_slice() {
+                [] => "No matching guides. Try a shorter phrase or clear the search.".into(),
+                [one] => format!(
+                    "1 matching guide · {}. Select the guide to run it.",
+                    one.label
+                ),
+                _ => format!(
+                    "{} matching guides. Select a guide to run it.",
+                    guides.len()
+                ),
+            };
+            views.push(
+                text(p, label)
+                    .font_size(CAPTION)
+                    .automation_live_setting(AutomationLiveSetting::Polite)
+                    .into(),
+            );
+        }
+        let mut cells: Vec<View> = guides
+            .into_iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let button = tile(
+                    p,
+                    icon(g.symptom),
+                    g.label,
+                    g.goal,
+                    vc.message(Message::Diagnostics(Msg::CheckSymptom(g.symptom))),
+                );
+                if i == 0 {
+                    button.element_ref(&self.first_guide)
+                } else {
+                    button
+                }
+                .into()
+            })
+            .collect();
+        if !searching {
+            cells.push(
+                tile(
+                    p,
+                    FaIcon::Processes,
+                    "Troubleshoot this app",
+                    "Check an app that stopped responding or select a running process.",
+                    link(vc, Tab::Applications),
+                )
+                .into(),
+            );
+            cells.push(
+                tile(
+                    p,
+                    FaIcon::ListCheck,
+                    "WindowsForum checklist",
+                    "Choose checks for a helper or review a checklist you received.",
+                    link(vc, Tab::Checklist),
+                )
+                .into(),
+            );
+            cells.push(
+                tile(
+                    p,
+                    FaIcon::Stethoscope,
+                    "Check everything",
+                    "Run the full scan with your current permissions and connectivity preferences.",
+                    full,
+                )
+                .into(),
+            );
+        }
+        if !cells.is_empty() {
+            let columns = if width(env) >= 840.0 {
+                3
+            } else if width(env) >= 510.0 {
+                2
+            } else {
+                1
+            };
+            let count = cells.len();
+            views.push(grid(cells, columns.min(count)));
+        }
+        if searching {
+            views.push(button(
+                p,
+                "Clear symptom search",
+                vc.message(Message::Diagnostics(Msg::FindSymptom(
+                    SymptomQuery::default(),
+                ))),
+            ));
+        }
     }
 
     /// A read-only view over the current case. A provider is consulted

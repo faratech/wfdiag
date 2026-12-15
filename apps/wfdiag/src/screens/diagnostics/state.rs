@@ -27,6 +27,8 @@ pub(crate) enum GuideTab {
 /// Everything the Diagnostics page renders.
 #[derive(Default)]
 pub(crate) struct DiagnosticsScreen {
+    pub(crate) symptom_query: wfdiag_native_issues::guidance::SymptomQuery,
+    pub(crate) first_guide: windows_reactor::ElementRef<windows_reactor::Button>,
     pub(crate) next_scan_private: bool,
     pub(crate) private_scan: bool,
     pub(crate) checklist: wfdiag_app::domain::checklist::Checklist,
@@ -92,6 +94,7 @@ pub(crate) enum DiagnosticsMsg {
     ApplicationLogs,
     Advanced(bool),
     Inspect(String),
+    FindSymptom(wfdiag_native_issues::guidance::SymptomQuery),
     CheckSymptom(wfdiag_native_issues::guidance::Symptom),
     Recheck,
     FollowUp(String, wfdiag_app::domain::follow_up::CheckChoice),

@@ -81,6 +81,16 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn("MOCK_SUMMARY_ONLY", ai)
         self.assertIn('declinedReview = "passed"', ai)
 
+    def test_local_finder_and_explanation_have_real_desktop_checks(self):
+        guide = _source("test-reactor-roadmap.ps1")
+        for label in ("Find a symptom", "Search commands", "Clear symptom search",
+                      "Built-in explanation", "Back to PC health", "YOUR ASSESSMENT"):
+            self.assertIn(label, guide)
+        mock = _source("test-reactor-ai-flows.ps1")
+        self.assertLess(mock.index("The built-in explanation sent a provider request."),
+                        mock.index("Invoke-UiaButtonElement -Element $reviewQuestion.element"))
+        self.assertIn("Custom server on this PC", mock)
+
     def test_export_validation_checks_each_visible_value_and_native_extension(self):
         actions = _source("test-reactor-action-regressions.ps1")
         self.assertIn('value = "pdf"; expected = "HTML (print or save as PDF)"; suffix = "html"', actions)

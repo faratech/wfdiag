@@ -31,6 +31,16 @@ impl WfdiagShell {
                             // the disappearing InputSite cannot retain global
                             // keyboard focus.
                             instance::activate_main_window();
+                            if std::mem::take(&mut self.palette.focus_guide)
+                                && self.shell.page == crate::app::state::Page::Diagnostics
+                                && self.diagnostics.tab
+                                    == crate::screens::diagnostics::state::GuideTab::Start
+                                && !self.blocking_overlay_open()
+                                && self.diagnostics.first_guide.request_focus()
+                            {
+                                focus::clear_pre_palette_focus();
+                                return;
+                            }
                             if !focus::restore_pre_palette_focus() {
                                 let _ = self.palette.button_reference.request_focus();
                             }

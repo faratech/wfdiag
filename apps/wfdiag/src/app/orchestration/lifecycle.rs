@@ -19,7 +19,7 @@ use crate::dialogs::palette::msg::PaletteFocusAction;
 use crate::dialogs::palette::view::{
     PALETTE_APP_TEMPLATES, PALETTE_NAVIGATION_TEMPLATES, PALETTE_REPORT_TEMPLATES,
     PALETTE_SCAN_TEMPLATES, PALETTE_STOP_SCAN_TEMPLATE, PaletteCommandSpec,
-    diagnostic_palette_icon, palette_visible_matches,
+    diagnostic_palette_icon, palette_visible_matches, symptom_commands,
 };
 use crate::fixtures::knobs::tray_enabled;
 use crate::platform::{focus, instance, ui_wake, window};
@@ -282,6 +282,7 @@ impl WfdiagShell {
         if open {
             focus::capture_pre_palette_focus();
         }
+        self.palette.focus_guide = false;
         self.palette.open = open;
         window::set_palette_open(open);
         self.palette.query.clear();
@@ -511,6 +512,12 @@ impl WfdiagShell {
                 shortcut: None,
             });
         }
+        if self.palette.open {
+            commands.extend(symptom_commands(
+                &self.palette.query,
+                scan_idle && !self.shell.deterministic_visual,
+            ));
+        }
         commands
     }
 
@@ -592,6 +599,17 @@ impl WfdiagShell {
     pub(crate) fn handle_palette_command(&mut self, tag: String, context: &ComponentContext<Self>) {
         if let Some(page) = Page::from_tag(&tag) {
             self.navigate_to_page(page, context);
+            return;
+        }
+        if let Some(guide) = wfdiag_native_issues::guidance::guide_from_tag(&tag) {
+            if !self.diagnostics.busy() && !self.shell.deterministic_visual {
+                self.diagnostics.tab = crate::screens::diagnostics::state::GuideTab::Start;
+                self.diagnostics.symptom_query =
+                    wfdiag_native_issues::guidance::SymptomQuery::new(guide.label);
+                self.transition_to_page(Page::Diagnostics);
+                self.palette.focus_guide = true;
+                self.shell.status = "Choose the guide to run its checks.".into();
+            }
             return;
         }
         if let Some(task_id) = tag.strip_prefix("view:") {

@@ -7,6 +7,7 @@ use windows_reactor::*;
 /// Everything the command palette renders.
 pub(crate) struct PaletteDialog {
     pub(crate) open: bool,
+    pub(crate) focus_guide: bool,
     pub(crate) query: String,
     pub(crate) active_index: usize,
     pub(crate) query_reference: ElementRef<TextBox>,
@@ -20,6 +21,7 @@ impl Default for PaletteDialog {
     fn default() -> Self {
         Self {
             open: false,
+            focus_guide: false,
             query: String::new(),
             active_index: 0,
             query_reference: ElementRef::new(),

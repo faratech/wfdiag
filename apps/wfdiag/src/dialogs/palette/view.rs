@@ -251,9 +251,32 @@ pub(crate) fn palette_section_order(section: &str) -> usize {
         "Scan" => 1,
         "Report" => 2,
         "App" => 3,
-        "Diagnostics" => 4,
-        _ => 5,
+        "Troubleshoot" => 4,
+        "Diagnostics" => 5,
+        _ => 6,
     }
+}
+
+/// Add the guide results already ranked by the portable symptom matcher.
+/// A palette selection opens a guide for review. Only the guide starts a scan.
+pub(crate) fn symptom_commands(query: &str, enabled: bool) -> Vec<PaletteCommandSpec> {
+    let query = wfdiag_native_issues::guidance::SymptomQuery::new(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    query
+        .matches()
+        .into_iter()
+        .map(|guide| PaletteCommandSpec {
+            section: "Troubleshoot",
+            label: Cow::Owned(format!("Open guide · {}", guide.label)),
+            tag: Cow::Owned(guide.palette_tag()),
+            keywords: Cow::Borrowed(""),
+            enabled,
+            icon: FaIcon::Stethoscope,
+            shortcut: None,
+        })
+        .collect()
 }
 
 pub(crate) fn palette_visible_matches(
@@ -275,6 +298,13 @@ pub(crate) fn palette_visible_matches(
         commands
             .into_iter()
             .filter_map(|command| {
+                if command.section == "Troubleshoot" {
+                    return Some(PaletteMatch {
+                        command,
+                        score: f64::MAX,
+                        indices: vec![],
+                    });
+                }
                 if let Some(title_match) = palette_fuzzy_score(query, &command.label) {
                     return Some(PaletteMatch {
                         command,
@@ -513,6 +543,32 @@ mod tests {
             "app",
         );
         assert_eq!(section_only.len(), 0);
+    }
+
+    #[test]
+    fn guides_match_the_symptom_finder_and_never_produce_task_tags() {
+        assert!(symptom_commands("", true).is_empty());
+        for query in [
+            "blue screen",
+            "Wi-Fi keeps dropping",
+            "battery dies",
+            "wakes at night",
+            "no-such-guide",
+        ] {
+            let expected = wfdiag_native_issues::guidance::SymptomQuery::new(query).matches();
+            let actual = palette_visible_matches(symptom_commands(query, false), query);
+            assert_eq!(actual.len(), expected.len());
+            for (row, guide) in actual.iter().zip(expected) {
+                assert_eq!(row.command.tag, guide.palette_tag());
+                assert!(!row.command.enabled);
+                assert_eq!(
+                    wfdiag_native_issues::guidance::guide_from_tag(&row.command.tag)
+                        .unwrap()
+                        .symptom,
+                    guide.symptom
+                );
+            }
+        }
     }
 
     #[test]

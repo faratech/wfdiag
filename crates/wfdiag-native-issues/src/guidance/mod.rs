@@ -17,6 +17,8 @@ pub use incidents::{
     IncidentAction, IncidentBrowser, IncidentNext, IncidentReport, IncidentRow, TimelineSource,
 };
 mod rechecks;
+mod search;
+pub use search::{SymptomQuery, guide_from_tag};
 mod sessions;
 mod storage;
 pub use storage::{ConsumerId, StorageComparison, StorageReading};
@@ -49,6 +51,7 @@ pub enum Symptom {
 
 pub struct Guide {
     pub symptom: Symptom,
+    aliases: &'static [&'static str],
     pub label: &'static str,
     pub checks: &'static [&'static str],
     pub goal: &'static str,
@@ -62,6 +65,17 @@ use Symptom::{
 pub const GUIDES: &[Guide] = &[
     Guide {
         symptom: Slow,
+        aliases: &[
+            "slow",
+            "computer slow",
+            "sluggish",
+            "high cpu",
+            "memory usage",
+            "ram",
+            "running slowly",
+            "lag",
+            "slow performance",
+        ],
         label: "My PC is slow",
         checks: &[
             "performance",
@@ -76,6 +90,18 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Crash,
+        aliases: &[
+            "bluescreen",
+            "bsod",
+            "stop code",
+            "frozen",
+            "freezes",
+            "crash",
+            "random restart",
+            "restarts",
+            "hangs",
+            "not responding",
+        ],
         label: "Crashes or freezing",
         checks: &[
             "event_logs",
@@ -92,6 +118,22 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Internet,
+        aliases: &[
+            "wifi",
+            "wifi drops",
+            "wifi dropping",
+            "wifi disconnects",
+            "wifi disconnecting",
+            "connection lost",
+            "cannot connect",
+            "keeps disconnecting",
+            "no internet",
+            "offline",
+            "network",
+            "dns",
+            "ethernet",
+            "websites",
+        ],
         label: "Internet or Wi-Fi",
         checks: &[
             "network_adapter",
@@ -106,6 +148,15 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Update,
+        aliases: &[
+            "update failed",
+            "updates failing",
+            "updates stuck",
+            "patch",
+            "upgrade error",
+            "update error",
+            "windows wont update",
+        ],
         label: "Windows Update",
         checks: &[
             "windows_update",
@@ -121,6 +172,15 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Space,
+        aliases: &[
+            "disk full",
+            "drive full",
+            "low storage",
+            "out of space",
+            "free space",
+            "disk cleanup",
+            "ssd",
+        ],
         label: "Low disk space",
         checks: &[
             "logical_disk",
@@ -134,6 +194,14 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Battery,
+        aliases: &[
+            "battery dies",
+            "battery drain",
+            "battery life",
+            "loses charge",
+            "charging",
+            "battery runs out",
+        ],
         label: "Battery drains quickly",
         checks: &[
             "power_status",
@@ -147,6 +215,17 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Gaming,
+        aliases: &[
+            "game",
+            "gaming",
+            "stuttering",
+            "game lag",
+            "low fps",
+            "gpu",
+            "display",
+            "flicker",
+            "black screen",
+        ],
         label: "Games or graphics",
         checks: &[
             "dxdiag",
@@ -162,6 +241,15 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Audio,
+        aliases: &[
+            "no sound",
+            "microphone",
+            "speaker",
+            "headphones",
+            "headset",
+            "bluetooth pairing",
+            "audio crackles",
+        ],
         label: "Audio or Bluetooth",
         checks: &[
             "media_devices",
@@ -175,6 +263,14 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Printer,
+        aliases: &[
+            "print",
+            "printing",
+            "cannot print",
+            "print queue",
+            "spooler",
+            "printer offline",
+        ],
         label: "Printer problems",
         checks: &[
             "printer",
@@ -188,6 +284,14 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Security,
+        aliases: &[
+            "defender",
+            "antivirus",
+            "firewall",
+            "malware",
+            "virus",
+            "protection",
+        ],
         label: "Security concerns",
         checks: &[
             "defender_health",
@@ -202,6 +306,16 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Sleep,
+        aliases: &[
+            "sleep",
+            "wake",
+            "wakes at night",
+            "waking up",
+            "turns on by itself",
+            "standby",
+            "hibernate",
+            "resume from sleep",
+        ],
         label: "Sleep and unexpected wake-ups",
         checks: &["sleep_history", "event_codes_critical", "event_logs"],
         goal: "Find the most recent confirmed sleep and wake, including the source Windows recorded. This reads logs without changing settings.",
@@ -209,6 +323,15 @@ pub const GUIDES: &[Guide] = &[
     },
     Guide {
         symptom: Startup,
+        aliases: &[
+            "slow boot",
+            "boot time",
+            "takes forever to start",
+            "slow to start",
+            "slow login",
+            "slow sign in",
+            "slow starting",
+        ],
         label: "Slow startup",
         checks: &[
             "startup_command",

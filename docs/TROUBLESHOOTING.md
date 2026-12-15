@@ -4,6 +4,8 @@ Start in **Diagnostics**. You can check this PC, interpret findings, review repa
 
 ## Choose a starting point
 
+In **Find a symptom**, type a few words such as “blue screen”, “Wi-Fi keeps dropping”, “battery dies” or “wakes at night”. Matching is local. Press Down to focus the first match or use Tab to reach a guide. Select it with Enter to run its checks. **Clear symptom search** restores all choices. You can also press Ctrl+K, type the same words and choose **Open guide** to review the match before running it.
+
 Pick a symptom to run focused checks. **Quick Scan** is a general first look. **Check everything** and **Full Scan** collect the full set allowed by your permissions and settings. Live connectivity tests are off by default. **Test connection once** in the internet guide runs one test without changing this preference. If you have enabled automatic safe fixes, your saved preference also applies after a new focused scan.
 
 | If you notice… | Start with | What to look for |
@@ -52,7 +54,7 @@ For printer, audio or Bluetooth problems, choose the **Affected device** when se
 
 **PC health** separates stability, storage, performance, updates, security, network and hardware. The fraction on each area shows how many issue rules could be verified. One diagnostic task can inform several rules. A successful task means data arrived. A rule with insufficient evidence stays unverified.
 
-**Simplified** shows essential findings and the next step. **Advanced** adds the evidence for each conclusion and direct links to collected task results. WFDiag remembers your view. Both keep critical warnings, evidence limits and action approval visible.
+**Simplified** groups the most relevant result, confidence, evidence age and next step. It separates other critical findings and checks outside the selected scope. A previous reading after a failed recheck is historical. **Advanced** adds the evidence for each conclusion and direct links to collected task results. WFDiag remembers your view. Both keep critical warnings, evidence limits and action approval visible.
 
 - **Observed** means a check found a specific condition. Whether it caused the symptom still needs testing.
 - **Possible contributor** marks a clue such as a short CPU spike or an event near the time of a freeze.

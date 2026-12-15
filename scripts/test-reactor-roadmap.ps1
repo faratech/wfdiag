@@ -231,6 +231,29 @@ try {
     & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -ResizeOnly -LogicalWidth $Width -LogicalHeight $Height
     $root = Get-ReactorUiaRoot -Process $session.process
     Assert-NoWebViewModules -Process $session.process
+    # Both entry points filter the local catalog. No selection is run here.
+    foreach ($example in @(
+        @{ query = "blue screen"; guide = "Crashes or freezing" },
+        @{ query = "Wi-Fi keeps dropping"; guide = "Internet or Wi-Fi" },
+        @{ query = "battery dies"; guide = "Battery drains quickly" },
+        @{ query = "wakes at night"; guide = "Sleep and unexpected wake-ups" }
+    )) {
+        $null = Set-UiaTextValue -Root $root -AutomationName "Find a symptom" -Value $example.query -Deadline (Get-Date).AddSeconds(15)
+        $null = Wait-RoadmapText "1 matching guide"
+        $null = Find-RoadmapButton $example.guide
+    }
+    $null = Set-UiaTextValue -Root $root -AutomationName "Find a symptom" -Value "xyzzy" -Deadline (Get-Date).AddSeconds(15)
+    $null = Wait-RoadmapText "No matching guides"
+    Invoke-RoadmapButton "Clear symptom search"
+    $null = Find-RoadmapButton "Check everything"
+    Invoke-RoadmapButton "Search or run a command"
+    $null = Set-UiaTextValue -Root $root -AutomationName "Search commands" -Value "blue screen" -Deadline (Get-Date).AddSeconds(15)
+    Invoke-RoadmapButton ("Open guide " + [char]0x00b7 + " Crashes or freezing")
+    $null = Wait-RoadmapText "1 matching guide"
+    $null = Find-RoadmapButton "Crashes or freezing"
+    $null = Find-RoadmapButton "Quick Scan"
+    Invoke-RoadmapButton "Clear symptom search"
+    $report.features += "Local symptom search and command palette"
     $choices = @(
         "Audio or Bluetooth", "Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
         "Printer problems", "Slow startup", "Security concerns", "My PC is slow", "Crashes or freezing",
