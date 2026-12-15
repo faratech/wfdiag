@@ -638,3 +638,88 @@ fn wake_summary_preserves_source_duration_gaps_and_calendar_evidence() {
             .any(|d| d.detail.contains("Modern Standby"))
     );
 }
+
+#[test]
+fn capped_error_logs_cover_only_the_confirmed_portion_of_the_week() {
+    let at = Timestamp::from_secs(2_000_000);
+    let rows = |name: &'static str, offset: i64, count: i64| {
+        (0..count).map(move |i|json!({"LogFile":name,"TimeGenerated":at.secs-offset-i,"SourceName":"Other","EventCode":10}))
+    };
+    let all: Vec<_> = rows("Application", 10_000, 50)
+        .chain(rows("System", 4_000, 50))
+        .collect();
+    let data = evidence(&[("event_logs", json!(all))]);
+    let mut context = ctx(&data);
+    context.now = at;
+    let case = Case::new(
+        "logs".into(),
+        at,
+        None,
+        &crate::detect_all_with(&context, &|_| None),
+        Insights::collect(&context),
+    );
+    let mut browser = IncidentBrowser::default();
+    let lookup = |browser: &mut IncidentBrowser, ago: i64| {
+        browser.apply(
+            IncidentAction::Around(Timestamp::from_secs(at.secs - ago)),
+            at,
+        );
+        browser.project(&[], Some(&case), &[], None, false)
+    };
+    let gap = lookup(&mut browser, 6_000);
+    assert_eq!(
+        gap.suggestion,
+        IncidentNext::CollectLogs,
+        "{}",
+        gap.coverage
+    );
+    let recent = lookup(&mut browser, 2_000);
+    assert_eq!(
+        recent.suggestion,
+        IncidentNext::Record,
+        "{}",
+        recent.coverage
+    );
+    // The boundary second may contain more rows than Windows returned.
+    let edge = lookup(&mut browser, 4_049 - 900);
+    assert_eq!(edge.suggestion, IncidentNext::CollectLogs);
+}
+
+#[test]
+fn rolling_off_older_rechecks_keeps_the_actual_log_collection_time() {
+    let data = evidence(&[("event_logs", json!([]))]);
+    let mut context = ctx(&data);
+    let now = Timestamp::from_secs(2_000_000);
+    context.now = now;
+    let mut case = Case::new(
+        "rolling".into(),
+        Timestamp::from_secs(1),
+        None,
+        &[],
+        Insights::default(),
+    );
+    let rules = crate::detect_all_with(&context, &|_| None);
+    let info = Insights::collect(&context);
+    for i in 0..=13 {
+        case.recheck(
+            Timestamp::from_secs(now.secs + i),
+            &rules,
+            info.clone(),
+            Coverage {
+                collected: vec![if i == 0 { "event_logs" } else { "performance" }.into()],
+                ..Coverage::default()
+            },
+        );
+    }
+    let mut browser = IncidentBrowser::default();
+    browser.apply(
+        IncidentAction::Around(Timestamp::from_secs(now.secs - 3500)),
+        now,
+    );
+    assert_eq!(
+        browser
+            .project(&[], Some(&case), &[], None, false)
+            .suggestion,
+        IncidentNext::Record
+    );
+}

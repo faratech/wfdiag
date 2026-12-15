@@ -199,7 +199,7 @@ enum Internal {
     RecordingExpired(RequestId),
     RecordingEvents {
         request: RequestId,
-        events: Option<Vec<wfdiag_native_issues::guidance::TimelineItem>>,
+        events: Option<performance::Correlation>,
     },
     BootObserved(Option<wfdiag_native_issues::Timestamp>),
     KnownGood {

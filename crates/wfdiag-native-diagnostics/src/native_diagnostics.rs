@@ -767,13 +767,13 @@ impl NativeDiagnostics {
     }
 
     pub fn get_event_logs(&self) -> Result<Value> {
-        const WINDOW_DAYS: i64 = 7;
-        const ROW_CAP_PER_LOG: usize = 50;
+        use wfdiag_native_issues::evidence::{ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT};
         let mut all_events = Vec::new();
 
         for log_file in ["System", "Application"] {
-            let records = Self::query_recent_error_events(log_file, WINDOW_DAYS, ROW_CAP_PER_LOG)?
-                .complete()?;
+            let records =
+                Self::query_recent_error_events(log_file, ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT)?
+                    .complete()?;
             for record in records {
                 all_events.push(json!({
                     "LogFile": log_file,

@@ -495,28 +495,33 @@ impl IncidentBrowser {
             current
                 .into_iter()
                 .chain(recent.iter().map(AsRef::as_ref))
-                .any(|c| c.insights.error_log_checked)
+                .any(|c| c.insights.error_log_checked && c.insights.error_log_floor.is_none())
         } else {
             self.windows.iter().all(|window| {
                 current
                     .into_iter()
                     .chain(recent.iter().map(AsRef::as_ref))
                     .any(|c| {
-                        if !c.insights.error_log_checked {
-                            return false;
-                        }
-                        let end = c
-                            .rechecks
+                        let collected = c
+                            .last_readings
                             .iter()
                             .rev()
-                            .find(|r| {
-                                r.coverage
-                                    .as_ref()
-                                    .is_some_and(|s| s.collected.iter().any(|i| i == "event_logs"))
+                            .find(|r| r.source == "event_logs")
+                            .map(|r| r.at)
+                            .or_else(|| {
+                                c.rechecks
+                                    .iter()
+                                    .rev()
+                                    .find(|r| {
+                                        r.coverage.as_ref().is_some_and(|s| {
+                                            s.collected.iter().any(|id| id == "event_logs")
+                                        })
+                                    })
+                                    .map(|r| r.at)
                             })
-                            .map_or(c.at, |r| r.at)
-                            .secs;
-                        window.start >= end.saturating_sub(7 * 86400) && window.end <= end
+                            .unwrap_or(c.at);
+                        c.insights
+                            .covers_error_logs(window.start, window.end, collected.secs)
                     })
             })
         }

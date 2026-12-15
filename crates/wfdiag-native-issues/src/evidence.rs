@@ -3,6 +3,11 @@
 //! this one) keeps one source of truth for what a code means and which
 //! vetted remediation answers it.
 
+/// The System and Application queries are independently newest-first.
+pub const ERROR_LOG_ROW_LIMIT: usize = 50;
+/// The number of days requested for recent System and Application events.
+pub const ERROR_LOG_DAYS: i64 = 7;
+
 /// Rule, System log provider and event codes. An empty set matches all
 /// events from that provider. Also identifies which rule a failed query affects.
 pub const CRITICAL_EVENTS: &[(&str, &str, &[u32])] = &[

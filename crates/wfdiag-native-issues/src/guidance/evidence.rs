@@ -52,6 +52,10 @@ pub struct Insights {
     pub last_wake: Option<Timestamp>,
     #[serde(default)]
     pub error_log_checked: bool,
+    /// The oldest second for which both channels have complete coverage
+    /// when either reached its independent newest-first limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_log_floor: Option<Timestamp>,
     /// Local-only structured failures. Older cases have no reliable app identity.
     #[serde(default)]
     pub applications: Vec<super::applications::Failure>,
@@ -790,6 +794,7 @@ impl Insights {
             }
         }
         if let Some(logs) = ctx.cached_task_json("event_logs") {
+            self.measure_log_coverage(&logs, ctx.now);
             self.application_log(&logs, &mut grouped);
         }
         let mut groups: Vec<_> = grouped.into_iter().collect();
@@ -803,16 +808,85 @@ impl Insights {
         }
     }
 
-    fn application_log(&mut self, logs: &Value, grouped: &mut BTreeMap<String, (usize, String)>) {
-        self.error_log_checked = logs.as_array().is_some_and(|rows| {
-            rows.len() <= 100
+    fn measure_log_coverage(&mut self, logs: &Value, now: Timestamp) {
+        use crate::evidence::ERROR_LOG_ROW_LIMIT;
+        let Some(rows) = logs
+            .as_array()
+            .filter(|rows| rows.len() <= 2 * ERROR_LOG_ROW_LIMIT)
+        else {
+            return;
+        };
+        let mut channels = [(0, i64::MAX); 2];
+        for row in rows {
+            let index = match row["LogFile"].as_str() {
+                Some("System") => 0,
+                Some("Application") => 1,
+                _ => return,
+            };
+            let Some(at) = time(&row["TimeGenerated"]) else {
+                return;
+            };
+            if at > now
+                || json_u64(&row["EventCode"]).is_none()
+                || string(&row["SourceName"]).is_none()
+            {
+                return;
+            }
+            let (count, first) = &mut channels[index];
+            *count += 1;
+            if *count > ERROR_LOG_ROW_LIMIT {
+                return;
+            }
+            *first = (*first).min(at.secs);
+        }
+        // More records may share the oldest retained second. Claim only
+        // later seconds and use the shorter of the two channels' windows.
+        self.error_log_floor = channels
+            .into_iter()
+            .filter(|(count, _)| *count == ERROR_LOG_ROW_LIMIT)
+            .map(|(_, oldest)| Timestamp::from_secs(oldest.saturating_add(1)))
+            .max();
+        self.error_log_checked = true;
+    }
+
+    /// Check actual channel coverage before drawing a conclusion from an
+    /// empty result. The caller supplies the time of the last fresh read.
+    #[must_use]
+    pub fn covers_error_logs(&self, start: i64, end: i64, collected: i64) -> bool {
+        self.error_log_checked
+            && start <= end
+            && end <= collected
+            && start >= collected.saturating_sub(crate::evidence::ERROR_LOG_DAYS * 86_400)
+            && self.error_log_floor.is_none_or(|lower| start >= lower.secs)
+    }
+
+    /// A quiet recording requires both a complete critical-event lookup
+    /// and application/system error rows reaching back to the first mark.
+    #[must_use]
+    pub fn covers_recording_logs(&self, ctx: &DetectCtx<'_>, start: i64) -> bool {
+        if !self.covers_error_logs(start, ctx.now.secs, ctx.now.secs) {
+            return false;
+        }
+        let Some(data) = ctx.cached_task_json("event_codes_critical") else {
+            return false;
+        };
+        data["events"].as_array().is_some_and(|rows| {
+            rows.len() <= 30
                 && rows.iter().all(|row| {
-                    time(&row["TimeGenerated"]).is_some()
-                        && json_u64(&row["EventCode"]).is_some()
-                        && row["SourceName"].is_string()
+                    time(&row["last_seen"]).is_some_and(|t| t <= ctx.now)
+                        && string(&row["source"]).is_some()
+                        && json_u64(&row["code"]).is_some()
                 })
-        });
-        for row in entries(logs).iter().take(100) {
+        }) && data
+            .get("incomplete_sources")
+            .is_none_or(|sources| sources.as_array().is_some_and(Vec::is_empty))
+    }
+
+    fn application_log(&mut self, logs: &Value, grouped: &mut BTreeMap<String, (usize, String)>) {
+        for row in entries(logs)
+            .iter()
+            .take(2 * crate::evidence::ERROR_LOG_ROW_LIMIT)
+        {
             let Some(at) = time(&row["TimeGenerated"]) else {
                 continue;
             };

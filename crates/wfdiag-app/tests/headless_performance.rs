@@ -516,3 +516,35 @@ fn lost_tray_revokes_capture_and_a_sleep_cannot_extend_the_deadline() {
     assert!(!h.mocks.monitor.control().is_recording());
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn successful_but_incomplete_log_lookups_cannot_claim_a_quiet_recording() {
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&["event_logs", "event_codes_critical"]);
+    mocks
+        .executor
+        .script("event_logs", TaskScript::failed("Access denied"));
+    mocks.executor.script(
+        "event_codes_critical",
+        TaskScript::ok(r#"{"events":[],"incomplete_sources":["disk"]}"#),
+    );
+    let mut h = boot_with("gaps_in_logs", mocks);
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    publish(&mut h, 15.0);
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_for("partial lookup", |e| {
+        matches!(e, AppEvent::Monitor(MonitorEvent::RecordingFinished))
+    });
+    let text = &h
+        .service
+        .snapshot()
+        .monitor
+        .performance
+        .report
+        .as_ref()
+        .unwrap()
+        .summary;
+    assert!(!text.contains("No nearby incidents"), "{text}");
+    assert!(text.contains("incomplete") || text.contains("unavailable"));
+    h.shutdown(Duration::from_secs(2));
+}

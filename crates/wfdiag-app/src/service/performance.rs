@@ -17,6 +17,11 @@ use wfdiag_native_issues::{
 };
 use wfdiag_ui_core::SystemStats;
 
+pub(super) struct Correlation {
+    events: Vec<TimelineItem>,
+    complete: bool,
+}
+
 struct Active {
     request: RequestId,
     recorder: Recorder,
@@ -300,14 +305,18 @@ impl AppService {
                 if results.is_empty() {
                     return None;
                 }
-                let events = Insights::collect(&DetectCtx {
+                let ctx = DetectCtx {
                     results: &results,
                     now: end,
                     temp_file_count: None,
                     parsed_cache: std::cell::RefCell::default(),
+                };
+                let insights = Insights::collect(&ctx);
+                let complete = insights.covers_recording_logs(&ctx, start.secs.saturating_sub(30));
+                Some(Correlation {
+                    events: nearby_events(start, end, &marks, insights.events),
+                    complete,
                 })
-                .events;
-                Some(nearby_events(start, end, &marks, events))
             };
             let events = tokio::time::timeout(Duration::from_secs(20), collect)
                 .await
@@ -319,11 +328,7 @@ impl AppService {
         DispatchOutcome::accepted()
     }
 
-    pub(super) fn recording_events(
-        &mut self,
-        request: RequestId,
-        events: Option<Vec<TimelineItem>>,
-    ) {
+    pub(super) fn recording_events(&mut self, request: RequestId, events: Option<Correlation>) {
         if self.performance.context != Some(request) {
             return;
         }
@@ -338,14 +343,22 @@ impl AppService {
             None => report
                 .summary
                 .push_str("\nWindows event correlation unavailable."),
-            Some(events) if events.is_empty() => report
-                .summary
-                .push_str("\nNo nearby incidents found in the checked logs."),
-            Some(events) => {
-                report
-                    .summary
-                    .push_str("\nNearby events within 30 seconds may be related.");
-                report.nearby = events;
+            Some(Correlation { events, complete }) => {
+                if !complete {
+                    report.summary.push_str("\nWindows event coverage is incomplete. Missing incidents cannot be ruled out.");
+                }
+                if events.is_empty() {
+                    if complete {
+                        report
+                            .summary
+                            .push_str("\nNo nearby incidents found in the checked logs.");
+                    }
+                } else {
+                    report
+                        .summary
+                        .push_str("\nNearby events within 30 seconds may be related.");
+                    report.nearby = events;
+                }
             }
         }
         // Finishing before the first usable sample must not overwrite the
