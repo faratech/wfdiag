@@ -453,6 +453,19 @@ impl AppService {
                 current.note.clone_from(&old.note);
                 current.device.clone_from(&old.device);
                 current.recording.clone_from(&old.recording);
+                // A resumed case can inherit the report still on screen.
+                // Discard must remove only that exact copy from this case.
+                let monitor = &mut self.snapshot.monitor.performance;
+                if !monitor.checking_events
+                    && monitor.samples > 0
+                    && current
+                        .recording
+                        .as_ref()
+                        .is_some_and(|note| Some(note) == monitor.report.as_deref())
+                {
+                    monitor.attached = true;
+                    self.queue.mark_changes(SnapshotChanges::MONITOR);
+                }
             }
             Arc::make_mut(view.current.insert(Arc::new(current)))
         };

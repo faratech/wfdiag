@@ -598,3 +598,147 @@ fn a_late_burst_cannot_push_events_away_from_their_own_slowdown_mark() {
     assert!(clip.nearby.len() <= 16);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn discard_after_resuming_removes_the_matching_recording_from_the_active_session() {
+    let mut h = boot("resume_discard");
+    h.commit_scan();
+    let original = h.service.snapshot().scan.session_id.clone().unwrap();
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    publish(&mut h, 60.);
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.monitor.performance.attached && !s.guidance.saving
+        },
+        "initial recording",
+    );
+    h.commit_scan();
+    assert!(!h.service.snapshot().monitor.performance.attached);
+    assert!(
+        h.service
+            .dispatch(AppCommand::ResumeCase {
+                session_id: original.clone()
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.scan_overview.is_some() && !s.scan_busy() && s.guidance.retained && !s.guidance.saving
+        },
+        "resumed case",
+    );
+    let s = h.service.snapshot();
+    let resumed = s.guidance.current.as_ref().unwrap().session_id.clone();
+    assert_ne!(original, resumed);
+    assert_eq!(
+        s.guidance.current.as_ref().unwrap().recording.as_ref(),
+        s.monitor.performance.report.as_deref()
+    );
+    let linked = s.monitor.performance.attached;
+    assert!(
+        h.service
+            .dispatch(AppCommand::DiscardRecording)
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "discarded report",
+    );
+    let s = h.service.snapshot();
+    assert!(s.guidance.current.as_ref().unwrap().recording.is_none());
+    assert!(linked);
+    assert!(s.monitor.performance.report.is_none());
+    assert!(
+        s.guidance
+            .recent
+            .iter()
+            .any(|c| c.session_id == original && c.recording.is_some())
+    );
+    let directory = h.directory.path().to_owned();
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    let storage =
+        wfdiag_native_history::ScanStorage::new_in(directory, || (true, 30), Vec::new).unwrap();
+    assert!(
+        storage
+            .load_scan(&resumed)
+            .unwrap()
+            .case
+            .unwrap()
+            .recording
+            .is_none()
+    );
+    assert!(
+        storage
+            .load_scan(&original)
+            .unwrap()
+            .case
+            .unwrap()
+            .recording
+            .is_some()
+    );
+}
+
+#[test]
+fn a_different_recording_stays_detached_when_an_older_case_resumes() {
+    let mut h = boot("resume_detached");
+    h.commit_scan();
+    let id = h.service.snapshot().scan.session_id.clone().unwrap();
+    for (index, cpu) in [25., 75.].into_iter().enumerate() {
+        if index > 0 {
+            h.commit_scan();
+        }
+        assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+        publish(&mut h, cpu);
+        assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+        h.pump_until(
+            |h, _| {
+                let s = h.service.snapshot();
+                s.monitor.performance.attached && !s.guidance.saving
+            },
+            "saved recording",
+        );
+    }
+    assert!(
+        h.service
+            .dispatch(AppCommand::ResumeCase { session_id: id })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.scan_overview.is_some() && !s.scan_busy() && s.guidance.retained && !s.guidance.saving
+        },
+        "resumed older case",
+    );
+    let s = h.service.snapshot();
+    let prior = s
+        .guidance
+        .current
+        .as_ref()
+        .unwrap()
+        .recording
+        .clone()
+        .unwrap();
+    assert_ne!(Some(&prior), s.monitor.performance.report.as_deref());
+    assert!(!s.monitor.performance.attached);
+    assert!(
+        h.service
+            .dispatch(AppCommand::DiscardRecording)
+            .is_accepted()
+    );
+    assert_eq!(
+        h.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .recording
+            .as_ref(),
+        Some(&prior)
+    );
+    h.shutdown(Duration::from_secs(2));
+}
