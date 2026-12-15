@@ -70,8 +70,9 @@ pub use grounding::{
 pub use model::*;
 pub use provider_config::*;
 pub use runtime::{
-    CHAT_SESSION_ID, ChatResolveFuture, ChatToolActivity, ChatToolActivityState, ChatToolHistory,
-    ChatTurnTools, ChatWorkerEvent, NativeChatRuntime, ProviderResolver, ResolvedChatProvider,
+    CHAT_SESSION_ID, ChatResolveFuture, ChatRoute, ChatToolActivity, ChatToolActivityState,
+    ChatToolHistory, ChatTurnTools, ChatWorkerEvent, NativeChatRuntime, ProviderResolver,
+    ResolvedChatProvider,
 };
 pub use subscription_auth::{
     SubscriptionAuthController, SubscriptionAuthError, SubscriptionAuthOperation,

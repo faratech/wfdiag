@@ -41,8 +41,8 @@ use wfdiag_native_ai_chat::workers::subscription_install::{
     SubscriptionInstallRuntime, SubscriptionInstallWorkerEvent,
 };
 use wfdiag_native_ai_chat::{
-    ChatProvider, ChatResolveFuture, CompatChatProvider, ProviderResolver, ResolvedChatProvider,
-    SubscriptionAuthProvider,
+    ChatProvider, ChatResolveFuture, ChatRoute, CompatChatProvider, ProviderResolver,
+    ResolvedChatProvider, SubscriptionAuthProvider,
 };
 use wfdiag_native_ai_provider::{
     AIProvider, AIProviderPreference, CompatConfigPorts, FoundryEndpointSource,
@@ -74,9 +74,9 @@ pub type AiWake = Arc<dyn Fn() + Send + Sync>;
 /// Secrets stay inside the returned provider; only the non-secret
 /// `config_fingerprint` participates in cache identity.
 pub trait ChatResolverPort: Send + Sync + 'static {
-    /// Resolve `provider`. `cancel` lets a slow probe abandon early and lets an
+    /// Resolve the planned route. `cancel` lets a slow probe abandon early and lets an
     /// on-device provider stop generating.
-    fn resolve(&self, provider: AIProvider, cancel: CancellationToken) -> ChatResolveFuture<'_>;
+    fn resolve(&self, route: ChatRoute, cancel: CancellationToken) -> ChatResolveFuture<'_>;
 }
 
 /// Adapts a shared [`ChatResolverPort`] to the chat runtime's own resolver
@@ -84,8 +84,8 @@ pub trait ChatResolverPort: Send + Sync + 'static {
 pub(crate) struct SharedChatResolver(pub(crate) Arc<dyn ChatResolverPort>);
 
 impl ProviderResolver for SharedChatResolver {
-    fn resolve(&self, provider: AIProvider, cancel: CancellationToken) -> ChatResolveFuture<'_> {
-        self.0.resolve(provider, cancel)
+    fn resolve(&self, route: ChatRoute, cancel: CancellationToken) -> ChatResolveFuture<'_> {
+        self.0.resolve(route, cancel)
     }
 }
 
@@ -482,8 +482,9 @@ impl ProviderConfigSource {
         }
     }
 
-    fn compat_ports(&self) -> CompatConfigPorts {
+    fn compat_ports(&self, targets: wfdiag_native_ai_provider::ServerTargets) -> CompatConfigPorts {
         CompatConfigPorts {
+            targets,
             settings: self.settings.load().unwrap_or_default(),
             keys: Arc::new(SettingsProviderKeySource(self.settings.clone())),
             foundry: Arc::clone(&self.foundry),
@@ -498,7 +499,11 @@ impl ProviderConfigSource {
         }
     }
 
-    async fn resolve(&self, provider: AIProvider) -> Result<ResolvedChatProvider, String> {
+    async fn resolve(
+        &self,
+        provider: AIProvider,
+        targets: wfdiag_native_ai_provider::ServerTargets,
+    ) -> Result<ResolvedChatProvider, String> {
         if provider == AIProvider::None {
             return Err("No AI provider is available".to_string());
         }
@@ -509,7 +514,7 @@ impl ProviderConfigSource {
             AIProvider::CodexCli | AIProvider::ClaudeCode => {
                 resolve_subscription_config(provider, &self.subscription_ports()).await?
             }
-            _ => resolve_compat_config(provider, &self.compat_ports()).await?,
+            _ => resolve_compat_config(provider, &self.compat_ports(targets)).await?,
         };
         let requested_model = cfg.model.clone();
         let config_fingerprint = provider_config_fingerprint(provider, &cfg);
@@ -544,15 +549,16 @@ struct ShippingChatResolver {
 }
 
 impl ChatResolverPort for ShippingChatResolver {
-    fn resolve(&self, provider: AIProvider, cancel: CancellationToken) -> ChatResolveFuture<'_> {
+    fn resolve(&self, route: ChatRoute, cancel: CancellationToken) -> ChatResolveFuture<'_> {
         Box::pin(async move {
+            let provider = route.provider;
             if provider == AIProvider::PhiSilica || provider == AIProvider::AionInstruct {
                 return Ok(phi_provider(provider, Some(cancel)));
             }
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err("AI request cancelled".to_string()),
-                resolved = self.source.resolve(provider) => resolved,
+                resolved = self.source.resolve(provider, route.targets) => resolved,
             }
         })
     }
@@ -600,7 +606,9 @@ impl ReportProviderResolver for ShippingReportResolver {
             if provider == AIProvider::PhiSilica || provider == AIProvider::AionInstruct {
                 return Ok(phi_provider(provider, None));
             }
-            self.source.resolve(provider).await
+            self.source
+                .resolve(provider, self.availability.targets)
+                .await
         })
     }
 }

@@ -66,6 +66,7 @@ impl wfdiag_native_ai_provider::OllamaSource for Unreachable {
 
 fn ports(settings: AppSettings) -> CompatConfigPorts {
     CompatConfigPorts {
+        targets: wfdiag_native_ai_provider::ServerTargets::EMPTY,
         settings,
         keys: Arc::new(NoKeys),
         foundry: Arc::new(Unreachable),
@@ -156,6 +157,7 @@ async fn run_turn(
     let cfg = resolve_compat_config(
         provider,
         &CompatConfigPorts {
+            targets: wfdiag_native_ai_provider::ServerTargets::EMPTY,
             settings: AppSettings {
                 custom_endpoint: Some(ensure_mock_provider().endpoint.clone()),
                 custom_model: Some(MOCK_MODEL.to_string()),

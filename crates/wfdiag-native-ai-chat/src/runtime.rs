@@ -110,13 +110,23 @@ impl std::fmt::Debug for ResolvedChatProvider {
 pub type ChatResolveFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ResolvedChatProvider, String>> + Send + 'a>>;
 
+/// One physical attempt and the server choices captured when the turn was
+/// planned. Only a clean failure with a remaining candidate may be retried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChatRoute {
+    pub provider: AIProvider,
+    pub targets: wfdiag_native_ai_provider::ServerTargets,
+    pub fallback_from: Option<AIProvider>,
+    pub allow_fallback: bool,
+}
+
 /// Provider configuration boundary. The host owns credential reads, endpoint
 /// discovery, and on-device availability; this runtime only asks for the
 /// provider the UI already chose.
 pub trait ProviderResolver: Send + 'static {
     /// Resolve one turn's transport. `cancel` lets a slow probe abandon early
     /// and lets an on-device provider observe cancellation while generating.
-    fn resolve(&self, provider: AIProvider, cancel: CancellationToken) -> ChatResolveFuture<'_>;
+    fn resolve(&self, route: ChatRoute, cancel: CancellationToken) -> ChatResolveFuture<'_>;
 }
 
 /// Per-turn tool boundary. The host's evidence snapshot stays opaque here: it
@@ -175,9 +185,7 @@ enum ChatCommand<E> {
     Send {
         request_id: u64,
         prompt: String,
-        provider: AIProvider,
-        fallback_from: Option<AIProvider>,
-        allow_fallback: bool,
+        route: ChatRoute,
         evidence: Box<E>,
         /// Created on the UI side, so cancellation does not wait behind the
         /// currently-running worker command.
@@ -739,25 +747,25 @@ struct WorkerState<R: ProviderResolver, T: ChatTurnTools> {
 }
 
 impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
-    #[allow(clippy::too_many_arguments)] // One physical attempt's full identity.
     async fn run_turn(
         &mut self,
         emitter: &WorkerEmitter,
         prompt: String,
-        provider: AIProvider,
-        fallback_from: Option<AIProvider>,
-        allow_fallback: bool,
+        route: ChatRoute,
         evidence: T::Evidence,
         cancel: CancellationToken,
     ) {
+        let ChatRoute {
+            provider,
+            fallback_from,
+            allow_fallback,
+            ..
+        } = route;
         if cancel.is_cancelled() {
             emitter.cancel_once(provider);
             return;
         }
-        let Some(resolved) = self
-            .resolve_or_finish(provider, fallback_from, allow_fallback, &cancel, emitter)
-            .await
-        else {
+        let Some(resolved) = self.resolve_or_finish(route, &cancel, emitter).await else {
             return;
         };
         let caps = resolved.caps(provider);
@@ -874,14 +882,18 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
     /// clean failure is retryable only while fallback is still allowed.
     async fn resolve_or_finish(
         &self,
-        provider: AIProvider,
-        fallback_from: Option<AIProvider>,
-        allow_fallback: bool,
+        route: ChatRoute,
         cancel: &CancellationToken,
         emitter: &WorkerEmitter,
     ) -> Option<ResolvedChatProvider> {
+        let ChatRoute {
+            provider,
+            fallback_from,
+            allow_fallback,
+            ..
+        } = route;
         let resolve = async {
-            let resolved = self.resolver.resolve(provider, cancel.clone()).await?;
+            let resolved = self.resolver.resolve(route, cancel.clone()).await?;
             resolved
                 .load_ondevice(provider, cancel.clone(), |label| emitter.preparing(label))
                 .await?;
@@ -974,9 +986,7 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                         ChatCommand::Send {
                             request_id,
                             prompt,
-                            provider,
-                            fallback_from,
-                            allow_fallback,
+                            route,
                             evidence,
                             cancel,
                         } => {
@@ -993,15 +1003,9 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                             let emitter =
                                 WorkerEmitter::new(request_id, events.clone(), Arc::clone(&wake));
                             if let Ok(runtime) = &runtime {
-                                runtime.block_on(state.run_turn(
-                                    &emitter,
-                                    prompt,
-                                    provider,
-                                    fallback_from,
-                                    allow_fallback,
-                                    *evidence,
-                                    cancel,
-                                ));
+                                runtime.block_on(
+                                    state.run_turn(&emitter, prompt, route, *evidence, cancel),
+                                );
                             } else {
                                 emitter.fail_once(
                                     "The native AI chat runtime could not start".to_string(),
@@ -1040,56 +1044,38 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
         &self,
         request_id: u64,
         prompt: String,
-        provider: AIProvider,
-        fallback_from: Option<AIProvider>,
-        allow_fallback: bool,
+        route: ChatRoute,
         evidence: T::Evidence,
     ) -> bool {
-        self.queue_attempt(
-            None,
-            request_id,
-            prompt,
-            provider,
-            fallback_from,
-            allow_fallback,
-            evidence,
-        )
+        self.queue_attempt(None, request_id, prompt, route, evidence)
     }
 
     /// Queue the next physical attempt immediately after a clean failure.
     /// A retry may replace only the named request if a slot is occupied.
     #[must_use]
-    #[allow(clippy::too_many_arguments)] // The retried attempt's full identity.
     pub fn retry_attempt(
         &self,
         previous_request_id: u64,
         request_id: u64,
         prompt: String,
-        provider: AIProvider,
-        fallback_from: Option<AIProvider>,
-        allow_fallback: bool,
+        route: ChatRoute,
         evidence: T::Evidence,
     ) -> bool {
         self.queue_attempt(
             Some(previous_request_id),
             request_id,
             prompt,
-            provider,
-            fallback_from,
-            allow_fallback,
+            route,
             evidence,
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // One physical attempt's full identity.
     fn queue_attempt(
         &self,
         replaces_request_id: Option<u64>,
         request_id: u64,
         prompt: String,
-        provider: AIProvider,
-        fallback_from: Option<AIProvider>,
-        allow_fallback: bool,
+        route: ChatRoute,
         evidence: T::Evidence,
     ) -> bool {
         let Some(commands) = self.commands.as_ref() else {
@@ -1102,9 +1088,7 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
             .send(ChatCommand::Send {
                 request_id,
                 prompt,
-                provider,
-                fallback_from,
-                allow_fallback,
+                route,
                 evidence: Box::new(evidence),
                 cancel,
             })
@@ -1473,17 +1457,23 @@ mod tests {
             7,
             8,
             "retry me".to_string(),
-            AIProvider::Ollama,
-            Some(AIProvider::PhiSilica),
-            false,
+            ChatRoute {
+                provider: AIProvider::Ollama,
+                fallback_from: Some(AIProvider::PhiSilica),
+                ..Default::default()
+            },
             (),
         ));
         assert_eq!(active.active_request(), Some(8));
         match receiver.recv_timeout(Duration::from_secs(1)).unwrap() {
             ChatCommand::Send {
                 request_id,
-                provider,
-                fallback_from,
+                route:
+                    ChatRoute {
+                        provider,
+                        fallback_from,
+                        ..
+                    },
                 ..
             } => {
                 assert_eq!(request_id, 8);
@@ -1527,11 +1517,7 @@ mod tests {
     struct NoProviders;
 
     impl ProviderResolver for NoProviders {
-        fn resolve(
-            &self,
-            _provider: AIProvider,
-            _cancel: CancellationToken,
-        ) -> ChatResolveFuture<'_> {
+        fn resolve(&self, _route: ChatRoute, _cancel: CancellationToken) -> ChatResolveFuture<'_> {
             Box::pin(async { Err("no provider".to_string()) })
         }
     }
@@ -1549,8 +1535,17 @@ mod tests {
         });
         let (mut runtime, events) =
             NativeChatRuntime::start(NoProviders, NoEvidenceTools, wake).unwrap();
-        let send =
-            |id| runtime.send_attempt(id, "hello".into(), AIProvider::OpenAI, None, false, ());
+        let send = |id| {
+            runtime.send_attempt(
+                id,
+                "hello".into(),
+                ChatRoute {
+                    provider: AIProvider::OpenAI,
+                    ..Default::default()
+                },
+                (),
+            )
+        };
         assert!(send(1));
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(2)).unwrap(),
@@ -1573,7 +1568,15 @@ mod tests {
     fn stop_and_join_is_bounded_and_idempotent() {
         let (mut runtime, events) =
             NativeChatRuntime::start(NoProviders, NoEvidenceTools, no_wake()).unwrap();
-        assert!(runtime.send_attempt(1, "hello".to_string(), AIProvider::OpenAI, None, false, (),));
+        assert!(runtime.send_attempt(
+            1,
+            "hello".to_string(),
+            ChatRoute {
+                provider: AIProvider::OpenAI,
+                ..Default::default()
+            },
+            (),
+        ));
         assert_eq!(
             events.recv_timeout(Duration::from_secs(2)).unwrap(),
             ChatWorkerEvent::Failed {
@@ -1586,7 +1589,15 @@ mod tests {
 
         assert!(runtime.stop_and_join(Duration::from_secs(2)));
         // The worker really exited: its command receiver is gone.
-        assert!(!runtime.send_attempt(2, "again".to_string(), AIProvider::OpenAI, None, false, ()));
+        assert!(!runtime.send_attempt(
+            2,
+            "again".to_string(),
+            ChatRoute {
+                provider: AIProvider::OpenAI,
+                ..Default::default()
+            },
+            ()
+        ));
         // The handle has already been taken, so a second call is a no-op.
         assert!(runtime.stop_and_join(Duration::from_millis(1)));
     }

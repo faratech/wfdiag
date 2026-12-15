@@ -18,7 +18,7 @@ use wfdiag_native_ai_chat::workers::provider_setup::ProviderSetupWorkerEvent;
 use wfdiag_native_ai_chat::workers::subscription_auth::SubscriptionAuthWorkerEvent;
 use wfdiag_native_ai_chat::workers::subscription_install::SubscriptionInstallWorkerEvent;
 use wfdiag_native_ai_chat::{
-    ChatProvider, ChatRequest, ChatResolveFuture, ChatTurn, FinishReason, ProviderUse,
+    ChatProvider, ChatRequest, ChatResolveFuture, ChatRoute, ChatTurn, FinishReason, ProviderUse,
     ResolvedChatProvider, SubscriptionAuthOperation, SubscriptionAuthProvider,
     SubscriptionAuthState, SubscriptionAuthStatus, SubscriptionInstallFallbackReason,
     SubscriptionInstallMethod, SubscriptionInstallProgress, SubscriptionInstallStage,
@@ -238,7 +238,8 @@ impl ChatProvider for ScriptedChatProvider {
 }
 
 impl ChatResolverPort for ScriptedChat {
-    fn resolve(&self, provider: AIProvider, cancel: CancellationToken) -> ChatResolveFuture<'_> {
+    fn resolve(&self, route: ChatRoute, cancel: CancellationToken) -> ChatResolveFuture<'_> {
+        let provider = route.provider;
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Err("AI request cancelled".to_string());
@@ -296,7 +297,15 @@ impl ReportProviderResolver for ScriptedReportResolver {
         provider: AIProvider,
     ) -> ReportFuture<'_, Result<ResolvedReportProvider, String>> {
         Box::pin(async move {
-            ChatResolverPort::resolve(&self.chat, provider, CancellationToken::new()).await
+            ChatResolverPort::resolve(
+                &self.chat,
+                ChatRoute {
+                    provider,
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
         })
     }
 }

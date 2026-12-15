@@ -278,6 +278,7 @@ mod tests {
         anthropic: true,
         gemini: true,
         deepseek: true,
+        targets: crate::ServerTargets::EMPTY,
     };
 
     const EXPLICIT_PAIRS: [(AIProviderPreference, AIProvider); 12] = [

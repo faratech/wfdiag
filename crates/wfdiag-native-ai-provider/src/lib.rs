@@ -44,9 +44,9 @@ pub use catalog_service::{
     parse_model_catalog_provider,
 };
 pub use compat::{
-    CompatConfigPorts, ProviderKeySource, SettingsProviderKeySource, SubscriptionConfigPorts,
-    compat_caps, provider_config_fingerprint, resolve_compat_config, resolve_subscription_config,
-    sanitize_subscription_model,
+    CompatConfigPorts, ProviderKeySource, ServerTargets, SettingsProviderKeySource,
+    SubscriptionConfigPorts, compat_caps, provider_config_fingerprint, resolve_compat_config,
+    resolve_subscription_config, sanitize_subscription_model,
 };
 pub use composition::{
     CustomEndpointSource, FoundryEndpointSource, OllamaSource, PackageIdentitySource,
@@ -308,6 +308,7 @@ pub const fn capabilities(provider: AIProvider) -> ProviderCaps {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProviderAvailability {
+    pub targets: ServerTargets,
     pub chatgpt: bool,
     /// A connected account stops Auto at its cloud billing boundary, even while paused.
     pub chatgpt_connected: bool,
@@ -451,6 +452,7 @@ impl AIProviderStatus {
                 .is_some_and(|info| info.available)
         };
         ProviderAvailability {
+            targets: ServerTargets::capture(&self.providers),
             chatgpt: row_available(AIProvider::ChatGPT),
             chatgpt_connected: self
                 .providers
@@ -589,6 +591,7 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
         defaults,
     } = input;
     let availability = ProviderAvailability {
+        targets: ServerTargets::EMPTY,
         chatgpt: probes.chatgpt_ready,
         chatgpt_connected: probes.chatgpt_connected,
         aion: PREVIEW_ENABLED && probes.aion_ready,

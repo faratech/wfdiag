@@ -842,17 +842,19 @@ impl AppService {
             return false;
         };
         let provider = attempt.current_provider;
-        let fallback_from = attempt.fallback_from();
-        let allow_fallback = attempt.allows_fallback();
+        let route = wfdiag_native_ai_chat::ChatRoute {
+            provider,
+            targets: attempt.availability.targets,
+            fallback_from: attempt.fallback_from(),
+            allow_fallback: attempt.allows_fallback(),
+        };
         let evidence = attempt.evidence.clone();
         let queued = previous.map_or_else(
             || {
                 runtime.send_attempt(
                     request.get(),
                     attempt.prompt.clone(),
-                    provider,
-                    fallback_from,
-                    allow_fallback,
+                    route,
                     evidence.clone(),
                 )
             },
@@ -861,9 +863,7 @@ impl AppService {
                     previous.get(),
                     request.get(),
                     attempt.prompt.clone(),
-                    provider,
-                    fallback_from,
-                    allow_fallback,
+                    route,
                     evidence.clone(),
                 )
             },

@@ -38,8 +38,77 @@ impl ProviderKeySource for SettingsProviderKeySource {
     }
 }
 
+/// In-process change detection for configurable model servers. A status
+/// snapshot travels with each operation, including fallback candidates.
+/// Neither credentials nor endpoint strings need to be copied into the job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerTargets {
+    ollama: Option<u64>,
+    foundry: Option<u64>,
+    custom: Option<u64>,
+}
+
+impl ServerTargets {
+    pub const EMPTY: Self = Self {
+        ollama: None,
+        foundry: None,
+        custom: None,
+    };
+
+    fn fingerprint(endpoint: Option<&str>, model: Option<&str>, remote: bool) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        (endpoint, model.map(str::trim), remote).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub(crate) fn capture(rows: &[crate::ProviderInfo]) -> Self {
+        let target = |id| {
+            rows.iter()
+                .find(|row| row.id == id && row.available)
+                .map(|row| {
+                    Self::fingerprint(
+                        row.endpoint.as_deref(),
+                        row.model.as_deref(),
+                        row.remote_model,
+                    )
+                })
+        };
+        Self {
+            ollama: target(AIProvider::Ollama),
+            foundry: target(AIProvider::FoundryLocal),
+            custom: target(AIProvider::CustomOpenAI),
+        }
+    }
+
+    fn verify(
+        self,
+        provider: AIProvider,
+        config: &ResolvedProviderConfig,
+        remote: bool,
+    ) -> Result<(), String> {
+        let expected = match provider {
+            AIProvider::Ollama => self.ollama,
+            AIProvider::FoundryLocal => self.foundry,
+            AIProvider::CustomOpenAI => self.custom,
+            _ => return Ok(()),
+        };
+        if expected.is_some_and(|original| {
+            original
+                != Self::fingerprint(config.endpoint.as_deref(), config.model.as_deref(), remote)
+        }) {
+            return Err(format!(
+                "The {provider} server or model changed. Refresh providers and review the request again."
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Everything needed to resolve one chat turn's concrete provider call.
 pub struct CompatConfigPorts {
+    pub targets: ServerTargets,
     /// Read-only settings snapshot taken by the shell.
     pub settings: AppSettings,
     pub keys: std::sync::Arc<dyn ProviderKeySource>,
@@ -72,7 +141,8 @@ pub async fn resolve_compat_config(
     ports: &CompatConfigPorts,
 ) -> Result<ResolvedProviderConfig, String> {
     let settings = &ports.settings;
-    match provider {
+    let mut remote_model = false;
+    let config = match provider {
         AIProvider::ChatGPT => Err("ChatGPT requires its own renewable account session".into()),
         AIProvider::OpenAI => {
             let api_key = ports.keys.load(ProviderKeyId::OpenAI).ok_or_else(|| {
@@ -113,21 +183,17 @@ pub async fn resolve_compat_config(
             })
         }
         AIProvider::Ollama => {
-            let endpoint = ports
-                .ollama
-                .discover(settings.ollama_endpoint.clone())
+            let target = ports.ollama.target(settings.ollama_endpoint.clone(), settings.ollama_model.clone())
                 .await
                 .ok_or_else(|| String::from(
                     "No Ollama server reachable. Install Ollama (https://ollama.com) and make sure it is running, or configure its endpoint in Settings.",
                 ))?;
-            let model =
-                crate::network::resolve_ollama_model(&endpoint, settings.ollama_model.as_deref())
-                    .await?;
+            remote_model = target.remote;
             Ok(ResolvedProviderConfig {
                 chatgpt_session: None,
                 api_key: None,
-                endpoint: Some(endpoint),
-                model: Some(model),
+                endpoint: Some(target.endpoint),
+                model: Some(target.model.ok_or_else(crate::network::no_ollama_model)?),
             })
         }
         AIProvider::CustomOpenAI => {
@@ -203,7 +269,9 @@ pub async fn resolve_compat_config(
         other => Err(format!(
             "{other} chat requires a provider transport this shell does not provide yet"
         )),
-    }
+    }?;
+    ports.targets.verify(provider, &config, remote_model)?;
+    Ok(config)
 }
 
 /// Resolve a signed-in Codex or Claude Code CLI to the same non-secret
@@ -379,11 +447,101 @@ mod tests {
 
     fn ports(key: Option<&str>, settings: AppSettings) -> CompatConfigPorts {
         CompatConfigPorts {
+            targets: ServerTargets::EMPTY,
             settings,
             keys: std::sync::Arc::new(FixedKeys(key.map(str::to_string))),
             foundry: std::sync::Arc::new(Unreachable),
             ollama: std::sync::Arc::new(Unreachable),
         }
+    }
+
+    struct Catalog(crate::OllamaTarget);
+
+    impl OllamaSource for Catalog {
+        fn discover(&self, _: Option<String>) -> BackendFuture<'_, Option<String>> {
+            unreachable!("resolution must take a single catalog snapshot")
+        }
+        fn list_models(&self, _: String) -> BackendFuture<'_, Result<Vec<String>, String>> {
+            unreachable!("a second lookup can race catalog changes")
+        }
+        fn target(
+            &self,
+            _: Option<String>,
+            _: Option<String>,
+        ) -> BackendFuture<'_, Option<crate::OllamaTarget>> {
+            Box::pin(async { Some(self.0.clone()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_catalog_destination_is_rejected_before_provider_dispatch() {
+        let original = crate::OllamaTarget {
+            endpoint: "http://127.0.0.1:11434".into(),
+            model: Some("model".into()),
+            remote: false,
+        };
+        let mut p = ports(None, AppSettings::default());
+        p.targets = ServerTargets::capture(&[crate::provider_info(
+            AIProvider::Ollama,
+            true,
+            true,
+            original.model.clone(),
+            Some(original.endpoint.clone()),
+        )]);
+        for changed in [
+            crate::OllamaTarget {
+                remote: true,
+                ..original.clone()
+            },
+            crate::OllamaTarget {
+                model: Some("different".into()),
+                ..original.clone()
+            },
+            crate::OllamaTarget {
+                endpoint: "https://remote.example.invalid".into(),
+                ..original.clone()
+            },
+        ] {
+            p.ollama = std::sync::Arc::new(Catalog(changed));
+            let message = resolve_compat_config(AIProvider::Ollama, &p)
+                .await
+                .unwrap_err();
+            assert!(message.contains("changed"));
+        }
+        p.ollama = std::sync::Arc::new(Catalog(original));
+        let resolved = resolve_compat_config(AIProvider::Ollama, &p).await.unwrap();
+        assert_eq!(resolved.model.as_deref(), Some("model"));
+    }
+
+    #[tokio::test]
+    async fn custom_endpoint_must_match_the_status_snapshot() {
+        let mut p = ports(
+            None,
+            AppSettings {
+                custom_endpoint: Some("https://one.invalid/v1".into()),
+                custom_model: Some("model".into()),
+                ..Default::default()
+            },
+        );
+        p.targets = ServerTargets::capture(&[crate::provider_info(
+            AIProvider::CustomOpenAI,
+            true,
+            true,
+            Some("model".into()),
+            Some("https://one.invalid".into()),
+        )]);
+        assert!(
+            resolve_compat_config(AIProvider::CustomOpenAI, &p)
+                .await
+                .is_ok()
+        );
+        p.settings.custom_endpoint = Some("https://two.invalid/v1".into());
+        assert!(
+            resolve_compat_config(AIProvider::CustomOpenAI, &p)
+                .await
+                .unwrap_err()
+                .contains("changed")
+        );
     }
 
     #[tokio::test]

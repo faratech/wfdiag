@@ -241,8 +241,9 @@ impl FixPlanConfigSource {
         self
     }
 
-    fn compat_ports(&self) -> CompatConfigPorts {
+    fn compat_ports(&self, targets: wfdiag_native_ai_provider::ServerTargets) -> CompatConfigPorts {
         CompatConfigPorts {
+            targets,
             settings: self.settings.load().unwrap_or_default(),
             keys: Arc::new(SettingsProviderKeySource(self.settings.clone())),
             foundry: Arc::clone(&self.foundry),
@@ -257,7 +258,11 @@ impl FixPlanConfigSource {
         }
     }
 
-    async fn resolve(&self, provider: AIProvider) -> Result<ResolvedProviderConfig, String> {
+    async fn resolve(
+        &self,
+        provider: AIProvider,
+        targets: wfdiag_native_ai_provider::ServerTargets,
+    ) -> Result<ResolvedProviderConfig, String> {
         match provider {
             AIProvider::ChatGPT => {
                 wfdiag_native_ai_provider::resolve_chatgpt_config(&self.chatgpt).await
@@ -268,7 +273,7 @@ impl FixPlanConfigSource {
             AIProvider::CodexCli | AIProvider::ClaudeCode => {
                 resolve_subscription_config(provider, &self.subscription_ports()).await
             }
-            _ => resolve_compat_config(provider, &self.compat_ports()).await,
+            _ => resolve_compat_config(provider, &self.compat_ports(targets)).await,
         }
     }
 }
@@ -310,7 +315,7 @@ impl WorkerState {
         let resolved = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = PreparedConfig::load(generation.route.provider, self.config.resolve(generation.route.provider)) => Some(result),
+            result = PreparedConfig::load(generation.route.provider, self.config.resolve(generation.route.provider, generation.route.availability.targets)) => Some(result),
         };
         let Some(resolved) = resolved else {
             self.cancelled(request_id, provider_use);
@@ -687,6 +692,7 @@ mod tests {
             anthropic: true,
             gemini: true,
             deepseek: true,
+            targets: wfdiag_native_ai_provider::ServerTargets::EMPTY,
         }
     }
 

@@ -103,6 +103,7 @@ fn routing_preserves_complete_auto_priority_and_explicit_no_fallback() {
         anthropic: true,
         gemini: true,
         deepseek: true,
+        targets: crate::ServerTargets::EMPTY,
     };
     for expected in [
         AIProvider::PhiSilica,

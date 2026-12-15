@@ -281,6 +281,7 @@ pub fn sign_in_requirement(
         anthropic: true,
         gemini: true,
         deepseek: true,
+        targets: wfdiag_native_ai_provider::ServerTargets::EMPTY,
     };
     candidate(
         route_provider(preference, everything),
