@@ -288,12 +288,10 @@ fn a_targeted_rerun_replaces_exactly_one_row_in_the_committed_scan() {
 #[test]
 fn a_failed_targeted_rerun_rolls_the_committed_scan_back_untouched() {
     let mut harness = boot("targeted_rollback");
-    harness.service.dispatch(AppCommand::StartScan {
-        kind: ScanKind::Quick,
-    });
-    harness.pump_for("the base scan", |event| {
-        matches!(event, AppEvent::Scan(ScanEvent::Finalized { .. }))
-    });
+    // Finalization and issue detection finish on different workers. Drain
+    // both before attributing any new projection to the failed overlay.
+    harness.commit_scan();
+    let original_issues = harness.service.snapshot().issues.clone();
     let before = harness.service.snapshot().scan.clone();
     assert_eq!(before.results.len(), 3);
 
@@ -321,6 +319,8 @@ fn a_failed_targeted_rerun_rolls_the_committed_scan_back_untouched() {
     );
 
     let after = &harness.service.snapshot().scan;
+    assert_eq!(after, &before);
+    assert_eq!(harness.service.snapshot().issues, original_issues);
     assert_eq!(after.session_id, before.session_id);
     assert_eq!(after.results.len(), before.results.len());
     assert_eq!(after.completed, before.completed);
