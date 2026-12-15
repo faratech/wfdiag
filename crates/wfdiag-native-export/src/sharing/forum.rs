@@ -3,7 +3,7 @@
 use super::{Case, Section, Selection};
 use wfdiag_native_issues::{
     IssueStatus, catalog,
-    guidance::{Attempt, Change, ChangeKind, Checkpoint, Coverage, Outcome, Symptom},
+    guidance::{Attempt, Change, ChangeKind, Checkpoint, Coverage, Symptom},
 };
 
 pub const ONSET: [&str; 6] = [
@@ -99,49 +99,8 @@ fn question(symptom: Option<Symptom>) -> &'static str {
     }
 }
 
-/// A later failed, skipped or incomplete measurement supersedes a prior
-/// success for the same source, even if the cached rule still reads OK.
-fn can_verify(case: &Case, id: &str) -> bool {
-    let Some(rule) = catalog().iter().find(|spec| spec.id == id) else {
-        return false;
-    };
-    case.rules
-        .iter()
-        .any(|s| s.id == id && s.status == IssueStatus::Ok)
-        && rule.source_tasks.iter().all(|task| {
-            case.rechecks
-                .iter()
-                .rev()
-                .find_map(|row| {
-                    let Some(c) = row.coverage.as_ref() else {
-                        return Some(false);
-                    };
-                    if c.failed
-                        .iter()
-                        .chain(&c.incomplete)
-                        .chain(&c.skipped)
-                        .any(|item| item == task)
-                    {
-                        return Some(false);
-                    }
-                    c.collected.iter().any(|item| item == task).then_some(true)
-                })
-                .unwrap_or(true)
-        })
-}
-
-fn step_label(case: &Case, step: &Attempt) -> String {
-    let outcome = if step.outcome == Outcome::Cleared
-        && !step
-            .issue_id
-            .as_deref()
-            .is_some_and(|id| can_verify(case, id))
-    {
-        Outcome::Unverified
-    } else {
-        step.outcome
-    };
-    format!("{} · {}", step.label(), outcome.label())
+pub(super) fn step_label(case: &Case, step: &Attempt) -> String {
+    format!("{} · {}", step.label(), case.current_outcome(step).label())
 }
 
 impl ForumDraft {
@@ -442,7 +401,7 @@ fn shareable_change(
     let state = case.rules.iter().find(|s| s.id == id)?;
     let label = match (change.kind, state.status) {
         (ChangeKind::New, IssueStatus::Detected) => "New finding",
-        (ChangeKind::Resolved, IssueStatus::Ok) if can_verify(case, id) => "Verified clear",
+        (ChangeKind::Resolved, IssueStatus::Ok) if case.can_verify(id) => "Verified clear",
         _ => return None,
     };
     if let Some(c) = coverage

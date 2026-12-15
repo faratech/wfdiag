@@ -371,8 +371,13 @@ fn section_lines<R: Borrow<TaskResult>>(
             }
         }
         Section::Attempts => {
-            for action in case.into_iter().flat_map(|c| c.attempts.iter()).take(24) {
-                lines.push(format!("{} · {}", action.label(), action.outcome.label()));
+            if let Some(case) = case {
+                lines.extend(
+                    case.attempts
+                        .iter()
+                        .take(24)
+                        .map(|step| forum::step_label(case, step)),
+                );
             }
             if lines.is_empty() {
                 lines.push("No actions recorded by the app.".into());
@@ -726,6 +731,51 @@ mod tests {
             panic!()
         };
         assert!(reply.contains("1 failed") && !reply.contains("Verified clear"));
+    }
+
+    #[test]
+    fn all_shared_attempts_use_the_current_verification_status() {
+        use wfdiag_native_issues::{IssueStatus, guidance::RuleState};
+        for privacy in [Privacy::Public, Privacy::Support] {
+            for target in [
+                Destination::Clipboard,
+                Destination::Email,
+                Destination::Forum,
+                Destination::Package,
+                Destination::File(ReportFormat::Text),
+                Destination::File(ReportFormat::Html),
+                Destination::File(ReportFormat::Json),
+            ] {
+                let mut share = request(target, privacy);
+                let case = Arc::make_mut(share.case.as_mut().unwrap());
+                case.rules.push(RuleState {
+                    id: "low_disk_space".into(),
+                    severity: IssueSeverity::Ok,
+                    status: IssueStatus::Ok,
+                });
+                case.attempts.clear();
+                case.log(Attempt {
+                    at: case.at,
+                    boot: None,
+                    action_id: "open_disk_cleanup".into(),
+                    issue_id: Some("low_disk_space".into()),
+                    outcome: Outcome::Cleared,
+                });
+                case.rechecks[0].coverage = Some(Coverage {
+                    collected: vec!["logical_disk".into()],
+                    ..Default::default()
+                });
+                assert!(format!("{:?}", render(&share).unwrap()).contains("Verified clear"));
+                let case = Arc::make_mut(share.case.as_mut().unwrap());
+                case.rechecks[0].coverage = Some(Coverage {
+                    failed: vec!["logical_disk".into()],
+                    ..Default::default()
+                });
+                let body = format!("{:?}", render(&share).unwrap());
+                assert!(!body.contains("Verified clear"), "{target:?} {privacy:?}");
+                assert!(body.contains("Could not verify"));
+            }
+        }
     }
 
     #[test]

@@ -512,13 +512,14 @@ impl DiagnosticsScreen {
             views.push(panel(p, content));
         }
         if let Some(step) = case.attempts.last() {
+            let status = case.current_outcome(step);
             views.push(panel(
                 p,
                 vec![
                     pair(
                         p,
-                        format!("{} · {}", step.label(), step.outcome.label()),
-                        step.outcome.follow_up(),
+                        format!("{} · {}", step.label(), status.label()),
+                        status.follow_up(),
                     ),
                     button(p, "Review recovery steps", link(vc, Tab::Cases)),
                 ],

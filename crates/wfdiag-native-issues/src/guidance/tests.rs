@@ -954,3 +954,77 @@ fn application_timeline_and_app_details_agree_about_the_source_and_program() {
     );
     assert!(!serde_json::to_string(&info).unwrap().contains("bucket"));
 }
+
+#[test]
+fn a_new_gap_in_the_source_invalidates_current_advice_but_not_the_action_log() {
+    let mut case = example();
+    case.rules
+        .iter_mut()
+        .find(|r| r.id == "low_disk_space")
+        .unwrap()
+        .status = IssueStatus::Ok;
+    let step = Attempt {
+        at: case.at,
+        boot: None,
+        issue_id: Some("low_disk_space".into()),
+        action_id: "open_disk_cleanup".into(),
+        outcome: Outcome::Cleared,
+    };
+    case.log(step.clone());
+    for (coverage, expected) in [
+        (
+            Coverage {
+                failed: vec!["os_info".into()],
+                ..Default::default()
+            },
+            Outcome::Cleared,
+        ),
+        (
+            Coverage {
+                skipped: vec!["logical_disk".into()],
+                ..Default::default()
+            },
+            Outcome::Unverified,
+        ),
+        (
+            Coverage {
+                collected: vec!["os_info".into()],
+                ..Default::default()
+            },
+            Outcome::Unverified,
+        ),
+        (
+            Coverage {
+                incomplete: vec!["logical_disk".into()],
+                ..Default::default()
+            },
+            Outcome::Unverified,
+        ),
+        (
+            Coverage {
+                collected: vec!["logical_disk".into()],
+                ..Default::default()
+            },
+            Outcome::Cleared,
+        ),
+        (
+            Coverage {
+                failed: vec!["logical_disk".into()],
+                ..Default::default()
+            },
+            Outcome::Unverified,
+        ),
+    ] {
+        case.rechecks.push(Recheck {
+            at: case.at,
+            coverage: Some(coverage),
+            changes: vec![],
+            observation_starts: vec![],
+            attempt_offset: Some(1),
+        });
+        assert_eq!(case.current_outcome(&step), expected);
+        assert!(case.local_explanation(true).contains(expected.label()));
+        assert!(case.investigation(false).contains(expected.label()));
+        assert_eq!(case.attempts[0], step);
+    }
+}

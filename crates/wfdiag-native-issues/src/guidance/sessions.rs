@@ -588,6 +588,54 @@ impl Case {
         }
     }
 
+    /// A later failed, skipped or incomplete measurement supersedes a prior
+    /// success for the same source, even if the cached rule still reads OK.
+    #[must_use]
+    pub fn can_verify(&self, id: &str) -> bool {
+        let Some(rule) = crate::catalog().iter().find(|spec| spec.id == id) else {
+            return false;
+        };
+        self.rules
+            .iter()
+            .any(|s| s.id == id && s.status == IssueStatus::Ok)
+            && rule.source_tasks.iter().all(|task| {
+                self.rechecks
+                    .iter()
+                    .rev()
+                    .find_map(|row| {
+                        let Some(c) = row.coverage.as_ref() else {
+                            return Some(false);
+                        };
+                        if c.failed
+                            .iter()
+                            .chain(&c.incomplete)
+                            .chain(&c.skipped)
+                            .any(|item| item == task)
+                        {
+                            return Some(false);
+                        }
+                        c.collected.iter().any(|item| item == task).then_some(true)
+                    })
+                    .unwrap_or(true)
+            })
+    }
+
+    /// Only present an earlier success as currently verified while its
+    /// source checks still support it. Never rewrite the historical attempt.
+    #[must_use]
+    pub fn current_outcome(&self, step: &Attempt) -> Outcome {
+        if step.outcome == Outcome::Cleared
+            && !step
+                .issue_id
+                .as_deref()
+                .is_some_and(|id| self.can_verify(id))
+        {
+            Outcome::Unverified
+        } else {
+            step.outcome
+        }
+    }
+
     /// Give the user a useful answer without a model or any network call.
     /// Only this local view can include measured details and device names.
     #[must_use]
@@ -631,11 +679,12 @@ impl Case {
             }
         }
         if let Some(step) = self.attempts.last() {
+            let status = self.current_outcome(step);
             lines.push(format!(
                 "{} · {}. {}",
                 step.label(),
-                step.outcome.label(),
-                step.outcome.follow_up()
+                status.label(),
+                status.follow_up()
             ));
         } else if let Some(symptom) = self.symptom {
             lines.push(symptom.guide().next.into());
@@ -697,9 +746,9 @@ impl Case {
         }
         for step in self.attempts.iter().rev().take(8) {
             parts.push(format!(
-                "Tried {}. Outcome was {}.",
+                "Tried {}. Current assessment is {}.",
                 step.label(),
-                step.outcome.label()
+                self.current_outcome(step).label()
             ));
         }
         parts.push("Avoid repeating unsuccessful actions. Explain the risks and a recovery option. Do not assume that untested checks passed.".into());
