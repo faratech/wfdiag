@@ -20,6 +20,9 @@ pub mod deadlines;
 #[cfg(any(windows, test))]
 mod event_record;
 
+#[cfg(any(windows, test))]
+mod update_events;
+
 /// Portable network-path verdict (probe constants, decision table).
 pub mod network_path;
 

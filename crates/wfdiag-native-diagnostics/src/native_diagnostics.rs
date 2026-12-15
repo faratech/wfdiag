@@ -8,7 +8,7 @@
 use crate::event_record::EventRecord;
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use wfdiag_native_core::wmi::WmiConnection;
@@ -696,6 +696,43 @@ impl NativeDiagnostics {
         }
 
         Ok(Value::Array(drivers))
+    }
+
+    /// Read actual performance events. Missing logs or fields never turn
+    /// into guessed startup costs derived from the number of auto-runs.
+    pub fn get_boot_performance(&self) -> Result<Value> {
+        let rows = Self::query_event_records(
+            "Microsoft-Windows-Diagnostics-Performance/Operational",
+            "Microsoft-Windows-Diagnostics-Performance",
+            &[100, 101, 103],
+            30,
+            120,
+        )?
+        .complete()?;
+        let mut boots = Vec::new();
+        let mut delays = Vec::new();
+        for row in rows {
+            let field = |key: &str| {
+                row.event_data
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+            };
+            let number = |key: &str| field(key).and_then(|s| s.parse::<u64>().ok());
+            if row.code == 100 {
+                if let Some(ms) = number("BootTime") {
+                    boots.push(json!({"time":row.time_iso,"boot_ms":ms, "desktop_ms":number("MainPathBootTime"),
+                        "post_boot_ms":number("BootPostBootTime")}));
+                }
+            } else if let (Some(name), Some(ms)) = (
+                field("Name").or_else(|| field("FriendlyName")),
+                number("DegradationTime"),
+            ) {
+                delays.push(json!({"time":row.time_iso,"name":name,"delay_ms":ms,
+                    "kind":if row.code==101 {"application"} else {"service"}}));
+            }
+        }
+        Ok(json!({"boots":boots,"delays":delays,"window_days":30}))
     }
 
     pub fn get_event_logs(&self) -> Result<Value> {
@@ -2436,107 +2473,38 @@ impl NativeDiagnostics {
         }))
     }
 
-    /// Windows Update client failures from the operational channel, each
-    /// error code decoded, plus whether anything installed after the newest
-    /// failure. Event IDs are not load-bearing: any Error/Critical record
-    /// carrying an `errorCode` counts, and ID 19 ("Installation Successful")
-    /// is the success marker.
+    /// Windows records installation outcomes in System and supplementary
+    /// diagnostics in Operational. Query both without starting a live search.
     pub fn get_windows_update_events(&self) -> Result<Value> {
-        use wfdiag_native_issues::evidence::windows_update::{
-            decode_hresult, format_code, parse_error_code,
-        };
-        const WINDOW_DAYS: i64 = 30;
-        const ROW_CAP: usize = 100;
-        const CHANNEL: &str = "Microsoft-Windows-WindowsUpdateClient/Operational";
+        use crate::update_events::{UpdateEvents, WINDOW_DAYS};
         const PROVIDER: &str = "Provider[@Name='Microsoft-Windows-WindowsUpdateClient']";
-
-        // Both halves must be available to distinguish a clean window from
-        // a failed query, or a persistent failure from a later success.
-        let failure_records = Self::query_channel_events(
-            CHANNEL,
-            &[
-                PROVIDER.to_string(),
-                "(Level=1 or Level=2 or EventID=20 or EventID=25 or EventID=31 or EventID=34)"
-                    .to_string(),
-            ],
-            WINDOW_DAYS,
-            ROW_CAP,
-        )?
-        .complete()?;
-        let success_records = Self::query_channel_events(
-            CHANNEL,
-            &[PROVIDER.to_string(), "(EventID=19)".to_string()],
-            WINDOW_DAYS,
-            ROW_CAP,
-        )?
-        .complete()?;
-
-        let data_text = |record: &EventRecord, key: &str| {
-            record
-                .event_data
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        };
-        let mut failures: Vec<Value> = Vec::new();
-        let mut titles: HashSet<String> = HashSet::new();
-        let mut latest_failure: Option<i64> = None;
-        for record in &failure_records {
-            let error_code = data_text(record, "errorCode");
-            let is_error_level = record.level.is_some_and(|level| level <= 2);
-            if error_code.is_none() && !is_error_level {
-                continue;
+        let mut events = UpdateEvents::default();
+        for channel in [
+            "System",
+            "Microsoft-Windows-WindowsUpdateClient/Operational",
+        ] {
+            for (filter, limit) in [
+                (
+                    "(Level=1 or Level=2 or EventID=20 or EventID=25 or EventID=31 or EventID=34)",
+                    100usize,
+                ),
+                ("(EventID=19)", 512usize),
+            ] {
+                let batch = Self::query_channel_events(
+                    channel,
+                    &[PROVIDER.into(), filter.into()],
+                    WINDOW_DAYS,
+                    limit + 1,
+                );
+                match batch {
+                    Ok(batch) => events.add(channel, batch.records, batch.incomplete, limit),
+                    Err(_) => events.missing(channel),
+                }
             }
-            let update_title = data_text(record, "updateTitle");
-            if let Some(title) = &update_title {
-                titles.insert(title.clone());
-            }
-            latest_failure = Some(
-                latest_failure.map_or(record.time_secs, |latest| latest.max(record.time_secs)),
-            );
-            let decoded = error_code
-                .as_deref()
-                .and_then(parse_error_code)
-                .map(decode_hresult)
-                .map(|info| {
-                    json!({
-                        "code": format_code(info.code),
-                        "name": info.name,
-                        "plain": info.plain,
-                        "family": info.family,
-                        "remediation": info.family.remediation(),
-                    })
-                });
-            failures.push(json!({
-                "event_id": record.code,
-                "time": record.time_iso,
-                "time_secs": record.time_secs,
-                "error_code": error_code.unwrap_or_default(),
-                "update_title": update_title.unwrap_or_default(),
-                "update_guid": data_text(record, "updateGuid").unwrap_or_default(),
-                "decoded": decoded,
-            }));
         }
-        let successes_after_last_failure = latest_failure.map_or(0, |latest| {
-            success_records
-                .iter()
-                .filter(|record| record.time_secs > latest)
-                .count()
-        });
-
-        Ok(json!({
-            "window_days": WINDOW_DAYS,
-            "channel": CHANNEL,
-            "failure_count": failures.len(),
-            "distinct_updates": titles.len(),
-            "latest_failure_time": latest_failure
-                .map(|secs| wfdiag_native_core::timestamp::Timestamp::from_secs(secs).to_iso_string()),
-            "successes_after_last_failure": successes_after_last_failure,
-            "success_count": success_records.len(),
-            "failures": failures,
-        }))
+        events.report().ok_or_else(|| {
+            anyhow::anyhow!("Windows Update history could not be read from either event log.")
+        })
     }
 
     fn windows_update_hotfix_summary(hotfixes: &[Value]) -> Value {
@@ -2564,8 +2532,11 @@ impl NativeDiagnostics {
         let month = parts.next()?.parse::<u32>().ok()?;
         let day = parts.next()?.parse::<u32>().ok()?;
         let year = parts.next()?.parse::<u32>().ok()?;
-        (parts.next().is_none() && (1..=12).contains(&month) && (1..=31).contains(&day))
-            .then_some(year * 10_000 + month * 100 + day)
+        (parts.next().is_none()
+            && (1970..=9999).contains(&year)
+            && (1..=12).contains(&month)
+            && (1..=31).contains(&day))
+        .then_some(year * 10_000 + month * 100 + day)
     }
 
     pub fn get_driver_verifier(&self) -> Result<Value> {

@@ -184,6 +184,27 @@ pub fn get_all_tasks() -> Vec<DiagnosticTask> {
             admin_required: false,
         },
         DiagnosticTask {
+            id: "boot_performance".to_string(),
+            name: "Startup Impact".to_string(),
+            description: "Measured boot durations and delays attributed to applications or services by Windows".to_string(),
+            category: "Performance".to_string(),
+            admin_required: true,
+        },
+        DiagnosticTask {
+            id: "power_status".to_string(),
+            name: "Battery and Power".to_string(),
+            description: "Current charge, battery status and reported time remaining".to_string(),
+            category: "Hardware".to_string(),
+            admin_required: false,
+        },
+        DiagnosticTask {
+            id: "media_devices".to_string(),
+            name: "Audio and Bluetooth".to_string(),
+            description: "Status and problem codes for sound, audio endpoints and Bluetooth devices".to_string(),
+            category: "Hardware".to_string(),
+            admin_required: false,
+        },
+        DiagnosticTask {
             id: "startup_command".to_string(),
             name: "Startup Commands".to_string(),
             description: "Programs that run at startup".to_string(),
@@ -440,6 +461,13 @@ pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
             "network_adapter" => diagnostics.get_native_network_adapters(),
             "printer" => diagnostics.run_wmi_query("Win32_Printer", None),
             "environment" => diagnostics.run_wmi_query("Win32_Environment", None),
+            "boot_performance" => diagnostics.get_boot_performance(),
+            "power_status" => diagnostics.run_wmi_custom_query(
+                "SELECT BatteryStatus, EstimatedChargeRemaining, EstimatedRunTime, TimeOnBattery FROM Win32_Battery", None,
+            ),
+            "media_devices" => diagnostics.run_wmi_custom_query(
+                "SELECT Name, PNPClass, Status, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass='MEDIA' OR PNPClass='AudioEndpoint' OR PNPClass='Bluetooth'", None,
+            ),
             "startup_command" => diagnostics.run_wmi_query("Win32_StartupCommand", None),
             "system_driver" => diagnostics.run_wmi_query("Win32_SystemDriver", None),
             "systeminfo" => diagnostics.get_native_system_info(),

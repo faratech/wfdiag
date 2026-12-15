@@ -155,6 +155,18 @@ impl Timestamp {
         let minute = field(14..16, "minute")?;
         let second = field(17..19, "second")?;
 
+        // A malformed installation date must not roll into a different
+        // month on the timeline or underflow the day-of-year arithmetic.
+        let last_day = match month {
+            4 | 6 | 9 | 11 => 30,
+            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+            2 => 28,
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            _ => 0,
+        };
+        if !(1..=last_day).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+            return Err(DiagError::internal("Invalid calendar date or time".to_owned()).into());
+        }
         // Convert to Unix timestamp
         let days = ymd_to_days(year, month, day);
         let secs =
@@ -350,6 +362,20 @@ mod tests {
             Timestamp::from_iso_string("2026-06-12T15:30:45.1234567-07:00").unwrap(),
             Timestamp::from_iso_string("2026-06-12T22:30:45Z").unwrap()
         );
+    }
+
+    #[test]
+    fn empty_or_impossible_calendar_fields_are_not_dates() {
+        for value in [
+            "2026-03-00T00:00:01Z",
+            "2026-02-29T00:00:00Z",
+            "2024-04-31T00:00:00Z",
+            "2024-00-01T00:00:00Z",
+            "2024-01-01T24:00:00Z",
+        ] {
+            assert!(Timestamp::from_iso_string(value).is_err());
+        }
+        assert!(Timestamp::from_iso_string("2024-02-29T00:00:00Z").is_ok());
     }
 
     #[test]

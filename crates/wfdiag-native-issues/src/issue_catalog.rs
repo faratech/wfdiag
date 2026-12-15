@@ -304,7 +304,7 @@ pub fn catalog() -> &'static [IssueSpec] {
             default_severity: IssueSeverity::Warning,
             title: "Windows Update Keeps Failing",
             ok_title: "Windows Update Installs",
-            ok_description: "No Windows Update installation failed in the last 30 days without a later success.",
+            ok_description: "No unresolved Windows Update failure was found in the checked 30-day window.",
             recommendation: "Run the suggested fix, then open Windows Update and check for updates again. If the same code returns, note it when asking for help.",
             source_tasks: &["windows_update_events"],
             remediation_id: Some("windows_update_reset"),
@@ -777,6 +777,15 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             });
     }
     match id {
+        "windows_update_failing" => {
+            ctx.cached_task_json("windows_update_events")
+                .is_some_and(|value| {
+                    value["incomplete"] != true
+                        && (value.get("successes").is_some()
+                            || det::json_u64(&value["successes_after_last_failure"]) == Some(0)
+                            || value["failures"].as_array().is_some_and(Vec::is_empty))
+                })
+        }
         "low_disk_space" => ctx.cached_task_json("logical_disk").is_some_and(|report| {
             report.as_array().is_some_and(|disks| {
                 disks
@@ -1022,18 +1031,25 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .is_some(),
         "windows_update_failing" => {
             let events = object("windows_update_events")?;
-            events
-                .get("failures")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|failures| {
-                    failures.iter().all(|failure| {
-                        failure
-                            .get("error_code")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some()
-                            && failure.get("time_secs").is_some_and(numeric)
+            events.get("incomplete").is_none_or(|flag| flag == false)
+                && events.get("successes").is_none_or(|successes| {
+                    successes.as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .all(|row| row.get("time_secs").is_some_and(numeric))
                     })
                 })
+                && events
+                    .get("failures")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|failures| {
+                        failures.iter().all(|failure| {
+                            failure
+                                .get("error_code")
+                                .and_then(serde_json::Value::as_str)
+                                .is_some()
+                                && failure.get("time_secs").is_some_and(numeric)
+                        })
+                    })
                 && events
                     .get("successes_after_last_failure")
                     .is_some_and(numeric)

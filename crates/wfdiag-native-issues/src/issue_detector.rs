@@ -280,19 +280,46 @@ pub fn detect_pending_windows_updates(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
-/// Fires when an update failed in the window and nothing installed after it;
-/// the newest failure's error family picks the remediation.
+/// Only a later success for the same update resolves an identified failure.
+pub(crate) fn update_recovered(events: &Value, failure: &Value) -> bool {
+    let Some(successes) = events.get("successes") else {
+        // Earlier collectors reported only this aggregate. Keep their contract
+        // when replaying history. Never use the aggregate for per-update data.
+        return json_u64(&events["successes_after_last_failure"]).is_some_and(|n| n > 0);
+    };
+    let Some(failed_at) = json_u64(&failure["time_secs"]) else {
+        return false;
+    };
+    let field = |row: &Value, key: &str| {
+        row[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    successes.as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            if !json_u64(&row["time_secs"]).is_some_and(|s| s > failed_at) {
+                return false;
+            }
+            match (field(failure, "update_guid"), field(row, "update_guid")) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+                _ => field(failure, "update_title")
+                    .is_some_and(|title| field(row, "update_title").as_ref() == Some(&title)),
+            }
+        })
+    })
+}
+
 pub fn detect_windows_update_failing(ctx: &DetectCtx) -> Option<Detection> {
     use crate::evidence::windows_update::{decode_hresult, format_code, parse_error_code};
 
     let events = task_object(ctx, "windows_update_events")?;
     let failures = events["failures"].as_array()?;
-    if failures.is_empty() || json_u64(&events["successes_after_last_failure"])? > 0 {
-        return None;
-    }
     let newest = failures
         .iter()
-        .max_by_key(|failure| failure["time_secs"].as_i64().unwrap_or(i64::MIN))?;
+        .filter(|failure| !update_recovered(&events, failure))
+        .max_by_key(|failure| json_u64(&failure["time_secs"]))?;
     let raw_code = newest["error_code"].as_str().unwrap_or_default();
     let decoded = parse_error_code(raw_code).map(decode_hresult);
     let title = newest["update_title"]
@@ -302,7 +329,7 @@ pub fn detect_windows_update_failing(ctx: &DetectCtx) -> Option<Detection> {
     let window_days = json_u64(&events["window_days"]).unwrap_or(30);
     let description = match decoded {
         Some(info) => format!(
-            "Windows Update failed to install {title} with {} ({}): {} Cause: {}. {} failure(s) in the last {window_days} days and nothing installed since.",
+            "Windows Update failed to install {title} with {} ({}): {} Cause: {}. {} failure(s) in the last {window_days} days. This update has no matching later success.",
             format_code(info.code),
             info.name,
             info.plain,
@@ -310,7 +337,7 @@ pub fn detect_windows_update_failing(ctx: &DetectCtx) -> Option<Detection> {
             failures.len()
         ),
         None => format!(
-            "Windows Update failed to install {title} ({}). {} failure(s) in the last {window_days} days and nothing installed since.",
+            "Windows Update failed to install {title} ({}). {} failure(s) in the last {window_days} days. This update has no matching later success.",
             if raw_code.is_empty() {
                 "no error code"
             } else {
@@ -626,18 +653,28 @@ const BSOD_REMEDIATIONS: [&str; 4] = [
     "sfc_scannow",
 ];
 
+/// Prefer the recorded bugcheck instant. Copying a dump to a new directory
+/// changes its creation date, not the date of the original incident.
+pub(crate) fn dump_time(dump: &Value) -> Option<i64> {
+    dump["bugcheck"]["crash_time"]
+        .as_str()
+        .and_then(|s| crate::Timestamp::from_iso_string(s).ok())
+        .map(|t| t.secs)
+        .or_else(|| json_u64(&dump["created"]).and_then(|created| i64::try_from(created).ok()))
+        .filter(|secs| *secs > 0)
+}
+
 pub fn detect_bsod_recent(ctx: &DetectCtx) -> Option<Detection> {
     let minidump = task_object(ctx, "minidump")?;
     let dumps = minidump["dumps"].as_array()?;
     let thirty_days_ago = ctx.now.secs - 30 * 24 * 3600;
-    let created_secs = |dump: &Value| {
-        dump["created"]
-            .as_i64()
-            .or_else(|| json_u64(&dump["created"]).and_then(|created| i64::try_from(created).ok()))
-    };
     let recent: Vec<&Value> = dumps
         .iter()
-        .filter(|dump| created_secs(dump).is_some_and(|created| created >= thirty_days_ago))
+        .filter(|dump| {
+            dump_time(dump).is_some_and(|created| {
+                (thirty_days_ago..=ctx.now.secs.saturating_add(300)).contains(&created)
+            })
+        })
         .collect();
     if recent.is_empty() {
         return None;
@@ -646,7 +683,7 @@ pub fn detect_bsod_recent(ctx: &DetectCtx) -> Option<Detection> {
     let newest = recent
         .iter()
         .copied()
-        .max_by_key(|dump| created_secs(dump).unwrap_or(i64::MIN))?;
+        .max_by_key(|dump| dump_time(dump).unwrap_or(i64::MIN))?;
     let bugcheck = &newest["bugcheck"];
     let Some(name) = bugcheck["name"].as_str() else {
         return Some(Detection::new(format!(
@@ -977,7 +1014,7 @@ pub fn detect_startup_bloat(ctx: &DetectCtx) -> Option<Detection> {
     let entries = task_array(ctx, "startup_command")?;
     if entries.len() > 15 {
         return Some(Detection::new(format!(
-            "{} programs launch at startup, which slows boot and idles resources.",
+            "{} startup entries are registered. Check the measured boot delays to identify any impact.",
             entries.len()
         )));
     }
