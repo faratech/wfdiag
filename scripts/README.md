@@ -169,6 +169,7 @@ before running live-provider tests.
 | `live-system` | `test-reactor-live-system.ps1` | fixture-free live Diagnostics at 1440x1000; machine/OS/elevation/architecture UIA projection, footer version, browserless module state |
 | `about` | `test-reactor-about-parity.ps1` | Current Store build and matching x64 or ARM64 validation build, identity, UI Automation, pixel and focus checks |
 | `flows` | `test-reactor-ai-flows.ps1`, `test-reactor-chat.ps1`, `test-reactor-report.ps1`, `test-reactor-remediation.ps1` | hermetic AI lane (isolated settings + mock provider: streaming chat, mid-stream Stop, the exact-ten tool contract, a real `list_remediations` returning `open_disk_cleanup`, streamed report, forced Regenerate) plus the supplemental live-provider suites |
+| `roadmap` | `test-reactor-roadmap.ps1` | wide light and compact dark guided flows, with separate evidence tied to the executable, architecture and version |
 | `visual` | `capture-reactor-variants.ps1` + `check-variants.py` (run-local manifest), `test-reactor-process-refresh-parity.ps1` | theme and reduced-motion variants over deterministic fixtures, the open rendering-defect list, and the Processes refresh triptych |
 | `x64` | `test-reactor-x64.ps1` | Native x64 checks or explicitly identified emulation on ARM64 |
 | `readiness` | `check-reactor-readiness.py` | the manifest gates |
@@ -194,12 +195,16 @@ contract and returns a fingerprint of the scan evidence for report comparison.
 Run these on an interactive Windows desktop with the self-contained validation build. Use a fresh output directory. The first command covers all symptom choices. The compact run uses one focused check to exercise the same controls.
 
 ```powershell
+.\scripts\validate-reactor.ps1 -Suite roadmap -Executable $exe
+# The two underlying passes can also be run individually.
 .\scripts\test-reactor-roadmap.ps1 -Executable $exe -AllProfiles -Theme light -Width 1360 -Height 950
 .\scripts\test-reactor-roadmap.ps1 -Executable $exe -Theme dark -Width 780 -Height 720
 .\scripts\test-reactor-ai-flows.ps1 -Executable $exe
 ```
 
-The roadmap suite disables history, automatic fixes, AI and external connectivity tests in a temporary settings file. It checks health navigation, recheck, private notes, timeline, sharing exclusions, offline assistance, recording and pressure alert controls. It cancels before delivery. The AI suite additionally declines one disclosure, then checks a summary-only conversation with a local mock server. Never approve a real installation, external provider transmission or repair during this test.
+The **roadmap** suite also runs in **all** and the hosted validation workflow when UI suites are selected. Both layouts must complete against the same executable. The runner checks the binary identity, viewports, every requested profile, the seven health areas, required interactions and clean shutdown. A missing report fails the run. The keyboard regression suite separately records unavailable foreground focus as unverified and refuses to send input without checking ownership.
+
+The roadmap suite disables history, automatic fixes, AI and external connectivity tests in a temporary settings file. It checks health navigation, both diagnostic views, recheck, private notes, timeline, forum editing, sharing exclusions, offline assistance, recording and pressure alert controls. It cancels before delivery. The AI suite additionally declines one disclosure, then checks a summary-only conversation with a local mock server. Never approve a real installation, external provider transmission or repair during this test.
 
 ## Native Reactor visual capture
 

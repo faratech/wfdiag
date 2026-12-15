@@ -2,12 +2,12 @@
 
 ## Version 2.6.3
 
-- Pick a symptom or check everything. PC health shows which checks ran, what changed and which step to try next.
-- Keep private notes and review repair results in a troubleshooting session. Compare crashes, updates and other events on the timeline.
-- Record up to two minutes of performance data, mark slowdowns and optionally turn on sustained resource alerts.
-- Review startup timing and battery capacity where Windows provides them.
-- Preview a report before sharing and choose which sections it includes.
-- Ask for a simple explanation or a deeper investigation from a reviewed summary. Optional local Ollama setup is available on supported PCs.
+- Choose a symptom and switch between Simplified and Advanced views. See which findings are confirmed and what still needs checking.
+- Pick the affected device, try a one-time connection test or continue a saved session after a restart.
+- Compare with a known-good scan. Review private notes, verified repairs and changes in startup time or battery capacity.
+- Record a slowdown, mark the moment and see what changed around it. Optional alerts flag sustained pressure.
+- Edit a WindowsForum draft and preview the exact content before sharing.
+- Get an explanation from a reviewed summary. Optional local Ollama setup is available on supported PCs.
 
 ---
 

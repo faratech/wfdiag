@@ -79,7 +79,8 @@ AppService::start(config: AppConfig, ports: AppPorts) -> Result<(Self, AppEventR
 
 `AppCommand` variants (`crates/wfdiag-app/src/command.rs`) — *lifecycle*: `Start`,
 `WindowVisibility`, `Shutdown`; *scan/issues*: `StartScan`, `StartTargetedScan`, `CancelScan`,
-`RefreshIssues`; *history*: `ListHistory`, `LoadHistoryScan`, `CompareHistory`,
+`RefreshIssues`, `AnswerFollowUp`, `ChooseCaseDevice`, `CheckAfterRestart`,
+`DismissRestartCheck`, `ResumeCase`, `RecheckCase`, `UpdateCase`; *history*: `SetKnownGood`, `ListHistory`, `LoadHistoryScan`, `CompareHistory`,
 `CompareCurrentToLatest`, `HistoryTaskDiff`, `SaveHistoryLabel`, `SaveHistoryTags`,
 `HistoryTrends`, `ClearHistory`; *monitor*: `MonitorRefresh`, `SetMonitorPaused`,
 `SetMonitorDemand`, `RequestProcessPage`, `RequestNetworkConnections`, `RequestProcessDetail`; *provider*: `RequestProviderStatus`,
@@ -169,7 +170,7 @@ python3 scripts/bump-version.py 2.5.9 [--dry-run]
 ```
 
 Windows-only (PowerShell, real hardware):
-`scripts/validate-reactor.ps1 -Suite startup|live-system|about|flows|visual|x64|readiness|gates|all`
+`scripts/validate-reactor.ps1 -Suite startup|live-system|about|flows|roadmap|visual|x64|readiness|gates|all`
 (reports land in `validation-reports/`), `capture-reactor-baselines.ps1`,
 `capture-reactor-variants.ps1`, and the focused `test-reactor-*.ps1` suites.
 
@@ -304,6 +305,7 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   `#[serde(default, skip_serializing)]`; only `*_api_key_set` booleans persist. Storage is
   one current-user DPAPI entry per provider via the closed `ProviderKeyId` set
   (`crates/wfdiag-native-settings/src/persistence.rs`).
+* **Follow-up checks** are scoped to the current offer. A one-time connectivity approval applies to `network_path` only and never reaches AI tool permissions or settings. Restart verdicts need a new boot observation and fresh sources. Resuming a case never replays an action.
 * **Scan history** uses a versioned envelope: `VERSION_DPAPI = 2` (current-user DPAPI
   ciphertext) on Windows, with a *distinctly versioned* plaintext envelope on non-Windows dev
   hosts so the two can never be confused. Writes are atomic (`crates/wfdiag-native-core/src/fs_atomic.rs`).

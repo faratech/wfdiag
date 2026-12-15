@@ -15,25 +15,25 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 ### **Core Capabilities**
 - **52 Diagnostic Tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance, and debugging
 - **Guided checks** for eleven common symptoms, plus a complete inventory
-- **PC health** with seven areas, evidence coverage, changes and a recommended next step
-- **Live Monitor** with a two-minute performance recorder, slowdown markers and optional pressure alerts
+- **PC health** with seven areas, simplified and advanced views, confidence labels and a suggested next check
+- **Live Monitor** with a two-minute recorder, comparisons around each slowdown mark and optional pressure alerts
 - **Encrypted Scan History** protected for the current Windows user with DPAPI
 - **37 Deterministic Issue Rules** with explicit verified, detected, and unknown outcomes
 - **Tiered Remediation** with backend-enforced confirmation for repair operations
 - **Safe-fix automation** (opt-in, off by default): one-click safe fixes run after each scan or on demand ("Fix safe issues now"); repairs always wait for your confirmation
 - **Optional assistant actions** can run eligible safe fixes with your permission. Each issue recheck reports whether the issue cleared, is still detected, or could not be verified.
 - **Root cause first**: symptoms rank below the issue they follow from and say so; unverified checks can be re-collected with one click; every action and automation decision lands in an audit trail (`%LOCALAPPDATA%\WFDiag\logs\actions.jsonl`)
-- **Scan History & Comparison** with intelligent change detection
+- **Scan History & Comparison** with a known-good reference and boot, battery and recurring pressure trends
 - **Process Explorer** with backend filtering, sorting, pagination, pause, and detail lookup
 - **Multiple Export Formats** (JSON, text, HTML, and forum-friendly text)
 
 ### Troubleshoot your PC without setting up AI
 
 1. Choose a symptom in **Diagnostics**, run **Quick Scan** for a general check, or choose **Check everything** for a full scan. Your administrator permissions and connectivity preferences apply throughout.
-2. Open **PC health** to see what needs attention. Each area shows how many checks have evidence. Select an area to recheck it. **Results** shows the underlying task output.
+2. Open **PC health** to see what needs attention. Switch between Simplified and Advanced. Each area shows how many checks have evidence. Select an area to recheck it. **Results** shows the underlying task output.
 3. Use **Sessions** to record what you tried and whether the symptom went away. A recheck verifies a specific finding. The app distinguishes a successful command, a tool handoff, a required restart and a verified result.
 4. For an intermittent problem, choose **Record a slowdown** in **Live Monitor**, reproduce the problem and mark the moment. Compare the summary with the **Timeline** and previous scans in **History**.
-5. Use **Review sharing** to prepare a forum post. Review the exact report and remove sections before copying or opening a draft. Public and Support summaries exclude raw output and local notes. **Private file** includes raw diagnostic data and should stay on your device.
+5. Use **Review sharing** to prepare a forum post. Edit the forum title, timing and attempted steps, then review the exact report before copying or opening a draft. Public and Support summaries exclude raw output and local notes. **Private file** includes raw diagnostic data and should stay on your device.
 
 See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
 
@@ -152,7 +152,8 @@ Auto routing is local-first: Aion Instruct → Phi Silica → Foundry Local → 
 
 ### **v2.6.3 (Current) - Release candidate**
 - Start from a symptom, review PC health, keep a troubleshooting session and recheck the results of a repair.
-- Record slowdowns, inspect nearby incidents, and review Windows Update failures, crash codes, startup delays and battery capacity.
+- Offer a one-time connection check, device selection and follow-up measurements after a restart. Failed rechecks preserve the last trustworthy reading as historical evidence.
+- Compare with the session you resumed or an explicitly selected known-good scan. Inspect trends, slowdown windows and nearby incidents.
 - Preview selected report sections, choose how much to share with the assistant, and optionally set up a local model.
 - This is the source version under validation. See [published releases](https://github.com/faratech/wfdiag/releases) for downloadable builds.
 
