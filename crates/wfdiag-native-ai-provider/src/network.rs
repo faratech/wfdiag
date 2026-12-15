@@ -20,6 +20,27 @@ pub fn normalize_base_url(endpoint: &str) -> Option<String> {
     }
 }
 
+/// Classify only literal loopback hosts or localhost as a device endpoint.
+/// This is for a privacy disclosure, never a permission to contact a URL.
+#[must_use]
+pub fn is_loopback_endpoint(endpoint: &str) -> bool {
+    let Ok(url) = url::Url::parse(endpoint) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
 /// Blocking TCP reachability probe used only from a background worker.
 #[must_use]
 pub fn probe_http_endpoint(base: &str) -> bool {

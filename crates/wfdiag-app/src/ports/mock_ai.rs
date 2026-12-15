@@ -122,6 +122,7 @@ struct ChatScriptState {
     resolve_errors: HashMap<String, String>,
     resolved: Vec<AIProvider>,
     prompts: Vec<String>,
+    requests: Vec<ChatRequest>,
     hold: Option<CancellationToken>,
 }
 
@@ -168,6 +169,12 @@ impl ScriptedChat {
         lock(&self.state).resolved.clone()
     }
 
+    /// All transport request envelopes, for testing disclosure and tool scope.
+    #[must_use]
+    pub fn requests(&self) -> Vec<ChatRequest> {
+        lock(&self.state).requests.clone()
+    }
+
     /// Every user prompt the transport saw.
     #[must_use]
     pub fn prompts(&self) -> Vec<String> {
@@ -198,6 +205,7 @@ impl ChatProvider for ScriptedChatProvider {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatTurn, String>> + Send + 'a>>
     {
         Box::pin(async move {
+            lock(&self.script.state).requests.push(request.clone());
             if let Some(last) = request.messages.last() {
                 lock(&self.script.state).prompts.push(last.content.clone());
             }

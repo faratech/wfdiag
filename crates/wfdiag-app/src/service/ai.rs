@@ -328,7 +328,7 @@ impl AppService {
             ai_enabled: self.snapshot.settings.ai_enabled,
             provider_loading: self.snapshot.provider_loading,
             provider_status: self.snapshot.provider_status.as_ref(),
-            scan_busy: self.scan.is_busy(),
+            scan_busy: self.scan.is_busy() || self.issues.pending().is_some(),
             chat_busy: self.chat_pending.is_some(),
             report_busy: self.report_pending.is_some(),
         }
@@ -340,7 +340,9 @@ impl AppService {
     fn ensure_pending_intent_scan(&mut self, intent: &PendingAiIntent) -> bool {
         let needs_scan = self.scan.snapshot().results.is_empty()
             && match intent {
-                PendingAiIntent::Chat { prompt } => requires_scan_data(prompt),
+                PendingAiIntent::Chat { prompt } => {
+                    !self.snapshot.ai.summary_only && requires_scan_data(prompt)
+                }
                 PendingAiIntent::Report { .. } => true,
             };
         if !needs_scan {
@@ -666,7 +668,7 @@ impl AppService {
         self.queue.mark_changes(crate::SnapshotChanges::PROVIDERS);
     }
 
-    fn provider_status(&self) -> Option<&AIProviderStatus> {
+    pub(super) fn provider_status(&self) -> Option<&AIProviderStatus> {
         self.snapshot
             .provider_status
             .as_ref()
@@ -727,8 +729,13 @@ impl AppService {
         }
         // A question about *this* PC needs evidence. A general Windows
         // question does not justify running diagnostics on the user's machine.
-        if requires_scan_data(&prompt) && self.scan.snapshot().results.is_empty() {
-            let scan_busy = self.scan.is_busy();
+        if !self.snapshot.ai.summary_only
+            && requires_scan_data(&prompt)
+            && (self.scan.snapshot().results.is_empty()
+                || self.scan.is_busy()
+                || self.issues.pending().is_some())
+        {
+            let scan_busy = self.scan.is_busy() || self.issues.pending().is_some();
             let outcome = self.park_intent(
                 &PendingAiIntent::Chat {
                     prompt: prompt.clone(),
@@ -747,7 +754,7 @@ impl AppService {
         self.begin_chat_turn(prompt)
     }
 
-    fn begin_chat_turn(&mut self, prompt: String) -> DispatchOutcome {
+    pub(super) fn begin_chat_turn(&mut self, prompt: String) -> DispatchOutcome {
         let Some(status) = self.provider_status().cloned() else {
             let reason = self.provider_not_ready("sending");
             return DispatchOutcome::Rejected(reason);
@@ -762,10 +769,24 @@ impl AppService {
             let reason = self.provider_not_ready("sending");
             return DispatchOutcome::Rejected(reason);
         };
+        if let Some(outcome) = self.review_request(
+            super::review::Work::Chat(attempt.prompt.clone()),
+            attempt.current_provider,
+        ) {
+            return outcome;
+        }
         // The prompt and the tool evidence are captured once, when the turn
         // is first sent (domain/consent.rs): every fallback retry answers
         // the same question against the same evidence.
-        attempt.evidence = self.chat_tool_snapshot();
+        if self.snapshot.ai.summary_only {
+            attempt.preference = parse_provider_preference(&attempt.current_provider.to_string());
+            attempt.evidence = ChatToolSnapshot {
+                mode: crate::ports::chat_tools::EvidenceMode::SummaryOnly,
+                ..ChatToolSnapshot::default()
+            };
+        } else {
+            attempt.evidence = self.chat_tool_snapshot();
+        }
         self.chat_turn = Some(turn);
         self.snapshot.ai.chat = crate::snapshot_ai::ChatSnapshot::default();
         if self.dispatch_chat_attempt(None, attempt) {
@@ -874,6 +895,7 @@ impl AppService {
         self.chat_pending = None;
         self.chat_attempt = None;
         self.chat_consent = None;
+        self.snapshot.ai.summary_only = false;
         self.chat_policy_write = None;
         if self
             .pending_intent
@@ -1039,6 +1061,7 @@ impl AppService {
             })
         });
         ChatToolSnapshot {
+            mode: crate::ports::chat_tools::EvidenceMode::Diagnostic,
             system_overview,
             scan: chat_scan,
             current_history_scan,
@@ -1111,8 +1134,11 @@ impl AppService {
                 self.workers.ai_error("report"),
             ));
         }
-        if self.scan.snapshot().results.is_empty() {
-            let scan_busy = self.scan.is_busy();
+        if self.scan.snapshot().results.is_empty()
+            || self.scan.is_busy()
+            || self.issues.pending().is_some()
+        {
+            let scan_busy = self.scan.is_busy() || self.issues.pending().is_some();
             let outcome = self.park_intent(
                 &PendingAiIntent::Report { force_refresh },
                 if scan_busy {
@@ -1148,7 +1174,7 @@ impl AppService {
         }
     }
 
-    fn begin_report(&mut self, force_refresh: bool) -> DispatchOutcome {
+    pub(super) fn begin_report(&mut self, force_refresh: bool) -> DispatchOutcome {
         let Some(status) = self.provider_status().cloned() else {
             let reason = self.provider_not_ready("generating");
             return DispatchOutcome::Rejected(reason);
@@ -1170,6 +1196,17 @@ impl AppService {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let provider = self.effective_ai_provider(&status);
+        let preference = parse_provider_preference(&self.snapshot.settings.preferred_ai_provider);
+        let actual = wfdiag_native_ai_report::choose_report_provider(
+            preference,
+            provider,
+            next_auto_route(preference, &[provider], status.availability()),
+        );
+        if let Some(outcome) =
+            self.review_request(super::review::Work::Report(force_refresh), actual)
+        {
+            return outcome;
+        }
         let generation = ReportGeneration {
             scan: ReportScan {
                 session_id: session_id.clone(),
@@ -1361,6 +1398,12 @@ impl AppService {
             Ok(route) => route,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
+        if let Some(outcome) = self.review_request(
+            super::review::Work::Task(task_id.clone(), force_refresh),
+            route.provider,
+        ) {
+            return outcome;
+        }
         self.workers
             .ensure_optional("analysis", &self.ports, &self.settings_service, &self.queue);
         let Some(runtime) = self.workers.analysis.as_ref() else {
@@ -1472,6 +1515,12 @@ impl AppService {
             Ok(route) => route,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
+        if let Some(outcome) = self.review_request(
+            super::review::Work::Prioritize(force_refresh),
+            route.provider,
+        ) {
+            return outcome;
+        }
         self.workers
             .ensure_optional("analysis", &self.ports, &self.settings_service, &self.queue);
         let Some(runtime) = self.workers.analysis.as_ref() else {
@@ -1539,6 +1588,9 @@ impl AppService {
         if route.provider == AIProvider::None || !route.availability.contains(route.provider) {
             let reason = self.provider_not_ready("proposing a fix plan");
             return DispatchOutcome::Rejected(reason);
+        }
+        if let Some(outcome) = self.review_request(super::review::Work::Plan, route.provider) {
+            return outcome;
         }
         let snapshot = self.action_snapshot();
         self.workers

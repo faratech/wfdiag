@@ -77,9 +77,9 @@ pub use model_catalog::{
 };
 pub use network::{
     OLLAMA_DEFAULT_ENDPOINT, ReqwestOllamaSource, TcpCustomEndpointSource,
-    discover_ollama_endpoint, list_ollama_models, normalize_base_url, ollama_model_supports_tools,
-    parse_ollama_capabilities, parse_ollama_tags, probe_http_endpoint, probe_http_endpoint_async,
-    resolve_ollama_model,
+    discover_ollama_endpoint, is_loopback_endpoint, list_ollama_models, normalize_base_url,
+    ollama_model_supports_tools, parse_ollama_capabilities, parse_ollama_tags, probe_http_endpoint,
+    probe_http_endpoint_async, resolve_ollama_model,
 };
 pub use provider_config::{ResolvedProviderConfig, resolve_chatgpt_config};
 pub use subscription_spec::{

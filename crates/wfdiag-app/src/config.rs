@@ -28,6 +28,8 @@ pub struct AppConfig {
     pub event_capacity: usize,
     /// Whether live monitoring starts with the service.
     pub start_monitor: bool,
+    /// Interactive hosts review remote requests before a provider sees data.
+    pub interactive_ai_review: bool,
     /// How much telemetry the collector gathers.
     pub monitor_profile: MonitorProfileKind,
     /// How long a worker reply may take.
@@ -51,6 +53,7 @@ impl Default for AppConfig {
                 .expect("the shipping diagnostic capacity is non-zero"),
             event_capacity: 1024,
             start_monitor: false,
+            interactive_ai_review: false,
             monitor_profile: MonitorProfileKind::SystemOnly,
             reply_timeout: DEFAULT_REPLY_TIMEOUT,
             reply_poll_interval: DEFAULT_REPLY_POLL_INTERVAL,
@@ -77,6 +80,14 @@ impl AppConfig {
     #[must_use]
     pub fn with_history_dir(mut self, directory: impl Into<PathBuf>) -> Self {
         self.history_storage_dir = Some(directory.into());
+        self
+    }
+
+    /// Require a scoped review before sending a remote request. Hosts using
+    /// this mode display the review in the snapshot and return a decision.
+    #[must_use]
+    pub const fn with_interactive_ai_review(mut self) -> Self {
+        self.interactive_ai_review = true;
         self
     }
 

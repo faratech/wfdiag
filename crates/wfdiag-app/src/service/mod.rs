@@ -22,6 +22,7 @@
 mod ai;
 mod cases;
 mod performance;
+mod review;
 
 use crate::command::{
     AppCommand, DispatchOutcome, ProviderCredentialCommand, RejectReason, UpdateCheckReason,
@@ -305,6 +306,7 @@ pub struct AppService {
     /// Versions the committed evidence a proposal or a ranking is bound to.
     evidence_generations: Generations,
     evidence_generation: Generation,
+    ai_review: review::ReviewState,
     chat_turns: RequestIds,
     chat_turn: Option<RequestId>,
     chat_pending: Option<RequestId>,
@@ -429,6 +431,7 @@ impl AppService {
             terminating: false,
             evidence_generations: Generations::new(),
             evidence_generation: Generation::from_raw(0),
+            ai_review: review::ReviewState::default(),
             chat_turns: RequestIds::new(),
             chat_turn: None,
             chat_pending: None,
@@ -490,7 +493,9 @@ impl AppService {
             | AppCommand::RequestProcessPage(_)
             | AppCommand::RequestNetworkConnections
             | AppCommand::RequestProcessDetail { .. } => crate::SnapshotChanges::MONITOR,
-            AppCommand::ChatSend { .. }
+            AppCommand::PrepareCaseHelp { .. }
+            | AppCommand::ReviewAiRequest { .. }
+            | AppCommand::ChatSend { .. }
             | AppCommand::ChatCancel
             | AppCommand::ChatReset
             | AppCommand::CloudFallbackDecision { .. } => crate::SnapshotChanges::AI_CHAT,
@@ -613,6 +618,8 @@ impl AppService {
             AppCommand::RestartAsAdmin => self.restart_as_admin(),
 
             // ---- AI, remediation, and provider setup ----------------------
+            AppCommand::PrepareCaseHelp { beginner } => self.prepare_case_help(beginner),
+            AppCommand::ReviewAiRequest { accepted } => self.decide_ai_request(accepted),
             AppCommand::ChatSend { prompt } => self.chat_send(&prompt),
             AppCommand::ChatCancel => self.chat_cancel(),
             AppCommand::ChatReset => self.chat_reset(),
@@ -710,6 +717,7 @@ impl AppService {
         }
         let scan_phase_before_resume = self.snapshot.scan_phase;
         self.resume_pending_intent();
+        self.resume_case_review();
         // A resumed intent can start a scan inside this same drain (a parked
         // report request runs its Quick Scan here), and that begin pushes no
         // event — without this re-check the host renders one cycle with the

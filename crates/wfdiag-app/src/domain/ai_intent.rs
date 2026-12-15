@@ -136,6 +136,26 @@ pub fn requires_scan_data(prompt: &str) -> bool {
     if normalized.contains("in general") || normalized.contains("generally") {
         return false;
     }
+    // Generic composition requests have no reason to start a scan. Keep a
+    // request explicitly about this PC, its results or a previous scan tied
+    // to real evidence.
+    if ["write ", "compose ", "draft ", "translate ", "rewrite "]
+        .iter()
+        .any(|verb| normalized.starts_with(verb))
+        && ![
+            "my ",
+            "this pc",
+            "this machine",
+            "scan results",
+            "our computer",
+            "these results",
+            "diagnostic report",
+        ]
+        .iter()
+        .any(|reference| normalized.contains(reference))
+    {
+        return false;
+    }
     if normalized.starts_with("define ") {
         return false;
     }
@@ -292,6 +312,11 @@ mod tests {
         assert!(!requires_scan_data("  "));
         assert!(!requires_scan_data("Hello!"));
         assert!(!requires_scan_data("thanks"));
+        assert!(!requires_scan_data("Write a slow greeting."));
+        assert!(!requires_scan_data(
+            "Write a guide explaining Windows startup."
+        ));
+        assert!(requires_scan_data("Write a summary of my scan results"));
         assert!(!requires_scan_data(
             "How does Windows Update work in general?"
         ));

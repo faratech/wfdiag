@@ -136,6 +136,10 @@ pub struct FixPlanSnapshot {
 /// Every AI-derived projection.
 #[derive(Clone, Debug, Default)]
 pub struct AiSnapshot {
+    /// The request waiting for one explicit decision.
+    pub review: Option<AiReview>,
+    /// The conversation uses only reviewed summaries and typed follow-ups.
+    pub summary_only: bool,
     /// Agentic chat.
     pub chat: ChatSnapshot,
     /// The scan report.
@@ -150,6 +154,23 @@ pub struct AiSnapshot {
     pub pending_intent: Option<PendingAiIntent>,
     /// Why the waiting work cannot start.
     pub preparation_error: Option<String>,
+}
+
+/// User-visible scope of one AI request. Never contains credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiReview {
+    /// Provider selected for this request.
+    pub provider: wfdiag_native_ai_provider::AIProvider,
+    /// Current model name, when reported.
+    pub model: Option<String>,
+    /// Name of the requested operation.
+    pub purpose: &'static str,
+    /// Data and permissions used by the operation.
+    pub disclosure: String,
+    /// The question or summary the user can inspect.
+    pub prompt: Option<String>,
+    /// Whether accepting starts a fresh conversation with no tools.
+    pub case_help: bool,
 }
 
 /// The remediation read model.

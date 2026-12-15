@@ -51,9 +51,22 @@ pub struct ChatScanSnapshot {
     pub running: bool,
 }
 
+/// A reviewed conversation has a narrower evidence boundary than normal chat.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceMode {
+    /// Standard bounded, read-only diagnostic tools.
+    #[default]
+    Diagnostic,
+    /// Only the reviewed question and subsequent user turns.
+    SummaryOnly,
+}
+
 /// Everything one chat turn may read, captured once.
 #[derive(Clone, Debug, Default)]
 pub struct ChatToolSnapshot {
+    /// True for a reviewed, summary-only conversation. Suppresses the
+    /// catalog, tool execution and additional scan context in the worker.
+    pub mode: EvidenceMode,
     /// Host identity, rendered for the model.
     pub system_overview: Option<String>,
     /// The committed or in-flight scan.
@@ -125,6 +138,10 @@ impl AppChatTools {
 
 impl ChatTurnTools for AppChatTools {
     type Evidence = ChatToolSnapshot;
+
+    fn summary_only(&self, evidence: &Self::Evidence) -> bool {
+        evidence.mode == EvidenceMode::SummaryOnly
+    }
 
     fn catalog(&self, evidence: &Self::Evidence) -> BoundedToolCatalog {
         let tasks = self.ports.diagnostics.available_tasks();

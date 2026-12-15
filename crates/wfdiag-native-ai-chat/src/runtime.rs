@@ -85,6 +85,11 @@ pub trait ChatTurnTools: Send + 'static {
     /// Immutable evidence for one turn, assembled by the host.
     type Evidence: Send + 'static;
 
+    /// A reviewed summary turn must have no additional evidence or tools.
+    fn summary_only(&self, _evidence: &Self::Evidence) -> bool {
+        false
+    }
+
     /// Bounded catalog of the tools this turn may expose to the model.
     fn catalog(&self, evidence: &Self::Evidence) -> BoundedToolCatalog;
 
@@ -700,8 +705,9 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         };
         let caps = compat_caps(provider);
         let plan = plan_context(caps.context_budget_chars);
-        let tools_enabled = caps.supports_tools;
-        let scan_evidence = if tools_enabled {
+        let summary_only = self.tools.summary_only(&evidence);
+        let tools_enabled = caps.supports_tools && !summary_only;
+        let scan_evidence = if tools_enabled || summary_only {
             None
         } else {
             Some(self.tools.prompt_evidence(&evidence))
@@ -750,11 +756,13 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         .await;
         match outcome {
             Ok(TurnStatus::Completed { .. }) => {
-                if let Some(reason) = completed_scan_request_reason(
-                    tools_enabled,
-                    self.tools.scan_coverage(&evidence),
-                    &self.messages,
-                ) {
+                if !summary_only
+                    && let Some(reason) = completed_scan_request_reason(
+                        tools_enabled,
+                        self.tools.scan_coverage(&evidence),
+                        &self.messages,
+                    )
+                {
                     emitter.scan_request(&ScanRequestPayload {
                         session_id: CHAT_SESSION_ID.to_string(),
                         message_id,

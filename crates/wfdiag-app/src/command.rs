@@ -288,6 +288,16 @@ pub enum AppCommand {
     },
     /// Cancel the streaming chat turn.
     ChatCancel,
+    /// Prepare a new, summary-only conversation about the current case.
+    PrepareCaseHelp {
+        /// Explain in everyday language or investigate alternative causes.
+        beginner: bool,
+    },
+    /// Decide on the current evidence disclosure, once.
+    ReviewAiRequest {
+        /// Only an explicit acceptance can release the work to the provider.
+        accepted: bool,
+    },
     /// Start a new chat session.
     ChatReset,
     /// Answer a local-to-cloud fallback prompt.
