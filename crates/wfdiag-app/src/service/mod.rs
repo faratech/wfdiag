@@ -895,40 +895,23 @@ impl AppService {
             Ok(runtime) => runtime,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let task_ids = match task_ids {
-            Some(requested) => {
-                let available: Vec<String> = requested
-                    .into_iter()
-                    .filter(|task_id| {
-                        self.snapshot.catalog.iter().any(|task| {
-                            &task.id == task_id
-                                && task_runnable(
-                                    task,
-                                    self.snapshot.is_admin(),
-                                    self.snapshot.settings.network_tests_enabled,
-                                )
-                        })
-                    })
-                    .collect();
-                available
-            }
-            None => select_scan_tasks(
+        let (task_ids, skipped) = match task_ids {
+            Some(requested) => crate::domain::scan::targeted_tasks(
+                requested,
                 &self.snapshot.catalog,
-                kind,
                 self.snapshot.is_admin(),
-                self.snapshot.settings.quick_scan_tasks.as_deref(),
                 self.snapshot.settings.network_tests_enabled,
             ),
-        };
-        // Deduplicate preserving order: a duplicated id would make
-        // `evidence_is_complete` (which requires a unique expected set)
-        // unreachable and the scan would always report Incomplete.
-        let task_ids = {
-            let mut seen = std::collections::HashSet::new();
-            task_ids
-                .into_iter()
-                .filter(|task_id| seen.insert(task_id.clone()))
-                .collect::<Vec<String>>()
+            None => (
+                select_scan_tasks(
+                    &self.snapshot.catalog,
+                    kind,
+                    self.snapshot.is_admin(),
+                    self.snapshot.settings.quick_scan_tasks.as_deref(),
+                    self.snapshot.settings.network_tests_enabled,
+                ),
+                vec![],
+            ),
         };
         if task_ids.is_empty() {
             return DispatchOutcome::Rejected(RejectReason::Invalid {
@@ -947,6 +930,7 @@ impl AppService {
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
+        self.cases.skipped = skipped;
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
         self.after_scan_pending = None;
         if !targeted_rerun {

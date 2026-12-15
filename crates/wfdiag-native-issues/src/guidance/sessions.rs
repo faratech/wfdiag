@@ -1,6 +1,6 @@
 //! A compact case file accompanies the original encrypted scan. Rechecks
 //! update the case without rewriting the evidence the user originally saved.
-use super::{Insights, RuleState, Symptom, TimelineItem, issue_states};
+use super::{Coverage, Insights, Reading, RuleState, Symptom, TimelineItem, issue_states};
 use crate::{Issue, IssueStatus, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +98,8 @@ pub struct Case {
     pub full: bool,
     #[serde(default)]
     pub rechecks: Vec<Recheck>,
+    #[serde(default)]
+    pub last_readings: Vec<Reading>,
     pub rules: Vec<RuleState>,
     pub insights: Insights,
     #[serde(default)]
@@ -130,19 +132,22 @@ impl Case {
         issues: &[Issue],
         insights: Insights,
     ) -> Self {
-        Self {
+        let mut case = Self {
             session_id,
             at,
             symptom,
             full: false,
             rechecks: vec![],
+            last_readings: vec![],
             rules: issue_states(issues),
             insights,
             attempts: vec![],
             symptom_resolved: false,
             note: String::new(),
             recording: None,
-        }
+        };
+        case.initial_readings();
+        case
     }
     #[must_use]
     pub fn title(&self) -> &'static str {
@@ -150,12 +155,36 @@ impl Case {
     }
     /// Keep the outcome of each independent recheck even if a later one
     /// changes the same finding. Never mutate the original scan evidence.
-    pub fn recheck(&mut self, at: Timestamp, issues: &[Issue], insights: Insights) {
-        let previous = std::mem::replace(&mut self.rules, issue_states(issues));
+    pub fn recheck(
+        &mut self,
+        at: Timestamp,
+        issues: &[Issue],
+        insights: Insights,
+        mut coverage: Coverage,
+    ) {
+        let mut previous = std::mem::replace(&mut self.rules, issue_states(issues));
         let old = std::mem::replace(&mut self.insights, insights);
+        // An intervening failed read must not hide a subsequent verified recovery.
+        for last in &self.last_readings {
+            if coverage.collected.contains(&last.source) {
+                for (id, status) in &last.states {
+                    if let Some(rule) = previous.iter_mut().find(|r| {
+                        r.id == *id
+                            && matches!(r.status, IssueStatus::Unknown | IssueStatus::Skipped)
+                    }) {
+                        rule.status = *status;
+                    }
+                }
+            }
+        }
+        self.record_readings(at, &mut coverage);
         let mut changes = compare_states(&previous, &old, self);
         changes.truncate(12);
-        self.rechecks.push(Recheck { at, changes });
+        self.rechecks.push(Recheck {
+            at,
+            changes,
+            coverage: Some(coverage),
+        });
         let oldest = self.rechecks.len().saturating_sub(12);
         self.rechecks.drain(..oldest);
     }
@@ -362,6 +391,9 @@ impl Case {
             "Only {checked} of {} checks verified. Unchecked areas are unknown.",
             self.rules.len()
         ));
+        if let Some(coverage) = self.rechecks.last().and_then(|r| r.coverage.as_ref()) {
+            parts.push(format!("Latest recheck · {}", coverage.summary()));
+        }
         for code in self
             .insights
             .codes
@@ -392,6 +424,8 @@ impl Case {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recheck {
+    #[serde(default)]
+    pub coverage: Option<Coverage>,
     pub at: Timestamp,
     pub changes: Vec<Change>,
 }
@@ -453,10 +487,22 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
             items.push(TimelineItem {
                 at: recheck.at,
                 title: "Rechecked".into(),
-                detail: format!(
-                    "{} · {} comparable changes",
-                    current.title(),
-                    recheck.changes.len()
+                detail: recheck.coverage.as_ref().map_or_else(
+                    || {
+                        format!(
+                            "{} · {} comparable changes",
+                            current.title(),
+                            recheck.changes.len()
+                        )
+                    },
+                    |c| {
+                        format!(
+                            "{} · {} · {} changes",
+                            current.title(),
+                            c.summary(),
+                            recheck.changes.len()
+                        )
+                    },
                 ),
             });
             for delta in &recheck.changes {

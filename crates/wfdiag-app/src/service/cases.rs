@@ -5,7 +5,7 @@ use super::{
 };
 use crate::SnapshotChanges;
 use std::sync::Arc;
-use wfdiag_native_issues::guidance::{Attempt, Case, Insights, Outcome, issue_states};
+use wfdiag_native_issues::guidance::{Attempt, Case, Coverage, Insights, Outcome, issue_states};
 use wfdiag_native_remediation::{
     RemediationTier, remediation::FixCompletionStatus, runtime::ActionExecution,
 };
@@ -17,6 +17,7 @@ pub(super) struct CaseState {
     awaiting_save: Option<String>,
     pub(super) continuing: Option<Arc<Case>>,
     pub(super) rechecked: Vec<String>,
+    pub(super) skipped: Vec<String>,
 }
 
 impl AppService {
@@ -179,10 +180,22 @@ impl AppService {
                 current.rules = issue_states(&self.snapshot.issues);
                 current.insights = insights;
             } else {
+                let mut coverage = Coverage {
+                    skipped: std::mem::take(&mut self.cases.skipped),
+                    ..Coverage::default()
+                };
+                for id in &self.cases.rechecked {
+                    if scan.results.iter().any(|r| r.task_id == *id && r.success) {
+                        coverage.collected.push(id.clone());
+                    } else {
+                        coverage.failed.push(id.clone());
+                    }
+                }
                 current.recheck(
                     self.ports.environment.now(),
                     &self.snapshot.issues,
                     insights,
+                    coverage,
                 );
             }
             current

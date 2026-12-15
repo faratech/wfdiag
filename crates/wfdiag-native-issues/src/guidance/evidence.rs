@@ -25,6 +25,8 @@ pub struct TimelineItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default)]
+    pub source: String,
     pub key: String,
     pub value: String,
 }
@@ -88,7 +90,11 @@ impl Insights {
                     (disk_free_percent(disk), json_u64(&disk["FreeSpace"]))
                 {
                     let available = crate::evidence::size::format_bytes(free);
-                    out.observe(format!("Free space on {}", clean(drive)), available.clone());
+                    out.observe(
+                        "logical_disk",
+                        format!("Free space on {}", clean(drive)),
+                        available.clone(),
+                    );
                     out.detail(
                         Symptom::Space,
                         &format!("{} · {available} free", clean(drive)),
@@ -149,8 +155,12 @@ impl Insights {
         });
     }
 
-    fn observe(&mut self, key: String, value: String) {
-        self.observations.push(Observation { key, value });
+    fn observe(&mut self, source: &str, key: String, value: String) {
+        self.observations.push(Observation {
+            source: source.into(),
+            key,
+            value,
+        });
     }
 
     fn connectivity(&mut self, ctx: &DetectCtx<'_>) {
@@ -259,7 +269,11 @@ impl Insights {
             let mut names: Vec<_> = list.iter().filter_map(|r| string(&r["Name"])).collect();
             names.sort();
             names.dedup();
-            self.observe("Startup entries".into(), list.len().to_string());
+            self.observe(
+                "startup_command",
+                "Startup entries".into(),
+                list.len().to_string(),
+            );
             self.detail(
                 Symptom::Startup,
                 &format!("{} startup entries", list.len()),
@@ -299,7 +313,11 @@ impl Insights {
                 &format!("Last boot · {} s", ms / 1000),
                 format!("{} UTC. {comparison}", at.format("%Y-%m-%d %H:%M")),
             );
-            self.observe("Last boot duration".into(), format!("{} s", ms / 1000));
+            self.observe(
+                "boot_performance",
+                "Last boot duration".into(),
+                format!("{} s", ms / 1000),
+            );
         } else {
             self.detail(Symptom::Startup,"No measured boot duration","Windows did not report a recent boot duration. Startup entries alone cannot identify a delay.".into());
         }
@@ -321,7 +339,7 @@ impl Insights {
         }
     }
 
-    fn battery(&mut self, ctx: &DetectCtx<'_>) {
+    fn current_power(&mut self, ctx: &DetectCtx<'_>) {
         if let Some(status) = ctx.cached_task_json("power_status")
             && let Some(rows) = status.as_array()
         {
@@ -357,6 +375,10 @@ impl Insights {
                 );
             }
         }
+    }
+
+    fn battery(&mut self, ctx: &DetectCtx<'_>) {
+        self.current_power(ctx);
         let Some(value) = ctx.cached_task_json("battery_report") else {
             if ctx
                 .cached_task_json("power_status")
@@ -373,7 +395,11 @@ impl Insights {
         else {
             return;
         };
-        self.observe("Full charge vs design".into(), format!("{health:.0}%"));
+        self.observe(
+            "battery_report",
+            "Full charge vs design".into(),
+            format!("{health:.0}%"),
+        );
         let history = entries(&summary["battery_capacity_history"]);
         let text = history
             .last()
@@ -732,7 +758,7 @@ impl Insights {
                 }
             }
             for (name, version) in versions.into_iter().take(64) {
-                self.observe(format!("Driver · {name}"), version);
+                self.observe("drivers_list", format!("Driver · {name}"), version);
             }
         }
     }

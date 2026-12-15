@@ -430,8 +430,33 @@ impl DiagnosticsScreen {
                 )
                 .into(),
             );
-            if latest.changes.is_empty() {
-                views.push(text(p,"No change detected in comparable checks. Review any unverified areas above.").into());
+            if let Some(coverage) = &latest.coverage {
+                views.push(text(p, coverage.summary()).into());
+                for row in coverage.notices(|id| {
+                    self.catalog
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.name.clone())
+                }) {
+                    let mut details = vec![pair(p, row.title, row.detail)];
+                    if let Some(label) = row.retry {
+                        details.push(button(
+                            p,
+                            &label,
+                            vc.message(Message::Issues(
+                                crate::screens::issues::state::IssuesMsg::RunMissingChecks(vec![
+                                    row.id,
+                                ]),
+                            )),
+                        ));
+                    }
+                    views.push(panel(p, details));
+                }
+                if latest.changes.is_empty() {
+                    views.push(text(p, coverage.comparable_message()).into());
+                }
+            } else if latest.changes.is_empty() {
+                views.push(text(p, "No changes were recorded in this earlier recheck.").into());
             }
             for change in latest.changes.iter().take(6) {
                 let label = match change.kind {

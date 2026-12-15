@@ -1183,6 +1183,33 @@ pub const QUICK_DETECTION_SOURCE_TASK_IDS: [&str; 14] = [
     "defender_health",
 ];
 
+/// Keep a separate set of policy exclusions for a targeted recheck.
+/// Duplicated ids can never form a complete scan.
+pub(crate) fn targeted_tasks(
+    requested: Vec<String>,
+    catalog: &[DiagnosticTask],
+    admin: bool,
+    network: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut allowed = Vec::new();
+    let mut skipped = Vec::new();
+    for id in requested {
+        let Some(task) = catalog.iter().find(|task| task.id == id) else {
+            continue;
+        };
+        if !seen.insert(task.id.as_str()) {
+            continue;
+        }
+        if task_runnable(task, admin, network) {
+            allowed.push(id);
+        } else {
+            skipped.push(id);
+        }
+    }
+    (allowed, skipped)
+}
+
 /// Choose the tasks one scan runs.
 ///
 /// A full or targeted scan drops admin-only tasks when the process is not

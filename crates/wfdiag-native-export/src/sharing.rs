@@ -304,6 +304,12 @@ fn section_lines<R: Borrow<TaskResult>>(
                 "{} tasks collected · {} failed · {} checks unverified",
                 overview.collected, overview.failed, overview.counts.unknown
             ));
+            if let Some(latest) = case
+                .and_then(|c| c.rechecks.last())
+                .and_then(|r| r.coverage.as_ref())
+            {
+                lines.push(format!("Latest recheck · {}", latest.summary()));
+            }
             let coverage = overview.coverage_text();
             if !coverage.is_empty() {
                 lines.push(coverage);
@@ -409,7 +415,7 @@ mod tests {
     use super::*;
     use wfdiag_native_issues::{
         Timestamp,
-        guidance::{Attempt, Insights, Outcome, Symptom},
+        guidance::{Attempt, Coverage, Insights, Outcome, Reading, Recheck, Symptom},
         overview::Finding,
     };
 
@@ -436,6 +442,20 @@ mod tests {
             Insights::default(),
         );
         case.note = "PRIVATE".into();
+        case.rechecks.push(Recheck {
+            at: case.at,
+            changes: vec![],
+            coverage: Some(Coverage {
+                failed: vec!["PRIVATE".into()],
+                previous: vec![Reading {
+                    at: case.at,
+                    source: "PRIVATE".into(),
+                    text: "PRIVATE".into(),
+                    states: vec![],
+                }],
+                ..Coverage::default()
+            }),
+        });
         case.recording = Some(wfdiag_native_issues::guidance::RecordingNote {
             at: case.at,
             summary: "PRIVATE".into(),
@@ -495,6 +515,7 @@ mod tests {
                 assert!(output.contains("Windows Update"));
                 assert!(output.contains("Still detected"));
                 assert!(output.contains("Warning"));
+                assert!(output.contains("Latest recheck · 0 collected · 1 failed"));
                 assert_eq!(output.contains("0x80070002"), privacy == Privacy::Support);
                 assert_eq!(
                     output.contains("Operating system"),

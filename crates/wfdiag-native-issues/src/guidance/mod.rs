@@ -5,7 +5,9 @@ use crate::{Issue, IssueSeverity, IssueStatus, RemediationTier, catalog};
 use serde::{Deserialize, Serialize};
 
 mod evidence;
+mod rechecks;
 mod sessions;
+pub use rechecks::{CheckNotice, Coverage, Reading};
 
 pub use evidence::{EvidenceDetail, Insights, Observation, TimelineItem};
 pub use sessions::{

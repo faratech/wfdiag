@@ -369,3 +369,92 @@ fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
     );
     next.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn failed_and_skipped_rechecks_keep_prior_readings_until_a_verified_recovery() {
+    use wfdiag_native_issues::guidance::ChangeKind;
+    let mut h = boot_with("evidence_gap", setup());
+    scan(&mut h, start(Symptom::Space));
+    let original = h.service.snapshot().guidance.current.as_ref().unwrap().at;
+    h.mocks.environment.advance(4000);
+    h.mocks
+        .executor
+        .script("logical_disk", TaskScript::failed("PRIVATE disk timeout"));
+    let targeted = |tasks: &[&str]| AppCommand::StartTargetedScan {
+        task_ids: tasks.iter().map(|t| (*t).to_owned()).collect(),
+    };
+    scan(
+        &mut h,
+        targeted(&["logical_disk", "network_path", "os_info"]),
+    );
+    let view = &h.service.snapshot().guidance;
+    let case = view.current.as_ref().unwrap();
+    let last = case.rechecks.last().unwrap();
+    let coverage = last.coverage.as_ref().unwrap();
+    assert_eq!(last.changes.len(), 0);
+    assert_eq!(coverage.collected, ["os_info"]);
+    assert_eq!(coverage.failed, ["logical_disk"]);
+    assert_eq!(coverage.skipped, ["network_path"]);
+    assert_eq!(coverage.comparable, 0);
+    assert_eq!(coverage.previous[0].at, original);
+    let notes = coverage.notices(|id| Some(id.to_owned()));
+    assert_eq!(notes[0].retry.as_deref(), Some("Retry disk check"));
+    assert!(notes[0].detail.contains("Free space on C:"));
+    assert!(notes[1].retry.is_none());
+    assert!(
+        view.timeline
+            .iter()
+            .any(|v| v.title == "Rechecked" && v.detail.contains("1 failed"))
+    );
+    let question = case.investigation(true);
+    assert!(question.contains("1 skipped"));
+    assert!(!question.contains("PRIVATE") && !question.contains("Free space on C:"));
+    h.mocks
+        .executor
+        .script("logical_disk", TaskScript::ok("{}"));
+    scan(&mut h, targeted(&["logical_disk"]));
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    let coverage = case.rechecks.last().unwrap().coverage.as_ref().unwrap();
+    assert_eq!(coverage.incomplete, ["logical_disk"]);
+    assert_eq!(coverage.previous[0].at, original);
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","FreeSpace":"50000","Size":"100000"}]"#),
+    );
+    scan(&mut h, targeted(&["logical_disk"]));
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    let last = case.rechecks.last().unwrap();
+    assert!(
+        last.changes
+            .iter()
+            .any(|c| c.kind == ChangeKind::Resolved && c.text == "Low Disk Space")
+    );
+    assert_eq!(last.coverage.as_ref().unwrap().comparable, 1);
+    let count = case.rechecks.len();
+    let held = h.mocks.executor.hold("logical_disk");
+    h.service.dispatch(targeted(&["logical_disk"]));
+    h.pump_for("start", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Started { .. }))
+    });
+    held.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.service.dispatch(AppCommand::CancelScan);
+    h.pump_for("ack", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::CancelAcknowledged))
+    });
+    h.mocks.executor.release();
+    h.pump_for("cancel", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Cancelled))
+    });
+    assert_eq!(
+        h.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .rechecks
+            .len(),
+        count
+    );
+    h.shutdown(Duration::from_secs(2));
+}
