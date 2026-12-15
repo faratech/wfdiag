@@ -254,6 +254,7 @@ impl AppService {
         if let Some(mut case) = current {
             let c = Arc::make_mut(&mut case);
             c.attempts.clear();
+            c.inherited_attempts = 0;
             c.recheck_sequence = c.recheck_sequence.max(c.rechecks.len() as u64);
             c.rechecks.clear();
             c.feedback.clear();
@@ -372,6 +373,7 @@ impl AppService {
             if let Some(old) = self.cases.continuing.take() {
                 current.resumed_from = Some(old.session_id.clone());
                 current.attempts.clone_from(&old.attempts);
+                current.inherited_attempts = current.attempts.len();
                 current.feedback.clone_from(&old.feedback);
                 current.note.clone_from(&old.note);
                 current.device.clone_from(&old.device);

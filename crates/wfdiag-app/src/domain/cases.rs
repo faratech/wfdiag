@@ -61,6 +61,17 @@ fn comparison_result(shared: usize, changes: usize) -> String {
 }
 
 impl CaseSnapshot {
+    /// Only a still-retained parent can supply an earlier forum comparison.
+    #[must_use]
+    pub fn linked_case(&self) -> Option<&Case> {
+        let id = self.current.as_ref()?.resumed_from.as_ref()?;
+        self.resumed
+            .iter()
+            .chain(&self.recent)
+            .find(|old| &old.session_id == id)
+            .map(AsRef::as_ref)
+    }
+
     fn project_comparison(&mut self) {
         self.changes.clear();
         self.storage = None;

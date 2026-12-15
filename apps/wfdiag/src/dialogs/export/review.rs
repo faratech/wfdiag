@@ -42,8 +42,12 @@ impl Review {
 
 impl WfdiagShell {
     pub(super) fn review_export(&mut self, action: PendingExportAction) {
-        let forum = matches!(&action, PendingExportAction::ShareToWindowsForum)
-            .then(|| ForumDraft::new(self.diagnostics.guidance.current.as_deref()));
+        let forum = matches!(&action, PendingExportAction::ShareToWindowsForum).then(|| {
+            ForumDraft::with_link(
+                self.diagnostics.guidance.current.as_deref(),
+                self.diagnostics.guidance.linked_case(),
+            )
+        });
         self.export.review = Some(Review {
             action,
             forum,
@@ -55,7 +59,7 @@ impl WfdiagShell {
         self.refresh_preview();
     }
 
-    /// A shortcut to the most recent checkpoint. The editor still exposes
+    /// A shortcut to the latest results. The editor still exposes
     /// every retained recheck, and a fresh preview always precedes copying.
     pub(super) fn preview_latest_update(&mut self) {
         if self.export.pending.is_some() {
@@ -295,7 +299,7 @@ impl ExportState {
                 }
                 if draft.has_checkpoints() {
                     rows.push(TextBlock::new().font_size(CAPTION)
-                        .text(if review.reply() { "Reply preview · copy and paste into your thread. Only the selected public sections are included." } else { "Preview a reply since the last recheck. Use Edit forum post to choose an earlier checkpoint." })
+                        .text(if review.reply() { "Reply preview · copy and paste into your thread. Only the selected public sections are included." } else { "Preview your latest results, including the step you tried. Use Edit forum post to choose a different starting point." })
                         .text_wrapping(TextWrapping::Wrap).into());
                 }
                 rows.push(
@@ -461,7 +465,7 @@ fn editor(
         );
     }
     if draft.is_reply() {
-        rows.push(label("Only selected changes after this recheck and symptom feedback will be copied. Paste the preview into your existing thread.").into());
+        rows.push(label("Only selected steps, results, coverage limits and feedback in this range will be copied. Review before pasting into your thread.").into());
     } else if selection.includes(Section::Symptom) {
         rows.push(label("Forum title · up to 120 characters").into());
         let title = vc.callback(move |s: String| change(ForumEdit::Title(s)));

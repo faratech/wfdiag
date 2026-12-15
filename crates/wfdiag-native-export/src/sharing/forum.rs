@@ -3,7 +3,7 @@
 use super::{Case, Section, Selection};
 use wfdiag_native_issues::{
     IssueStatus, catalog,
-    guidance::{Attempt, Change, ChangeKind, Checkpoint, Symptom},
+    guidance::{Attempt, Change, ChangeKind, Checkpoint, Coverage, Outcome, Symptom},
 };
 
 pub const ONSET: [&str; 6] = [
@@ -24,7 +24,7 @@ pub const FREQUENCY: [&str; 5] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForumEdit {
-    /// Zero starts a thread. Positive indexes select a retained checkpoint.
+    /// Zero starts a thread. Positive indexes select a case-bound range.
     ReplySince(usize),
     Title(String),
     Onset(usize),
@@ -41,8 +41,29 @@ pub struct AttemptChoice {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum ReplyRange {
+    Latest,
+    Original,
+    Linked(String),
+    After(Checkpoint),
+}
+
+impl ReplyRange {
+    fn label(&self) -> String {
+        match self {
+            Self::Latest => "Latest results".into(),
+            Self::Original => "Since original scan".into(),
+            Self::Linked(_) => "Since linked session".into(),
+            Self::After(c) => format!("Update since {}", c.label()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForumDraft {
-    checkpoints: Vec<(Checkpoint, usize)>,
+    ranges: Vec<(ReplyRange, usize)>,
+    session: Option<String>,
+    latest: Option<Checkpoint>,
     since: usize,
     pub title: String,
     pub onset: usize,
@@ -78,16 +99,85 @@ fn question(symptom: Option<Symptom>) -> &'static str {
     }
 }
 
+/// A later failed, skipped or incomplete measurement supersedes a prior
+/// success for the same source, even if the cached rule still reads OK.
+fn can_verify(case: &Case, id: &str) -> bool {
+    let Some(rule) = catalog().iter().find(|spec| spec.id == id) else {
+        return false;
+    };
+    case.rules
+        .iter()
+        .any(|s| s.id == id && s.status == IssueStatus::Ok)
+        && rule.source_tasks.iter().all(|task| {
+            case.rechecks
+                .iter()
+                .rev()
+                .find_map(|row| {
+                    let Some(c) = row.coverage.as_ref() else {
+                        return Some(false);
+                    };
+                    if c.failed
+                        .iter()
+                        .chain(&c.incomplete)
+                        .chain(&c.skipped)
+                        .any(|item| item == task)
+                    {
+                        return Some(false);
+                    }
+                    c.collected.iter().any(|item| item == task).then_some(true)
+                })
+                .unwrap_or(true)
+        })
+}
+
+fn step_label(case: &Case, step: &Attempt) -> String {
+    let outcome = if step.outcome == Outcome::Cleared
+        && !step
+            .issue_id
+            .as_deref()
+            .is_some_and(|id| can_verify(case, id))
+    {
+        Outcome::Unverified
+    } else {
+        step.outcome
+    };
+    format!("{} · {}", step.label(), outcome.label())
+}
+
 impl ForumDraft {
     #[must_use]
     pub fn new(case: Option<&Case>) -> Self {
+        Self::with_link(case, None)
+    }
+
+    #[must_use]
+    pub fn with_link(case: Option<&Case>, linked: Option<&Case>) -> Self {
+        let mut ranges = Vec::new();
+        if let Some(c) = case {
+            if !c.rechecks.is_empty() || c.attempts.len() > c.inherited_attempts {
+                let offset = c
+                    .rechecks
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|i| c.attempt_start(i))
+                    .unwrap_or(c.inherited_attempts);
+                ranges.push((ReplyRange::Latest, offset));
+                ranges.push((ReplyRange::Original, c.inherited_attempts));
+            }
+            if let Some(old) = linked.filter(|o| Some(&o.session_id) == c.resumed_from.as_ref()) {
+                ranges.push((ReplyRange::Linked(old.session_id.clone()), 0));
+            }
+            ranges.extend((0..c.rechecks.len()).rev().filter_map(|index| {
+                Some((
+                    ReplyRange::After(c.checkpoint(index)?),
+                    c.attempt_start(index)?,
+                ))
+            }));
+        }
         Self {
-            checkpoints: case.map_or_else(Vec::new, |case| {
-                (0..case.rechecks.len())
-                    .rev()
-                    .filter_map(|index| Some((case.checkpoint(index)?, case.attempt_start(index)?)))
-                    .collect()
-            }),
+            ranges,
+            session: case.map(|c| c.session_id.clone()),
+            latest: case.and_then(Case::latest_checkpoint),
             since: 0,
             title: title(case.and_then(|c| c.symptom)),
             onset: 0,
@@ -98,7 +188,7 @@ impl ForumDraft {
                 .flat_map(|c| c.attempts.iter())
                 .take(24)
                 .map(|step| AttemptChoice {
-                    label: format!("{} · {}", step.label(), step.outcome.label()),
+                    label: case.map_or_else(String::new, |c| step_label(c, step)),
                     selected: true,
                     attempt: step.clone(),
                 })
@@ -109,7 +199,7 @@ impl ForumDraft {
     pub fn edit(&mut self, edit: ForumEdit) {
         match edit {
             ForumEdit::ReplySince(index) => {
-                if index <= self.checkpoints.len() {
+                if index <= self.ranges.len() {
                     self.since = index;
                 }
             }
@@ -133,17 +223,13 @@ impl ForumDraft {
 
     #[must_use]
     pub fn has_checkpoints(&self) -> bool {
-        !self.checkpoints.is_empty()
+        !self.ranges.is_empty()
     }
 
     #[must_use]
     pub fn reply_choices(&self) -> Vec<String> {
         std::iter::once("New forum post".to_owned())
-            .chain(
-                self.checkpoints
-                    .iter()
-                    .map(|(c, _)| format!("Update since {}", c.label())),
-            )
+            .chain(self.ranges.iter().map(|(range, _)| range.label()))
             .collect()
     }
 
@@ -156,8 +242,19 @@ impl ForumDraft {
     pub fn first_step(&self) -> usize {
         self.since
             .checked_sub(1)
-            .and_then(|i| self.checkpoints.get(i))
+            .and_then(|i| self.ranges.get(i))
             .map_or(0, |(_, start)| *start)
+    }
+
+    fn reply_steps(&self, case: &Case, first: usize, lines: &mut Vec<String>) {
+        for (step, choice) in case.attempts.iter().zip(&self.steps).skip(first) {
+            if choice.selected
+                && *step == choice.attempt
+                && wfdiag_native_issues::find_remediation_metadata(&step.action_id).is_some()
+            {
+                lines.push(format!("Tried {}", step_label(case, step)));
+            }
+        }
     }
 
     /// The reply has its own allowlist. No full post body, private change
@@ -166,70 +263,66 @@ impl ForumDraft {
         &self,
         selection: &Selection,
         case: Option<&Case>,
+        linked: Option<&str>,
+        comparison: &[Change],
     ) -> Result<String, crate::ExportError> {
-        let case = case.ok_or(crate::ExportError::InvalidSelection)?;
-        let (checkpoint, _) = self
+        let case = case
+            .filter(|c| {
+                Some(&c.session_id) == self.session.as_ref() && c.latest_checkpoint() == self.latest
+            })
+            .ok_or(crate::ExportError::InvalidSelection)?;
+        let (range, first) = self
             .since
             .checked_sub(1)
-            .and_then(|i| self.checkpoints.get(i))
+            .and_then(|i| self.ranges.get(i))
             .ok_or(crate::ExportError::InvalidSelection)?;
-        let index = (0..case.rechecks.len())
-            .find(|&i| case.checkpoint(i).as_ref() == Some(checkpoint))
-            .ok_or(crate::ExportError::InvalidSelection)?;
+        let (start, from, include_link) = match range {
+            ReplyRange::Latest => (
+                case.rechecks.len().saturating_sub(1),
+                self.latest.as_ref().map_or(0, |c| c.sequence),
+                false,
+            ),
+            ReplyRange::Original => (0, 0, false),
+            ReplyRange::Linked(id)
+                if linked == Some(id.as_str()) && case.resumed_from.as_ref() == Some(id) =>
+            {
+                (0, 0, true)
+            }
+            ReplyRange::Linked(_) => return Err(crate::ExportError::InvalidSelection),
+            ReplyRange::After(checkpoint) => {
+                let i = (0..case.rechecks.len())
+                    .find(|&i| case.checkpoint(i).as_ref() == Some(checkpoint))
+                    .ok_or(crate::ExportError::InvalidSelection)?;
+                (i + 1, checkpoint.sequence, false)
+            }
+        };
+        let subsequent = &case.rechecks[start..];
         let mut lines = Vec::new();
         if selection.includes(Section::Attempts) {
-            let first = case
-                .attempt_start(index)
-                .ok_or(crate::ExportError::InvalidSelection)?;
-            for (step, choice) in case.attempts.iter().zip(&self.steps).skip(first) {
-                if choice.selected
-                    && *step == choice.attempt
-                    && wfdiag_native_issues::find_remediation_metadata(&step.action_id).is_some()
-                {
-                    lines.push(format!("Tried {} · {}", step.label(), step.outcome.label()));
-                }
-            }
+            self.reply_steps(case, *first, &mut lines);
         }
-        let subsequent = &case.rechecks[index + 1..];
         if selection.includes(Section::Findings) && self.include_changes {
+            let rows = subsequent
+                .iter()
+                .rev()
+                .filter_map(|row| {
+                    row.coverage
+                        .as_ref()
+                        .map(|coverage| (&row.changes, coverage))
+                })
+                .flat_map(|(changes, coverage)| {
+                    changes.iter().map(move |change| (change, Some(coverage)))
+                });
+            let linked_rows = comparison
+                .iter()
+                .filter(|_| include_link)
+                .map(|change| (change, None));
             let mut shown = std::collections::HashSet::new();
-            for row in subsequent.iter().rev() {
-                let Some(coverage) = &row.coverage else {
-                    continue;
-                };
-                for change in &row.changes {
-                    let Some(id) = change.rule.as_deref() else {
-                        continue;
-                    };
-                    let Some(rule) = catalog().iter().find(|spec| spec.id == id) else {
-                        continue;
-                    };
-                    let Some(state) = case.rules.iter().find(|state| state.id == id) else {
-                        continue;
-                    };
-                    let change_label = match (change.kind, state.status) {
-                        (ChangeKind::New, IssueStatus::Detected) => "New finding",
-                        (ChangeKind::Resolved, IssueStatus::Ok) => "Verified clear",
-                        _ => continue,
-                    };
-                    if !rule
-                        .source_tasks
-                        .iter()
-                        .any(|source| coverage.collected.iter().any(|task| task == source))
-                        || rule.source_tasks.iter().any(|source| {
-                            coverage
-                                .failed
-                                .iter()
-                                .chain(&coverage.skipped)
-                                .chain(&coverage.incomplete)
-                                .any(|task| task == source)
-                        })
-                    {
-                        continue;
-                    }
-                    if shown.insert(id) {
-                        lines.push(format!("{change_label} · {}", rule.title));
-                    }
+            for (change, coverage) in rows.chain(linked_rows) {
+                if let Some((id, label)) = shareable_change(case, change, coverage)
+                    && shown.insert(id)
+                {
+                    lines.push(label);
                 }
             }
         }
@@ -248,8 +341,7 @@ impl ForumDraft {
         }
         if selection.includes(Section::Symptom)
             && let Some(entry) = case.feedback.iter().rev().find(|f| {
-                f.checkpoint.session_id == checkpoint.session_id
-                    && f.checkpoint.sequence >= checkpoint.sequence
+                f.checkpoint.session_id == case.session_id && f.checkpoint.sequence >= from
             })
         {
             lines.push(format!("Symptom · {}", entry.answer.label()));
@@ -268,7 +360,7 @@ impl ForumDraft {
             .flat_map(|c| c.attempts.iter())
             .zip(&self.steps)
             .filter(|(step, choice)| choice.selected && *step == &choice.attempt)
-            .map(|(step, _)| format!("{} · {}", step.label(), step.outcome.label()))
+            .filter_map(|(step, _)| case.map(|c| step_label(c, step)))
             .collect();
         if lines.is_empty() {
             lines.push("No steps selected for sharing.".into());
@@ -325,24 +417,10 @@ impl ForumDraft {
                 .flat_map(|r| &r.changes)
                 .chain(comparison)
             {
-                // Only recognized rules still in the advertised state. Neither
-                // dynamic change descriptions nor observation keys are public.
-                let Some(id) = &change.rule else {
-                    continue;
-                };
-                let Some(rule) = catalog().iter().find(|rule| rule.id == id) else {
-                    continue;
-                };
-                let Some(state) = c.rules.iter().find(|state| &state.id == id) else {
-                    continue;
-                };
-                let label = match (change.kind, state.status) {
-                    (ChangeKind::Resolved, IssueStatus::Ok) => "Verified clear",
-                    (ChangeKind::New, IssueStatus::Detected) => "New finding",
-                    _ => continue,
-                };
-                if seen.insert(id) {
-                    lines.push(format!("{label} · {}", rule.title));
+                if let Some((id, label)) = shareable_change(c, change, None)
+                    && seen.insert(id)
+                {
+                    lines.push(label);
                 }
             }
         }
@@ -350,4 +428,37 @@ impl ForumDraft {
         lines.push(question(symptom).into());
         lines.join("\n")
     }
+}
+
+/// Never infer recovery from a failed source, or expose the private text
+/// of an observation. Linked comparisons are already limited to known pairs.
+fn shareable_change(
+    case: &Case,
+    change: &Change,
+    coverage: Option<&Coverage>,
+) -> Option<(&'static str, String)> {
+    let id = change.rule.as_deref()?;
+    let rule = catalog().iter().find(|spec| spec.id == id)?;
+    let state = case.rules.iter().find(|s| s.id == id)?;
+    let label = match (change.kind, state.status) {
+        (ChangeKind::New, IssueStatus::Detected) => "New finding",
+        (ChangeKind::Resolved, IssueStatus::Ok) if can_verify(case, id) => "Verified clear",
+        _ => return None,
+    };
+    if let Some(c) = coverage
+        && (!rule
+            .source_tasks
+            .iter()
+            .any(|source| c.collected.iter().any(|task| task == source))
+            || rule.source_tasks.iter().any(|source| {
+                c.failed
+                    .iter()
+                    .chain(&c.skipped)
+                    .chain(&c.incomplete)
+                    .any(|task| task == source)
+            }))
+    {
+        return None;
+    }
+    Some((rule.id, format!("{label} · {}", rule.title)))
 }

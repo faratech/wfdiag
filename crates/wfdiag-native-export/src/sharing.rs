@@ -135,6 +135,7 @@ pub struct ShareRequest {
     metadata: ExportMetadata,
     case: Option<Arc<Case>>,
     forum: Option<forum::ForumDraft>,
+    linked: Option<String>,
     changes: Vec<wfdiag_native_issues::guidance::Change>,
 }
 impl ShareRequest {
@@ -146,6 +147,7 @@ impl ShareRequest {
             metadata,
             case: None,
             forum: None,
+            linked: None,
             changes: Vec::new(),
         }
     }
@@ -154,6 +156,10 @@ impl ShareRequest {
             self.forum = Some(draft);
         }
     }
+    pub fn attach_link(&mut self, linked: Option<&Case>) {
+        self.linked = linked.map(|c| c.session_id.clone());
+    }
+
     pub fn attach_changes(&mut self, changes: &[wfdiag_native_issues::guidance::Change]) {
         if self.target == Destination::Forum {
             self.changes = changes
@@ -191,7 +197,12 @@ impl ShareRequest {
             && draft.is_reply()
         {
             return draft
-                .reply(&self.selection, self.case.as_deref())
+                .reply(
+                    &self.selection,
+                    self.case.as_deref(),
+                    self.linked.as_deref(),
+                    &self.changes,
+                )
                 .map(ExportPayload::ForumClipboard);
         }
         let mut sections = Vec::new();
@@ -650,6 +661,115 @@ mod tests {
     }
 
     #[test]
+    fn first_reply_includes_the_action_and_latest_verified_result_but_preserves_strict_since() {
+        use forum::{ForumDraft, ForumEdit};
+        use wfdiag_native_issues::{
+            IssueStatus,
+            guidance::{Change, ChangeKind, RuleState, SymptomAnswer},
+        };
+        let mut r = request(Destination::Forum, Privacy::Public);
+        let c = Arc::make_mut(r.case.as_mut().unwrap());
+        c.attempts.clear();
+        c.rechecks.clear();
+        c.log(Attempt {
+            at: c.at,
+            boot: None,
+            action_id: "open_disk_cleanup".into(),
+            issue_id: Some("low_disk_space".into()),
+            outcome: Outcome::Cleared,
+        });
+        c.recheck(c.at, &[], Insights::default(), Coverage::default());
+        c.rules.push(RuleState {
+            id: "low_disk_space".into(),
+            severity: IssueSeverity::Ok,
+            status: IssueStatus::Ok,
+        });
+        let first = c.rechecks.first_mut().unwrap();
+        first.changes.push(Change {
+            rule: Some("low_disk_space".into()),
+            kind: ChangeKind::Resolved,
+            text: "PRIVATE".into(),
+        });
+        first.coverage = Some(Coverage {
+            collected: vec!["logical_disk".into()],
+            comparable: 1,
+            ..Coverage::default()
+        });
+        assert!(c.rate_recheck(&c.latest_checkpoint().unwrap(), SymptomAnswer::Same, c.at));
+        let mut draft = ForumDraft::new(Some(c));
+        assert_eq!(
+            &draft.reply_choices()[1..3],
+            ["Latest results", "Since original scan"]
+        );
+        for i in [1, 2, 3] {
+            draft.edit(ForumEdit::ReplySince(i));
+            r.set_forum_draft(draft.clone());
+            let ExportPayload::ForumClipboard(reply) = render(&r).unwrap() else {
+                panic!()
+            };
+            assert_eq!(reply.contains("Tried "), i != 3);
+            assert_eq!(reply.contains("Verified clear · Low Disk Space"), i != 3);
+            assert!(reply.contains("Symptom · Same"));
+            assert!(!reply.contains("PRIVATE"));
+        }
+        draft.edit(ForumEdit::ReplySince(1));
+        r.set_forum_draft(draft);
+        let c = Arc::make_mut(r.case.as_mut().unwrap());
+        c.rechecks[0].coverage = Some(Coverage {
+            failed: vec!["logical_disk".into()],
+            ..Coverage::default()
+        });
+        // A stale OK in the view must not overrule the collector failure.
+        let ExportPayload::ForumClipboard(reply) = render(&r).unwrap() else {
+            panic!()
+        };
+        assert!(reply.contains("1 failed") && !reply.contains("Verified clear"));
+    }
+
+    #[test]
+    fn linked_reply_is_only_available_while_the_original_is_retained() {
+        use forum::{ForumDraft, ForumEdit};
+        use wfdiag_native_issues::{
+            IssueStatus,
+            guidance::{Change, ChangeKind, RuleState},
+        };
+        let mut r = request(Destination::Forum, Privacy::Support);
+        let old = Case::new(
+            "original".into(),
+            Timestamp::from_secs(20),
+            None,
+            &[],
+            Insights::default(),
+        );
+        let c = Arc::make_mut(r.case.as_mut().unwrap());
+        c.rechecks.clear();
+        c.attempts.clear();
+        c.resumed_from = Some(old.session_id.clone());
+        c.rules.push(RuleState {
+            id: "low_disk_space".into(),
+            severity: IssueSeverity::Ok,
+            status: IssueStatus::Ok,
+        });
+        assert!(!ForumDraft::new(Some(c)).has_checkpoints());
+        let mut d = ForumDraft::with_link(Some(c), Some(&old));
+        d.edit(ForumEdit::ReplySince(1));
+        r.set_forum_draft(d);
+        r.attach_changes(&[Change {
+            rule: Some("low_disk_space".into()),
+            kind: ChangeKind::Resolved,
+            text: "PRIVATE".into(),
+        }]);
+        r.attach_link(Some(&old));
+        let ExportPayload::ForumClipboard(reply) = render(&r).unwrap() else {
+            panic!()
+        };
+        assert!(reply.contains("Verified clear · Low Disk Space"));
+        assert!(!reply.contains("PRIVATE"));
+        r.attach_link(None);
+        assert!(render(&r).is_err());
+    }
+
+    #[test]
     fn replies_bind_to_the_same_checkpoint_and_copy_only_allowlisted_later_results() {
         use forum::{ForumDraft, ForumEdit};
         use wfdiag_native_issues::{
@@ -688,9 +808,9 @@ mod tests {
             ..Default::default()
         });
         let mut d = ForumDraft::new(Some(c));
-        assert_eq!(d.reply_choices().len(), 3);
+        assert_eq!(d.reply_choices().len(), 5);
         d.edit(ForumEdit::Title("PRIVATE".into()));
-        d.edit(ForumEdit::ReplySince(2));
+        d.edit(ForumEdit::ReplySince(4));
         assert_eq!(d.first_step(), 1);
         r.set_forum_draft(d.clone());
         let payload = render(&r).unwrap();
@@ -719,7 +839,7 @@ mod tests {
             panic!()
         };
         assert!(limited.contains("1 failed") && !limited.contains("Verified clear"));
-        d.edit(ForumEdit::ReplySince(1));
+        d.edit(ForumEdit::ReplySince(3));
         r.set_forum_draft(d);
         assert_eq!(
             render(&r).unwrap(),

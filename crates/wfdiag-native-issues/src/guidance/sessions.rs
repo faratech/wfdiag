@@ -122,6 +122,9 @@ pub struct Case {
     pub insights: Insights,
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+    /// Prefix carried forward from a linked session, excluded from this scan's updates.
+    #[serde(default)]
+    pub inherited_attempts: usize,
     /// The human can distinguish their symptom from a detector's outcome.
     #[serde(default)]
     pub symptom_resolved: bool,
@@ -199,6 +202,7 @@ impl Case {
             rules: issue_states(issues),
             insights,
             attempts: vec![],
+            inherited_attempts: 0,
             symptom_resolved: false,
             note: String::new(),
             recording: None,
@@ -314,6 +318,7 @@ impl Case {
         self.attempts.push(step);
         let oldest = self.attempts.len().saturating_sub(24);
         self.attempts.drain(..oldest);
+        self.inherited_attempts = self.inherited_attempts.saturating_sub(oldest);
         if oldest != 0 {
             for row in &mut self.rechecks {
                 if let Some(offset) = &mut row.attempt_offset {
