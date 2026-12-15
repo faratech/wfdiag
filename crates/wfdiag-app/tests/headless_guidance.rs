@@ -367,6 +367,17 @@ fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
         view.current.as_ref().unwrap().attempts[0].outcome,
         Outcome::Cleared
     );
+    let outcomes: Vec<_> = view
+        .timeline
+        .iter()
+        .filter(|row| row.source == wfdiag_native_issues::guidance::TimelineSource::Action)
+        .map(|row| row.detail.as_str())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [Outcome::Cleared.label()],
+        "show only the latest verdict for the same action"
+    );
     next.shutdown(Duration::from_secs(2));
 }
 

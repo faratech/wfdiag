@@ -139,6 +139,13 @@ impl CaseSnapshot {
     }
 
     pub(crate) fn project(&mut self) {
+        self.project_comparison();
+        let records: Vec<_> = self
+            .current
+            .iter()
+            .chain(&self.recent)
+            .map(AsRef::as_ref)
+            .collect();
         self.restart_offer = {
             let mut seen = std::collections::HashSet::new();
             // Resumed cases copy prior attempts. Only the newest observation
@@ -148,12 +155,9 @@ impl CaseSnapshot {
                 .chain(&self.recent)
                 .find(|case| {
                     let mut pending = false;
-                    for step in case.attempts.iter().rev() {
-                        if seen.insert((
-                            step.at.secs,
-                            step.action_id.clone(),
-                            step.issue_id.clone(),
-                        )) && step.restarted(self.boot)
+                    for (index, step) in case.attempts.iter().enumerate().rev() {
+                        if seen.insert(case.attempt_origin(index, &records))
+                            && step.restarted(self.boot)
                         {
                             pending = true;
                         }
@@ -169,13 +173,6 @@ impl CaseSnapshot {
             .current
             .as_ref()
             .map_or_else(Vec::new, |case| health(&case.rules));
-        self.project_comparison();
-        let records: Vec<_> = self
-            .current
-            .iter()
-            .chain(&self.recent)
-            .map(AsRef::as_ref)
-            .collect();
         self.trends = wfdiag_native_issues::guidance::trends(&records);
         self.timeline = Arc::new(timeline_entries(&records));
     }

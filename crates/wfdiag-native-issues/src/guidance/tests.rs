@@ -846,3 +846,52 @@ fn the_next_change_starts_at_the_last_measurement_even_after_history_rolls_off()
     assert_eq!(change.at, t(700));
     assert_eq!(change.source, TimelineSource::Between(t(200)));
 }
+
+#[test]
+fn resumed_actions_keep_the_newest_verdict_and_preserve_real_same_second_repeats() {
+    let mut parent = example();
+    let step = Attempt {
+        at: parent.at,
+        boot: None,
+        action_id: "clear_temp_files".into(),
+        issue_id: Some("low_disk_space".into()),
+        outcome: Outcome::AwaitingRecheck,
+    };
+    for _ in 0..24 {
+        parent.log(step.clone());
+    }
+    let resume = |old: &Case, id: &str| {
+        let mut next = old.clone();
+        next.session_id = id.into();
+        next.resumed_from = Some(old.session_id.clone());
+        next.inherited_attempts = next.attempts.len();
+        next
+    };
+    let mut child = resume(&parent, "child");
+    child.log(step.clone());
+    assert_eq!(child.inherited_attempts, 23);
+    child.attempts[0].outcome = Outcome::StillDetected;
+    let mut latest = resume(&child, "latest");
+    latest.attempts[0].outcome = Outcome::Cleared;
+    let mut independent = example();
+    independent.session_id = "other".into();
+    independent.log(step);
+    let rows = timeline_entries(&[&latest, &independent, &child, &parent]);
+    let actions: Vec<_> = rows
+        .iter()
+        .filter(|r| r.source == TimelineSource::Action)
+        .map(|r| r.detail.as_str())
+        .collect();
+    assert_eq!(actions.len(), 26);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|&&label| label == Outcome::Cleared.label())
+            .count(),
+        1
+    );
+    assert!(!actions.contains(&Outcome::StillDetected.label()));
+    assert_eq!(latest.attempt_origin(0, &[&latest, &child]), ("child", 0));
+    child.inherited_attempts = usize::MAX;
+    assert_eq!(child.attempt_origin(0, &[&child, &parent]), ("child", 0));
+}

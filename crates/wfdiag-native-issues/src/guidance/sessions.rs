@@ -417,6 +417,43 @@ impl Case {
         )
     }
 
+    /// Identify a logged action across resumptions without merging two real
+    /// attempts made during the same second. Each inherited prefix is the
+    /// retained suffix of its parent's log. Only the verdict may have changed.
+    #[must_use]
+    pub fn attempt_origin<'a>(&'a self, mut index: usize, cases: &[&'a Self]) -> (&'a str, usize) {
+        let mut current = self;
+        // Bound the walk even for corrupted or cyclic history links.
+        for _ in 0..cases.len() {
+            let inherited = current.inherited_attempts;
+            if index >= inherited || inherited > current.attempts.len() {
+                break;
+            }
+            let Some(parent) = current
+                .resumed_from
+                .as_deref()
+                .and_then(|id| cases.iter().copied().find(|case| case.session_id == id))
+            else {
+                break;
+            };
+            let Some(start) = parent.attempts.len().checked_sub(inherited) else {
+                break;
+            };
+            let old = &parent.attempts[start + index];
+            let step = &current.attempts[index];
+            if old.at != step.at
+                || old.boot != step.boot
+                || old.action_id != step.action_id
+                || old.issue_id != step.issue_id
+            {
+                break;
+            }
+            current = parent;
+            index += start;
+        }
+        (&current.session_id, index)
+    }
+
     pub fn log(&mut self, step: Attempt) {
         self.attempts.push(step);
         let oldest = self.attempts.len().saturating_sub(24);
@@ -845,10 +882,12 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
     items
 }
 
+/// Pass cases newest first so later verdicts supersede inherited ones.
 /// The explorer filters these retained events before imposing a display cap.
 #[must_use]
 pub fn timeline_entries(cases: &[&Case]) -> Vec<TimelineItem> {
     let mut items = vec![];
+    let mut seen_attempts = std::collections::HashSet::new();
     for (i, current) in cases.iter().enumerate() {
         items.extend(current.insights.events.iter().cloned());
         items.extend(current.feedback.iter().map(|entry| TimelineItem {
@@ -896,7 +935,10 @@ pub fn timeline_entries(cases: &[&Case]) -> Vec<TimelineItem> {
                 "Original scan · see later rechecks for changes".into()
             },
         });
-        for attempt in &current.attempts {
+        for (index, attempt) in current.attempts.iter().enumerate() {
+            if !seen_attempts.insert(current.attempt_origin(index, cases)) {
+                continue;
+            }
             items.push(TimelineItem {
                 source: TimelineSource::Action,
                 at: attempt.at,
@@ -913,6 +955,6 @@ pub fn timeline_entries(cases: &[&Case]) -> Vec<TimelineItem> {
             .then(a.title.cmp(&b.title))
             .then(a.detail.cmp(&b.detail))
     });
-    items.dedup();
+    items.dedup_by(|a, b| a.source != TimelineSource::Action && a == b);
     items
 }
