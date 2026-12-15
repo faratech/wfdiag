@@ -3,6 +3,7 @@
 use super::{Coverage, Insights, Reading, RuleState, Symptom, TimelineItem, issue_states};
 use crate::{Issue, IssueStatus, Timestamp};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
@@ -126,6 +127,40 @@ pub struct RecordingNote {
     pub summary: String,
     pub marks: Vec<Timestamp>,
     pub nearby: Vec<TimelineItem>,
+    /// One bounded comparison per mark. No raw sample series is stored.
+    #[serde(default)]
+    pub windows: Vec<String>,
+    #[serde(default)]
+    pub pressure: Option<PressureRecord>,
+}
+
+/// Order is CPU, memory, storage, GPU. Unobserved counters never count as healthy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressureRecord {
+    pub observed: [u16; 4],
+    pub longest: [u16; 4],
+}
+
+impl RecordingNote {
+    #[must_use]
+    pub fn mark_detail(&self, index: usize) -> Option<String> {
+        let at = *self.marks.get(index)?;
+        let mut text = self.windows.get(index)?.clone();
+        for event in self
+            .nearby
+            .iter()
+            .filter(|e| at.secs.abs_diff(e.at.secs) <= 30)
+        {
+            let _ = write!(
+                text,
+                "\nNearby · {} UTC · {} · {}",
+                event.at.format("%H:%M:%S"),
+                event.title,
+                event.detail
+            );
+        }
+        Some(text)
+    }
 }
 
 impl Case {
@@ -536,46 +571,50 @@ fn compare_states(rules: &[RuleState], insights: &Insights, current: &Case) -> V
     result
 }
 
+fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
+    for recheck in &current.rechecks {
+        items.push(TimelineItem {
+            at: recheck.at,
+            title: "Rechecked".into(),
+            detail: recheck.coverage.as_ref().map_or_else(
+                || {
+                    format!(
+                        "{} · {} comparable changes",
+                        current.title(),
+                        recheck.changes.len()
+                    )
+                },
+                |c| {
+                    format!(
+                        "{} · {} · {} changes",
+                        current.title(),
+                        c.summary(),
+                        recheck.changes.len()
+                    )
+                },
+            ),
+        });
+        for delta in &recheck.changes {
+            let what = match delta.kind {
+                ChangeKind::New => "Detected on recheck",
+                ChangeKind::Resolved => "Verified clear on recheck",
+                ChangeKind::Updated => "Changed on recheck",
+            };
+            items.push(TimelineItem {
+                at: recheck.at,
+                title: what.into(),
+                detail: delta.text.clone(),
+            });
+        }
+    }
+}
+
 #[must_use]
 pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
     let mut items = vec![];
     for (i, current) in cases.iter().enumerate() {
         items.extend(current.insights.events.iter().cloned());
-        for recheck in &current.rechecks {
-            items.push(TimelineItem {
-                at: recheck.at,
-                title: "Rechecked".into(),
-                detail: recheck.coverage.as_ref().map_or_else(
-                    || {
-                        format!(
-                            "{} · {} comparable changes",
-                            current.title(),
-                            recheck.changes.len()
-                        )
-                    },
-                    |c| {
-                        format!(
-                            "{} · {} · {} changes",
-                            current.title(),
-                            c.summary(),
-                            recheck.changes.len()
-                        )
-                    },
-                ),
-            });
-            for delta in &recheck.changes {
-                let what = match delta.kind {
-                    ChangeKind::New => "Detected on recheck",
-                    ChangeKind::Resolved => "Verified clear on recheck",
-                    ChangeKind::Updated => "Changed on recheck",
-                };
-                items.push(TimelineItem {
-                    at: recheck.at,
-                    title: what.into(),
-                    detail: delta.text.clone(),
-                });
-            }
-        }
+        append_rechecks(current, &mut items);
         if let Some(clip) = &current.recording {
             items.push(TimelineItem {
                 at: clip.at,
@@ -583,11 +622,18 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
                 detail: clip.summary.clone(),
             });
             items.extend(clip.nearby.iter().cloned());
-            items.extend(clip.marks.iter().map(|&at| TimelineItem {
-                at,
-                title: "Slowdown marked".into(),
-                detail: "Marked by the user during a performance recording.".into(),
-            }));
+            items.extend(
+                clip.marks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &at)| TimelineItem {
+                        at,
+                        title: "Slowdown marked".into(),
+                        detail: clip.mark_detail(index).unwrap_or_else(|| {
+                            "Marked by the user during a performance recording.".into()
+                        }),
+                    }),
+            );
         }
         let findings = current
             .rules

@@ -201,3 +201,54 @@ fn pressure_is_opt_in_debounced_and_respects_visibility_and_cooldown() {
     assert!(h.mocks.monitor.control().is_paused());
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn late_mark_catches_a_spike_and_the_gap_breaks_the_streak() {
+    let mut h = boot("window");
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    for _ in 0..10 {
+        publish(&mut h, 10.0);
+    }
+    // t=10 is the unique peak. The mark will come at t=20.
+    for value in [99.0, 97.0, 97.0] {
+        publish(&mut h, value);
+    }
+    h.mocks.environment.advance(3000);
+    for _ in 0..3 {
+        publish(&mut h, 98.0);
+    }
+    publish(&mut h, 10.0);
+    assert!(h.service.dispatch(AppCommand::MarkSlowdown).is_accepted());
+    for _ in 0..12 {
+        publish(&mut h, 20.0);
+    }
+    h.service.dispatch(AppCommand::StopRecording);
+    let note = h
+        .service
+        .snapshot()
+        .monitor
+        .performance
+        .report
+        .as_ref()
+        .unwrap();
+    let text = note.mark_detail(0).unwrap();
+    assert!(text.contains("peak 99.0% (-10 s)"), "{text}");
+    assert!(
+        text.contains("Sampling gap") && text.contains("rest 10.9%"),
+        "{text}"
+    );
+    assert!(text.contains("GPU unavailable"));
+    assert!(!text.contains("private"));
+    assert!(note.mark_detail(1).is_none());
+    let pressure = note.pressure.as_ref().unwrap();
+    assert_eq!(pressure.longest[0], 3);
+    assert_eq!(pressure.observed[3], 0);
+    assert_eq!(pressure.observed[0], 29);
+    assert!(note.summary.contains("No sustained resource pressure"));
+    assert!(
+        !serde_json::to_string(note.as_ref())
+            .unwrap()
+            .contains("top_processes")
+    );
+    h.shutdown(Duration::from_secs(2));
+}

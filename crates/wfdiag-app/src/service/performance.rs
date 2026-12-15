@@ -170,7 +170,7 @@ impl AppService {
         let request = active.request;
         let start = active.started;
         let end = self.ports.environment.now();
-        let report = std::mem::take(&mut active.recorder).finish(end);
+        let report = std::mem::take(&mut active.recorder).finish(start, end);
         let marks = report.marks.clone();
         self.snapshot.monitor.performance.report = Some(Arc::new(report));
         self.snapshot.monitor.performance.checking_events = true;

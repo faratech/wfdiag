@@ -10,11 +10,19 @@ impl MonitorScreen {
     pub(crate) fn update(&mut self, message: MonitorMsg, cx: &mut ScreenCx<'_>) {
         match message {
             MonitorMsg::ToggleMonitoring => self.toggle(cx),
-            MonitorMsg::Record => Self::request(
-                cx,
-                AppCommand::StartRecording,
-                "Recording for up to two minutes…",
-            ),
+            MonitorMsg::SelectMark(index) => {
+                if let Some(index) = index.filter(|i| *i < self.performance.marks) {
+                    self.mark_index = index;
+                }
+            }
+            MonitorMsg::Record => {
+                self.mark_index = 0;
+                Self::request(
+                    cx,
+                    AppCommand::StartRecording,
+                    "Recording for up to two minutes…",
+                );
+            }
             MonitorMsg::Mark => Self::request(cx, AppCommand::MarkSlowdown, "Slowdown marked"),
             MonitorMsg::Stop => {
                 Self::request(cx, AppCommand::StopRecording, "Reviewing the recording…")

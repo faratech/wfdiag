@@ -461,6 +461,8 @@ mod tests {
             summary: "PRIVATE".into(),
             marks: vec![],
             nearby: vec![],
+            windows: vec!["PRIVATE".into()],
+            pressure: None,
         });
         case.insights.codes = vec!["0x80070002".into(), "0xPRIVATE!".into()];
         case.log(Attempt {

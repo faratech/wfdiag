@@ -27,6 +27,7 @@ impl MonitorScreen {
                 .foreground(p.secondary)
         };
         let mut lines: Vec<View> = vec![section_label(p, "Performance recording").into()];
+        let select_mark = vc.callback(|index| Message::Monitor(MonitorMsg::SelectMark(index)));
         let mut buttons = vec![];
         let mut action = |label: &'static str, cmd: MonitorMsg, tone: Tone, enabled: bool| {
             let view = Button::new()
@@ -53,16 +54,35 @@ impl MonitorScreen {
                     .is_text_selection_enabled(true)
                     .into(),
             );
-            for nearby in &report.nearby {
+            if let Some(detail) = report.mark_detail(self.mark_index) {
+                lines.push(section_label(p, "Around the slowdown").into());
+                let marks = report
+                    .marks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, mark)| format!("Mark {} · {} UTC", i + 1, mark.format("%H:%M:%S")))
+                    .collect::<Vec<_>>();
                 lines.push(
-                    row(format!(
-                        "{} UTC · {} · {}",
-                        nearby.at.format("%H:%M:%S"),
-                        nearby.title,
-                        nearby.detail
-                    ))
-                    .into(),
+                    ComboBox::new()
+                        .items_source(marks)
+                        .selected_index(Some(self.mark_index))
+                        .automation_name("Review slowdown mark")
+                        .on_selection_changed(select_mark)
+                        .into(),
                 );
+                lines.push(row(detail).is_text_selection_enabled(true).into());
+            } else {
+                for nearby in &report.nearby {
+                    lines.push(
+                        row(format!(
+                            "{} UTC · {} · {}",
+                            nearby.at.format("%H:%M:%S"),
+                            nearby.title,
+                            nearby.detail
+                        ))
+                        .into(),
+                    );
+                }
             }
             if state.checking_events {
                 lines.push(row("Checking nearby Windows events…".into()).into());

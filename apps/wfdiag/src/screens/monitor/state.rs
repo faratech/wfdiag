@@ -12,6 +12,7 @@ use wfdiag_ui_core::SystemStats;
 /// Everything the Monitor page renders.
 #[derive(Default)]
 pub(crate) struct MonitorScreen {
+    pub(crate) mark_index: usize,
     pub(crate) performance: wfdiag_app::domain::performance::PerformanceView,
     /// Whether periodic sampling is stopped. Owned here because the Pause /
     /// Resume button is the Monitor page's, but read by the window lifecycle
@@ -61,6 +62,7 @@ pub(crate) enum MonitorMsg {
     RequestNetworkConnections,
     Record,
     Mark,
+    SelectMark(Option<usize>),
     Stop,
     Attach,
     Discard,

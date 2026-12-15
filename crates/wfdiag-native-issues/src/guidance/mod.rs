@@ -13,7 +13,8 @@ pub use rechecks::{CheckNotice, Coverage, Reading};
 
 pub use evidence::{EvidenceDetail, Insights, Observation, TimelineItem};
 pub use sessions::{
-    Attempt, Case, Change, ChangeKind, Outcome, Recheck, RecordingNote, comparison, timeline,
+    Attempt, Case, Change, ChangeKind, Outcome, PressureRecord, Recheck, RecordingNote, comparison,
+    timeline,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use wfdiag_native_issues::{
     Timestamp,
-    guidance::{RecordingNote, TimelineItem},
+    guidance::{PressureRecord, RecordingNote, TimelineItem},
 };
 use wfdiag_ui_core::SystemStats;
 
@@ -179,9 +179,9 @@ impl Sample {
             at: s.timestamp,
             cpu: s.cpu_utilization,
             memory: s.memory_utilization,
-            gpu: s.gpu_utilization,
-            busy: s.disk_busy_percent,
-            latency: s.disk_latency_ms,
+            gpu: s.gpu_utilization.filter(|n| n.is_finite() && *n >= 0.),
+            busy: s.disk_busy_percent.filter(|n| n.is_finite() && *n >= 0.),
+            latency: s.disk_latency_ms.filter(|n| n.is_finite() && *n >= 0.),
             network: (s.network_upload_kb + s.network_download_kb).max(0.0),
             pressure: Resource::ALL.map(|r| r.under_pressure(s)),
             top_cpu: top(|p| p.cpu_percent, "% CPU"),
@@ -241,6 +241,7 @@ impl Recorder {
                 .samples
                 .last()
                 .is_some_and(|last| last.at >= s.timestamp)
+            || !s.memory_total_gb.is_finite()
             || s.memory_total_gb <= 0.0
             || !s.cpu_utilization.is_finite()
             || !s.memory_utilization.is_finite()
@@ -250,26 +251,14 @@ impl Recorder {
         self.samples.push(Sample::new(s));
     }
 
-    fn longest_pressure(&self) -> Option<(Resource, usize)> {
-        let mut peak = None;
-        for (i, resource) in Resource::ALL.into_iter().enumerate() {
-            let mut run = 0;
-            let mut previous = None;
-            for row in &self.samples {
-                if previous.is_some_and(|t| row.at.saturating_sub(t) > 2) {
-                    run = 0;
-                }
-                previous = Some(row.at);
-                run = if row.pressure[i] { run + 1 } else { 0 };
-                if run >= 5 && peak.is_none_or(|(_, length)| run > length) {
-                    peak = Some((resource, run));
-                }
-            }
-        }
-        peak
-    }
-
-    pub fn finish(self, now: Timestamp) -> RecordingNote {
+    pub fn finish(self, start: Timestamp, now: Timestamp) -> RecordingNote {
+        let pressure = pressure_record(&self.samples);
+        let windows = self
+            .marks
+            .iter()
+            .map(|at| mark_window(&self.samples, *at, start, now))
+            .collect();
+        let gaps = missing_samples(&self.samples, start.secs, now.secs);
         let mut lines = vec![];
         if self.samples.is_empty() {
             lines.push(
@@ -277,8 +266,21 @@ impl Recorder {
                     .to_string(),
             );
         } else {
-            let summary=self.longest_pressure().map_or_else(||"No sustained resource pressure in this sample. Short spikes and unsampled delays are still possible.".into(),|(resource,n)|format!("{} pressure lasted {n} consecutive samples. {}",resource.label(),resource.advice()));
+            let strongest = Resource::ALL
+                .into_iter()
+                .zip(pressure.longest)
+                .filter(|(_, n)| *n >= 5)
+                .max_by_key(|(_, n)| *n);
+            let summary=strongest.map_or_else(
+                ||"No sustained resource pressure in this sample. Short spikes and unsampled delays are still possible.".into(),
+                |(resource,n)|format!("{} pressure lasted {n} consecutive samples. {}",resource.label(),resource.advice())
+            );
             lines.push(format!("{} samples · {summary}", self.samples.len()));
+            if gaps > 0 {
+                lines.push(format!(
+                    "Sampling gap · about {gaps} s without telemetry. No readings were inferred."
+                ));
+            }
             let peak = |metric: fn(&Sample) -> Option<f32>| {
                 self.samples
                     .iter()
@@ -314,19 +316,10 @@ impl Recorder {
                 .map(|row| row.network)
                 .fold(0.0_f64, f64::max);
             lines.push(format!("Network peak {network_peak:.0} KB/s (sent and received). Process readings alone cannot establish the cause."));
-            for mark in &self.marks {
-                let row = self
-                    .samples
-                    .iter()
-                    .min_by_key(|row| row.at.abs_diff(mark.secs))
-                    .filter(|row| row.at.abs_diff(mark.secs) <= 3);
+            if !self.marks.is_empty() {
                 lines.push(format!(
-                    "Marked {} UTC · {}",
-                    mark.format("%H:%M:%S"),
-                    row.map_or_else(
-                        || "No sample within three seconds.".into(),
-                        Sample::describe
-                    )
+                    "Marked slowdowns · {}. Select a mark to compare the ten seconds on each side.",
+                    self.marks.len()
                 ));
             }
         }
@@ -335,9 +328,14 @@ impl Recorder {
             summary: lines.join("\n"),
             marks: self.marks,
             nearby: vec![],
+            windows,
+            pressure: Some(pressure),
         }
     }
 }
+
+mod windows;
+use windows::{mark_window, missing_samples, pressure_record};
 
 /// Retain only events within a short window of this recording or its marks.
 pub(crate) fn nearby_events(
