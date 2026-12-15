@@ -85,6 +85,10 @@ try {
                     "Printer problems", "Slow startup", "Security concerns", "My PC is slow",
                     "Crashes or freezing", "Games or graphics", "Low disk space", "Sleep and unexpected wake-ups", "Check everything")
             }
+            $newChecks = @("App recorder focus and return", "Performance recorder focus",
+                "Local symptom search and command palette", "Focused health summary and next step",
+                "Offline explanation without provider setup")
+            if ($layout.allProfiles) { $newChecks += "Connection recorder focus and return" }
             $mock = [ordered]@{
                 applicationVersion = $version
                 binary = $binary
@@ -101,13 +105,20 @@ try {
                     "Edited forum draft preview", "Review and cancel public and support sharing",
                     "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts",
                     "Running app assessment", "Checklist review and local-only run", "Private scan and selective deletion",
-                    "Pinned incident time", "Dropout consent and local mark")
+                    "Pinned incident time", "Dropout consent and local mark") + $newChecks
                 complete = $true
                 gracefulClose = $true
                 crashCount = 0
             }
             $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
             & $check
+            $completeFeatures = $mock.features
+            foreach ($missing in $newChecks) {
+                $mock.features = @($completeFeatures | Where-Object { $_ -cne $missing })
+                $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
+                Assert-Rejected $check "coverage is incomplete"
+            }
+            $mock.features = $completeFeatures
             foreach ($bad in @(
                 @("complete", "false", "incomplete or did not close"),
                 @("crashCount", 1, "incomplete or did not close"),

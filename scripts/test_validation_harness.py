@@ -93,11 +93,21 @@ class ValidationHarnessContractTest(unittest.TestCase):
 
     def test_recorder_links_are_checked_for_visible_focus_without_starting_probes(self):
         guided = _source("test-reactor-roadmap.ps1")
-        for label in ('Assert-RecorderFocus "Record locally"', 'Assert-RecorderFocus "Record a slowdown"',
-                      'Invoke-RoadmapButton "Back to app assessment"', 'Invoke-RoadmapButton "Back to PC health"',
-                      '$control.Current.HasKeyboardFocus'):
+        for label in (
+            'Assert-RoadmapButtonFocus "Record locally"',
+            'Assert-RoadmapButtonFocus "Record a slowdown"',
+            'Assert-RoadmapButtonFocus "Crashes or freezing"',
+            'Assert-RoadmapButtonFocus "Back to app assessment"',
+            'Invoke-RoadmapButton "Back to app assessment"',
+            'Invoke-RoadmapButton "Back to PC health"',
+        ):
             self.assertIn(label, guided)
-        self.assertNotIn('Invoke-RoadmapButton "Allow for this recording"',guided)
+        check = guided.split("function Assert-RoadmapButtonFocus", 1)[1].split("function ", 1)[0]
+        self.assertIn("$state.IsEnabled -and -not $state.IsOffscreen -and $state.HasKeyboardFocus", check)
+        self.assertNotIn(".SetFocus(", check)
+        self.assertLess(guided.index('Assert-RoadmapButtonFocus "Record a slowdown"'),
+                        guided.index("$back.SetFocus()"))
+        self.assertNotIn('Invoke-RoadmapButton "Allow for this recording"', guided)
 
     def test_export_validation_checks_each_visible_value_and_native_extension(self):
         actions = _source("test-reactor-action-regressions.ps1")

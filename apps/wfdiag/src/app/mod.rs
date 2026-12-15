@@ -685,16 +685,32 @@ impl Component for WfdiagShell {
         let scroll = self.monitor.page_scroll.clone();
         let target = self.monitor.recorder_focus.clone();
         let back = self.monitor.return_focus.clone();
-        context.use_effect("recorder-shortcut", focus_recorder, move || {
-            if focus_recorder {
-                // The selected recorder comes first in the existing page
-                // scroller. Focus only once, never on each live sample.
-                let _ = scroll.request_scroll_to(0.0, 0.0, false, |_| {});
-                if !target.request_focus() {
+        context.use_effect_guard("recorder-shortcut", focus_recorder, move || {
+            if !focus_recorder {
+                return None;
+            }
+            // WinUI can publish the controls before their ScrollView has
+            // arranged them. Wait for the first real viewport. Subsequent
+            // samples, resizes and user scrolling must never steal focus.
+            let first_layout = std::cell::Cell::new(true);
+            let page_ref = scroll.clone();
+            Some(scroll.observe_view(move |layout| {
+                if layout.viewport_height <= 0.0
+                    || layout.extent_height <= 0.0
+                    || !first_layout.replace(false)
+                {
+                    return;
+                }
+                let _ = page_ref.request_scroll_to(0.0, 0.0, false, |_| {});
+                let fallback = back.clone();
+                if !target.request_focus_result(move |result| {
+                    if !matches!(result, Ok(true)) {
+                        let _ = fallback.request_focus();
+                    }
+                }) {
                     let _ = back.request_focus();
                 }
-            }
-            None
+            }))
         });
         let page = match self.shell.page {
             Page::Diagnostics => self

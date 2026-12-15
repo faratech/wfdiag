@@ -60,20 +60,22 @@ function Invoke-RoadmapButton([string]$Label, [int]$Seconds = 15) {
     Invoke-UiaButtonElement -Element $button
     Start-Sleep -Milliseconds 240
 }
-function Assert-RecorderFocus([string]$Label) {
-    # Inspect the app's own focus. Do not send keys or start a recording.
+function Assert-RoadmapButtonFocus([string]$Label) {
+    # Inspect the app's own focus. Never focus the requested button here.
     $until = (Get-Date).AddSeconds(12)
+    $last = "no stable UIA reading"
     do {
         $control = Find-RoadmapButton $Label
         try {
-            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen -and
-                $control.Current.HasKeyboardFocus) { return }
+            $state = $control.Current
+            $last = "enabled=$($state.IsEnabled), offscreen=$($state.IsOffscreen), focused=$($state.HasKeyboardFocus)"
+            if ($state.IsEnabled -and -not $state.IsOffscreen -and $state.HasKeyboardFocus) { return }
         } catch [System.Management.Automation.MethodInvocationException] {
             # A foreground sample can redraw the control.
         }
         Start-Sleep -Milliseconds 180
     } while ((Get-Date) -lt $until)
-    throw "Recorder shortcut did not focus the visible '$Label' control."
+    throw "Shortcut did not focus the visible '$Label' control ($last)."
 }
 function Wait-RoadmapAssessment([string]$ChoiceName) {
     # A full scan can queue behind other collectors. DISM alone has a
@@ -172,7 +174,13 @@ function Test-IsolatedChecklists {
         $null = Wait-RoadmapText "Process snapshot"
         $null = Wait-RoadmapText "No matching evidence yet"
         Invoke-RoadmapButton "Record a slowdown"
-        Assert-RecorderFocus "Record a slowdown"
+        Assert-RoadmapButtonFocus "Record a slowdown"
+        # Moving away must survive a normal one-second telemetry update.
+        # Only do this after witnessing the shortcut's own focus move.
+        $back = Find-RoadmapButton "Back to app assessment"
+        $back.SetFocus()
+        Start-Sleep -Milliseconds 1300
+        Assert-RoadmapButtonFocus "Back to app assessment"
         Invoke-RoadmapButton "Back to app assessment"
         $null = Wait-RoadmapText "Process snapshot"
         $report.features += "App recorder focus and return"
@@ -270,7 +278,7 @@ try {
     $null = Set-UiaTextValue -Root $root -AutomationName "Search commands" -Value "blue screen" -Deadline (Get-Date).AddSeconds(15)
     Invoke-RoadmapButton ("Open guide " + [char]0x00b7 + " Crashes or freezing")
     $null = Wait-RoadmapText "1 matching guide"
-    $null = Find-RoadmapButton "Crashes or freezing"
+    Assert-RoadmapButtonFocus "Crashes or freezing"
     $null = Find-RoadmapButton "Quick Scan"
     Invoke-RoadmapButton "Clear symptom search"
     $report.features += "Local symptom search and command palette"
@@ -293,7 +301,7 @@ try {
         Wait-RoadmapAssessment $label
         if ($label -eq "Internet or Wi-Fi") {
             Invoke-RoadmapButton "Record an internet dropout"
-            Assert-RecorderFocus "Record locally"
+            Assert-RoadmapButtonFocus "Record locally"
             $null = Find-RoadmapButton "Review repeated tests"
             Invoke-RoadmapButton "Back to PC health"
             $null = Wait-RoadmapText "Internet or Wi-Fi"
@@ -380,7 +388,7 @@ try {
     Invoke-RoadmapButton "Cancel AI request"
     $report.features += "Offline assistant review"
     Invoke-RoadmapButton "Record a slowdown"
-    Assert-RecorderFocus "Record a slowdown"
+    Assert-RoadmapButtonFocus "Record a slowdown"
     $null = Find-RoadmapButton "Back to PC health"
     $report.features += "Performance recorder focus"
     $null = Find-RoadmapButton "Enable pressure alerts"
