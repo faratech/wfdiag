@@ -1135,6 +1135,7 @@ impl AppService {
     fn launch_scan_run(&mut self, session_id: String) {
         let Ok(runtime) = self.diagnostics() else {
             self.scan.start_failed();
+            self.abandon_scan_dependents(false);
             self.queue.push(AppEvent::Scan(ScanEvent::StartFailed {
                 error: "native diagnostics stopped before the scan began".to_string(),
             }));
@@ -1176,6 +1177,7 @@ impl AppService {
                 detail: "no scan is running",
             };
         }
+        self.end_deferred_scan_work(true);
         if !self.scan.request_cancel() {
             // Starting or already cancelling: the intent is recorded and acted
             // on as soon as the session exists.
@@ -1216,7 +1218,7 @@ impl AppService {
             // A verification rerun that commits but cannot produce a
             // projection must still release the automation session
             // (2026-09-03 audit).
-            self.abandon_verification_scan();
+            self.abandon_scan_dependents(false);
             return;
         }
         let _ = self.enqueue_issue_detection();
@@ -1235,7 +1237,7 @@ impl AppService {
             self.queue.push(AppEvent::Issues(IssuesEvent::Failed {
                 error: detail.clone(),
             }));
-            self.abandon_verification_scan();
+            self.abandon_scan_dependents(false);
             return Err(RejectReason::WorkerUnavailable {
                 worker: WorkerKind::Issues,
                 detail,
@@ -1247,14 +1249,14 @@ impl AppService {
             Err(refusal) => {
                 let detail = format!("{refusal:?}");
                 self.snapshot.issue_error = Some(detail.clone());
-                self.abandon_verification_scan();
+                self.abandon_scan_dependents(false);
                 return Err(RejectReason::NotReady { detail });
             }
         };
         if let Err(error) = runtime.enqueue(request) {
             let detail = format!("native issue detection stopped · {error}");
             self.stop_issue_delivery(detail.clone());
-            self.abandon_verification_scan();
+            self.abandon_scan_dependents(false);
             return Err(RejectReason::WorkerUnavailable {
                 worker: WorkerKind::Issues,
                 detail,
@@ -2589,7 +2591,7 @@ impl AppService {
             }
             Internal::ScanStartFailed { error } => {
                 self.scan.start_failed();
-                self.abandon_verification_scan();
+                self.abandon_scan_dependents(false);
                 self.queue
                     .push(AppEvent::Scan(ScanEvent::StartFailed { error }));
             }
@@ -2933,11 +2935,11 @@ impl AppService {
         match outcome {
             RunOutcome::Stale => {}
             RunOutcome::Cancelled => {
-                self.abandon_verification_scan();
+                self.abandon_scan_dependents(true);
                 self.queue.push(AppEvent::Scan(ScanEvent::Cancelled));
             }
             RunOutcome::Failed { error, stopped } => {
-                self.abandon_verification_scan();
+                self.abandon_scan_dependents(false);
                 self.queue
                     .push(AppEvent::Scan(ScanEvent::Failed { error, stopped }));
             }
@@ -2945,14 +2947,14 @@ impl AppService {
                 completed,
                 expected,
             } => {
-                self.abandon_verification_scan();
+                self.abandon_scan_dependents(false);
                 self.queue.push(AppEvent::Scan(ScanEvent::Incomplete {
                     completed,
                     expected,
                 }));
             }
             RunOutcome::TargetedFailed { error } => {
-                self.abandon_verification_scan();
+                self.abandon_scan_dependents(false);
                 self.queue
                     .push(AppEvent::Scan(ScanEvent::TargetedFailed { error }));
             }
@@ -3012,11 +3014,10 @@ impl AppService {
         }
     }
 
-    /// The verification rerun ended without committing (refused start,
-    /// failure, cancellation). Drop it and let the automation session
-    /// finish: nothing else clears `await_projection`, so leaving it set
-    /// stranded every later safe-fix run behind `Busy` (2026-09-03 audit).
-    fn abandon_verification_scan(&mut self) {
+    /// End AI work that required this evidence. A verification rerun
+    /// that could not commit must also release the automation session.
+    fn abandon_scan_dependents(&mut self, cancelled: bool) {
+        self.end_deferred_scan_work(cancelled);
         if let Some(mut pending) = self.verification.take() {
             pending.evidence_ready = false;
             self.publish_verification(&pending);
@@ -3556,7 +3557,7 @@ impl AppService {
             self.snapshot.issue_error =
                 Some("Issue detection stopped. Restart the app to retry.".into());
             self.queue.mark_changes(crate::SnapshotChanges::ISSUES);
-            self.abandon_verification_scan();
+            self.abandon_scan_dependents(false);
             self.queue.push(AppEvent::WorkerStopped {
                 worker: WorkerKind::Issues,
                 unexpected: true,

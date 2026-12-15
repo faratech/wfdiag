@@ -251,9 +251,12 @@ impl DiagnosticRuntime {
                 let session_id = std::mem::take(&mut self.session_id);
                 if let Ok(mut guard) = state.try_lock() {
                     guard.active_runners.remove(&session_id);
+                    guard.cancelled.remove(&session_id);
                 } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
-                        state.lock().await.active_runners.remove(&session_id);
+                        let mut guard = state.lock().await;
+                        guard.active_runners.remove(&session_id);
+                        guard.cancelled.remove(&session_id);
                     });
                 }
             }
@@ -422,8 +425,12 @@ impl DiagnosticRuntime {
             });
         }
 
-        state.cancelled.insert(session_id.to_string());
+        // Only a live runner can consume a cancellation marker. A session
+        // stopped before launch or after completion has no task to notify.
         let runner_active = state.active_runners.contains(session_id);
+        if runner_active {
+            state.cancelled.insert(session_id.to_string());
+        }
         let incomplete = state.current.as_ref().is_some_and(|session| {
             session
                 .selected_tasks
@@ -575,6 +582,23 @@ mod tests {
 
     fn capacity() -> NonZeroUsize {
         NonZeroUsize::new(32).expect("test capacity is non-zero")
+    }
+
+    #[tokio::test]
+    async fn cancel_without_an_active_runner_leaves_no_marker() {
+        let (runtime, _rx) =
+            DiagnosticRuntime::with_event_bus(Arc::new(FakeExecutor::new()), capacity());
+        for finished in [false, true] {
+            let id = runtime
+                .start_session(vec!["base".into()], ScanKind::Quick)
+                .await
+                .unwrap();
+            if finished {
+                runtime.run_session(id.clone(), 1).await.unwrap();
+            }
+            runtime.cancel_session(&id).await.unwrap();
+            assert_eq!(runtime.state.lock().await.cancelled.len(), 0);
+        }
     }
 
     #[tokio::test]

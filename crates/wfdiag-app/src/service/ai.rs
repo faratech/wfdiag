@@ -334,6 +334,35 @@ impl AppService {
         }
     }
 
+    /// A stopped or failed prerequisite must end the original request
+    /// before the next drain can retry it or expose an older session.
+    pub(super) fn end_deferred_scan_work(&mut self, cancelled: bool) {
+        let Some(intent) = self.pending_intent.as_ref() else {
+            return;
+        };
+        if let PendingAiIntent::Chat { prompt } = intent
+            && (self.snapshot.ai.summary_only || !requires_scan_data(prompt))
+        {
+            return;
+        }
+        let report = intent.is_report();
+        self.pending_intent = None;
+        self.snapshot.ai.pending_intent = None;
+        let message = "The required scan could not complete. Run a new scan before trying again.";
+        self.snapshot.ai.preparation_error = (!cancelled).then(|| message.to_owned());
+        self.queue.push(match (report, cancelled) {
+            (true, true) => AppEvent::Report(ReportEvent::Cancelled),
+            (false, true) => AppEvent::Chat(ChatEvent::Cancelled),
+            (true, false) => AppEvent::Report(ReportEvent::Failed {
+                message: message.into(),
+            }),
+            (false, false) => AppEvent::Chat(ChatEvent::Failed {
+                message: message.into(),
+                refused: false,
+            }),
+        });
+    }
+
     /// Launch or wait for a prerequisite Quick Scan when a parked AI intent
     /// still lacks scan evidence. Returns `true` if the intent remains parked
     /// (or failed) and should not run yet.

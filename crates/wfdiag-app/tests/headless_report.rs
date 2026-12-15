@@ -417,3 +417,108 @@ fn cancel_report_cancels_a_parked_report_intent() {
     );
     harness.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn stopping_a_prerequisite_does_not_restart_or_send_an_older_scan() {
+    use wfdiag_app::{ChatEvent, ScanEvent};
+    use wfdiag_native_diagnostics::ScanKind;
+    for previous in [false, true] {
+        for report in [true, false] {
+            let mut h = boot_ai("stop_prerequisite");
+            if previous {
+                h.commit_scan();
+            }
+            let before = h.mocks.executor.executed();
+            assert!(
+                h.service
+                    .dispatch(AppCommand::KeepNextScanPrivate(true))
+                    .is_accepted()
+            );
+            if previous {
+                assert!(
+                    h.service
+                        .dispatch(AppCommand::StartScan {
+                            kind: ScanKind::Full
+                        })
+                        .is_accepted()
+                );
+            }
+            let ask = if report {
+                AppCommand::GenerateReport {
+                    force_refresh: true,
+                }
+            } else {
+                AppCommand::ChatSend {
+                    prompt: "What is wrong with my PC?".into(),
+                }
+            };
+            assert!(h.service.dispatch(ask).is_accepted());
+            assert!(h.service.snapshot().scan_busy());
+            assert!(h.service.snapshot().ai.pending_intent.is_some());
+            assert!(h.service.dispatch(AppCommand::CancelScan).is_accepted());
+            let mut events = h.pump_for("stopped prerequisite", |e| {
+                matches!(e, AppEvent::Scan(ScanEvent::Cancelled))
+            });
+            events.extend(h.pump_briefly());
+            assert_eq!(
+                h.mocks.executor.executed(),
+                before,
+                "a stopped prerequisite cannot launch another scan"
+            );
+            assert!(!h.service.snapshot().scan_busy());
+            assert!(h.service.snapshot().ai.pending_intent.is_none());
+            assert_eq!(h.mocks.ai.chat.requests().len(), 0);
+            assert_eq!(h.mocks.ai.report.chat.requests().len(), 0);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(
+                        (report, e),
+                        (true, AppEvent::Report(ReportEvent::Cancelled))
+                            | (false, AppEvent::Chat(ChatEvent::Cancelled))
+                    ))
+                    .count(),
+                1
+            );
+            h.shutdown(Duration::from_secs(2));
+        }
+    }
+}
+
+#[test]
+fn an_asynchronous_scan_start_failure_ends_the_deferred_request_once() {
+    use wfdiag_app::ScanEvent;
+    let mut h = boot_ai("fail_prerequisite");
+    for id in ["os_info", "processor", "logical_disk"] {
+        h.mocks.executor.remove_task(id);
+    }
+    assert!(
+        h.service
+            .dispatch(AppCommand::GenerateReport {
+                force_refresh: false
+            })
+            .is_accepted()
+    );
+    let mut events = h.pump_for("refused prerequisite", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::StartFailed { .. }))
+    });
+    events.extend(h.pump_briefly());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AppEvent::Scan(ScanEvent::StartFailed { .. })))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AppEvent::Report(ReportEvent::Failed { .. })))
+            .count(),
+        1
+    );
+    assert!(h.service.snapshot().ai.pending_intent.is_none());
+    assert!(!h.service.snapshot().scan_busy());
+    assert_eq!(h.mocks.ai.report.chat.requests().len(), 0);
+    h.shutdown(Duration::from_secs(2));
+}
