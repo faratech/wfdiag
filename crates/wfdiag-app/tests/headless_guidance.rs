@@ -1,0 +1,295 @@
+//! The dashboard uses the same scan, rights and history policies as Diagnostics.
+mod support;
+
+use std::time::Duration;
+use support::{Harness, boot_with};
+use wfdiag_app::{
+    AppCommand, AppEvent, HistoryEvent, ScanEvent,
+    ports::mock::{MockPorts, ScriptedExecutor, TaskScript},
+};
+use wfdiag_native_diagnostics::ScanKind;
+use wfdiag_native_issues::guidance::{Area, Symptom};
+
+fn setup() -> MockPorts {
+    let mut ports = MockPorts::new();
+    ports.executor = ScriptedExecutor::with_tasks(&[
+        "comp_system",
+        "os_info",
+        "logical_disk",
+        "network_adapter",
+        "network_path",
+        "performance",
+        "media_devices",
+        "boot_performance",
+    ]);
+    ports.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"2500"}]"#),
+    );
+    ports
+}
+
+fn scan(h: &mut Harness, command: AppCommand) -> String {
+    assert!(h.service.dispatch(command).is_accepted());
+    h.pump_until(
+        |h, _| {
+            let snap = h.service.snapshot();
+            snap.scan_overview.is_some()
+                && !snap.scan_busy()
+                && snap.guidance.current.is_some()
+                && !snap.guidance.saving
+        },
+        "case saved",
+    );
+    let view = &h.service.snapshot().guidance;
+    assert!(view.error.is_none(), "{:?}", view.error);
+    view.current.as_ref().unwrap().session_id.clone()
+}
+fn start(s: Symptom) -> AppCommand {
+    AppCommand::StartScan {
+        kind: ScanKind::Guided(s),
+    }
+}
+
+#[test]
+fn guided_checks_respect_privacy_preserve_notes_and_clear_without_resurrecting_scans() {
+    let mut h = boot_with("guided", setup());
+    let id = scan(&mut h, start(Symptom::Internet));
+    let s = h.service.snapshot();
+    assert_eq!(
+        s.scan.task_ids,
+        ["comp_system", "os_info", "network_adapter"]
+    );
+    assert!(
+        !h.mocks
+            .executor
+            .executed()
+            .iter()
+            .any(|t| t == "network_path")
+    );
+    assert!(s.guidance.retained);
+    let note = |id: &str, text: &str| AppCommand::UpdateCase {
+        session_id: id.into(),
+        note: text.into(),
+        resolved: false,
+    };
+    assert!(
+        !h.service
+            .dispatch(note(&id, &"x".repeat(801)))
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(note(&id, "Restarted router"))
+            .is_accepted()
+    );
+    h.pump_until(|h, _| !h.service.snapshot().guidance.saving, "saved note");
+    assert_eq!(scan(&mut h, AppCommand::RecheckCase), id);
+    h.mocks.environment.advance(1500);
+    let second = scan(&mut h, start(Symptom::Space));
+    assert_ne!(second, id);
+    assert!(!h.service.dispatch(note(&id, "stale")).is_accepted());
+    let state = &h.service.snapshot().guidance;
+    assert_eq!(state.current.as_ref().unwrap().note, "");
+    assert!(
+        state
+            .health
+            .iter()
+            .any(|s| s.area == Area::Storage && s.found > 0)
+    );
+    assert_eq!(state.recent[0].note, "Restarted router");
+    assert_eq!(state.recent[0].rechecks.len(), 1);
+    assert!(
+        state.changes.is_empty(),
+        "previous scan never checked disk space"
+    );
+    h.mocks.environment.advance(1500);
+    let resumed = scan(
+        &mut h,
+        AppCommand::ResumeCase {
+            session_id: id.clone(),
+        },
+    );
+    assert_ne!(resumed, id);
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert_eq!(case.note, "Restarted router");
+    assert_eq!(case.symptom, Some(Symptom::Internet));
+    assert!(h.service.dispatch(AppCommand::ClearHistory).is_accepted());
+    h.pump_for("history clear", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Cleared))
+    });
+    let view = &h.service.snapshot().guidance;
+    assert_eq!(view.current.as_ref().unwrap().note, "");
+    assert!(!view.retained && view.recent.is_empty());
+    assert!(
+        !h.service
+            .dispatch(AppCommand::ResumeCase { session_id: id })
+            .is_accepted()
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn cases_reload_from_history_and_cancelled_replacement_does_not_leak_notes() {
+    let mut h = boot_with("reopen", setup());
+    let id = scan(&mut h, start(Symptom::Space));
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: id.clone(),
+                note: "My private case".into(),
+                resolved: true
+            })
+            .is_accepted()
+    );
+    h.pump_until(|h, _| !h.service.snapshot().guidance.saving, "saved");
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    let mut h2 = support::start_with("restart", setup(), |c| {
+        c.with_history_dir(h.directory.path())
+    });
+    h2.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    h2.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            !s.settings_loading && s.system_info.is_some() && !s.guidance.recent.is_empty()
+        },
+        "saved case",
+    );
+    let old = &h2.service.snapshot().guidance.recent[0];
+    assert_eq!(old.session_id, id);
+    assert!(old.symptom_resolved);
+    assert_eq!(old.note, "My private case");
+    let first = scan(&mut h2, start(Symptom::Internet));
+    let held = h2.mocks.executor.hold("logical_disk");
+    assert!(
+        h2.service
+            .dispatch(AppCommand::ResumeCase { session_id: id })
+            .is_accepted()
+    );
+    h2.pump_for("start", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Started { .. }))
+    });
+    held.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(h2.service.dispatch(AppCommand::CancelScan).is_accepted());
+    h2.pump_for("acknowledge", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::CancelAcknowledged))
+    });
+    h2.mocks.executor.release();
+    h2.pump_for("stopped", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Cancelled))
+    });
+    assert_eq!(
+        h2.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .session_id,
+        first
+    );
+    scan(&mut h2, start(Symptom::Audio));
+    assert_eq!(
+        h2.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .note,
+        ""
+    );
+    h2.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn disabled_retention_keeps_the_case_in_memory() {
+    let mocks = setup();
+    let settings = wfdiag_native_settings::AppSettings {
+        retain_history: false,
+        ..wfdiag_native_settings::AppSettings::default()
+    };
+    mocks
+        .settings_storage
+        .seed(serde_json::to_vec(&settings).unwrap());
+    let mut h = boot_with("session-only", mocks);
+    let id = scan(&mut h, start(Symptom::Slow));
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: id,
+                note: "Local only".into(),
+                resolved: false
+            })
+            .is_accepted()
+    );
+    assert!(!h.service.snapshot().guidance.retained);
+    scan(&mut h, start(Symptom::Space));
+    assert_eq!(h.service.snapshot().guidance.recent.len(), 0);
+    h.service.dispatch(AppCommand::ListHistory);
+    h.pump_for("empty history", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert_eq!(h.service.snapshot().history.summaries.len(), 0);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_health_area_refresh_keeps_other_results_and_full_scan_scope() {
+    let mut h = boot_with("area", setup());
+    let original = scan(
+        &mut h,
+        AppCommand::StartScan {
+            kind: ScanKind::Full,
+        },
+    );
+    let count = h.service.snapshot().scan.results.len();
+    let before = h
+        .service
+        .snapshot()
+        .scan
+        .results
+        .iter()
+        .find(|r| r.task_id == "os_info")
+        .unwrap()
+        .result
+        .clone();
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","FreeSpace":"90000","Size":"100000"}]"#),
+    );
+    let overlay = scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: Area::Storage.source_tasks(),
+        },
+    );
+    assert_eq!(overlay, original);
+    let s = h.service.snapshot();
+    assert_eq!(s.scan.results.len(), count);
+    assert!(std::sync::Arc::ptr_eq(
+        &before,
+        &s.scan
+            .results
+            .iter()
+            .find(|r| r.task_id == "os_info")
+            .unwrap()
+            .result
+    ));
+    assert!(s.guidance.timeline.iter().any(
+        |row| row.title == "Verified clear on recheck" && row.detail.contains("Low Disk Space")
+    ));
+    h.mocks.environment.advance(1800);
+    let continued = scan(
+        &mut h,
+        AppCommand::ResumeCase {
+            session_id: original.clone(),
+        },
+    );
+    assert_ne!(continued, original);
+    assert_eq!(h.service.snapshot().scan.scan_kind, Some(ScanKind::Full));
+    assert_eq!(h.service.snapshot().scan.results.len(), count);
+    h.shutdown(Duration::from_secs(2));
+}

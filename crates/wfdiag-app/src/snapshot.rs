@@ -160,6 +160,8 @@ pub struct AppSnapshot {
     /// domains are declared extension points, so nothing consumes this yet;
     /// it is published so the wiring step has one authoritative answer.
     pub derived_invalidated: Invalidation,
+    /// Local troubleshooting, independent of the AI provider.
+    pub guidance: crate::domain::cases::CaseSnapshot,
     /// Scan history.
     pub history: HistorySnapshot,
     /// Live monitoring.

@@ -2014,6 +2014,7 @@ impl AppService {
     fn finish_action_run(&mut self, execution: ActionExecution, automated: bool) {
         self.action_pending = None;
         self.action_pending_review = None;
+        self.record_attempts(&execution);
         // Only executed, completed actions can have a fix to verify. Opening
         // Settings hands control back to the user, and a restart is pending.
         let mut changed = false;

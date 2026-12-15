@@ -133,6 +133,22 @@ pub enum AppCommand {
     RefreshIssues,
 
     // ---- history -------------------------------------------------------
+    /// Continue a past case with fresh evidence, preserving its original scan.
+    ResumeCase {
+        /// A case in the local recent list.
+        session_id: String,
+    },
+    /// Save a short local note and the human's assessment of the symptom.
+    UpdateCase {
+        /// Identity of the case the note was composed for.
+        session_id: String,
+        /// Local only, up to 800 characters.
+        note: String,
+        /// Whether the user can still reproduce their symptom.
+        resolved: bool,
+    },
+    /// Collect the source tasks for unresolved attempts or repeat this scan's checks.
+    RecheckCase,
     /// List stored scans, newest first.
     ListHistory,
     /// Load one stored scan in full.

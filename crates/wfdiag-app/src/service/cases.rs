@@ -1,0 +1,358 @@
+//! Join case state only to committed, current evidence. History and issues
+//! are independent workers and can finish in either order.
+use super::{
+    AppService, DispatchOutcome, Internal, RejectReason, RequestId, ScanKind, WorkerKind, flatten,
+};
+use crate::SnapshotChanges;
+use std::sync::Arc;
+use wfdiag_native_issues::guidance::{Attempt, Case, Insights, Outcome, issue_states};
+use wfdiag_native_remediation::{
+    RemediationTier, remediation::FixCompletionStatus, runtime::ActionExecution,
+};
+
+#[derive(Default)]
+pub(super) struct CaseState {
+    restore: Option<RequestId>,
+    write: Option<RequestId>,
+    awaiting_save: Option<String>,
+    pub(super) continuing: Option<Arc<Case>>,
+    pub(super) rechecked: Vec<String>,
+}
+
+impl AppService {
+    pub(super) fn restore_cases(&mut self) {
+        if !self.snapshot.settings.retain_history {
+            return;
+        }
+        let Some(history) = self.workers.history.as_ref() else {
+            return;
+        };
+        let Some(request) = self.requests.issue() else {
+            return;
+        };
+        match history.request_cases() {
+            Ok(reply) => {
+                self.cases.restore = Some(request);
+                self.replies
+                    .register(WorkerKind::History, request, reply, move |result| {
+                        Internal::RecentCases {
+                            request,
+                            result: flatten(result),
+                        }
+                    });
+            }
+            Err(error) => self.snapshot.guidance.error = Some(error.to_string()),
+        }
+    }
+
+    pub(super) fn restored_cases(&mut self, request: RequestId, result: Result<Vec<Case>, String>) {
+        if self.cases.restore != Some(request) {
+            return;
+        }
+        self.cases.restore = None;
+        let view = &mut self.snapshot.guidance;
+        match result {
+            Ok(records) => {
+                for record in records {
+                    if view
+                        .current
+                        .as_ref()
+                        .is_none_or(|c| c.session_id != record.session_id)
+                        && !view
+                            .recent
+                            .iter()
+                            .any(|c| c.session_id == record.session_id)
+                    {
+                        view.recent.push(Arc::new(record));
+                    }
+                }
+                view.recent.truncate(12);
+                view.project();
+            }
+            Err(error) => view.error = Some(error),
+        }
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn forget_cases(&mut self) {
+        self.cases = CaseState::default();
+        let view = &mut self.snapshot.guidance;
+        let current = view.current.take();
+        *view = crate::domain::cases::CaseSnapshot::default();
+        // The current scan remains open, just as it does in Diagnostics.
+        if let Some(mut case) = current {
+            let c = Arc::make_mut(&mut case);
+            c.attempts.clear();
+            c.rechecks.clear();
+            c.note.clear();
+            c.recording = None;
+            c.symptom_resolved = false;
+            view.current = Some(case);
+        }
+        view.project();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn begin_case(&mut self, id: &str, save: bool) {
+        let view = &mut self.snapshot.guidance;
+        if let Some(previous) = view.current.take()
+            && view.retained
+        {
+            view.recent.insert(0, previous);
+        }
+        let retaining = save && self.snapshot.settings.retain_history;
+        let limit = self.snapshot.settings.history_limit.clamp(1, 12) as usize;
+        view.recent
+            .truncate(limit.saturating_sub(usize::from(retaining)));
+        view.recommendation = None;
+        view.retained = false;
+        view.saving = false;
+        view.error = None;
+        self.cases.write = None;
+        self.cases.awaiting_save = retaining.then(|| id.to_owned());
+        self.cases
+            .rechecked
+            .clone_from(&self.scan.snapshot().task_ids);
+        view.project();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn scan_saved_for_case(&mut self, id: &str) {
+        if self.cases.awaiting_save.as_deref() != Some(id) {
+            return;
+        }
+        self.cases.awaiting_save = None;
+        self.snapshot.guidance.retained = true;
+        self.persist_case();
+    }
+
+    pub(super) fn project_case(&mut self, id: &str, insights: Insights) {
+        let view = &mut self.snapshot.guidance;
+        let scan = self.scan.snapshot();
+        if scan.session_id.as_deref() != Some(id) {
+            return;
+        }
+        let case = if let Some(case) = view.current.as_mut().filter(|c| c.session_id == id) {
+            let current = Arc::make_mut(case);
+            if self.cases.rechecked.is_empty() {
+                current.rules = issue_states(&self.snapshot.issues);
+                current.insights = insights;
+            } else {
+                current.recheck(
+                    self.ports.environment.now(),
+                    &self.snapshot.issues,
+                    insights,
+                );
+            }
+            current
+        } else {
+            let symptom = match scan.scan_kind {
+                Some(ScanKind::Guided(s)) => Some(s),
+                _ => None,
+            };
+            let mut current = Case::new(
+                id.to_owned(),
+                self.ports.environment.now(),
+                symptom,
+                &self.snapshot.issues,
+                insights,
+            );
+            current.full = scan.scan_kind == Some(ScanKind::Full);
+            if let Some(old) = self.cases.continuing.take() {
+                current.attempts.clone_from(&old.attempts);
+                current.note.clone_from(&old.note);
+                current.recording.clone_from(&old.recording);
+            }
+            Arc::make_mut(view.current.insert(Arc::new(current)))
+        };
+        // Only actual re-collection can resolve a prior attempt. The broker's
+        // own verdict is applied separately, including the sampled temp count.
+        if self.verification.is_none() {
+            case.reconcile(&self.cases.rechecked);
+        }
+        self.cases.rechecked.clear();
+        view.project();
+        self.persist_case();
+    }
+
+    pub(super) fn persist_case(&mut self) {
+        self.snapshot.guidance.recommendation = self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .and_then(|c| c.recommendation(&self.snapshot.issues));
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+        let view = &mut self.snapshot.guidance;
+        if !view.retained || !self.snapshot.settings.retain_history {
+            return;
+        }
+        let Some(case) = view.current.as_ref() else {
+            return;
+        };
+        let Some(history) = self.workers.history.as_ref() else {
+            return;
+        };
+        let Some(request) = self.requests.issue() else {
+            return;
+        };
+        match history.request_update_case(case.as_ref().clone()) {
+            Ok(reply) => {
+                view.saving = true;
+                self.cases.write = Some(request);
+                self.replies
+                    .register(WorkerKind::History, request, reply, move |result| {
+                        Internal::CaseSaved {
+                            request,
+                            result: flatten(result),
+                        }
+                    });
+            }
+            Err(error) => view.error = Some(error.to_string()),
+        }
+    }
+
+    pub(super) fn case_saved(&mut self, request: RequestId, result: Result<(), String>) {
+        if self.cases.write != Some(request) {
+            return;
+        }
+        self.cases.write = None;
+        self.snapshot.guidance.saving = false;
+        self.snapshot.guidance.error = result.err();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn resume_case(&mut self, id: &str) -> DispatchOutcome {
+        let view = &self.snapshot.guidance;
+        let Some(old) = view
+            .recent
+            .iter()
+            .chain(view.current.iter())
+            .find(|c| c.session_id == id)
+            .cloned()
+        else {
+            return DispatchOutcome::Rejected(RejectReason::Invalid {
+                detail: "This troubleshooting session is no longer available.".into(),
+            });
+        };
+        let scope = if old.full {
+            ScanKind::Full
+        } else {
+            old.symptom.map_or(ScanKind::Quick, ScanKind::Guided)
+        };
+        let result = self.start_scan(scope, None);
+        if result.is_accepted() {
+            self.cases.continuing = Some(old);
+        }
+        result
+    }
+
+    pub(super) fn update_case(&mut self, id: &str, note: &str, resolved: bool) -> DispatchOutcome {
+        if note.chars().count() > 800 {
+            return DispatchOutcome::Rejected(RejectReason::Invalid {
+                detail: "Use 800 characters or fewer for the local note.".into(),
+            });
+        }
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
+        let Some(current) = self
+            .snapshot
+            .guidance
+            .current
+            .as_mut()
+            .filter(|c| c.session_id == id)
+        else {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "Select the current troubleshooting session.".into(),
+            });
+        };
+        let case = Arc::make_mut(current);
+        case.note = note
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect();
+        case.symptom_resolved = resolved;
+        self.persist_case();
+        DispatchOutcome::accepted()
+    }
+
+    pub(super) fn recheck_case(&mut self) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
+        let mut tasks = self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .map_or_else(Vec::new, |case| case.pending_tasks());
+        if tasks.is_empty() {
+            tasks.clone_from(&self.scan.snapshot().task_ids);
+        }
+        self.start_scan(ScanKind::Targeted, Some(tasks))
+    }
+
+    pub(super) fn record_attempts(&mut self, execution: &ActionExecution) {
+        let view = &mut self.snapshot.guidance;
+        let Some(case) = view.current.as_mut() else {
+            return;
+        };
+        if self.scan.snapshot().session_id.as_deref() != Some(&case.session_id) {
+            return;
+        }
+        let now = self.ports.environment.now();
+        for item in &execution.items {
+            let outcome = match &item.result {
+                Ok(r) if r.completion_status == FixCompletionStatus::Cancelled => {
+                    Outcome::Cancelled
+                }
+                Ok(r) if r.requires_restart => Outcome::RestartNeeded,
+                Ok(r) if r.success && item.remediation.tier == RemediationTier::OpenTool => {
+                    Outcome::ToolOpened
+                }
+                Ok(r) if r.success && item.issue_id.is_some() => Outcome::AwaitingRecheck,
+                Ok(r) if r.success => Outcome::Unverified,
+                _ => Outcome::Failed,
+            };
+            Arc::make_mut(case).log(Attempt {
+                at: now,
+                action_id: item.remediation.id.clone(),
+                issue_id: item.issue_id.clone(),
+                outcome,
+            });
+        }
+        view.project();
+        self.persist_case();
+    }
+
+    pub(super) fn case_verdict(
+        &mut self,
+        cleared: &[String],
+        detected: &[String],
+        unknown: &[String],
+    ) {
+        let view = &mut self.snapshot.guidance;
+        let Some(current) = view.current.as_mut() else {
+            return;
+        };
+        for step in &mut Arc::make_mut(current).attempts {
+            if step.outcome != Outcome::AwaitingRecheck {
+                continue;
+            }
+            let Some(id) = step.issue_id.as_ref() else {
+                continue;
+            };
+            if cleared.contains(id) {
+                step.outcome = Outcome::Cleared;
+            } else if detected.contains(id) {
+                step.outcome = Outcome::StillDetected;
+            } else if unknown.contains(id) {
+                step.outcome = Outcome::Unverified;
+            }
+        }
+        view.project();
+        self.persist_case();
+    }
+}

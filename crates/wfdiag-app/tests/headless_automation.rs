@@ -135,6 +135,7 @@ fn run_safe_fixes_runs_the_safe_fix_defers_the_repair_and_re_detects() {
             AppEvent::Action(ActionEvent::SafeFixesFinished { .. })
         )
     });
+    assert_verified_case(&harness);
     let (actions, deferred) = planned(&events).expect("a plan was announced");
     assert_eq!(actions, ["update_defender_signatures"]);
     assert_eq!(
@@ -635,4 +636,19 @@ fn a_failing_safe_fix_stops_the_session_and_is_not_retried() {
     });
     assert_eq!(harness.mocks.ai.actions.executed().len(), 2);
     harness.shutdown(Duration::from_secs(2));
+}
+
+fn assert_verified_case(harness: &support::Harness) {
+    let case = harness
+        .service
+        .snapshot()
+        .guidance
+        .current
+        .as_ref()
+        .unwrap();
+    assert_eq!(case.attempts.len(), 1);
+    assert_eq!(
+        case.attempts[0].outcome,
+        wfdiag_native_issues::guidance::Outcome::Cleared
+    );
 }

@@ -20,6 +20,7 @@
 //!   A host that receives an event never has to ask whether it is current.
 
 mod ai;
+mod cases;
 
 use crate::command::{
     AppCommand, DispatchOutcome, ProviderCredentialCommand, RejectReason, UpdateCheckReason,
@@ -174,6 +175,14 @@ enum Internal {
         scan_id: Option<String>,
         payload: HistoryPayload,
     },
+    RecentCases {
+        request: RequestId,
+        result: Result<Vec<wfdiag_native_issues::guidance::Case>, String>,
+    },
+    CaseSaved {
+        request: RequestId,
+        result: Result<(), String>,
+    },
     HistoryAutoSave {
         session_id: String,
         result: Result<(), String>,
@@ -264,6 +273,7 @@ pub struct AppService {
     settings_requests: HashMap<u64, SettingsRequestKind>,
     export_requests: Vec<u64>,
     history_latest: HashMap<HistoryRequest, RequestId>,
+    cases: cases::CaseState,
     provider_status_request: Option<RequestId>,
     ollama_models_request: Option<RequestId>,
     subscription_accounts_request: Option<RequestId>,
@@ -350,15 +360,7 @@ impl AppService {
             Arc::clone(&ports.credentials),
             Arc::clone(&ports.settings_validator),
         );
-        let mut snapshot = AppSnapshot::default();
-        match settings_service.load() {
-            Ok(settings) => snapshot.settings = settings,
-            Err(error) => {
-                snapshot.settings_error = Some(error.to_string());
-                snapshot.record_worker_error(WorkerKind::Settings, error.to_string());
-            }
-        }
-
+        let mut snapshot = Self::initial_snapshot(&settings_service);
         let executor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(config.executor_threads.max(1))
             .thread_name("wfdiag-diagnostic")
@@ -403,6 +405,7 @@ impl AppService {
             settings_requests: HashMap::new(),
             export_requests: Vec::new(),
             history_latest: HashMap::new(),
+            cases: cases::CaseState::default(),
             provider_status_request: None,
             ollama_models_request: None,
             subscription_accounts_request: None,
@@ -532,6 +535,13 @@ impl AppService {
             AppCommand::CancelScan => self.cancel_scan(),
             AppCommand::RefreshIssues => self.refresh_issues(),
 
+            AppCommand::ResumeCase { session_id } => self.resume_case(&session_id),
+            AppCommand::UpdateCase {
+                session_id,
+                note,
+                resolved,
+            } => self.update_case(&session_id, &note, resolved),
+            AppCommand::RecheckCase => self.recheck_case(),
             AppCommand::ListHistory => self.history_request(HistoryRequest::List),
             AppCommand::LoadHistoryScan { scan_id } => self.history_load(scan_id),
             AppCommand::CompareHistory {
@@ -732,6 +742,18 @@ impl AppService {
 
     // ---- lifecycle -----------------------------------------------------
 
+    fn initial_snapshot(settings_service: &SettingsService) -> AppSnapshot {
+        let mut snapshot = AppSnapshot::default();
+        match settings_service.load() {
+            Ok(settings) => snapshot.settings = settings,
+            Err(error) => {
+                snapshot.settings_error = Some(error.to_string());
+                snapshot.record_worker_error(WorkerKind::Settings, error.to_string());
+            }
+        }
+
+        snapshot
+    }
     fn start_host(&mut self, startup_scan: bool) -> DispatchOutcome {
         if self.started {
             return DispatchOutcome::Ignored {
@@ -745,6 +767,7 @@ impl AppService {
         }
         self.update_startup_due = Some(Instant::now() + START_DELAY);
         self.settings_load();
+        self.restore_cases();
         self.snapshot.scan_phase = self.scan.phase();
         self.queue.push(AppEvent::Started {
             snapshot: Box::new(self.snapshot.clone()),
@@ -874,6 +897,9 @@ impl AppService {
         };
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
         self.after_scan_pending = None;
+        if !targeted_rerun {
+            self.cases.continuing = None;
+        }
         self.snapshot.scan_phase = self.scan.phase();
         self.snapshot.scan = self.scan.snapshot().clone();
         self.snapshot.scan_overview = None;
@@ -1972,7 +1998,15 @@ impl AppService {
         if self.snapshot.settings.network_tests_enabled != settings.network_tests_enabled {
             self.snapshot.scan_overview = None;
         }
+        let retention_changed = self.snapshot.settings.retain_history != settings.retain_history;
         self.snapshot.settings = settings;
+        if retention_changed {
+            if self.snapshot.settings.retain_history {
+                self.restore_cases();
+            } else {
+                self.forget_cases();
+            }
+        }
         self.snapshot.settings_error = None;
     }
 
@@ -2234,8 +2268,11 @@ impl AppService {
                 scan_id,
                 payload,
             } => self.apply_history_reply(request, kind, scan_id, payload),
+            Internal::RecentCases { request, result } => self.restored_cases(request, result),
+            Internal::CaseSaved { request, result } => self.case_saved(request, result),
             Internal::HistoryAutoSave { session_id, result } => {
                 if result.is_ok() {
+                    self.scan_saved_for_case(&session_id);
                     self.snapshot.history.error = None;
                 } else if let Err(error) = result.as_ref() {
                     self.snapshot.history.error = Some(error.clone());
@@ -2522,6 +2559,7 @@ impl AppService {
                 task_ids,
                 evidence,
             } => {
+                self.cases.rechecked.clone_from(&task_ids);
                 // The verification rerun's evidence is in: only a projection
                 // committed from here on is a verdict (2026-09-03 audit).
                 if let Some(pending) = self.verification.as_mut() {
@@ -2539,6 +2577,7 @@ impl AppService {
                 evidence,
                 auto_save,
             } => {
+                self.begin_case(&session_id, auto_save);
                 // A verification that had no committed session to overlay
                 // runs as a replacement; its commit is still the rerun's.
                 if let Some(pending) = self.verification.as_mut() {
@@ -2582,6 +2621,7 @@ impl AppService {
     fn publish_verification(&mut self, pending: &PendingVerification) {
         let (resolved, unresolved, not_rechecked) =
             verification_result(pending, &self.snapshot.issues);
+        self.case_verdict(&resolved, &unresolved, &not_rechecked);
         if self.automation.active() {
             let totals = &mut self.automation.totals;
             totals.resolved += resolved.len();
@@ -2655,6 +2695,7 @@ impl AppService {
                     scan_id: scan_id.unwrap_or_default(),
                 },
                 HistoryRequest::Clear => {
+                    self.forget_cases();
                     self.snapshot.history.summaries.clear();
                     self.clear_history_comparison();
                     self.snapshot.history.trends.clear();
@@ -3002,6 +3043,7 @@ impl AppService {
                 newly_critical(&self.snapshot.issues, &completion.issues)
             };
             self.snapshot.issues.clone_from(&completion.issues);
+            self.project_case(&pending.session_id, completion.insights);
             self.snapshot.issue_error = None;
             self.snapshot.derived_invalidated = Invalidation::on_issue_projection();
             self.apply_derived_invalidation(Invalidation::on_issue_projection());
