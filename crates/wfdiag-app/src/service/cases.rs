@@ -236,7 +236,13 @@ impl AppService {
     }
 
     pub(super) fn forget_cases(&mut self) {
-        self.cases = CaseState::default();
+        // A current scan may still be waiting for its issue projection. Its
+        // collector scope belongs to the active scan, not saved history.
+        self.cases = CaseState {
+            rechecked: std::mem::take(&mut self.cases.rechecked),
+            skipped: std::mem::take(&mut self.cases.skipped),
+            ..CaseState::default()
+        };
         self.clear_recording_link();
         let view = &mut self.snapshot.guidance;
         let current = view.current.take();
@@ -255,6 +261,10 @@ impl AppService {
             c.note.clear();
             c.recording = None;
             c.symptom_resolved = false;
+            // Recompute from the open findings after removing attempt and
+            // device context. The normal drain rebuilds conclusions as well.
+            view.recommendation = c.recommendation(&self.snapshot.issues);
+            self.snapshot.scan_overview = None;
             view.current = Some(case);
         }
         view.project();

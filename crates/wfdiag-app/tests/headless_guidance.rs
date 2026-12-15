@@ -1153,3 +1153,71 @@ fn refresh_does_not_verify_a_crash_recovery_from_the_clock_alone() {
     assert!(forum_preview(&mut h).contains(claim));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn clear_history_keeps_current_disk_guidance() {
+    let mut h = boot_with("audit_clear", setup());
+    let id = scan(&mut h, start(Symptom::Space));
+    let state = |h: &Harness| {
+        let s = h.service.snapshot();
+        (
+            s.scan_overview.as_ref().unwrap().counts.critical,
+            s.guidance.conclusions.iter().filter(|c| c.critical).count(),
+            s.guidance
+                .recommendation
+                .as_ref()
+                .map(|step| step.issue_id.clone()),
+        )
+    };
+    let before = state(&h);
+    assert_eq!(before, (1, 1, Some("low_disk_space".into())));
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: id.clone(),
+                note: "private note".into(),
+                resolved: true,
+            })
+            .is_accepted()
+    );
+    h.pump_until(|h, _| !h.service.snapshot().guidance.saving, "save note");
+    assert!(state(&h).2.is_none());
+    assert!(h.service.dispatch(AppCommand::ClearHistory).is_accepted());
+    h.pump_for("clear history", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Cleared))
+    });
+    h.pump_briefly();
+    let guidance = &h.service.snapshot().guidance;
+    assert!(!guidance.retained && guidance.recent.is_empty());
+    assert_eq!(guidance.current.as_ref().unwrap().session_id, id);
+    assert!(guidance.current.as_ref().unwrap().note.is_empty());
+    assert_eq!(
+        state(&h),
+        before,
+        "The active overview, critical conclusions and recommendation should agree"
+    );
+    assert!(h.service.dispatch(AppCommand::ListHistory).is_accepted());
+    h.pump_for("empty history", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert!(h.service.snapshot().history.summaries.is_empty());
+
+    // Turning off retention also drops private case state.
+    scan(&mut h, start(Symptom::Space));
+    let mut settings = h.service.snapshot().settings.clone();
+    settings.retain_history = false;
+    assert!(
+        h.service
+            .dispatch(AppCommand::SaveSettings(Box::new(settings)))
+            .is_accepted()
+    );
+    h.pump_for("retention off", |e| {
+        matches!(
+            e,
+            AppEvent::Settings(wfdiag_app::SettingsEvent::Saved { .. })
+        )
+    });
+    assert!(!h.service.snapshot().guidance.retained);
+    assert_eq!(state(&h), before);
+    h.shutdown(Duration::from_secs(2));
+}
