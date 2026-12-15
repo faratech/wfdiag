@@ -128,6 +128,56 @@ try {
         }
         $loaded = Get-WfdiagLoadedRuntime -StoreApplication $app -Process $simulatedProcess
         if ($loaded -cne $framework.PackageFullName) { throw "Incorrect framework identity." }
+        # Synthetic records test only validation logic. No on-device calls.
+        $observed = New-WfdiagWindowsAiObservations
+        $observed.architecture = $arch
+        $observed.executableSha256 = $app.Evidence.binary.executableSha256
+        $observed.preference = "phi_silica"
+        $verify = { Assert-WfdiagWindowsAiObservations -Observations $observed -Binary $app.Evidence.binary }
+        Assert-Rejected $verify "offline"
+        foreach ($check in "offline", "groundingDisabled", "fallbackDisabled", "automaticFixesDisabled",
+                "noActionsExecuted", "coldStart", "warmReuse", "cancelLoad", "cancelGeneration", "reset", "longInput") {
+            $observed.$check = $true
+        }
+        foreach ($task in "chat", "report", "analysis", "prioritization", "fixPlan") {
+            $row = $observed.workloads.$task
+            $row.model = "unidentified"
+            $row.provider = "phi_silica"
+            $row.cached = $false
+            $row.switched = $false
+            $row.finalText = $true
+            if ($task -in "chat", "report") { $row.streamed = $true }
+        }
+        & $verify
+        $claim = { Assert-WfdiagWindowsAiObservations -Observations $observed -Binary $app.Evidence.binary -RequireAion }
+        Assert-Rejected $claim "runtime-reported Aion"
+        foreach ($task in "chat", "report", "analysis", "prioritization", "fixPlan") {
+            $row = $observed.workloads.$task
+            foreach ($bad in @(
+                @("cached", $true), @("switched", $true), @("finalText", $false),
+                @("provider", "aion_instruct"), @("provider", "openai"), @("cached", "false")
+            )) {
+                $field = $bad[0]
+                $old = $row.$field
+                $row.$field = $bad[1]
+                Assert-Rejected $verify "fresh, complete"
+                $row.$field = $old
+            }
+        }
+        $observed.workloads.report.streamed = $false
+        Assert-Rejected $verify "streamed text"
+        $observed.workloads.report.streamed = $true
+        $observed.workloads.analysis.model = "Aion Instruct Preview"
+        Assert-Rejected $verify "consistent retail model"
+        foreach ($task in "chat", "report", "analysis", "prioritization", "fixPlan") {
+            $observed.workloads.$task.model = "Aion Instruct (test revision)"
+        }
+        & $claim
+        $observed.preference = "auto"
+        Assert-Rejected $claim "explicitly"
+        $observed.preference = "phi_silica"
+        $observed.executableSha256 = "0" * 64
+        Assert-Rejected $claim "match the candidate binary"
         $framework.Version = [Version]"0.0.0.0"
         Assert-Rejected { Get-WfdiagLoadedRuntime -StoreApplication $app -Process $simulatedProcess } "registered Windows App Runtime"
         $framework.Version = [Version]$runtime.MinVersion

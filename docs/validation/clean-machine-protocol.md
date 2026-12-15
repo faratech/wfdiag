@@ -89,17 +89,64 @@ Keep the gate open if the observed writes exceed the portable policy.
 Track [#520](https://github.com/faratech/wfdiag/issues/520),
 `cutover.aion_store_validation` and `on_device_ai_and_package_identity`.
 
-On eligible x64 and ARM64 Copilot+ PCs with the Store-signed package, verify
-retail Windows AI readiness, cold and warm start, an actual completed local
-answer, cancellation, attribution and the configured fallback policy. Record
-the package and framework versions, NPU driver, Windows build and results.
-A switch to a cloud provider cannot count as local generation. Check for
-the previously observed LAF `Unavailable` error.
+Run each step separately on a native **x64** and a native **ARM64** Copilot+ PC.
+Keep a redacted record per device. Developer preview, GPU-only, hosted and
+simulated runs belong in separate records.
 
-Follow [the separate Aion Instruct Preview procedure](../AION_PREVIEW_SETUP.md)
-on supported Snapdragon ARM64 hardware. Run `scripts/check-aion-prerequisites.ps1`
-there first. On x64 confirm the preview is reported unsupported. Do not infer the
-retail model from the Windows build or installed package name.
+1. Open the signed Store candidate. From this checkout in Windows PowerShell
+   run `.\scripts\check-windows-ai-device.ps1`. Keep its JSON with the candidate
+   commit and test date. The script checks the registered package, Store signature,
+   architecture, executable SHA-256, installed capabilities and loaded XAML runtime.
+   Verify the accelerator model and driver against the device. An inventory alone
+   cannot prove that inference ran on the NPU.
+2. Open **Settings → Providers → Windows AI (on device)**. Check that opening
+   the page causes no provisioning. Review **Prepare on-device AI**, decline it,
+   then repeat with an approved download. Test cancellation during loading and
+   retry. Confirm the previous provider choice survived. If Windows manages
+   components in the background, record that separately.
+3. Explicitly select Windows AI and save. Turn off web grounding, cloud
+   fallback, automatic safe fixes and assistant-run safe fixes. After provisioning,
+   disconnect networking. Use fresh synthetic data. Never include prompts,
+   raw outputs, credentials or personal identifiers in the evidence file.
+4. Test chat, scan report, per-task analysis, issue prioritization and fix
+   plan independently. Force fresh output and use a new test session. Record
+   the visible model label, provider, any change of provider and whether the
+   result was cached. Require streamed and final text for chat and report,
+   nonempty final output for all five and no executed actions. Verify cold
+   launch, warm reuse, cancellation during generation, reset and long input.
+   Check that the question and highest-priority findings survive trimming.
+5. On disposable test configurations, verify missing identity, missing
+   components, unsupported hardware, disabled Windows AI, a policy block and
+   a moderation refusal. Record recovery guidance and provider selection.
+   A refusal must stop the request without forwarding it. Check network
+   activity independently. Test Auto separately and record the actual provider.
+6. After a Windows model update, repeat the checks. Confirm changed identity
+   and fresh reports and interpretations. An on-device answer with no
+   reported model supports only a generic Windows AI observation.
+
+### Recording the signed-device run
+
+Use the following commands with the app still running. Write the template
+once per test in a new evidence directory and fill it from the observations.
+Use `phi_silica` for the Windows AI provider and preference, `unidentified`
+when Windows supplies no model name, and JSON booleans for test outcomes.
+The model field is the reported name and revision as displayed. Preserve
+the original evidence for independent review.
+
+```powershell
+.\scripts\check-windows-ai-device.ps1 -Template | Set-Content -Encoding UTF8 .\observations.json
+# After recording the actual observations
+.\scripts\check-windows-ai-device.ps1 -ObservationPath .\observations.json
+# Only when claiming Aion
+.\scripts\check-windows-ai-device.ps1 -ObservationPath .\observations.json -RequireAion
+```
+
+This read-only check tests consistency with the installed binary. It cannot
+authenticate manually entered answers, verify network isolation, or establish
+a hardware pass on its own. Attach the reviewed results and remaining
+negative-case evidence to [#520](https://github.com/faratech/wfdiag/issues/520).
+Keep the [standalone preview tests](../AION_PREVIEW_SETUP.md) separate, with
+Microsoft's sample as a control on supported Snapdragon, Intel or AMD systems.
 
 ## 4. Visual and service evidence
 

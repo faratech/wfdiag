@@ -25,10 +25,13 @@ NPU compatibility.
    and review the preview license. Obtain approval for any installations or downloads.
 2. Run `scripts/check-aion-prerequisites.ps1` as the tester. This only checks
    inventory. Verify a new answer using Microsoft's matching sample first.
-3. Build WFDiag with `wfdiag/validation` for the native architecture. Use the
-   development identity procedure on an isolated machine. Do not replace an
-   installed Store app. An unpackaged WFDiag executable must remain unavailable.
-4. Prepare the standalone preview from Settings. Discovery alone must not start
+3. Build with `cargo build --locked -p wfdiag --features validation` on
+   native Windows. Use an isolated development packaging project with its own
+   test identity, `runFullTrust`, `systemAIModels` and the Runtime 2 dependency.
+   Have the lab owner register the development build under that identity.
+   Keep it separate from the Store app. The release packager rejects validation
+   binaries. A loose executable must remain unavailable.
+4. Open **Settings → Providers → Windows AI** and choose **Prepare developer preview**. Discovery alone must not start
    model creation or count as ready. Choose the preview explicitly. Auto never
    selects the preview.
 5. Disable grounding and cloud fallback. After provisioning, test offline with

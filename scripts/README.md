@@ -111,14 +111,12 @@ the app stores user data.
 
 `python3 -m unittest discover -s scripts -p 'test_*.py'` runs in CI (`store-identity`).
 
-`crates/wfdiag-native-phi/src/windows_ai_bindings.rs` is reviewed, tracked generated
-source, and ordinary builds never rewrite it. The old `build-cross.py generate-bindings`
-lane was removed with the Tauri shell. Aion Preview now has a **separate** generator
-and pinned WinMD under `scripts/aion-bindings` and `crates/wfdiag-native-phi/metadata`.
-Run `python3 scripts/check-aion-bindings.py` and
-`cargo run --locked --manifest-path scripts/aion-bindings/Cargo.toml -- --check`
-to verify its ABI and reproducibility. See `docs/AION_PREVIEW_SETUP.md` for the optional
-preview deployment profile and `check-aion-prerequisites.ps1` for read-only machine checks.
+## On-device AI checks
+
+- Run `python3 scripts/check-aion-bindings.py` for offline hash and ABI checks on the generated retail and preview projections. The [input record](../crates/wfdiag-native-phi/metadata/README.md) describes exact reproduction with local Microsoft metadata.
+- Use `scripts/check-windows-ai-device.ps1` to inspect a running, signed Store candidate. The [device protocol](../docs/validation/clean-machine-protocol.md#3-on-device-ai) covers observation files, offline workloads, model identity and the limits of automated checks.
+- `scripts/test-reactor-evidence.ps1` uses simulated x64 and ARM64 inputs, with no model or package installation.
+- Use `scripts/check-aion-prerequisites.ps1` only for the [standalone developer preview](../docs/AION_PREVIEW_SETUP.md). It cannot qualify a retail device.
 
 ## Readiness and external-gate checkers
 

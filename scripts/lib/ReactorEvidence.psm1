@@ -100,6 +100,14 @@ function Get-WfdiagStoreApplication {
     if (Compare-Object -ReferenceObject $expectedCapabilities -DifferenceObject $capabilities -CaseSensitive) {
         throw "Installed capabilities differ from the canonical Store manifest."
     }
+    if ($capabilities -cnotcontains "http://schemas.microsoft.com/appx/manifest/systemai/windows10#systemAIModels") {
+        throw "Installed package lacks the Windows AI systemAIModels capability."
+    }
+    if (@($installed.Package.Dependencies.SelectNodes("*") | Where-Object {
+        $_.GetAttribute("Name") -like "*AionInstructPreview*"
+    }).Count -gt 0) {
+        throw "Developer preview dependencies cannot establish retail Windows AI evidence."
+    }
     $runtime = $canonical.Package.Dependencies.PackageDependency
     $declared = @($installed.Package.Dependencies.PackageDependency | Where-Object {
         $_.Name -like "Microsoft.WindowsAppRuntime.*"
@@ -219,4 +227,81 @@ function Assert-WfdiagRoadmapEvidence {
     }
 }
 
-Export-ModuleMember -Function Get-WfdiagVersion, Get-WfdiagBinaryIdentity, Get-WfdiagStoreApplication, Get-WfdiagLoadedRuntime, Get-WfdiagRoadmapLayouts, Assert-WfdiagRoadmapEvidence
+# Offline observations contain no prompts, generated text, user names or device IDs.
+# Nothing in the template is affirmative until a tester records it.
+function New-WfdiagWindowsAiObservations {
+    $tasks = [ordered]@{}
+    foreach ($name in "chat", "report", "analysis", "prioritization", "fixPlan") {
+        $tasks[$name] = [pscustomobject]@{
+            provider = $null
+            model = $null
+            cached = $null
+            switched = $null
+            finalText = $null
+        }
+        if ($name -in "chat", "report") {
+            Add-Member -InputObject $tasks[$name] -NotePropertyName streamed -NotePropertyValue $null
+        }
+    }
+    return [pscustomobject]@{
+        architecture = $null
+        executableSha256 = $null
+        preference = $null
+        offline = $null
+        groundingDisabled = $null
+        fallbackDisabled = $null
+        automaticFixesDisabled = $null
+        noActionsExecuted = $null
+        coldStart = $null
+        warmReuse = $null
+        cancelLoad = $null
+        cancelGeneration = $null
+        reset = $null
+        longInput = $null
+        workloads = [pscustomobject]$tasks
+    }
+}
+
+function Assert-WfdiagWindowsAiObservations {
+    param(
+        [Parameter(Mandatory = $true)]$Observations,
+        [Parameter(Mandatory = $true)]$Binary,
+        [switch]$RequireAion
+    )
+    if ($Observations.architecture -cne $Binary.architecture -or
+        $Observations.executableSha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+        $Observations.executableSha256 -ine $Binary.executableSha256) {
+        throw "Windows AI observations do not match the candidate binary."
+    }
+    if ($Observations.preference -cne "phi_silica") {
+        throw "Choose Windows AI explicitly for retail observations."
+    }
+    foreach ($check in "offline", "groundingDisabled", "fallbackDisabled", "automaticFixesDisabled",
+            "noActionsExecuted", "coldStart", "warmReuse", "cancelLoad", "cancelGeneration", "reset", "longInput") {
+        if ($Observations.$check -isnot [bool] -or -not $Observations.$check) {
+            throw "Missing Windows AI observation or failed check: $check."
+        }
+    }
+    $expected = $Observations.workloads.chat.model
+    foreach ($name in "chat", "report", "analysis", "prioritization", "fixPlan") {
+        $row = $Observations.workloads.$name
+        if ($row.provider -cne "phi_silica" -or
+            $row.cached -isnot [bool] -or $row.cached -or
+            $row.switched -isnot [bool] -or $row.switched -or
+            $row.finalText -isnot [bool] -or -not $row.finalText) {
+            throw "Expected a fresh, complete retail Windows AI result for $name."
+        }
+        if ($name -in "chat", "report" -and ($row.streamed -isnot [bool] -or -not $row.streamed)) {
+            throw "Missing streamed text for $name."
+        }
+        if ($row.model -isnot [string] -or [string]::IsNullOrWhiteSpace($row.model) -or
+            $row.model -cne $expected -or $row.model -match "preview") {
+            throw "Report a consistent retail model or 'unidentified' across all workloads."
+        }
+        if ($RequireAion -and $row.model -notmatch '(?i)^aion(?:instruct)?(?:\b|[_-])') {
+            throw "An Aion claim requires a runtime-reported Aion model for $name."
+        }
+    }
+}
+
+Export-ModuleMember -Function Get-WfdiagVersion, Get-WfdiagBinaryIdentity, Get-WfdiagStoreApplication, Get-WfdiagLoadedRuntime, Get-WfdiagRoadmapLayouts, Assert-WfdiagRoadmapEvidence, New-WfdiagWindowsAiObservations, Assert-WfdiagWindowsAiObservations

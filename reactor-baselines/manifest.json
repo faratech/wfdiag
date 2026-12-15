@@ -562,7 +562,7 @@
     {
       "id": "ai_provider_management",
       "status": "partial",
-      "summary": "The Tauri-free ProviderManagementService composes the exact provider/preference/status contracts, capabilities and routing policy, Store-identity validation, shared response cache, shipping probes, and typed worker used by Tauri. Reactor instantiates it with the shared settings adapter and concrete Phi, Foundry Local, Ollama, custom-endpoint, and Codex/Claude CLI sources and renders the resolved live provider state. Its Settings flow now drives cancellable live model catalogs from draft configuration, presents selectable results with blocked/loading/error/stale states, and keeps manual model entry available. A separate typed Codex/Claude account worker and component handlers drive Check, Sign in, Sign out, and Cancel controls with operation status, detail, and errors. Automated CLI installation remains open pending a confirmed process-tree cancellation boundary. Auto-selected local-provider clean failures honor persisted Ask/Allow/Never cloud consent; explicit provider selections never fall back, and an allowed local-to-cloud transition is disclosed with ProviderUse fallback attribution. The status remains partial pending provider-specific live catalog/account/CLI/browser/installer/loading/error/fallback matrices, accessibility, and packaged Phi/Aion evidence.",
+      "summary": "The Tauri-free ProviderManagementService composes the exact provider/preference/status contracts, capabilities and routing policy, Store-identity validation, shared response cache, shipping probes, and typed worker used by Tauri. Reactor instantiates it with the shared settings adapter and concrete Windows AI, Foundry Local, Ollama, custom-endpoint, and Codex/Claude CLI sources and renders the resolved live provider state. Its Settings flow now drives cancellable live model catalogs from draft configuration, presents selectable results with blocked/loading/error/stale states, and keeps manual model entry available. A separate typed Codex/Claude account worker and component handlers drive Check, Sign in, Sign out, and Cancel controls with operation status, detail, and errors. Automated CLI installation remains open pending a confirmed process-tree cancellation boundary. Auto-selected local-provider clean failures honor persisted Ask/Allow/Never cloud consent; explicit provider selections never fall back, and an allowed local-to-cloud transition is disclosed with ProviderUse fallback attribution. The status remains partial pending provider-specific live catalog/account/CLI/browser/installer/loading/error/fallback matrices, accessibility, and signed retail Windows AI evidence.",
       "evidence": [
         "crates/wfdiag-native-ai-provider/README.md",
         "crates/wfdiag-native-ai-provider/src/composition.rs",
@@ -608,11 +608,14 @@
     {
       "id": "on_device_ai_and_package_identity",
       "status": "blocked",
-      "summary": "Reactor chat/report now route Phi through the shared package-bound Windows adapter, and provider status uses the shared identity-gated Phi probe. The gate remains blocked because Phi/Aion activation, Store identity/capability readback, runtime alignment, model readiness, fallback behavior, and real Copilot+ x64/ARM64 execution have not been validated through a Reactor package.",
+      "summary": "Source integration covers token-free Windows AI, reviewed preparation, optional model identity and all five inference workflows. The separate preview is validation-only. Signed retail Copilot+ x64 and ARM64 generation, runtime and capability readback, failure behavior and migration evidence remain open under #520.",
       "evidence": [
         "crates/wfdiag-native-phi/src/lib.rs",
-        "apps/wfdiag/src/chat_support.rs",
-        "apps/wfdiag/src/report_support.rs",
+        "crates/wfdiag-native-phi/src/runtime.rs",
+        "crates/wfdiag-app/src/service/ondevice_setup.rs",
+        "crates/wfdiag-app/tests/headless_ondevice_setup.rs",
+        "scripts/check-windows-ai-device.ps1",
+        "docs/validation/clean-machine-protocol.md",
         "AppxManifest.xml"
       ]
     },
@@ -755,7 +758,7 @@
     {
       "id": "aion_store_validation",
       "status": "blocked",
-      "summary": "Aion/Phi behavior has not passed on real Copilot+ x64 and ARM64 devices with the preserved Store identity and Reactor runtime strategy.",
+      "summary": "Signed Store evidence is still required on x64 and ARM64 Copilot+ PCs for Windows AI inference and the active model. Standalone preview, simulated, cached and fallback results do not qualify.",
       "evidence": []
     },
     {

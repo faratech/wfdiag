@@ -20,8 +20,7 @@ The sources checked:
                                       rebrand cannot silently drop every
                                       toast; 2026-09-03 audit)
 
-The sparse-identity package must use the Store identity because the LAF token
-is bound to the full Store package family name.
+Registered package identity is also required by the Windows AI adapter.
 """
 import json
 import re

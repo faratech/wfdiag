@@ -286,9 +286,9 @@ finish, then starts exactly one Quick Scan; deterministic visual mode always
 suppresses it. The provider setup browser seeds from the actually configured
 draft/provider fields when Settings opens and follows an explicit Active AI
 selection, while Auto still permits browsing another setup pane without
-changing activation. Phi selection and Save are guarded by the live
-availability/readiness state and backend reason; its setup pane remains
-accessible even when Phi cannot be activated. Settings remains `partial` until
+changing activation. Windows AI selection and Save are guarded by live
+readiness. Its setup pane stays accessible before selection so users can
+review and cancel any component download. Settings remains `partial` until
 live startup-scan evidence, provider-specific model-catalog and subscription
 account/install-flow validation, side-effect interaction testing, x64 runtime,
 accessibility, and the complete validation/error matrix pass.
@@ -297,18 +297,13 @@ accessibility, and the complete validation/error matrix pass.
 contracts, capability table, local-first routing policy, Store-identity
 preference gate, pure status projection, shared response cache, shipping
 Ollama/custom endpoint probes, and a nonblocking typed worker for status,
-selection, cache clearing, and model discovery. `ProviderManagementService`
-is now constructed by Tauri from the same reusable settings adapter and an
-explicit `ProviderProbeBundle`. Reactor now instantiates the same service with
-the shared settings adapter and concrete Phi, Foundry Local, Ollama, custom
-endpoint, and Codex/Claude CLI probes, then renders the resolved provider state
-in the native AI workspace. `wfdiag-native-phi` is the sole owner of the
-reviewed Windows AI projection, package-identity gate, LAF/token policy,
-activation fallback, model cache, readiness, prompt-fit, and generation path.
-Its `WindowsPhiStatusSource` runs the real shipping probe off the async worker
-and returns the established Store-required result before any WinRT/DLL/LAF
-work in an unpackaged process. Tauri retains only command adapters over this
-crate. Reactor also wires the cloud-fallback consent policy: an Auto-selected
+selection, cache clearing, and model discovery. The native shell composes
+`ProviderManagementService` from the shared settings adapter and an explicit
+`ProviderProbeBundle`. `wfdiag-native-phi` owns Windows AI activation, the
+identity gate, model cache, readiness, prompt measurements and generation.
+`WindowsPhiStatusSource` probes off the UI thread. An unpackaged process
+returns before Windows AI activation. The [Windows AI record](PHI_SILICA.md)
+describes the retail and developer contracts. An Auto-selected
 local provider may retry a clean failure only after the persisted Allow choice
 or an Ask → Allow decision; Never is persisted, explicit provider selections
 never fall back, and every local-to-cloud transition is disclosed with
@@ -368,14 +363,14 @@ extraction and wiring frontier moved substantially across the reviewed series:
   exactly-one terminal delivery plus cached-body rehydration are wired for the
   full provider set. Reactor resolves the newest different stored scan on the
   history worker for changed-since-last-scan evidence, and the shared compact
-  evidence plus Auto Phi-to-next-local reroute policies are pinned by tests.
+  evidence and the Auto policy for compact Windows models are pinned by tests.
 - The shared chat-completions client moved into `wfdiag-native-ai-chat`
   (re-exported by src-tauri), with `resolve_compat_config` +
   `CompatChatProvider` + `provider_config_fingerprint` in the compat layer.
   Reactor starts the chat worker by default and resolves each turn from live
   DPAPI-backed settings. OpenAI, Anthropic, Gemini, and DeepSeek API providers;
   Foundry Local, Ollama, and custom OpenAI-compatible endpoints; signed-in
-  Codex and Claude Code subscriptions; and package-bound Phi all route through
+  Codex and Claude Code subscriptions; and package-bound Windows AI all route through
   their shared transports. Auto clean-failure retry honors persisted
   Ask/Allow/Never cloud consent, explicit provider selection never falls back,
   and the UI discloses the local-to-cloud transition with fallback attribution.
@@ -519,7 +514,7 @@ ARM64 systems:
 
 - Store package identity, publisher, PFN, `runFullTrust`, and
   `systemAIModels` read back unchanged after install.
-- Aion and any retained Phi fallback behavior pass on real Copilot+ devices.
+- Retail Windows AI and its reported model pass [signed-device checks](validation/clean-machine-protocol.md#3-on-device-ai) on native x64 and ARM64 Copilot+ PCs.
 - The framework-dependent Store bundle installs, launches, updates, and
   uninstalls correctly without carrying duplicate 1.8/2.4 stacks.
 - Self-contained MSI, NSIS, and portable-directory distributions carry the
@@ -722,14 +717,13 @@ three gates that were waiting on Microsoft rather than on this repository:
    `Cargo.lock`; `scripts/check-external-gates.py` keeps watching crates.io so the
    move to an official release happens as a normal dependency update later.
 2. **Windows App Runtime.** `AppxManifest.xml` now depends on
-   `Microsoft.WindowsAppRuntime.2` (MinVersion `2.4.0.0`), the line the pinned
+   `Microsoft.WindowsAppRuntime.2`, the line the pinned
    Reactor stages. The pin is single-sourced from
    `reactor-baselines/manifest.json` (`reactor_pin.windows_app_runtime_framework`
    / `windows_app_runtime_min_version`) and read by `scripts/bump-version.py`,
    `scripts/check-reactor-readiness.py`, and `scripts/check-external-gates.py`.
-   On-device AI keeps working because `wfdiag-native-phi` resolves the AI Text
-   DLL from whichever `Microsoft.WindowsAppRuntime*` package the app depends on;
-   this must still be validated on Copilot+ hardware (`aion_store_validation`).
+   Windows AI uses the registered runtime's WinRT classes. Live validation
+   on Copilot+ hardware remains required (`aion_store_validation`).
 3. **Window lifecycle and global accelerators.** The isolated Win32 interop in
    `apps/wfdiag/src/platform/window.rs` and `platform/instance.rs` (cached HWND,
    revisioned lifecycle snapshots, close-to-tray, tray menu, the keyboard hook

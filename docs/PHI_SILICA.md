@@ -1,18 +1,38 @@
-# Phi Silica (on-device AI) — engineering record
+# Windows AI engineering record
 
-Moved verbatim from CLAUDE.md on 2026-09-01 (Reactor cutover) so the agent guide stays short.
-The code lives in `crates/wfdiag-native-phi`; the Tauri shell keeps only command adapters over it.
-Historical notes below reference `src-tauri/src/phi_silica.rs` and `sparse_identity.rs` — those are now thin shims.
+## WFDiag 2.6.3 · 15 December 2026
 
-## Aion Preview implementation update (2026-09-28)
+The retail adapter in `crates/wfdiag-native-phi` retains the wire ID `phi_silica`
+for saved profiles. Windows selects the model. WFDiag only shows a model name or
+version reported by the loaded object. See [the December integration review](AION_INTEGRATION_REVIEW.md)
+and [signed-device protocol](validation/clean-machine-protocol.md#3-on-device-ai).
 
-The released preview is not ABI-compatible with the retail API described below.
-WFDiag uses separate generated preview bindings, explicit backend selection and
-cancellable model preparation. Retail OS/LAF state never identifies Aion.
-See [Aion preview setup](AION_PREVIEW_SETUP.md) and the
-[SDK integration review](AION_INTEGRATION_REVIEW.md) for the current deployment
-profile, contract provenance and pending hardware evidence. The historical
-investigation below remains the record for legacy Phi.
+- Require registered package identity before WinRT activation. The Store manifest
+  declares `systemAIModels`. Use the generated `LanguageModel` statics. The Runtime
+  2.6.4 floor supports token-free access. No token entry, DLL search, LAF unlock
+  or legacy bootstrap override remains. Older saved token fields are ignored.
+- `GetReadyState` is a read-only check. Only **Confirm preparation** can call
+  `EnsureReadyAsync`. Normal requests may create an already-installed model.
+  The app holds the MTA anchor, limits preparation to 10 minutes plus 2 minutes
+  for creation, and uses a 13-minute outer setup deadline. The model cache
+  serializes generation. Policy blocks terminate the request.
+- `ILanguageModel4` properties are optional. Keep the 2.6.4 floor and treat failed
+  property queries as missing metadata. A missing model revision disables answer
+  reuse. The synthetic capacity measurement picks a bounded evidence budget.
+  Check the exact prompt in UTF-16 units before generation.
+- `aion_instruct` selects a separate validation-only SDK. Its factory can be
+  present before its model loads. Never use this provider in Auto or include
+  its binaries in customer packages. See [developer setup](AION_PREVIEW_SETUP.md).
+- Regenerate the two projections only via the [reviewed metadata process](../crates/wfdiag-native-phi/metadata/README.md).
+  The [Microsoft runtime release notes](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/release-notes/windows-app-sdk-2-0?pivots=stable)
+  document the access change and optional identity support.
+
+## Archived legacy investigation
+
+The record below describes earlier builds, including the removed Tauri shell.
+Its dates, token guidance, activation ordering and sparse identity commands are
+historical. The package identity findings still apply. Preserve this history
+when updating the current contract.
 
 ## Phi Silica (On-Device AI) Integration
 

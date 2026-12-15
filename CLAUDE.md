@@ -51,7 +51,7 @@ with `[lints] workspace = true`, release/dev profiles at the root, one `Cargo.lo
 | `wfdiag-native-ai-chat` | chat state, bounded tool loop, `providers/` transports, `src/grounding.rs` (the single sanitizer), `runtime`, `tools`, `workers/` | yes |
 | `wfdiag-native-ai-report` | one-click scan report: `src/evidence.rs` assembly + `src/runtime.rs` | yes |
 | `wfdiag-native-ai-analysis` | per-task analysis, issue prioritization, fix-plan workers, prompts/budgets | yes |
-| `wfdiag-native-phi` | on-device Phi Silica runtime + generated WinRT bindings | yes (Windows paths cfg'd) |
+| `wfdiag-native-phi` | retail Windows AI runtime and validation-only Aion preview bindings | yes (Windows paths cfg'd) |
 | `wfdiag-native-projection` | pure projections: JSON diff, markdown-lite parser + link policy, process identity, monitor graph geometry | yes |
 | `wfdiag-ui-core` | `UiEvent` contract + delivery bus (no Tauri/Reactor/Tokio) | yes |
 | `wfdiag-app` | **the application service facade** (below) | yes |
@@ -139,7 +139,7 @@ Cargo features (release artifacts enable **none** of them):
 | *(default)* | framework-dependent — Reactor resolves the shared runtime through OS package-dependency APIs; no app-local bootstrap DLL |
 | `self-contained` | stages the full Windows App Runtime beside the exe for direct-installer validation; **must** be built with native Windows Cargo |
 | `settings-test-path` | the exact-path settings store used by integration validation |
-| `validation` | superset of `settings-test-path`: also compiles in `fixtures/knobs.rs` — every env knob (`WFDIAG_REACTOR_*`, `WFDIAG_NO_*`) and the `--wfdiag-version-probe` entry point. Without it the shell performs **no** environment reads at all and every knob is a compile-time production default (#186, #212) |
+| `validation` | adds the standalone developer preview and is a superset of `settings-test-path`: also compiles in `fixtures/knobs.rs` — every env knob (`WFDIAG_REACTOR_*`, `WFDIAG_NO_*`) and the `--wfdiag-version-probe` entry point. Without it the shell performs **no** environment reads at all and every knob is a compile-time production default (#186, #212) |
 
 ## Commands
 
@@ -322,7 +322,7 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   `unsafe` exists only in `apps/wfdiag/src/platform/` (and the generated
   `winui_focus_bindings.rs`). Keep it that way: a new `unsafe` block anywhere else is a
   review failure.
-* Logs: opt-in Phi debug log at `%LOCALAPPDATA%\WFDiag\logs\phi-silica.log` (set
+* Logs: opt-in Windows AI debug log at `%LOCALAPPDATA%\WFDiag\logs\phi-silica.log` (set
   `WFDIAG_AI_LOG=1`); crash records at `%LOCALAPPDATA%\WFDiag\logs\crash-*.log`
   (`create_new`, so never written through a planted link).
 
@@ -334,8 +334,8 @@ transports live in `crates/wfdiag-native-ai-chat/src/providers/` (plus the share
 
 | Provider (wire id) | Runs | Auth | Tools | Streaming | Budget (chars) |
 | --- | --- | --- | --- | --- | --- |
-| `aion_instruct` | on-device NPU preview (ARM64 Snapdragon Store build) | package identity | no | yes | 12,000 |
-| `phi_silica` | on-device Windows AI (Store build; Phi Silica / retail Aion 1.0) | package identity | no | yes | 2,500 |
+| `aion_instruct` | standalone developer preview in validation builds only | package identity | no | yes | 12,000 |
+| `phi_silica` | Windows AI (Store build, model reported by Windows) | package identity | no | yes | 2,500 or 12,000 measured |
 | `foundry_local` | local server | none | no | yes | 12,000 |
 | `ollama` | local server | none | yes | yes | 12,000 |
 | `custom_openai` | any `/v1/chat/completions` server | optional key | yes | yes | 24,000 |
@@ -348,7 +348,7 @@ transports live in `crates/wfdiag-native-ai-chat/src/providers/` (plus the share
 | `deepseek` | cloud (OpenAI-compatible) | API key | yes | yes | 48,000 |
 
 Auto routing is local-first — `AUTO_FALLBACK_ORDER` in `crates/wfdiag-native-ai-provider/src/fallback.rs`:
-Aion → Phi → Foundry → Ollama → ChatGPT → custom → Codex CLI → Claude Code → OpenAI → Anthropic → Gemini →
+Windows AI → Foundry → Ollama → ChatGPT → custom → Codex CLI → Claude Code → OpenAI → Anthropic → Gemini →
 DeepSeek. The pure decision is `route_provider(preference, ProviderAvailability)`; probing
 stays lazy. **An explicit (non-Auto) preference never falls back.** Auto clean-failure
 retries honour the persisted Ask/Allow/Never cloud-consent policy and disclose the
@@ -415,19 +415,22 @@ Gotchas encoded in the clients — do not relearn these:
     `codex exec --json --ephemeral --sandbox read-only`; probes are TTL-cached; and every
     bridge child gets `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `OPENAI_API_KEY` scrubbed.
 
-## Phi Silica (on-device AI)
+## Windows AI and the Aion developer preview
 
-Short version: Phi Silica requires **registered package identity** — it works in the Store
-build only, and the loose/portable exe short-circuits to Foundry Local → cloud. The runtime
-lives in `crates/wfdiag-native-phi`; `windows_ai_bindings.rs` in that crate is **generated by
-`windows-bindgen` — never hand-edit it**. Microsoft is replacing Phi Silica with Aion
-Instruct (retail ~November 2026), which drops the LAF token requirement, so the LAF apparatus
-has a firm expiry date.
+Read [the Windows AI engineering record](docs/PHI_SILICA.md) before changing
+on-device code. `phi_silica` is the stable retail wire ID. Do not infer a
+model from the OS, NPU, capacity or provider ID. The app uses the registered
+Store identity, `systemAIModels` and token-free Runtime 2.6.4 or later.
+Only confirmed setup can provision missing components. The standalone
+`aion_instruct` adapter is explicit and validation-only, never part of Auto.
+Production builds reject old explicit preview choices until the user chooses
+a provider.
 
-The full engineering record — activation ordering, LAF token history, the 2026-08 `Unavailable`
-investigation, error codes, bundled DLLs, sparse-identity dev tooling — is
-**[`docs/PHI_SILICA.md`](docs/PHI_SILICA.md)**. Read it before touching anything Phi-related;
-several conclusions there are explicitly marked "do not re-litigate".
+Both WinRT projections under `crates/wfdiag-native-phi` are generated by
+`windows-bindgen`. **Never hand-edit them.** Follow [the regeneration
+procedure](crates/wfdiag-native-phi/metadata/README.md). Keep developer
+artifacts and signed retail evidence separate. Hardware and certification
+gates require the [clean-machine protocol](docs/validation/clean-machine-protocol.md).
 
 ## Rules for contributors
 
@@ -445,9 +448,8 @@ several conclusions there are explicitly marked "do not re-litigate".
    is behind the `validation` feature, so a release build performs no environment reads for
    behaviour. The documented exceptions: a plain OS path lookup (`%LOCALAPPDATA%` in
    `platform/crash.rs`), the `--wfdiag-elevated-relaunch` argument check in `main.rs`, and
-   the engine crates' own `#[cfg(windows)]` reads (`WFDIAG_LAF_TOKEN`, `WFDIAG_AI_LOG`,
-   `WFDIAG_ACTIVATION_ORDER` in `wfdiag-native-phi`), which `knobs.rs` exempts by name;
-   anything that *changes behaviour* outside those is a knob and belongs behind the feature.
+   the opt-in Windows AI log (`WFDIAG_AI_LOG` in `wfdiag-native-phi`).
+   Anything that *changes behaviour* outside those is a knob and belongs behind the feature.
 5. **Lints are the contract**: a new crate gets `[lints] workspace = true`; CI runs clippy
    `-D warnings` on Linux with every PR and push, on Windows x64 with PRs/dispatch, and on
    Windows ARM64 on the weekly schedule/dispatch, plus `cargo fmt --all --check`. Cross-check

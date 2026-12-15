@@ -379,6 +379,8 @@ def assert_manifest_contract(
         f"./{_qname(NS_FOUNDATION, 'Dependencies')}",
         "Dependencies element",
     )
+    if any("aioninstructpreview" in child.attrib.get("Name", "").casefold() for child in dependencies):
+        raise ProbeBuildError("Developer Aion preview dependencies cannot be packaged for release")
     runtime_dependencies = [
         child
         for child in dependencies
@@ -417,6 +419,11 @@ def assert_release_mode(data: bytes, *, self_contained: bool) -> None:
     """Reject the wrong WFDiag artifact even in an otherwise correct layout."""
     if any(marker in data for marker in (b"--wfdiag-version-probe", b"WFDIAG_REACTOR_SETTINGS_TEST_PATH")):
         raise ProbeBuildError("Validation builds cannot be packaged for release")
+    # The legacy preference wire ID is intentionally recognized in retail.
+    # The preview WinRT class and framework family are validation-only.
+    for marker in ("AionInstructPreview.Text.", "Microsoft.AionInstructPreview.Framework.", "WFDIAG_LAF_TOKEN"):
+        if marker.encode("ascii") in data or marker.encode("utf-16-le") in data:
+            raise ProbeBuildError(f"Development or retired Windows AI code in release executable: {marker}")
     # Reactor's lookup string also occurs in the framework-dependent .rdata.
     # Match the complete description emitted by windows-reactor-setup.
     embedded = b"<description>windows-reactor-self-contained</description>" in data
@@ -698,6 +705,13 @@ def assert_msix_contract(package: Path, target: Target) -> None:
                 raise ProbeBuildError(
                     f"packaged probe contains an unexpected app-local DLL: {dlls!r}"
                 )
+            forbidden = sorted(
+                name for name in names_folded
+                if "aioninstructpreview" in name
+                or name.endswith((".winmd", ".nupkg", ".onnx", ".gguf", ".safetensors"))
+            )
+            if forbidden:
+                raise ProbeBuildError(f"Unexpected AI or SDK payload in Store package: {forbidden!r}")
             manifest_name = next(
                 (name for name in names if name.casefold() == "appxmanifest.xml"), None
             )

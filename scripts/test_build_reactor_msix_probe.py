@@ -158,6 +158,41 @@ class ReactorMsixProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(probe.ProbeBuildError, "app-local DLL"):
             probe.assert_msix_contract(package, self.target)
 
+    def test_store_rejects_standalone_preview_dependencies_and_model_or_sdk_files(self):
+        layout = probe.stage_layout(self.root / "output", self.target, self._payload_files())
+        manifest = ET.fromstring((layout / "AppxManifest.xml").read_bytes())
+        dependencies = manifest.find(probe._qname(probe.NS_FOUNDATION, "Dependencies"))
+        ET.SubElement(dependencies, probe._qname(probe.NS_FOUNDATION, "PackageDependency"), {
+            "Name": "Microsoft.AionInstructPreview.Framework.1.0",
+            "MinVersion": "1.1.0.2",
+        })
+        with self.assertRaisesRegex(probe.ProbeBuildError, "preview dependencies"):
+            probe.assert_manifest_contract(ET.tostring(manifest), self.target)
+        package = self.root / "extra-ai.msix"
+        for extra in ("assets/AionInstructPreview.Text.winmd", "model.ONNX", "Preview.nupkg",
+                      "metadata/unused.WINMD", "models/sample.gguf", "weights.safetensors"):
+            with self.subTest(extra=extra):
+                with zipfile.ZipFile(package, "w") as archive:
+                    for path in layout.rglob("*"):
+                        if path.is_file():
+                            archive.write(path, path.relative_to(layout).as_posix())
+                    archive.writestr(extra, b"unexpected")
+                with self.assertRaisesRegex(probe.ProbeBuildError, "AI or SDK payload"):
+                    probe.assert_msix_contract(package, self.target)
+
+    def test_direct_and_store_release_checks_allow_profile_migration_but_no_preview_activation(self):
+        for self_contained in (False, True):
+            image = self.exe_bytes + b"phi_silica aion_instruct Microsoft.Windows.AI.Text.LanguageModel"
+            if self_contained:
+                image += b"<description>windows-reactor-self-contained</description>"
+            probe.assert_release_mode(image, self_contained=self_contained)
+            for marker in ("AionInstructPreview.Text.LanguageModel",
+                           "Microsoft.AionInstructPreview.Framework.1.0", "WFDIAG_LAF_TOKEN"):
+                for encoding in ("ascii", "utf-16-le"):
+                    with self.subTest(marker=marker, encoding=encoding, direct=self_contained):
+                        with self.assertRaisesRegex(probe.ProbeBuildError, "Windows AI code"):
+                            probe.assert_release_mode(image + marker.encode(encoding), self_contained=self_contained)
+
     def test_msix_archive_contract_rejects_a_signature(self):
         executable = self._payload_files()
         output = self.root / "output"

@@ -11,7 +11,7 @@ another registration separate, including workspaces sharing the same email.
 without plan permission. Connecting keeps your preferred provider unchanged;
 choose **ChatGPT plan** as the preferred provider to use it explicitly.
 
-Auto tries Aion/Phi, Foundry Local and Ollama before ChatGPT, then other cloud
+Auto tries Windows AI, Foundry Local and Ollama before ChatGPT, then other cloud
 providers. A connected ChatGPT account remains the cloud boundary when paused,
 restricted or awaiting reconnect. A failed ChatGPT request never automatically
 switches to an API key, Codex CLI or another billing provider. Select another

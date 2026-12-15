@@ -1,4 +1,4 @@
-//! Retail Microsoft.Windows.AI.Text on packaged Copilot+ PCs.
+//! Retail Microsoft.Windows.AI.Text on supported Windows devices.
 //!
 //! Windows App Runtime 2.6.4 supports token-free activation. Newer model
 //! properties are optional and queried on the actual loaded object.
@@ -628,10 +628,10 @@ fn readiness(state: Result<i32, u32>, build: Option<u32>) -> PhiSilicaStatus {
     let (available, name, message) = match state {
         Ok(0) => (true, "Ready", "Windows AI is ready on this PC.".into()),
         Ok(1) => (true, "NotReady", "In Settings > Providers, choose Windows AI and prepare the on-device model.".into()),
-        Ok(2) => (false, "NotSupportedOnCurrentSystem", "Windows AI requires a supported Copilot+ PC. Check the Windows version and NPU driver.".into()),
+        Ok(2) => (false, "NotSupportedOnCurrentSystem", "Windows AI is unsupported on this system. Check the Windows version and hardware requirements.".into()),
         Ok(3) => (false, "DisabledByUser", "Windows AI is disabled. Check Windows AI settings or ask your administrator.".into()),
         Ok(4) => (false, "CapabilityMissing", "This package lacks systemAIModels. Install the current Microsoft Store build.".into()),
-        Ok(5) => (false, "NotCompatibleWithSystemHardware", "This hardware cannot run Windows AI. Check the Copilot+ PC requirements and NPU driver.".into()),
+        Ok(5) => (false, "NotCompatibleWithSystemHardware", "This hardware cannot run Windows AI. Check supported accelerators and update the NPU or GPU driver.".into()),
         Ok(6) => (false, "OSUpdateNeeded", "Install the latest Windows updates, restart this PC, then check Windows AI again.".into()),
         Ok(other) => (false, "Unknown", format!("Windows AI reported readiness state {other}. Check for Windows updates.")),
         Err(code) => (false, "Unavailable", runtime_error(code)),

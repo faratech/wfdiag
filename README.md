@@ -38,7 +38,7 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
 
 ### **Optional AI Assistant** 🧠
-- **Local/self-hosted options:** Phi Silica in the Microsoft Store build, Foundry Local, Ollama, and custom OpenAI-compatible servers
+- **Local and self-hosted options** include Windows AI in the Store build, Foundry Local, Ollama and custom OpenAI-compatible servers.
 - **ChatGPT plan:** Native browser sign-in, account-specific models, protected renewable sessions and streaming AI workflows. See [ChatGPT plan setup](docs/CHATGPT_PLAN.md).
 - **Subscription bridges:** Codex CLI and Claude Code CLI use their own installed sign-in; the CLI bridges do not extract or store the CLIs’ subscription tokens
 - **Cloud APIs:** OpenAI, Anthropic, Gemini, and DeepSeek with per-provider keys stored outside `settings.json`
@@ -97,7 +97,7 @@ Engine crates build and test on Linux with no Windows and no GUI (CI job `rust-p
 - **Windows 10/11** on x64 or ARM64
 - **Rust MSVC toolchain** (pinned in `rust-toolchain.toml`) and Visual Studio C++ build tools
 - **Windows App Runtime 2.4+** to run the native shell (the Store package declares it as a framework dependency)
-- **Optional Phi Silica:** Copilot+ PC, Windows 11 24H2+, and the Microsoft Store package identity
+- **Optional Windows AI** requires the registered Microsoft Store build and a compatible Windows 11 device. Windows checks hardware, policy and AI component availability.
 
 ### **Development Setup**
 ```bash
@@ -146,11 +146,28 @@ listed below for reference.
 
 ## 🧠 AI Capabilities
 
-Auto routing is local-first: Aion Instruct → Phi Silica → Foundry Local → Ollama → ChatGPT plan → custom OpenAI-compatible → Codex CLI → Claude Code → OpenAI → Anthropic → Gemini → DeepSeek. An explicit provider selection never silently routes elsewhere. `wfdiag_native_ai_provider::capabilities()` is the authoritative source for provider capabilities and context budgets; the routing decision itself is the pure, unit-tested `route_provider()`.
+For on-device inference, open **Settings → Providers → Windows AI (on device)**.
+If components are missing, select **Prepare on-device AI** and review the possible download.
+You can cancel and retry. Preparation leaves your preferred provider unchanged.
+When Windows reports readiness, choose **Use as active provider** and save.
+A runtime that reports its model can identify Phi Silica or Aion Instruct.
+Otherwise the app displays Windows AI.
+
+**Auto** tries Windows AI, Foundry Local, Ollama, ChatGPT plan, the custom endpoint,
+Codex CLI, Claude Code, OpenAI, Anthropic, Gemini and DeepSeek in that order.
+For reports, analysis, ranking and plans, Auto can choose a different provider if
+the Windows model has a small or unmeasured context. Select Windows AI explicitly
+to keep inference on this provider. Disable web grounding for offline use. A
+policy or moderation refusal ends the request.
+
+The standalone Aion developer preview is excluded from customer builds. An old
+profile selecting that preview needs a new choice in Settings. Track signed-device
+testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 
 ## 🔄 Version History
 
 ### **v2.6.3 (Current) - Release candidate**
+- Prepare Windows AI from Settings, see the model when available and keep high-priority findings in small model contexts.
 - Start from a symptom, review PC health, keep a troubleshooting session and recheck the results of a repair.
 - Offer a one-time connection check, device selection and follow-up measurements after a restart. Failed rechecks preserve the last trustworthy reading as historical evidence.
 - Compare with the session you resumed or an explicitly selected known-good scan. Inspect trends, slowdown windows and nearby incidents.

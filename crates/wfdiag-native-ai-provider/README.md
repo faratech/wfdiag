@@ -22,12 +22,10 @@ exists in this crate.
 
 ## Exact Reactor-side composition
 
-On Windows, a native shell can assemble the common service without importing
-any `src-tauri` module. The package-specific Phi probe remains an explicit
-typed input:
-
-- `PhiStatusSource`: calls the existing package-identity/LAF-aware Phi status
-  implementation; activation is intentionally not duplicated here.
+The native shell composes the service with `PhiStatusSource`. The retail
+Windows AI implementation owns the package-identity gate and discovery.
+An available but unprepared model can be prepared explicitly in Settings.
+Only validation builds expose the separate preview adapter.
 
 `PackageIdentitySource` is also injected so Store admission and development
 identity use one process-level policy. Given those two process-specific

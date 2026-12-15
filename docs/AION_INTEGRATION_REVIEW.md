@@ -1,4 +1,56 @@
-# Aion Instruct sample integration review
+# Windows AI and Aion Instruct integration review
+
+## 2.6.3 assessment · 15 December 2026
+
+**The retail integration is ready for signed-device testing.** [#520](https://github.com/faratech/wfdiag/issues/520)
+remains open. The customer app uses the registered Windows AI runtime. Only
+a new, local answer with a runtime-reported Aion identity supports an Aion
+claim. Hardware compatibility, a factory probe and a previous report are
+insufficient evidence.
+
+Microsoft describes a controlled Insider rollout in December 2026 and a
+retail transition in January 2027. Treat these as rollout plans. The same
+Windows build can have different active models. The [Windows AI guide](https://learn.microsoft.com/en-us/windows/ai/apis/phi-silica)
+also lists certain developer GPU configurations for Phi Silica. GPU results
+are separate from the required Copilot+ NPU validation.
+
+| Surface | Retail customer build | Standalone developer lane |
+| --- | --- | --- |
+| Entry point | `Microsoft.Windows.AI.Text.LanguageModel` | `AionInstructPreview.Text.LanguageModel` |
+| Saved ID | `phi_silica` | `aion_instruct`, explicit validation builds only |
+| Availability | Registered identity, `systemAIModels` and Windows readiness | Registered test identity, compatible framework, verified model load |
+| Setup | Reviewed `EnsureReadyAsync` when needed | Reviewed creation, which may acquire a WinML provider |
+| Model identity | Optional live name and version | Explicit preview attribution |
+| Capacity | Measured 2,500 or 12,000 character budget and final prompt check | 12,000 character budget and SDK overflow status |
+| Caching | Model revision and budget participate in cache identity | Disabled without a verifiable model revision |
+
+The [Windows App SDK release notes](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/release-notes/windows-app-sdk-2-0?pivots=stable)
+describe token-free access from 2.6.4 and optional identity from 2.7.0.
+Runtime 2.7.2 metadata supplies the generated declarations. The package floor
+remains 2.6.4.0. Identity requests use the optional `ILanguageModel4` interface.
+
+[Microsoft's developer release](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2)
+pairs SDK 1.1.1 with framework 1.1.0.2 and restricts distribution. Its model
+IID is `7d0da183-e790-5291-b280-94ef38b22e42` with six methods. Its factory
+IID is unchanged from 1.0, which is why the adapter checks the model itself.
+Both current contracts use statuses 2, 4 and 5 for policy or moderation
+blocks and 6 for a generation error. WFDiag ends blocked requests, discards
+tentative results and suppresses Auto retry.
+
+Chat, reports, task interpretations, issue ranking and fix plans share these
+rules. For larger workloads, Auto can select another provider until Windows
+demonstrates a wider context. A report uses the exact
+provider chosen for the interactive review. An explicit Windows AI selection
+never changes providers. Disable web grounding when verifying offline use.
+
+See the [binding inputs](../crates/wfdiag-native-phi/metadata/README.md),
+[developer preview procedure](AION_PREVIEW_SETUP.md) and
+[signed retail protocol](validation/clean-machine-protocol.md#3-on-device-ai).
+
+## Historical SDK 1.0 review
+
+The following September findings refer to the old preview metadata and
+application revisions. Use the December assessment for current decisions.
 
 Reviewed 2026-09-28 against WFDiag `5cc6cbf`.
 
