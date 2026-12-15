@@ -41,6 +41,15 @@ pub fn is_loopback_endpoint(endpoint: &str) -> bool {
     }
 }
 
+/// Recognize the cloud names used by the local Ollama API as well as an
+/// optional default tag. Classification controls disclosure, never a URL.
+#[must_use]
+pub fn ollama_cloud_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let tag = lower.strip_suffix(":latest").unwrap_or(&lower);
+    tag.ends_with("-cloud") || tag.ends_with(":cloud")
+}
+
 /// Blocking TCP reachability probe used only from a background worker.
 #[must_use]
 pub fn probe_http_endpoint(base: &str) -> bool {

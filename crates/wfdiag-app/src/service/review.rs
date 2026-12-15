@@ -32,6 +32,7 @@ struct Pending {
     generation: Generation,
     settings: AppSettings,
     model: Option<String>,
+    endpoint: Option<String>,
     summary_only: bool,
 }
 
@@ -142,39 +143,62 @@ impl AppService {
             .unwrap_or_else(stale)
     }
 
-    fn needs_disclosure(&self, provider: AIProvider) -> bool {
-        let settings = &self.snapshot.settings;
-        let endpoint = match provider {
-            AIProvider::Ollama => settings.ollama_endpoint.as_deref(),
-            AIProvider::FoundryLocal => settings.local_ai_endpoint.as_deref(),
-            _ => None,
-        };
-        provider_trust_zone(provider) == Some(ProviderTrustZone::Cloud)
-            || endpoint.is_some_and(|s| !wfdiag_native_ai_provider::is_loopback_endpoint(s))
-            || (provider == AIProvider::Ollama
-                && self
-                    .reviewed_model(provider)
-                    .is_some_and(|m| m.ends_with("-cloud") || m.ends_with(":cloud")))
+    fn reviewed_endpoint(&self, provider: AIProvider) -> Option<&str> {
+        let status = self.snapshot.provider_status.as_ref()?;
+        status
+            .providers
+            .iter()
+            .find(|row| row.id == provider)
+            .and_then(|row| row.endpoint.as_deref())
+            .or_else(|| {
+                (provider == AIProvider::FoundryLocal)
+                    .then_some(status.foundry_local_endpoint.as_deref())
+                    .flatten()
+            })
     }
 
-    pub(super) fn review_request(
-        &mut self,
-        work: Work,
+    pub(super) fn needs_disclosure(&self, provider: AIProvider) -> bool {
+        let settings = &self.snapshot.settings;
+        let configured = match provider {
+            AIProvider::Ollama => settings.ollama_endpoint.as_deref(),
+            AIProvider::FoundryLocal => settings.local_ai_endpoint.as_deref(),
+            _ => return provider_trust_zone(provider) == Some(ProviderTrustZone::Cloud),
+        };
+        [configured, self.reviewed_endpoint(provider)]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .any(|s| !wfdiag_native_ai_provider::is_loopback_endpoint(s))
+            || (provider == AIProvider::Ollama
+                && [
+                    settings.ollama_model.as_deref(),
+                    self.reviewed_model(provider).as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(wfdiag_native_ai_provider::ollama_cloud_model))
+    }
+
+    /// Both the original plan and the current provider configuration must
+    /// allow a local retry. Provider names alone do not locate a server.
+    pub(super) fn classify_local_endpoints(
+        &self,
+        attempt: &mut crate::domain::consent::ChatAttempt,
+    ) {
+        for id in [AIProvider::FoundryLocal, AIProvider::Ollama] {
+            if self.needs_disclosure(id) {
+                attempt.require_remote_consent(id);
+            }
+        }
+    }
+
+    fn disclosure_text(
+        &self,
+        work: &Work,
         provider: AIProvider,
-    ) -> Option<DispatchOutcome> {
-        if let Some((approved, bound)) = self.ai_review.admitted.take() {
-            return (approved != work || bound != provider).then(stale);
-        }
-        if self.ai_review.pending.is_some() {
-            return Some(DispatchOutcome::Rejected(RejectReason::Busy {
-                detail: "Review or cancel the pending AI request first.".into(),
-            }));
-        }
-        let case_help = matches!(work, Work::Case { .. });
-        if !case_help && (!self.config.interactive_ai_review || !self.needs_disclosure(provider)) {
-            return None;
-        }
-        let (purpose, mut disclosure, prompt) = match &work {
+        case_help: bool,
+    ) -> (&'static str, String, Option<String>) {
+        let (purpose, mut disclosure, prompt) = match work {
             Work::Case { question, subject:Subject::Application(_) } => {
                 let (text,body)=if provider==AIProvider::None {
                     ("Built-in assessment available offline.",self.snapshot.guidance.app_report(self.snapshot.monitor.performance.report.as_deref()).map(|r| format!("{}\n{}",r.assessment,r.next)))
@@ -243,8 +267,31 @@ impl AppService {
                 );
             }
         }
+        (purpose, disclosure, prompt)
+    }
+
+    pub(super) fn review_request(
+        &mut self,
+        work: Work,
+        provider: AIProvider,
+    ) -> Option<DispatchOutcome> {
+        if let Some((approved, bound)) = self.ai_review.admitted.take() {
+            return (approved != work || bound != provider).then(stale);
+        }
+        if self.ai_review.pending.is_some() {
+            return Some(DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Review or cancel the pending AI request first.".into(),
+            }));
+        }
+        let case_help = matches!(work, Work::Case { .. });
+        if !case_help && (!self.config.interactive_ai_review || !self.needs_disclosure(provider)) {
+            return None;
+        }
+        let (purpose, disclosure, prompt) = self.disclosure_text(&work, provider, case_help);
         let model = self.reviewed_model(provider);
+        let endpoint = self.reviewed_endpoint(provider).map(str::to_owned);
         self.ai_review.pending = Some(Pending {
+            endpoint,
             work,
             provider,
             generation: self.evidence_generation,
@@ -313,6 +360,7 @@ impl AppService {
             || pending.generation != self.evidence_generation
             || pending.settings != self.snapshot.settings
             || pending.summary_only != self.snapshot.ai.summary_only
+            || self.reviewed_endpoint(pending.provider) != pending.endpoint.as_deref()
             || self.reviewed_model(pending.provider) != pending.model
             || self.snapshot.provider_loading
             || !self.snapshot.settings.ai_enabled

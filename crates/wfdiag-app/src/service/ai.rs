@@ -824,6 +824,7 @@ impl AppService {
         } else {
             attempt.evidence = self.chat_tool_snapshot();
         }
+        self.classify_local_endpoints(&mut attempt);
         self.chat_turn = Some(turn);
         self.snapshot.ai.chat = crate::snapshot_ai::ChatSnapshot::default();
         if self.dispatch_chat_attempt(None, attempt) {
@@ -3200,6 +3201,7 @@ impl AppService {
             self.finish_chat_failure(message);
             return;
         };
+        self.classify_local_endpoints(&mut attempt);
         attempt.record_failure(message);
         match decide_fallback(&attempt, self.snapshot.settings.cloud_fallback_policy) {
             FallbackDecision::Continue { provider } => {

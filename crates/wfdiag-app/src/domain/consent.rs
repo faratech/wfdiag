@@ -46,6 +46,8 @@ pub struct ChatAttempt {
     /// against the same evidence (2026-09-03 audit: it used to re-capture,
     /// so a mid-turn scan commit changed the answer's grounding).
     pub evidence: crate::ports::chat_tools::ChatToolSnapshot,
+    /// Named local providers that actually require off-device consent.
+    remote_endpoints: Vec<AIProvider>,
 }
 
 impl ChatAttempt {
@@ -67,8 +69,15 @@ impl ChatAttempt {
             initial_provider: candidate.provider,
             current_provider: candidate.provider,
             first_failure: None,
+            remote_endpoints: Vec::new(),
             evidence: crate::ports::chat_tools::ChatToolSnapshot::default(),
         })
+    }
+
+    pub(crate) fn require_remote_consent(&mut self, provider: AIProvider) {
+        if !self.remote_endpoints.contains(&provider) {
+            self.remote_endpoints.push(provider);
+        }
     }
 
     /// The provider this attempt should be attributed back to, if any.
@@ -153,7 +162,8 @@ pub fn decide_fallback(attempt: &ChatAttempt, policy: CloudFallbackPolicy) -> Fa
                 .unwrap_or_else(|| "No fallback provider is available".to_string()),
         };
     };
-    if !candidate.crosses_local_to_cloud {
+    if !candidate.crosses_local_to_cloud && !attempt.remote_endpoints.contains(&candidate.provider)
+    {
         return FallbackDecision::Continue {
             provider: candidate.provider,
         };

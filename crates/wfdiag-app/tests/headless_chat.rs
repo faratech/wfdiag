@@ -486,3 +486,122 @@ fn the_two_action_shaped_tools_only_ever_ask_and_never_act() {
     );
     harness.shutdown(Duration::from_secs(2));
 }
+
+fn local_then_remote(policy: CloudFallbackPolicy, endpoint: &str, model: &str) -> support::Harness {
+    use wfdiag_native_ai_provider::{ProviderProbeSnapshot, ProviderSettingsSnapshot};
+    let mocks = ai_mocks();
+    mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        foundry_endpoint: Some("http://127.0.0.1:55222".into()),
+        ollama_endpoint: Some(endpoint.into()),
+        ..Default::default()
+    });
+    mocks
+        .provider_backend
+        .set_settings(ProviderSettingsSnapshot {
+            ollama_model: Some(model.into()),
+            ..Default::default()
+        });
+    let settings = wfdiag_native_settings::AppSettings {
+        cloud_fallback_policy: policy,
+        ollama_endpoint: Some(endpoint.into()),
+        ollama_model: Some(model.into()),
+        ..Default::default()
+    };
+    mocks
+        .settings_storage
+        .seed(serde_json::to_vec(&settings).unwrap());
+    let mut h = boot_ai_with("remote_retry", mocks);
+    h.mocks.ai.chat.script(
+        AIProvider::FoundryLocal,
+        vec![ScriptedTurn::failure("local model not ready")],
+    );
+    h.mocks.ai.chat.script(
+        AIProvider::Ollama,
+        vec![ScriptedTurn::text("second server")],
+    );
+    h.commit_scan();
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Explain my scan".into()
+            })
+            .is_accepted()
+    );
+    h
+}
+
+#[test]
+fn remote_ollama_and_cloud_tags_respect_never_ask_and_allow() {
+    for (endpoint, model) in [
+        ("https://remote.example.invalid", "example"),
+        ("http://localhost:11434", "example:cloud"),
+        ("http://127.0.0.1:11434", "example:20b-cloud"),
+    ] {
+        for policy in [
+            CloudFallbackPolicy::Never,
+            CloudFallbackPolicy::Ask,
+            CloudFallbackPolicy::Allow,
+        ] {
+            let mut h = local_then_remote(policy, endpoint, model);
+            let events = h.pump_for("response or fallback review", |e| {
+                matches!(
+                    e,
+                    AppEvent::Chat(
+                        ChatEvent::CloudFallbackRequired { .. }
+                            | ChatEvent::Failed { .. }
+                            | ChatEvent::Done { .. }
+                    )
+                )
+            });
+            let calls = h.mocks.ai.chat.resolved();
+            if policy == CloudFallbackPolicy::Allow {
+                assert_eq!(calls, [AIProvider::FoundryLocal, AIProvider::Ollama]);
+            } else {
+                assert_eq!(
+                    calls,
+                    [AIProvider::FoundryLocal],
+                    "{policy:?} {endpoint} {model}"
+                );
+                if policy == CloudFallbackPolicy::Ask {
+                    assert!(h.service.snapshot().ai.chat.cloud_fallback.is_some());
+                    assert!(
+                        h.service
+                            .dispatch(AppCommand::CloudFallbackDecision { allow: true })
+                            .is_accepted()
+                    );
+                    h.pump_for("resumed", |e| {
+                        matches!(e, AppEvent::Chat(ChatEvent::Done { .. }))
+                    });
+                    assert_eq!(
+                        h.mocks.ai.chat.resolved(),
+                        [AIProvider::FoundryLocal, AIProvider::Ollama]
+                    );
+                } else {
+                    assert!(
+                        events
+                            .iter()
+                            .any(|e| matches!(e, AppEvent::Chat(ChatEvent::Failed { .. })))
+                    );
+                }
+            }
+            h.shutdown(Duration::from_secs(2));
+        }
+    }
+}
+
+#[test]
+fn local_ollama_fallback_still_works_with_cloud_disabled() {
+    let mut h = local_then_remote(
+        CloudFallbackPolicy::Never,
+        "http://[::1]:11434",
+        "example:3b",
+    );
+    h.pump_for("local answer", |e| {
+        matches!(e, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    assert_eq!(
+        h.mocks.ai.chat.resolved(),
+        [AIProvider::FoundryLocal, AIProvider::Ollama]
+    );
+    h.shutdown(Duration::from_secs(2));
+}

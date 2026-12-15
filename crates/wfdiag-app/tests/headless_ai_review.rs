@@ -448,3 +448,57 @@ fn each_cancellation_also_retires_its_own_unapproved_work() {
     assert_eq!(h.mocks.ai.fix_plan.requests(), 0);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_remote_probed_endpoint_needs_review_even_without_an_override() {
+    for (expected, probes) in [
+        (
+            AIProvider::FoundryLocal,
+            ProviderProbeSnapshot {
+                foundry_endpoint: Some("https://example.invalid".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            AIProvider::Ollama,
+            ProviderProbeSnapshot {
+                ollama_endpoint: Some("https://example.invalid".into()),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let ports = ai_mocks();
+        ports.provider_backend.set_probes(probes);
+        let mut h = start_with(
+            "remote_server",
+            ports,
+            wfdiag_app::AppConfig::with_interactive_ai_review,
+        );
+        h.service.dispatch(AppCommand::Start {
+            startup_scan: false,
+        });
+        h.service.dispatch(AppCommand::RequestProviderStatus);
+        h.pump_until(
+            |h, _| {
+                h.service.snapshot().provider_status.is_some()
+                    && !h.service.snapshot().settings_loading
+                    && h.service.snapshot().system_info.is_some()
+            },
+            "provider",
+        );
+        h.commit_scan();
+        assert!(
+            h.service
+                .dispatch(AppCommand::ChatSend {
+                    prompt: "Check my computer".into()
+                })
+                .is_accepted()
+        );
+        let request = h.service.snapshot().ai.review.as_ref().unwrap();
+        assert_eq!(request.provider, expected);
+        assert!(request.disclosure.contains("outside this PC"));
+        assert!(decide(&mut h, false));
+        assert_eq!(h.mocks.ai.chat.resolved().len(), 0);
+        h.shutdown(Duration::from_secs(2));
+    }
+}
