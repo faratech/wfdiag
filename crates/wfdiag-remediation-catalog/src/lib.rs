@@ -208,7 +208,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
     RemediationMetadata {
         id: "start_critical_services",
         label: "Start stopped core services",
-        description: "Runs 'sc start' for wuauserv, BITS, Spooler, Themes and AudioSrv.",
+        description: "Checks wuauserv, BITS, Spooler, Themes and AudioSrv. Starts only stopped services configured for automatic startup.",
         tier: RemediationTier::AutoSafe,
         admin_required: true,
         requires_restart: false,
@@ -543,7 +543,7 @@ mod tests {
                 {"id":"clear_icon_cache","label":"Rebuild icon & thumbnail cache","description":"Deletes IconCache.db and Explorer thumbnail caches; they rebuild on next sign-in.","tier":"auto_safe","admin_required":false,"requires_restart":true,"long_running":false,"maintenance":true,"batch_eligible":false,"cancellable":true},
                 {"id":"empty_recycle_bin","label":"Empty Recycle Bin","description":"Permanently removes the current contents of the Recycle Bin using the Windows Shell API.","tier":"repair","admin_required":false,"requires_restart":false,"long_running":false,"maintenance":true,"batch_eligible":false,"cancellable":false},
                 {"id":"clear_temp_files","label":"Clean temp files","description":"Permanently deletes files and folders in the user temp directory; locked items are skipped.","tier":"repair","admin_required":false,"requires_restart":false,"long_running":false,"maintenance":true,"batch_eligible":false,"cancellable":true},
-                {"id":"start_critical_services","label":"Start stopped core services","description":"Runs 'sc start' for wuauserv, BITS, Spooler, Themes and AudioSrv.","tier":"auto_safe","admin_required":true,"requires_restart":false,"long_running":false,"maintenance":false,"batch_eligible":false,"cancellable":true},
+                {"id":"start_critical_services","label":"Start stopped core services","description":"Checks wuauserv, BITS, Spooler, Themes and AudioSrv. Starts only stopped services configured for automatic startup.","tier":"auto_safe","admin_required":true,"requires_restart":false,"long_running":false,"maintenance":false,"batch_eligible":false,"cancellable":true},
                 {"id":"windows_update_reset","label":"Reset Windows Update","description":"Stops the Windows Update service, clears the SoftwareDistribution download cache, and restarts the service.","tier":"repair","admin_required":true,"requires_restart":false,"long_running":false,"maintenance":true,"batch_eligible":false,"cancellable":false},
                 {"id":"dism_restorehealth","label":"Repair Windows image (DISM)","description":"Runs 'DISM /Online /Cleanup-Image /RestoreHealth' to repair the Windows component store. Can take 10-30 minutes.","tier":"repair","admin_required":true,"requires_restart":false,"long_running":true,"maintenance":true,"batch_eligible":false,"cancellable":false},
                 {"id":"sfc_scannow","label":"System File Checker","description":"Runs 'sfc /scannow' to verify and repair protected system files. Can take 5-15 minutes.","tier":"repair","admin_required":true,"requires_restart":false,"long_running":true,"maintenance":true,"batch_eligible":false,"cancellable":false},

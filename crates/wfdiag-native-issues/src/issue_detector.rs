@@ -203,30 +203,72 @@ pub fn detect_event_log_errors(ctx: &DetectCtx) -> Option<Detection> {
     )))
 }
 
-pub fn detect_stopped_services(ctx: &DetectCtx) -> Option<Detection> {
-    let services = task_array(ctx, "services")?;
-    let stopped_count = services
-        .iter()
-        .filter(|s| {
-            s["Name"].as_str().is_some_and(is_supported_core_service)
-                && s["StartMode"].as_str() == Some("Auto")
-                && s["State"].as_str().is_some_and(|state| state != "Running")
-        })
-        .count();
-    if stopped_count > 0 {
-        return Some(Detection::new(format!(
-            "{} supported core automatic service(s) are not running.",
-            stopped_count
-        )));
-    }
-    None
+const CORE_SERVICES: [&str; 5] = ["wuauserv", "BITS", "Spooler", "Themes", "AudioSrv"];
+
+pub(crate) fn service_row(row: &Value) -> (&str, &str, &str) {
+    (
+        row["Name"].as_str().unwrap_or_default(),
+        row["StartMode"].as_str().unwrap_or_default(),
+        row["State"].as_str().unwrap_or_default(),
+    )
 }
 
-fn is_supported_core_service(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "wuauserv" | "bits" | "spooler" | "themes" | "audiosrv"
-    )
+/// Shared by detection and the broker's last, independent read of Windows
+/// service state. No machine-provided service name is ever used as an argument.
+#[derive(Default)]
+pub struct CoreServices {
+    eligible: Vec<&'static str>,
+    complete: bool,
+}
+
+impl CoreServices {
+    /// Require a single stable observation per supported service. Missing
+    /// or transitional status prevents a clean verdict and an automatic run.
+    pub fn inspect<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Self {
+        let mut seen = [false; CORE_SERVICES.len()];
+        let mut inventory = Self {
+            eligible: Vec::new(),
+            complete: true,
+        };
+        for (name, mode, state) in rows {
+            let Some(i) = CORE_SERVICES
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(name))
+            else {
+                continue;
+            };
+            if std::mem::replace(&mut seen[i], true) {
+                inventory.complete = false;
+                continue;
+            }
+            match (mode, state) {
+                ("Auto", "Stopped") => inventory.eligible.push(CORE_SERVICES[i]),
+                ("Auto", "Running") | ("Manual" | "Disabled", _) => {}
+                _ => inventory.complete = false,
+            }
+        }
+        inventory.complete &= seen.into_iter().all(|v| v);
+        inventory
+    }
+
+    /// Only these literal names may run, and only after a complete check.
+    #[must_use]
+    pub fn targets(self) -> Option<Vec<&'static str>> {
+        self.complete.then_some(self.eligible)
+    }
+}
+
+pub fn detect_stopped_services(ctx: &DetectCtx) -> Option<Detection> {
+    let services = task_array(ctx, "services")?;
+    let stopped = CoreServices::inspect(services.iter().map(service_row)).eligible;
+    if stopped.is_empty() {
+        return None;
+    }
+    Some(Detection::new(format!(
+        "{} stopped automatic core service(s) · {}.",
+        stopped.len(),
+        stopped.join(", ")
+    )))
 }
 
 /// A single scan and each live observation use the same CPU and RAM threshold.

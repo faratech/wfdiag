@@ -178,9 +178,16 @@ pub struct CmdOutput {
 
 type RunFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<CmdOutput>> + Send + 'a>>;
 
+type ServiceFuture<'a> =
+    Pin<Box<dyn Future<Output = anyhow::Result<Vec<&'static str>>> + Send + 'a>>;
+
 /// Runs commands. A trait so the confirm-gate and step-sequence tests can
 /// assert exactly which commands would run without touching the system.
 pub trait CommandRunner: Send + Sync {
+    /// Fail closed if an executor cannot check the current service state.
+    fn eligible_core_services(&self) -> ServiceFuture<'_> {
+        Box::pin(async { anyhow::bail!("Core service state is unavailable.") })
+    }
     fn spawn(&self, program: &str, args: &[&str]) -> anyhow::Result<()>;
     fn run<'a>(
         &'a self,
@@ -195,6 +202,30 @@ pub trait CommandRunner: Send + Sync {
 pub struct RealRunner;
 
 impl CommandRunner for RealRunner {
+    #[cfg(windows)]
+    fn eligible_core_services(&self) -> ServiceFuture<'_> {
+        Box::pin(async {
+            tokio::task::spawn_blocking(|| {
+                let rows = wfdiag_native_core::wmi::wmi_query(
+                    "SELECT Name, StartMode, State FROM Win32_Service",
+                )?;
+                let inventory = wfdiag_native_issues::issue_detector::CoreServices::inspect(
+                    rows.iter().map(|row| {
+                        let field =
+                            |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+                        (field("Name"), field("StartMode"), field("State"))
+                    }),
+                );
+                inventory.targets().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Core service status changed or is incomplete. Recheck the services."
+                    )
+                })
+            })
+            .await?
+        })
+    }
+
     fn spawn(&self, program: &str, args: &[&str]) -> anyhow::Result<()> {
         let mut cmd = std::process::Command::new(trusted_system_program(program)?);
         cmd.args(args);
@@ -396,8 +427,7 @@ pub fn remediations() -> &'static [RemediationSpec] {
                     },
                 ],
                 timeout_secs: 120,
-                success_msg: "Attempted to start the core services (already-running services \
-                              are skipped).",
+                success_msg: "Start requests completed for the stopped automatic core services.",
             },
         },
         // ---- Repair (confirm-gated) ----
@@ -715,7 +745,31 @@ pub(crate) async fn execute_authorized(
                 // gave this AutoSafe action an N x budget worst case
                 // (2026-09-03 audit).
                 let sequence_started = std::time::Instant::now();
+                let services = if spec.id == remediation_catalog::START_CRITICAL_SERVICES.id {
+                    let result = tokio::select! {
+                        biased;
+                        ()=cancel.cancelled()=>return Ok(cancelled_result("Service check cancelled.")),
+                        response=tokio::time::timeout(Duration::from_secs(15),runner.eligible_core_services())=>response,
+                    };
+                    match result {
+                        Ok(Ok(targets)) => Some(targets),
+                        Ok(Err(error)) => return Ok(failed_result(error.to_string())),
+                        Err(_) => {
+                            return Ok(failed_result(
+                                "Checking service status timed out. No start requests were made."
+                                    .into(),
+                            ));
+                        }
+                    }
+                } else {
+                    None
+                };
                 for step in *steps {
+                    if let Some(eligible) = &services
+                        && !matches!(step.args,["start",name] if step.program=="sc" && eligible.contains(name))
+                    {
+                        continue;
+                    }
                     if cancel.is_cancelled() {
                         step_results.push(RemediationStepResult {
                             action: step.action_label.to_string(),
@@ -805,6 +859,8 @@ pub(crate) async fn execute_authorized(
                     success,
                     message: if completion_status == FixCompletionStatus::Cancelled {
                         "Remediation cancelled.".to_string()
+                    } else if success && services.is_some() && step_results.is_empty() {
+                        "No automatic core service is currently stopped.".to_owned()
                     } else if success {
                         success_msg.to_string()
                     } else {
@@ -1328,6 +1384,7 @@ pub(crate) mod testing {
     /// Records every call; never touches the system.
     #[derive(Default)]
     pub(crate) struct RecordingRunner {
+        pub(crate) eligible: Option<Vec<&'static str>>,
         pub(crate) calls: Mutex<Vec<String>>,
         pub(crate) fail_on: Option<&'static str>,
         pub(crate) fail_args: Option<&'static str>,
@@ -1340,6 +1397,14 @@ pub(crate) mod testing {
     }
 
     impl CommandRunner for RecordingRunner {
+        fn eligible_core_services(&self) -> super::ServiceFuture<'_> {
+            Box::pin(async move {
+                self.eligible
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("Unavailable"))
+            })
+        }
+
         fn spawn(&self, program: &str, args: &[&str]) -> anyhow::Result<()> {
             self.calls
                 .lock()
@@ -1666,6 +1731,47 @@ mod tests {
                 "run:netsh int ip reset".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn core_services_only_start_currently_eligible_entries() {
+        let runner = RecordingRunner {
+            eligible: Some(vec!["Spooler"]),
+            ..Default::default()
+        };
+        let result = execute_authorized(
+            "start_critical_services",
+            &runner,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(result.success);
+        assert_eq!(runner.calls(), ["run:sc start Spooler"]);
+        assert_eq!(result.actions_taken, ["Started Spooler"]);
+        let unavailable = RecordingRunner::default();
+        let result = execute_authorized(
+            "start_critical_services",
+            &unavailable,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.success);
+        assert_eq!(unavailable.calls(), [] as [String; 0]);
+        let changed = RecordingRunner {
+            eligible: Some(vec![]),
+            ..Default::default()
+        };
+        let result = execute_authorized(
+            "start_critical_services",
+            &changed,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(result.success);
+        assert_eq!(changed.calls(), [] as [String; 0]);
     }
 
     #[tokio::test]

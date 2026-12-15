@@ -1021,25 +1021,9 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             .iter()
             .all(serde_json::Value::is_object),
         "stopped_services" => {
-            let services = nonempty_array("services")?;
-            ["wuauserv", "bits", "spooler", "themes", "audiosrv"]
-                .iter()
-                .all(|expected| {
-                    services.iter().any(|service| {
-                        service
-                            .get("Name")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|name| name.eq_ignore_ascii_case(expected))
-                            && service
-                                .get("StartMode")
-                                .and_then(serde_json::Value::as_str)
-                                .is_some()
-                            && service
-                                .get("State")
-                                .and_then(serde_json::Value::as_str)
-                                .is_some()
-                    })
-                })
+            det::CoreServices::inspect(nonempty_array("services")?.iter().map(det::service_row))
+                .targets()
+                .is_some()
         }
         "high_cpu_usage" => object("performance")?
             .get("cpu_performance")
@@ -1089,16 +1073,18 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
                     .get("successes_after_last_failure")
                     .is_some_and(numeric)
         }
-        "windows_update_service_disabled" => nonempty_array("services")?.iter().any(|service| {
-            service
-                .get("Name")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|name| name.eq_ignore_ascii_case("wuauserv"))
-                && service
-                    .get("StartMode")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some()
-        }),
+        "windows_update_service_disabled" => {
+            let mut selected = nonempty_array("services")?
+                .iter()
+                .map(det::service_row)
+                .filter(|(name, _, _)| name.eq_ignore_ascii_case("wuauserv"));
+            selected.next().is_some_and(|(_, mode, _)| {
+                matches!(
+                    mode.to_ascii_lowercase().as_str(),
+                    "auto" | "manual" | "disabled"
+                )
+            }) && selected.next().is_none()
+        }
         "no_internet" | "gateway_unreachable" | "dns_resolution_failing" => {
             network_conclusive(spec.id, object("network_path")?)
         }
@@ -1515,6 +1501,45 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn pending_paused_and_unknown_services_cannot_trigger_automatic_start() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (mode, state, expected) in [
+            ("Auto", "Running", Ok),
+            ("Auto", "Stopped", Detected),
+            ("Manual", "Stopped", Ok),
+            ("Disabled", "Stopped", Ok),
+            ("Auto", "Start Pending", Unknown),
+            ("Auto", "Stop Pending", Unknown),
+            ("Auto", "Paused", Unknown),
+            ("Unknown", "Stopped", Unknown),
+            ("Auto", "", Unknown),
+        ] {
+            let rows = ["wuauserv", "BITS", "Spooler", "Themes", "AudioSrv"].map(|name| {
+                if name == "wuauserv" {
+                    serde_json::json!({"Name":name,"StartMode":mode,"State":state})
+                } else {
+                    serde_json::json!({"Name":name,"StartMode":"Auto","State":"Running"})
+                }
+            });
+            let input = HashMap::from([(
+                "services".into(),
+                evidence_row(&serde_json::to_string(&rows).unwrap()),
+            )]);
+            let status = issue_for(&input, "stopped_services");
+            assert_eq!(status.status, expected, "{mode} and {state}");
+            if expected != Detected {
+                assert!(status.remediation.is_none());
+            }
+            if mode == "Unknown" {
+                assert_eq!(
+                    issue_for(&input, "windows_update_service_disabled").status,
+                    Unknown
+                );
+            }
         }
     }
 
