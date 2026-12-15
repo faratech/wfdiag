@@ -948,3 +948,128 @@ fn restart_follow_up_requires_fresh_permission_for_a_connection_test() {
     );
     next.shutdown(Duration::from_secs(2));
 }
+
+fn forum_preview(h: &mut Harness) -> String {
+    use wfdiag_app::ExportEvent;
+    use wfdiag_native_export::{
+        ExportMetadata, ExportPayload, ExportRequestKind,
+        sharing::{Destination, Selection, ShareRequest},
+    };
+
+    let request = ShareRequest::new(
+        Destination::Forum,
+        Selection::default(),
+        ExportMetadata {
+            computer_name: "TEST".into(),
+            os_version: "Windows".into(),
+            is_admin: true,
+            generated: "now".into(),
+            local_date: "today".into(),
+        },
+    );
+    let kind = Box::new(ExportRequestKind::Review(Box::new(request)));
+    assert!(
+        h.service
+            .dispatch(AppCommand::ExportResults { kind })
+            .is_accepted()
+    );
+    h.pump_for("forum preview", |event| {
+        matches!(event, AppEvent::Export(_))
+    })
+    .into_iter()
+    .find_map(|event| match event {
+        AppEvent::Export(ExportEvent::Completed { payload }) => match *payload {
+            ExportPayload::WindowsForumPost(post) => Some(post),
+            _ => None,
+        },
+        _ => None,
+    })
+    .expect("reviewed forum post")
+}
+
+#[test]
+fn a_disk_only_recheck_cannot_clear_a_cached_crash_at_the_thirty_day_boundary() {
+    use wfdiag_app::ports::EnvironmentPort;
+    use wfdiag_native_issues::{IssueStatus, guidance::ChangeKind};
+
+    let mut ports = MockPorts::new();
+    ports.executor = ScriptedExecutor::with_tasks(&["logical_disk", "minidump"]);
+    let crash = ports.environment.now().secs - 30 * 86_400 + 1;
+    ports.executor.script(
+        "minidump",
+        TaskScript::ok(serde_json::json!({"dumps":[{"created":crash}]}).to_string()),
+    );
+    ports.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":100000,"FreeSpace":1000}]"#),
+    );
+    let mut h = boot_with("cached_crash", ports);
+    let id = scan(
+        &mut h,
+        AppCommand::StartScan {
+            kind: ScanKind::Full,
+        },
+    );
+    let status = |h: &Harness, rule: &str| {
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .find(|i| i.id == rule)
+            .unwrap()
+            .status
+    };
+    assert_eq!(status(&h, "bsod_recent"), IssueStatus::Detected);
+    assert_eq!(status(&h, "temp_files"), IssueStatus::Ok);
+
+    h.mocks.environment.advance(2000);
+    // Temp count is sampled independently on every detection request.
+    h.mocks.environment.set_temp_file_count(Some(101));
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":100000,"FreeSpace":65000}]"#),
+    );
+    let rerun = |source: &str| AppCommand::StartTargetedScan {
+        task_ids: vec![source.into()],
+    };
+    assert_eq!(scan(&mut h, rerun("logical_disk")), id);
+    let guidance = &h.service.snapshot().guidance;
+    let latest = guidance.current.as_ref().unwrap().rechecks.last().unwrap();
+    let cleared: Vec<_> = latest
+        .changes
+        .iter()
+        .filter(|c| c.kind == ChangeKind::Resolved)
+        .filter_map(|c| c.rule.as_deref())
+        .collect();
+    assert_eq!(cleared, ["low_disk_space"]);
+    assert_eq!(status(&h, "bsod_recent"), IssueStatus::Detected);
+    assert_eq!(status(&h, "temp_files"), IssueStatus::Detected);
+    assert!(!guidance.timeline.iter().any(
+        |e| e.title == "Verified clear on recheck" && e.detail == "Recent Blue Screen Crashes"
+    ));
+    assert_eq!(
+        h.mocks
+            .executor
+            .executed()
+            .iter()
+            .filter(|t| *t == "minidump")
+            .count(),
+        1
+    );
+    let post = forum_preview(&mut h);
+    assert!(post.contains("Verified clear · Low Disk Space"));
+    assert!(post.contains("Critical · Recent Blue Screen Crashes"));
+    assert!(!post.contains("Verified clear · Recent Blue Screen Crashes"));
+
+    h.mocks
+        .executor
+        .script("minidump", TaskScript::ok(r#"{"dumps":[]}"#));
+    assert_eq!(scan(&mut h, rerun("minidump")), id);
+    assert_eq!(status(&h, "bsod_recent"), IssueStatus::Ok);
+    let guidance = &h.service.snapshot().guidance;
+    assert!(guidance.timeline.iter().any(
+        |e| e.title == "Verified clear on recheck" && e.detail == "Recent Blue Screen Crashes"
+    ));
+    assert!(forum_preview(&mut h).contains("Verified clear · Recent Blue Screen Crashes"));
+    h.shutdown(Duration::from_secs(2));
+}

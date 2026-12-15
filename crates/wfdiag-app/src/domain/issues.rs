@@ -8,8 +8,35 @@
 //! evidence epoch, and the session id of the evidence.
 
 use crate::ids::{Epoch, Epochs, RequestId, RequestIds};
-use wfdiag_native_issues::Timestamp;
-use wfdiag_native_issues::{IssueDetectionCompleted, IssueDetectionRequest, SharedScanEvidence};
+use wfdiag_native_issues::{
+    Issue, IssueDetectionCompleted, IssueDetectionRequest, SharedScanEvidence, Timestamp,
+};
+
+/// The worker evaluates the merged scan at the current time. Crossing a
+/// detector's age threshold is not new evidence for an untouched source.
+/// Keep the complete old verdict if its status would flip, while allowing
+/// supplemental measurements to refine guidance for an unchanged finding.
+pub(crate) fn preserve_unchecked_verdicts(
+    previous: &[Issue],
+    incoming: &mut [Issue],
+    rechecked: &[String],
+) {
+    // An explicit RefreshIssues re-evaluates the full scan. Source-less
+    // checks such as the temporary-file count are sampled on every request.
+    if rechecked.is_empty() {
+        return;
+    }
+    for issue in incoming {
+        if let Some(sources) = &issue.source_tasks
+            && !sources.is_empty()
+            && !sources.iter().any(|id| rechecked.contains(id))
+            && let Some(old) = previous.iter().find(|old| old.id == issue.id)
+            && old.status != issue.status
+        {
+            issue.clone_from(old);
+        }
+    }
+}
 
 /// The identity captured when a detection request is enqueued.
 #[derive(Clone, Debug, PartialEq, Eq)]

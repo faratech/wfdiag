@@ -39,7 +39,7 @@ use crate::domain::history::{
     RetentionPolicy, auto_save_allowed, build_scan_record, scan_concurrency, scan_kind_history_tag,
 };
 use crate::domain::invalidation::Invalidation;
-use crate::domain::issues::IssueTracker;
+use crate::domain::issues::{IssueTracker, preserve_unchecked_verdicts};
 use crate::domain::providers::OnDevicePreferenceGate;
 use crate::domain::scan::{RunOutcome, ScanPolicy, ScanState, select_scan_tasks, task_runnable};
 use crate::domain::startup::{StartupReadiness, StartupScanGate};
@@ -2681,7 +2681,13 @@ impl AppService {
                 task_ids,
                 evidence,
             } => {
-                self.cases.rechecked.clone_from(&task_ids);
+                // A second overlay can supersede a pending detection before
+                // the first reply arrives. Both sets of inputs are fresh.
+                for id in &task_ids {
+                    if !self.cases.rechecked.contains(id) {
+                        self.cases.rechecked.push(id.clone());
+                    }
+                }
                 // The verification rerun's evidence is in: only a projection
                 // committed from here on is a verdict (2026-09-03 audit).
                 if let Some(pending) = self.verification.as_mut() {
@@ -3159,7 +3165,7 @@ impl AppService {
             }
         }
         let hit_limit = completions.len() == CHANNEL_DRAIN_LIMIT;
-        for completion in completions {
+        for mut completion in completions {
             let Some(pending) = self.issues.accept(&completion) else {
                 // The evidence this reply was computed from is no longer
                 // committed; a newer pending request stays intact.
@@ -3171,6 +3177,11 @@ impl AppService {
                 .projected_issue_session
                 .replace(pending.session_id.clone());
             let escalated = if previous_session.as_deref() == Some(pending.session_id.as_str()) {
+                preserve_unchecked_verdicts(
+                    &self.snapshot.issues,
+                    &mut completion.issues,
+                    &self.cases.rechecked,
+                );
                 Vec::new()
             } else {
                 newly_critical(&self.snapshot.issues, &completion.issues)
