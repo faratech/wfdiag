@@ -396,3 +396,103 @@ fn retired_preview_settings_wait_for_a_deliberate_replacement() {
     assert_eq!(h.service.snapshot().settings.preferred_ai_provider, "auto");
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_refresh_cannot_discard_an_already_accepted_preference() {
+    let mut h = support::boot_ai("preference_and_refresh");
+    assert!(
+        h.service
+            .dispatch(AppCommand::SetProviderPreference {
+                preference: "openai".into(),
+            })
+            .is_accepted()
+    );
+    // A second UI surface opening can request status before the first drain.
+    assert!(
+        h.service
+            .dispatch(AppCommand::RequestProviderStatus)
+            .is_accepted()
+    );
+    let events = h.pump_until(
+        |h, _| !h.service.snapshot().provider_loading,
+        "provider selection and overlapping refresh",
+    );
+    assert_eq!(
+        h.mocks.provider_backend.preference(),
+        AIProviderPreference::OpenAI
+    );
+    assert_eq!(
+        h.service.snapshot().settings.preferred_ai_provider,
+        "openai"
+    );
+    assert_eq!(
+        h.service
+            .snapshot()
+            .provider_status
+            .as_ref()
+            .unwrap()
+            .active_provider,
+        AIProvider::OpenAI
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AppEvent::Provider(ProviderEvent::PreferenceApplied { preference, .. })
+            if preference == "openai"
+    )));
+    h.pump_until(
+        |h, _| {
+            h.mocks.settings_storage.document().is_some_and(|bytes| {
+                serde_json::from_slice::<wfdiag_native_settings::AppSettings>(&bytes)
+                    .is_ok_and(|s| s.preferred_ai_provider == "openai")
+            })
+        },
+        "persisted provider selection",
+    );
+    let mut next = MockPorts::new();
+    next.settings_storage = h.mocks.settings_storage.clone();
+    h.shutdown(Duration::from_secs(2));
+    let reopened = boot_with("preference_reopened", next);
+    assert_eq!(
+        reopened.service.snapshot().settings.preferred_ai_provider,
+        "openai"
+    );
+    reopened.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn only_the_last_explicit_choice_survives_interleaved_probes() {
+    let mut h = support::boot_ai("last_preference");
+    for preference in ["openai", "ollama"] {
+        assert!(
+            h.service
+                .dispatch(AppCommand::SetProviderPreference {
+                    preference: preference.into()
+                })
+                .is_accepted()
+        );
+        assert!(
+            h.service
+                .dispatch(AppCommand::RequestProviderStatus)
+                .is_accepted()
+        );
+    }
+    let events = h.pump_until(
+        |h, _| !h.service.snapshot().provider_loading,
+        "overlapping provider choices",
+    );
+    let applied: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AppEvent::Provider(ProviderEvent::PreferenceApplied { preference, .. }) => {
+                Some(preference.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(applied, ["ollama"]);
+    assert_eq!(
+        h.service.snapshot().settings.preferred_ai_provider,
+        "ollama"
+    );
+    h.shutdown(Duration::from_secs(2));
+}

@@ -310,6 +310,9 @@ pub struct AppService {
     export_requests: Vec<u64>,
     history_latest: HashMap<HistoryRequest, RequestId>,
     cases: cases::CaseState,
+    // A passive status refresh supersedes older observations only. It must
+    // never discard an accepted preference change or its persistence.
+    provider_preference_request: Option<RequestId>,
     provider_status_request: Option<RequestId>,
     ollama_models_request: Option<RequestId>,
     ondevice_setup: ondevice_setup::SetupState,
@@ -447,6 +450,7 @@ impl AppService {
             export_requests: Vec::new(),
             history_latest: HashMap::new(),
             cases: cases::CaseState::default(),
+            provider_preference_request: None,
             provider_status_request: None,
             ollama_models_request: None,
             ondevice_setup: ondevice_setup::SetupState::default(),
@@ -2159,6 +2163,7 @@ impl AppService {
                 let Some(request) = self.requests.issue() else {
                     return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
                 };
+                self.provider_preference_request = Some(request);
                 self.provider_status_request = Some(request);
                 self.snapshot.provider_loading = true;
                 self.replies
@@ -2734,7 +2739,7 @@ impl AppService {
                     return;
                 }
                 self.provider_status_request = None;
-                self.snapshot.provider_loading = false;
+                self.snapshot.provider_loading = self.provider_preference_request.is_some();
                 match status {
                     Ok(status) => {
                         self.adopt_provider_status(&status);
@@ -2773,14 +2778,22 @@ impl AppService {
                 preference,
                 status,
             } => {
-                if self.provider_status_request != Some(request) {
+                if self.provider_preference_request != Some(request) {
                     return;
                 }
-                self.provider_status_request = None;
-                self.snapshot.provider_loading = false;
+                self.provider_preference_request = None;
+                // A newer read can finish before this reply is drained. It
+                // owns the projected status, but not the settings mutation.
+                let project_status = self.provider_status_request.is_some();
+                if self.provider_status_request == Some(request) {
+                    self.provider_status_request = None;
+                }
+                self.snapshot.provider_loading = self.provider_status_request.is_some();
                 match status {
                     Ok(status) => {
-                        self.adopt_provider_status(&status);
+                        if project_status {
+                            self.adopt_provider_status(&status);
+                        }
                         // Keep the snapshot's settings in sync with the applied
                         // preference and persist it when the preference was
                         // changed outside a full SaveSettings round-trip.
@@ -2800,7 +2813,9 @@ impl AppService {
                                 preference,
                                 status: status.clone(),
                             }));
-                        self.project_subscription_accounts(&status, applied);
+                        if project_status {
+                            self.project_subscription_accounts(&status, applied);
+                        }
                     }
                     Err(error) => {
                         self.queue
@@ -3784,9 +3799,15 @@ impl AppService {
     /// rejected or parked until restart.
     fn release_timed_out_request(&mut self, timeout: &ReplyTimeout) {
         let expired = |held: &Option<RequestId>| *held == Some(timeout.request);
-        if expired(&self.provider_status_request) {
-            self.provider_status_request = None;
-            self.snapshot.provider_loading = false;
+        if expired(&self.provider_preference_request) || expired(&self.provider_status_request) {
+            if expired(&self.provider_preference_request) {
+                self.provider_preference_request = None;
+            }
+            if expired(&self.provider_status_request) {
+                self.provider_status_request = None;
+            }
+            self.snapshot.provider_loading = self.provider_preference_request.is_some()
+                || self.provider_status_request.is_some();
         }
         if expired(&self.subscription_accounts_request) {
             self.subscription_accounts_request = None;
@@ -3935,6 +3956,26 @@ mod performance_tests {
 #[cfg(test)]
 mod reply_timeout_tests {
     use super::*;
+
+    #[test]
+    fn a_passive_timeout_does_not_release_a_pending_selection() {
+        let (mut service, _) = AppService::start(AppConfig::default(), AppPorts::mock()).unwrap();
+        let preference = service.requests.issue().unwrap();
+        let refresh = service.requests.issue().unwrap();
+        service.provider_preference_request = Some(preference);
+        service.provider_status_request = Some(refresh);
+        service.snapshot.provider_loading = true;
+        for request in [refresh, preference] {
+            service.release_timed_out_request(&ReplyTimeout {
+                worker: WorkerKind::Provider,
+                request,
+            });
+            assert_eq!(service.snapshot.provider_loading, request == refresh);
+            assert!(service.provider_status_request.is_none());
+        }
+        assert!(service.provider_preference_request.is_none());
+        let _ = service.shutdown(Duration::from_secs(2));
+    }
 
     #[test]
     fn a_timed_out_reply_releases_the_in_flight_state_it_holds() {
