@@ -923,7 +923,7 @@ impl AppService {
                 &self.snapshot.catalog,
                 self.snapshot.is_admin(),
                 self.snapshot.settings.network_tests_enabled,
-                connectivity_once && kind == ScanKind::Targeted,
+                connectivity_once,
             ),
             None => (
                 select_scan_tasks(
@@ -938,7 +938,13 @@ impl AppService {
         };
         if task_ids.is_empty() {
             return DispatchOutcome::Rejected(RejectReason::Invalid {
-                detail: "no runnable diagnostic tasks were selected".to_string(),
+                detail: if skipped.iter().any(|task| task == "network_path") {
+                    "A new connectivity test needs permission. Choose Internet or Wi-Fi, or enable connection tests in Settings.".into()
+                } else if !skipped.is_empty() {
+                    "This check requires administrator access.".into()
+                } else {
+                    "no runnable diagnostic tasks were selected".to_string()
+                },
             });
         }
 

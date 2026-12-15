@@ -209,7 +209,9 @@ impl DiagnosticsScreen {
             scan_actions(p, None, quick, full.clone()),
         );
         let mut views = vec![self.sections(env, tab, vc)];
-        if let Some(case) = &self.guidance.restart_offer {
+        if let Some(case) = &self.guidance.restart_offer
+            && self.guidance.suggestion.is_none()
+        {
             views.push(panel(p, vec![
                 pair(p, format!("Windows restarted · {}", case.title()),
                     "Recheck the affected items with your current permissions and connectivity settings. No repair will run."),

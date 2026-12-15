@@ -20,8 +20,8 @@ pub enum CheckChoice {
     Decline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// Evidence and actions for one optional follow-up question.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     /// The source of this question, including a retained case after elevation.
     pub session_id: String,
@@ -103,20 +103,7 @@ pub(crate) fn suggest(
             .iter()
             .any(|t| t.id == "network_path" && !t.admin_required)
     {
-        let destinations = TCP_PROBE_TARGETS
-            .map(|(host, port)| format!("{host}:{port}"))
-            .join(" and ");
-        return Some(Suggestion {
-            session_id: case.session_id.clone(),
-            task: "network_path".into(),
-            question: "Can this PC reach the internet?",
-            detail: format!(
-                "This optional test pings the router, connects to {destinations} and resolves {DNS_PROBE_HOST}. No scan report is sent. Your saved setting will stay off."
-            ),
-            label: "Test connection once".into(),
-            decline: "Stay offline",
-            choice: CheckChoice::ConnectivityOnce,
-        });
+        return Some(connection_offer(case, false));
     }
     if let Some(source) = deferred_source(case, catalog, is_admin) {
         let name = &catalog.iter().find(|t| t.id == source)?.name;
@@ -152,4 +139,29 @@ pub(crate) fn suggest(
         label: format!("Recheck {}", task.name),
         decline: "Skip for now",
     })
+}
+
+pub(crate) fn connection_offer(case: &Case, restart: bool) -> Suggestion {
+    let destinations = TCP_PROBE_TARGETS
+        .map(|(host, port)| format!("{host}:{port}"))
+        .join(" and ");
+    Suggestion {
+        session_id: case.session_id.clone(),
+        task: "network_path".into(),
+        question: if restart {
+            "Windows restarted. Recheck the connection?"
+        } else {
+            "Can this PC reach the internet?"
+        },
+        detail: format!(
+            "This optional test pings the router, connects to {destinations} and resolves {DNS_PROBE_HOST}. No scan report is sent. Your saved setting will stay off."
+        ),
+        label: "Test connection once".into(),
+        decline: if restart {
+            "Remind me next launch"
+        } else {
+            "Stay offline"
+        },
+        choice: CheckChoice::ConnectivityOnce,
+    }
 }

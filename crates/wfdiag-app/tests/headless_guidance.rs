@@ -864,3 +864,87 @@ fn diagnostic_view_choice_is_persisted_without_changing_scan_or_permissions() {
     }
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn restart_follow_up_requires_fresh_permission_for_a_connection_test() {
+    use wfdiag_app::domain::follow_up::CheckChoice;
+    use wfdiag_native_issues::{
+        Timestamp,
+        guidance::{Attempt, Outcome},
+    };
+    let mut h = boot_with("before_network_boot", setup());
+    let id = scan(&mut h, start(Symptom::Internet));
+    let mut saved = (*h.service.snapshot().guidance.current.clone().unwrap()).clone();
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    saved.log(Attempt {
+        at: Timestamp::from_secs(1_749_998_000),
+        boot: Some(Timestamp::from_secs(1_749_990_000)),
+        issue_id: Some("no_internet".into()),
+        action_id: "network_reset".into(),
+        outcome: Outcome::RestartNeeded,
+    });
+    let dir = h.directory.path();
+    wfdiag_native_history::ScanStorage::new_in(dir.to_owned(), || (true, 30), Vec::new)
+        .unwrap()
+        .update_case(saved)
+        .unwrap();
+    let mocks = setup();
+    mocks
+        .environment
+        .set_boot_time(Some(Timestamp::from_secs(1_749_999_000)));
+    mocks.executor.script(
+        "network_path",
+        TaskScript::ok(r#"{"verdict":"clear","probes":{"dns":"ok"}}"#),
+    );
+    let mut next = support::start_with("after_network_boot", mocks, |c| c.with_history_dir(dir));
+    next.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    next.pump_until(
+        |h, _| h.service.snapshot().guidance.suggestion.is_some(),
+        "fresh network consent",
+    );
+    assert_eq!(
+        next.service
+            .snapshot()
+            .guidance
+            .suggestion
+            .as_ref()
+            .unwrap()
+            .choice,
+        CheckChoice::ConnectivityOnce
+    );
+    assert!(
+        !next
+            .service
+            .dispatch(AppCommand::CheckAfterRestart {
+                session_id: id.clone()
+            })
+            .is_accepted()
+    );
+    assert_eq!(next.mocks.executor.executed(), Vec::<String>::new());
+    scan(
+        &mut next,
+        AppCommand::AnswerFollowUp {
+            session_id: id.clone(),
+            choice: CheckChoice::ConnectivityOnce,
+        },
+    );
+    assert_eq!(next.mocks.executor.executed(), ["network_path"]);
+    let s = next.service.snapshot();
+    assert_eq!(
+        s.guidance.current.as_ref().unwrap().attempts[0].outcome,
+        Outcome::Cleared
+    );
+    assert!(!s.settings.network_tests_enabled && s.guidance.restart_offer.is_none());
+    assert!(
+        !next
+            .service
+            .dispatch(AppCommand::AnswerFollowUp {
+                session_id: id,
+                choice: CheckChoice::ConnectivityOnce
+            })
+            .is_accepted()
+    );
+    next.shutdown(Duration::from_secs(2));
+}

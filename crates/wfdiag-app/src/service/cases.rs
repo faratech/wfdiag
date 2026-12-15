@@ -605,11 +605,21 @@ impl AppService {
         if self.scan.is_busy()
             || self.system_info_request.is_some()
             || self.snapshot.settings_loading
-            || view.restart_offer.is_some()
             || self.action_pending.is_some()
             || self.verification.is_some()
         {
             return None;
+        }
+        if let Some(offer) = &view.restart_offer {
+            let tasks = offer.restart_tasks(view.boot);
+            return (!self.snapshot.settings.network_tests_enabled
+                && tasks == ["network_path"]
+                && self
+                    .snapshot
+                    .catalog
+                    .iter()
+                    .any(|t| t.id == "network_path" && !t.admin_required))
+            .then(|| follow_up::connection_offer(offer, true));
         }
         let current = view.current.as_ref();
         if let Some(case) = current.filter(|c| c.symptom.is_some()) {
@@ -675,12 +685,30 @@ impl AppService {
             });
         };
         let result = match choice {
-            CheckChoice::Decline => DispatchOutcome::accepted(),
+            CheckChoice::Decline => {
+                if let Some(restart) = self.snapshot.guidance.restart_offer.take() {
+                    self.snapshot
+                        .guidance
+                        .dismissed_restarts
+                        .insert(restart.session_id.clone());
+                }
+                DispatchOutcome::accepted()
+            }
             CheckChoice::Elevate => self.restart_as_admin(),
             CheckChoice::ConnectivityOnce => {
                 // This explicit click authorizes exactly one fixed task. No
                 // capability enters settings, AI tools or another scan.
-                self.start_scoped_scan(ScanKind::Targeted, Some(vec!["network_path".into()]), true)
+                let restart = self.snapshot.guidance.restart_offer.clone();
+                let kind = restart.as_ref().map_or(ScanKind::Targeted, |old| {
+                    old.symptom.map_or(ScanKind::Quick, ScanKind::Guided)
+                });
+                let outcome = self.start_scoped_scan(kind, Some(vec!["network_path".into()]), true);
+                if outcome.is_accepted()
+                    && let Some(old) = restart
+                {
+                    self.cases.continuing = Some(old);
+                }
+                outcome
             }
             CheckChoice::Measure => {
                 if let Some(old) = self
