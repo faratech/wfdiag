@@ -173,27 +173,26 @@ impl Insights {
     }
 
     fn connectivity(&mut self, ctx: &DetectCtx<'_>) {
-        let Some(adapters) = ctx.cached_task_json("network_adapter") else {
-            return;
-        };
-        let Some(rows) = adapters.as_array() else {
-            return;
-        };
-        let field_count = |key: &str| {
-            rows.iter()
-                .filter(|row| crate::issue_detector::has_address(row, key) == Some(true))
-                .count()
-        };
-        self.detail(
-            Symptom::Internet,
-            "Adapter configuration",
-            format!(
-                "{} IP-enabled adapters · {} with a gateway · {} with DNS servers.",
-                rows.len(),
-                field_count("DefaultIPGateway"),
-                field_count("DNSServerSearchOrder")
-            ),
-        );
+        let adapters = ctx.cached_task_json("network_adapter");
+        let rows = adapters.as_deref().and_then(Value::as_array);
+        if let Some(rows) = rows {
+            let field_count = |key: &str| {
+                rows.iter()
+                    .filter(|row| crate::issue_detector::has_address(row, key) == Some(true))
+                    .count()
+            };
+            self.detail(
+                Symptom::Internet,
+                "Adapter configuration",
+                format!(
+                    "{} IP-enabled adapters · {} with a gateway · {} with DNS servers.",
+                    rows.len(),
+                    field_count("DefaultIPGateway"),
+                    field_count("DNSServerSearchOrder")
+                ),
+            );
+        }
+        // A one-time post-restart check may have only the live result.
         if let Some(test) = ctx.cached_task_json("network_path") {
             let outcome = |key: &str| match test["probes"][key].as_str() {
                 Some("ok") => "responded",
@@ -202,13 +201,30 @@ impl Insights {
             };
             let verdict =
                 string(&test["verdict_label"]).unwrap_or_else(|| "Live connectivity".into());
-            let tcp = entries(&test["probes"]["tcp"]);
-            let reachable = tcp
-                .iter()
-                .filter(|pair| pair.get(1).is_some_and(|v| v == "ok"))
-                .count();
-            self.detail(Symptom::Internet,&verdict,format!("Router {} · DNS {} · {reachable} of {} internet targets answered. Some networks filter these probes.",outcome("gateway_ping"),outcome("dns"),tcp.len()));
-        } else {
+            let probes = entries(&test["probes"]["tcp"]).iter().filter_map(|pair| {
+                match pair.get(1)?.as_str()? {
+                    "ok" => Some(true),
+                    "failed" => Some(false),
+                    _ => None,
+                }
+            });
+            let attempted = probes.clone().count();
+            let internet = if attempted == 0 {
+                "Internet targets unverified".to_string()
+            } else {
+                let reached = probes.filter(|ok| *ok).count();
+                format!("{reached} of {attempted} internet targets answered")
+            };
+            self.detail(
+                Symptom::Internet,
+                &verdict,
+                format!(
+                    "Router {} · DNS {} · {internet}. Some networks filter these probes.",
+                    outcome("gateway_ping"),
+                    outcome("dns")
+                ),
+            );
+        } else if rows.is_some() || ctx.results.get_task_result("network_path").is_some() {
             self.detail(Symptom::Internet,"Live connectivity unverified","Adapter settings alone cannot prove internet access. Check the connectivity preference in Settings and any failed results.".into());
         }
     }

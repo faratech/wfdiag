@@ -495,3 +495,42 @@ fn comparisons_count_the_same_measurements_as_the_displayed_changes() {
     assert_eq!(comparison(&old, &new), []);
     assert!(new.reference([&old]).is_none());
 }
+
+#[test]
+fn connection_only_evidence_is_visible_and_skipped_targets_are_unverified() {
+    for (targets, expected) in [
+        (
+            json!([["a", "ok"], ["b", "failed"]]),
+            "1 of 2 internet targets answered",
+        ),
+        (
+            json!([["a", "ok"], ["b", "skipped"]]),
+            "1 of 1 internet targets answered",
+        ),
+        (json!([["a", "skipped"]]), "Internet targets unverified"),
+    ] {
+        let data = json!({"verdict_label":"Probe result","probes":{"gateway_ping":"skipped","dns":"ok","tcp":targets}});
+        let rows = evidence(&[("network_path", data)]);
+        let info = Insights::collect(&ctx(&rows));
+        let result = info
+            .details
+            .iter()
+            .find(|d| d.title == "Probe result")
+            .unwrap();
+        assert!(result.detail.contains("Router unverified · DNS responded"));
+        assert!(result.detail.contains(expected), "{}", result.detail);
+        assert!(
+            !info
+                .details
+                .iter()
+                .any(|d| d.title == "Adapter configuration")
+        );
+    }
+    assert!(
+        !example()
+            .insights
+            .details
+            .iter()
+            .any(|d| d.symptom == Symptom::Internet)
+    );
+}
