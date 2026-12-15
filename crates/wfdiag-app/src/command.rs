@@ -349,6 +349,10 @@ pub enum AppCommand {
     },
     /// Cancel the streaming chat turn.
     ChatCancel,
+    /// Inspect an exact process lifetime or a retained Windows event locally.
+    InspectApplication(crate::domain::applications::Selection),
+    /// Review a counts-only interpretation of the current application.
+    PrepareApplicationHelp,
     /// Prepare a new, summary-only conversation about the current case.
     PrepareCaseHelp {
         /// Explain in everyday language or investigate alternative causes.

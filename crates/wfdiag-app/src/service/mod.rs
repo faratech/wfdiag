@@ -533,7 +533,8 @@ impl AppService {
             | AppCommand::RequestProcessPage(_)
             | AppCommand::RequestNetworkConnections
             | AppCommand::RequestProcessDetail { .. } => crate::SnapshotChanges::MONITOR,
-            AppCommand::PrepareCaseHelp { .. }
+            AppCommand::PrepareApplicationHelp
+            | AppCommand::PrepareCaseHelp { .. }
             | AppCommand::ReviewAiRequest { .. }
             | AppCommand::ChatSend { .. }
             | AppCommand::ChatCancel
@@ -547,7 +548,8 @@ impl AppService {
             | AppCommand::PrioritizeIssues { .. }
             | AppCommand::GenerateFixPlan
             | AppCommand::CancelFixPlan => crate::SnapshotChanges::AI_ANALYSIS,
-            AppCommand::ListHistory
+            AppCommand::InspectApplication(_)
+            | AppCommand::ListHistory
             | AppCommand::LoadHistoryScan { .. }
             | AppCommand::CompareHistory { .. }
             | AppCommand::CompareCurrentToLatest
@@ -700,6 +702,19 @@ impl AppService {
             AppCommand::RestartAsAdmin => self.restart_as_admin(),
 
             // ---- AI, remediation, and provider setup ----------------------
+            AppCommand::InspectApplication(selection) => {
+                if self
+                    .snapshot
+                    .guidance
+                    .select_app(selection, self.snapshot.monitor.process_page.as_ref())
+                    .is_some()
+                {
+                    DispatchOutcome::accepted()
+                } else {
+                    DispatchOutcome::Rejected(RejectReason::NotReady{detail:"This application is no longer available or its identity is unknown. Select a current process or a recent event.".into()})
+                }
+            }
+            AppCommand::PrepareApplicationHelp => self.prepare_application_help(),
             AppCommand::PrepareCaseHelp { beginner } => self.prepare_case_help(beginner),
             AppCommand::ReviewAiRequest { accepted } => self.decide_ai_request(accepted),
             AppCommand::ChatSend { prompt } => self.chat_send(&prompt),

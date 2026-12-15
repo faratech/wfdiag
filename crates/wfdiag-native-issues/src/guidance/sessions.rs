@@ -145,6 +145,9 @@ pub struct RecordingNote {
     /// One bounded comparison per mark. No raw sample series is stored.
     #[serde(default)]
     pub windows: Vec<String>,
+    /// Bounded image-name clues only. A PID cannot identify a saved app.
+    #[serde(default)]
+    pub app_leads: Vec<super::applications::MarkLead>,
     #[serde(default)]
     pub pressure: Option<PressureRecord>,
 }

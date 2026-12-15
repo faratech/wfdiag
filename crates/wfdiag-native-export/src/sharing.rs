@@ -517,6 +517,7 @@ mod tests {
             summary: "PRIVATE".into(),
             marks: vec![],
             nearby: vec![],
+            app_leads: vec![],
             windows: vec!["PRIVATE".into()],
             pressure: None,
         });

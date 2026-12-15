@@ -183,6 +183,16 @@ impl ProcessesScreen {
             vc.message(Message::Processes(ProcessesMsg::Previous)),
             vc.message(Message::Processes(ProcessesMsg::Next)),
             vc.callback(|value| Message::Processes(ProcessesMsg::Select(value))),
+            vc.callback(|id: ProcessIdentity| {
+                Message::Diagnostics(
+                    crate::screens::diagnostics::state::DiagnosticsMsg::Application(
+                        wfdiag_app::domain::applications::Selection::Running {
+                            pid: id.pid,
+                            start_time: id.start_time,
+                        },
+                    ),
+                )
+            }),
             vc.message(Message::Processes(ProcessesMsg::RevealSelected)),
             vc.message(Message::Monitor(MonitorMsg::ToggleMonitoring)),
             vc.message(Message::Shell(ShellMsg::Refresh)),
@@ -214,6 +224,7 @@ pub(crate) fn processes_page(
     previous: Callback<()>,
     next: Callback<()>,
     select_process: Callback<Option<ProcessIdentity>>,
+    troubleshoot: Callback<ProcessIdentity>,
     reveal_selected: Callback<()>,
     toggle: Callback<()>,
     refresh: Callback<()>,
@@ -400,6 +411,7 @@ pub(crate) fn processes_page(
             narrow,
             process.as_ref(),
             selected_detail,
+            troubleshoot,
             reveal_selected,
             select_process,
         )
@@ -864,9 +876,11 @@ pub(crate) fn process_details(
     stacked: bool,
     process: &ProcessViewRow,
     detail: Option<&ProcessDetail>,
+    troubleshoot: Callback<ProcessIdentity>,
     reveal: Callback<()>,
     select_process: Callback<Option<ProcessIdentity>>,
 ) -> View {
+    let selected_process = process.identity();
     let image_path = detail
         .and_then(|detail| detail.image_path.as_deref())
         .filter(|path| reveal_target_is_safe(path));
@@ -989,6 +1003,11 @@ pub(crate) fn process_details(
                             })
                             .content(icons::path(FaIcon::Xmark)),
                     )),
+                Button::new()
+                    .tone(palette, Tone::Secondary)
+                    .automation_name("Troubleshoot this app")
+                    .content("Troubleshoot this app")
+                    .on_click(move || troubleshoot.call(selected_process)),
                 path_section,
                 facts,
                 TextBlock::new()

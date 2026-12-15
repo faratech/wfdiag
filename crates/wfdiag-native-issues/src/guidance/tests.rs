@@ -382,6 +382,7 @@ fn trends_use_independent_measurements_and_never_combine_different_design_capaci
         marks: vec![],
         summary: String::new(),
         nearby: vec![],
+        app_leads: vec![],
         windows: vec![],
         pressure: Some(PressureRecord {
             observed: [10, 10, 10, 0],

@@ -666,6 +666,7 @@ mod tests {
             summary: String::new(),
             marks: vec![at],
             nearby: vec![event(3_590), update],
+            app_leads: vec![],
             windows: Vec::new(),
             pressure: None,
         };

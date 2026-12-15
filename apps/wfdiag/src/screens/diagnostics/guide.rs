@@ -274,6 +274,13 @@ impl DiagnosticsScreen {
                     .collect::<Vec<_>>();
                 cells.push(tile(
                     p,
+                    FaIcon::Processes,
+                    "Troubleshoot this app",
+                    "Check an app that stopped responding or select a running process.",
+                    link(vc, Tab::Applications),
+                ));
+                cells.push(tile(
+                    p,
                     FaIcon::Stethoscope,
                     "Check everything",
                     "Run the full scan with your current permissions and connectivity preferences.",
@@ -303,10 +310,75 @@ impl DiagnosticsScreen {
             Tab::Health => self.health_view(env, vc, &mut views),
             Tab::Timeline => self.timeline_view(env, vc, &mut views),
             Tab::Cases => self.sessions_view(env, vc, &mut views),
+            Tab::Applications => self.application_view(env, vc, &mut views),
         }
         StackPanel::new()
             .children((header, StackPanel::new().spacing(14.0).children(views)))
             .into()
+    }
+
+    fn application_view(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        views: &mut Vec<View>,
+    ) {
+        let p = env.palette;
+        views.push(heading(p, "Troubleshoot this app"));
+        views.push(text(p,"Check a running app or review a crash or hang from recent scans. This review works offline.").into());
+        if let Some(report) = self.guidance.app_report(self.recent_clip.as_deref()) {
+            let mut rows = vec![
+                pair(p, report.name, report.context),
+                text(p, report.assessment).into(),
+            ];
+            rows.extend(report.events.into_iter().map(|line| text(p, line).into()));
+            rows.push(section_label(p, "Marked slowdowns").into());
+            if report.marks.is_empty() {
+                rows.push(text(p, "No matching resource leads were recorded near a mark.").into());
+            } else {
+                rows.push(text(p,"Matched by file name only. This activity may come from another instance and does not establish a cause.").into());
+                rows.extend(report.marks.into_iter().map(|line| text(p, line).into()));
+            }
+            rows.push(pair(p, "What to check next", report.next));
+            rows.push(button(p, "Record a slowdown", navigate(vc, Page::Monitor)));
+            if env.settings.ai_enabled {
+                rows.push(button(
+                    p,
+                    "Review app summary for AI",
+                    vc.message(Message::Diagnostics(Msg::ExplainApplication)),
+                ));
+            }
+            views.push(panel(p, rows));
+        }
+        views.push(button(
+            p,
+            "Choose a running app in Processes",
+            navigate(vc, Page::Processes),
+        ));
+        views.push(section_label(p, "Recent application failures").into());
+        if !self.busy() {
+            views.push(button(
+                p,
+                "Collect Windows application events",
+                vc.message(Message::Diagnostics(Msg::ApplicationLogs)),
+            ));
+        }
+        let choices = self.guidance.recent_apps();
+        if choices.is_empty() {
+            views.push(text(p,"No identified applications in available failure events. Collect events or choose a process.").into());
+        }
+        for (choice, label) in choices {
+            views.push(
+                Button::new()
+                    .tone(p, Tone::Secondary)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Left)
+                    .automation_name(&label)
+                    .content(text(p, &label))
+                    .on_click(vc.message(Message::Diagnostics(Msg::Application(choice))))
+                    .into(),
+            );
+        }
     }
 
     fn active_case(&self) -> Option<&Case> {
@@ -617,6 +689,13 @@ impl DiagnosticsScreen {
                 };
                 views.push(text(p, format!("{label} · {}", change.text)).into());
             }
+        }
+        if case.symptom == Some(Symptom::Crash) || !case.insights.applications.is_empty() {
+            views.push(button(
+                p,
+                "Troubleshoot this app",
+                link(vc, Tab::Applications),
+            ));
         }
         if let Some(storage) = &self.guidance.storage {
             let mut rows = vec![pair(p, "Where did my free space go?", &storage.summary)];

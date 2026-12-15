@@ -4,6 +4,7 @@
 use crate::{Issue, IssueSeverity, IssueStatus, RemediationTier, catalog};
 use serde::{Deserialize, Serialize};
 
+pub mod applications;
 mod confidence;
 pub use confidence::{Conclusion, Confidence, confidence};
 mod evidence;

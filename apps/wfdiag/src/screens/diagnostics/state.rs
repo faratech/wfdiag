@@ -18,6 +18,7 @@ pub(crate) enum GuideTab {
     Health,
     Timeline,
     Cases,
+    Applications,
     Details,
 }
 
@@ -78,6 +79,9 @@ impl DiagnosticsScreen {
 #[derive(Clone)]
 pub(crate) enum DiagnosticsMsg {
     Section(GuideTab),
+    Application(wfdiag_app::domain::applications::Selection),
+    ExplainApplication,
+    ApplicationLogs,
     Advanced(bool),
     Inspect(String),
     CheckSymptom(wfdiag_native_issues::guidance::Symptom),

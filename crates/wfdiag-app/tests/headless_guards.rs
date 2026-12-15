@@ -291,16 +291,7 @@ fn live_monitoring_streams_samples_pages_and_connections() {
     harness.pump_for("the process page", |event| {
         matches!(event, AppEvent::Monitor(MonitorEvent::ProcessPage(_)))
     });
-    assert_eq!(
-        harness
-            .service
-            .snapshot()
-            .monitor
-            .process_page
-            .as_ref()
-            .map(|page| page.items.len()),
-        Some(1)
-    );
+    check_process_selection(&mut harness);
 
     assert!(
         harness
@@ -406,4 +397,36 @@ fn a_superseded_process_detail_reply_is_dropped_and_only_the_newest_updates_the_
     assert_eq!(detail.pid, 8);
     assert!(detail.access_denied);
     harness.shutdown(Duration::from_secs(2));
+}
+
+fn check_process_selection(harness: &mut support::Harness) {
+    assert_eq!(
+        harness
+            .service
+            .snapshot()
+            .monitor
+            .process_page
+            .as_ref()
+            .map(|page| page.items.len()),
+        Some(1)
+    );
+
+    let app = |start_time| {
+        AppCommand::InspectApplication(wfdiag_app::domain::applications::Selection::Running {
+            pid: 42,
+            start_time,
+        })
+    };
+    assert!(!harness.service.dispatch(app(0)).is_accepted());
+    assert!(!harness.service.dispatch(app(1_699_998_000)).is_accepted());
+    assert!(harness.service.dispatch(app(1_699_999_000)).is_accepted());
+    let report = harness
+        .service
+        .snapshot()
+        .guidance
+        .app_report(None)
+        .unwrap();
+    assert_eq!(report.name, "wfdiag.exe");
+    assert!(report.context.contains("3.5%") && report.context.contains("GPU unavailable"));
+    assert!(report.assessment.contains("No matching evidence"));
 }

@@ -15,6 +15,26 @@ use wfdiag_native_diagnostics::ScanKind;
 impl DiagnosticsScreen {
     pub(crate) fn update(&mut self, message: DiagnosticsMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            DiagnosticsMsg::Application(choice) => {
+                let result = cx.dispatch(AppCommand::InspectApplication(choice));
+                if result.is_accepted() {
+                    self.tab = GuideTab::Applications;
+                    cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
+                } else {
+                    cx.report_rejection(&result);
+                }
+            }
+            DiagnosticsMsg::ExplainApplication => {
+                let result = cx.dispatch(AppCommand::PrepareApplicationHelp);
+                if !result.is_accepted() {
+                    cx.report_rejection(&result);
+                }
+            }
+            DiagnosticsMsg::ApplicationLogs => {
+                if !self.busy() {
+                    cx.effect(Effect::BeginTargetedScan(vec!["event_logs".into()]));
+                }
+            }
             DiagnosticsMsg::Advanced(value) => {
                 let result = cx.dispatch(AppCommand::UpdateSetting(
                     wfdiag_native_settings::SettingsUpdate::AdvancedDiagnostics(value),
@@ -299,7 +319,10 @@ impl DiagnosticsScreen {
                 auto_save,
                 ..
             } => {
-                self.tab = GuideTab::Health;
+                if self.tab != GuideTab::Applications || self.scan_kind != Some(ScanKind::Targeted)
+                {
+                    self.tab = GuideTab::Health;
+                }
                 self.note = None;
                 cx.status(if *auto_save {
                     format!("Finalizing {}…", self.scan_label().to_ascii_lowercase())

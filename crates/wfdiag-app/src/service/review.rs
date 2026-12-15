@@ -11,9 +11,15 @@ use wfdiag_native_ai_provider::{
 use wfdiag_native_settings::AppSettings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Subject {
+    Case(bool),
+    Application(Box<crate::domain::applications::Focus>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Work {
     Chat(String),
-    Case { question: String, beginner: bool },
+    Case { question: String, subject: Subject },
     Report(bool),
     Task(String, bool),
     Prioritize(bool),
@@ -31,7 +37,7 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct ReviewState {
-    waiting_case: Option<(Generation, bool)>,
+    waiting_case: Option<(Generation, Subject)>,
     pending: Option<Pending>,
     admitted: Option<(Work, AIProvider)>,
 }
@@ -58,6 +64,34 @@ impl AppService {
         if let Err(reason) = self.require_current_findings() {
             return DispatchOutcome::Rejected(reason);
         }
+        self.prepare_summary(Subject::Case(beginner))
+    }
+
+    pub(super) fn prepare_application_help(&mut self) -> DispatchOutcome {
+        let Some(focus) = self.snapshot.guidance.application.clone() else {
+            return stale();
+        };
+        self.prepare_summary(Subject::Application(Box::new(focus)))
+    }
+
+    fn question(&self, subject: &Subject) -> Option<String> {
+        let view = &self.snapshot.guidance;
+        match subject {
+            Subject::Case(beginner) if self.findings_current() => {
+                Some(view.current.as_ref()?.investigation(*beginner))
+            }
+            Subject::Application(focus) if view.application.as_ref() == Some(focus) => Some(
+                view.app_report(self.snapshot.monitor.performance.report.as_deref())?
+                    .question,
+            ),
+            _ => None,
+        }
+    }
+
+    fn prepare_summary(&mut self, subject: Subject) -> DispatchOutcome {
+        if self.question(&subject).is_none() {
+            return stale();
+        }
         if self.snapshot.ai.review.is_some()
             || self.ai_review.waiting_case.is_some()
             || self.chat_pending.is_some()
@@ -77,36 +111,34 @@ impl AppService {
                     return outcome;
                 }
             }
-            self.ai_review.waiting_case = Some((self.evidence_generation, beginner));
+            self.ai_review.waiting_case = Some((self.evidence_generation, subject));
             return DispatchOutcome::accepted();
         }
-        self.show_case_help(beginner)
+        self.show_case_help(subject)
     }
 
     pub(super) fn resume_case_review(&mut self) {
         if self.snapshot.provider_loading {
             return;
         }
-        if let Some((generation, beginner)) = self.ai_review.waiting_case.take()
+        if let Some((generation, subject)) = self.ai_review.waiting_case.take()
             && generation == self.evidence_generation
-            && self.findings_current()
         {
-            let _ = self.show_case_help(beginner);
+            let _ = self.show_case_help(subject);
         }
     }
 
-    fn show_case_help(&mut self, beginner: bool) -> DispatchOutcome {
-        let Some(case) = self.snapshot.guidance.current.as_ref() else {
+    fn show_case_help(&mut self, subject: Subject) -> DispatchOutcome {
+        let Some(question) = self.question(&subject) else {
             return stale();
         };
-        let question = case.investigation(beginner);
         let preference = parse_provider_preference(&self.snapshot.settings.preferred_ai_provider);
         let provider = self
             .provider_status()
             .filter(|_| self.snapshot.settings.ai_enabled)
             .and_then(|s| next_fallback_candidate(preference, None, &[], s.availability()))
             .map_or(AIProvider::None, |candidate| candidate.provider);
-        self.review_request(Work::Case { question, beginner }, provider)
+        self.review_request(Work::Case { question, subject }, provider)
             .unwrap_or_else(stale)
     }
 
@@ -143,7 +175,15 @@ impl AppService {
             return None;
         }
         let (purpose, mut disclosure, prompt) = match &work {
-            Work::Case { question, beginner } => {
+            Work::Case { question, subject:Subject::Application(_) } => {
+                let (text,body)=if provider==AIProvider::None {
+                    ("Built-in assessment available offline.",self.snapshot.guidance.app_report(self.snapshot.monitor.performance.report.as_deref()).map(|r| format!("{}\n{}",r.assessment,r.next)))
+                } else {
+                    ("Only the question below and built-in instructions start a new conversation. App names, versions, times, paths, process IDs and previous chat stay on this PC. No tools or web searches are available.",Some(question.clone()))
+                };
+                ("Explain the app summary",text.to_string(),body)
+            }
+            Work::Case { question, subject:Subject::Case(beginner) } => {
                 let title=if *beginner { "Explain simply" } else { "Investigate this problem" };
                 if provider==AIProvider::None {
                     let local=self.snapshot.guidance.current.as_ref().map(|case|case.local_explanation(*beginner));
@@ -256,14 +296,8 @@ impl AppService {
 
     fn send_reviewed(&mut self, work: Work, provider: AIProvider) -> DispatchOutcome {
         let command = match work {
-            Work::Case { question, beginner } => {
-                if !self.findings_current()
-                    || self
-                        .snapshot
-                        .guidance
-                        .current
-                        .as_ref()
-                        .is_none_or(|case| case.investigation(beginner) != question)
+            Work::Case { question, subject } => {
+                if self.question(&subject).as_ref() != Some(&question)
                     || self.chat_pending.is_some()
                     || self.chat_consent.is_some()
                 {

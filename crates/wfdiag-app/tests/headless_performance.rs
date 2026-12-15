@@ -91,6 +91,11 @@ fn recording_captures_marks_links_nearby_hangs_and_releases_process_demand() {
         assert!(report.summary.contains(item), "{item} missing");
     }
     assert!(!report.summary.contains("private"));
+    assert_eq!(report.app_leads.len(), 1);
+    let lead = &report.app_leads[0];
+    assert_eq!(lead.image, "app.exe");
+    assert!(lead.cpu && lead.memory && !lead.gpu);
+    assert_eq!(lead.at, report.marks[0]);
     assert_eq!(report.nearby.len(), 1);
     assert_eq!(report.nearby[0].detail, "Nearby");
     assert!(

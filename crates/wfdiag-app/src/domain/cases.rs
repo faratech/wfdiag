@@ -8,6 +8,8 @@ use wfdiag_native_issues::guidance::{
 /// The current assessment and a bounded window of local scan history.
 #[derive(Clone, Debug, Default)]
 pub struct CaseSnapshot {
+    /// Frozen process observation or a selector into still-retained events.
+    pub(crate) application: Option<super::applications::Focus>,
     /// A local boot observation, deliberately absent from shared summaries.
     pub(crate) boot: Option<Timestamp>,
     pub(crate) dismissed_restarts: std::collections::HashSet<String>,

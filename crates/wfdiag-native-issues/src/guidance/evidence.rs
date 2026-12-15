@@ -52,6 +52,9 @@ pub struct Insights {
     pub last_wake: Option<Timestamp>,
     #[serde(default)]
     pub error_log_checked: bool,
+    /// Local-only structured failures. Older cases have no reliable app identity.
+    #[serde(default)]
+    pub applications: Vec<super::applications::Failure>,
     pub events: Vec<TimelineItem>,
     pub observations: Vec<Observation>,
     /// Only canonical, numerically parsed codes, never event data or messages.
@@ -143,6 +146,8 @@ impl Insights {
         out.crashes(ctx);
         out.critical_events(ctx);
         out.software(ctx);
+        out.applications
+            .retain(|e| e.at.secs <= ctx.now.secs.saturating_add(300));
         out.events
             .retain(|e| e.at.secs <= ctx.now.secs.saturating_add(300));
         out.events.sort_by(|a, b| {
@@ -785,56 +790,7 @@ impl Insights {
             }
         }
         if let Some(logs) = ctx.cached_task_json("event_logs") {
-            self.error_log_checked = logs.as_array().is_some_and(|rows| {
-                rows.len() <= 100
-                    && rows.iter().all(|row| {
-                        time(&row["TimeGenerated"]).is_some()
-                            && json_u64(&row["EventCode"]).is_some()
-                            && row["SourceName"].is_string()
-                    })
-            });
-            for row in entries(&logs).iter().take(100) {
-                let Some(at) = time(&row["TimeGenerated"]) else {
-                    continue;
-                };
-                let Some(code) = json_u64(&row["EventCode"]) else {
-                    continue;
-                };
-                let source = string(&row["SourceName"]).unwrap_or_default();
-                if row["LogFile"] == "Application"
-                    && matches!(code, 1000..=1002)
-                    && matches!(
-                        source.as_str(),
-                        "Application Error" | "Application Hang" | "Windows Error Reporting"
-                    )
-                {
-                    let name = string(&row["EventData"]["AppName"])
-                        .or_else(|| string(&row["EventData"]["Data1"]))
-                        .unwrap_or_else(|| source.clone());
-                    let event = if code == 1002 {
-                        "App stopped responding"
-                    } else if code == 1000 {
-                        "App crash"
-                    } else {
-                        "Windows error report"
-                    };
-                    let text = format!("{event} · {name}");
-                    self.event(TimelineSource::Application, at, event, name);
-                    let group = grouped.entry(text).or_default();
-                    group.0 += 1;
-                    group.1 = format!(
-                        "Application log event {code}. Check for an app update or repair the affected app before making system-wide changes."
-                    );
-                } else if source.eq_ignore_ascii_case("Display") && code == 4101 {
-                    self.event(
-                        TimelineSource::Display,
-                        at,
-                        "Display driver recovery",
-                        "Windows reported a graphics timeout.".into(),
-                    );
-                    self.detail(Symptom::Gaming,"Display timeout",format!("Driver recovery recorded at {} UTC. Compare with game stutters and recent driver changes.",at.format("%Y-%m-%d %H:%M")));
-                }
-            }
+            self.application_log(&logs, &mut grouped);
         }
         let mut groups: Vec<_> = grouped.into_iter().collect();
         groups.sort_by_key(|(_, v)| std::cmp::Reverse(v.0));
@@ -844,6 +800,64 @@ impl Insights {
                 &title,
                 format!("{count} recorded · {detail}"),
             );
+        }
+    }
+
+    fn application_log(&mut self, logs: &Value, grouped: &mut BTreeMap<String, (usize, String)>) {
+        self.error_log_checked = logs.as_array().is_some_and(|rows| {
+            rows.len() <= 100
+                && rows.iter().all(|row| {
+                    time(&row["TimeGenerated"]).is_some()
+                        && json_u64(&row["EventCode"]).is_some()
+                        && row["SourceName"].is_string()
+                })
+        });
+        for row in entries(logs).iter().take(100) {
+            let Some(at) = time(&row["TimeGenerated"]) else {
+                continue;
+            };
+            let Some(code) = json_u64(&row["EventCode"]) else {
+                continue;
+            };
+            let source = string(&row["SourceName"]).unwrap_or_default();
+            if row["LogFile"] == "Application"
+                && matches!(code, 1000..=1002)
+                && matches!(
+                    source.as_str(),
+                    "Application Error" | "Application Hang" | "Windows Error Reporting"
+                )
+            {
+                if let Some(failure) =
+                    super::applications::Failure::parse(&row["EventData"], &source, code, at)
+                {
+                    self.applications.push(failure);
+                }
+                let name = string(&row["EventData"]["AppName"])
+                    .or_else(|| string(&row["EventData"]["Data1"]))
+                    .unwrap_or_else(|| source.clone());
+                let event = if code == 1002 {
+                    "App stopped responding"
+                } else if code == 1000 {
+                    "App crash"
+                } else {
+                    "Windows error report"
+                };
+                let text = format!("{event} · {name}");
+                self.event(TimelineSource::Application, at, event, name);
+                let group = grouped.entry(text).or_default();
+                group.0 += 1;
+                group.1 = format!(
+                    "Application log event {code}. Check for an app update or repair the affected app before making system-wide changes."
+                );
+            } else if source.eq_ignore_ascii_case("Display") && code == 4101 {
+                self.event(
+                    TimelineSource::Display,
+                    at,
+                    "Display driver recovery",
+                    "Windows reported a graphics timeout.".into(),
+                );
+                self.detail(Symptom::Gaming,"Display timeout",format!("Driver recovery recorded at {} UTC. Compare with game stutters and recent driver changes.",at.format("%Y-%m-%d %H:%M")));
+            }
         }
     }
 

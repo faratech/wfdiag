@@ -1,6 +1,7 @@
 //! Bounded local performance recordings and opt-in, sustained pressure alerts.
 //! A marker provides a time to investigate. It is never proof of a cause.
 use std::sync::Arc;
+use wfdiag_native_issues::guidance::applications::{MarkLead, image_name};
 use wfdiag_native_issues::{
     Timestamp,
     guidance::{PressureRecord, RecordingNote, TimelineItem},
@@ -216,6 +217,12 @@ impl Watcher {
 }
 
 #[derive(Debug)]
+struct Leader {
+    label: String,
+    image: Option<String>,
+}
+
+#[derive(Debug)]
 struct Sample {
     at: i64,
     cpu: f32,
@@ -225,9 +232,9 @@ struct Sample {
     latency: Option<f32>,
     network: f64,
     pressure: [bool; 4],
-    top_cpu: Option<String>,
-    top_ram: Option<String>,
-    top_gpu: Option<String>,
+    top_cpu: Option<Leader>,
+    top_ram: Option<Leader>,
+    top_gpu: Option<Leader>,
 }
 
 fn clean_name(name: &str) -> String {
@@ -247,7 +254,10 @@ impl Sample {
                 .iter()
                 .filter(|p| p.pid != 0 && metric(p).is_finite() && metric(p) > 0.0)
                 .max_by(|a, b| metric(a).total_cmp(&metric(b)))
-                .map(|p| format!("{} ({:.1}{unit})", clean_name(&p.name), metric(p)))
+                .map(|p| Leader {
+                    label: format!("{} ({:.1}{unit})", clean_name(&p.name), metric(p)),
+                    image: p.name.rsplit(['\\', '/']).next().and_then(image_name),
+                })
         };
         Self {
             at: s.timestamp,
@@ -287,7 +297,7 @@ impl Sample {
             .flatten()
         {
             text.push_str(" · ");
-            text.push_str(process);
+            text.push_str(&process.label);
         }
         text
     }
@@ -320,6 +330,50 @@ impl Recorder {
             return;
         }
         self.samples.push(Sample::new(s));
+    }
+
+    fn app_leads(&self) -> Vec<MarkLead> {
+        let mut leads = Vec::new();
+        for &at in &self.marks {
+            // Retain only the most frequent image per resource near this mark.
+            let mut by_name = std::collections::BTreeMap::new();
+            for sample in self
+                .samples
+                .iter()
+                .filter(|row| row.at.abs_diff(at.secs) <= 10)
+            {
+                for (metric, leader) in [&sample.top_cpu, &sample.top_ram, &sample.top_gpu]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if let Some(name) = leader.as_ref().and_then(|p| p.image.as_ref()) {
+                        by_name.entry(name).or_insert([0_u16; 3])[metric] += 1;
+                    }
+                }
+            }
+            let peak = [0, 1, 2].map(|i| {
+                by_name
+                    .iter()
+                    .filter(|(_, v)| v[i] > 0)
+                    .max_by_key(|(_, v)| v[i])
+                    .map(|(name, _)| *name)
+            });
+            for image in by_name
+                .keys()
+                .copied()
+                .filter(|name| peak.contains(&Some(*name)))
+            {
+                let [cpu, memory, gpu] = peak.map(|name| name == Some(image));
+                leads.push(MarkLead {
+                    at,
+                    image: image.clone(),
+                    cpu,
+                    memory,
+                    gpu,
+                });
+            }
+        }
+        leads
     }
 
     pub fn finish(self, start: Timestamp, now: Timestamp) -> RecordingNote {
@@ -375,7 +429,7 @@ impl Recorder {
                     lines.push(format!(
                         "{label} peak {n:.1}{unit} at {} UTC{}",
                         Timestamp::from_secs(s.at).format("%H:%M:%S"),
-                        process.map_or_else(String::new, |p| format!(" · {p}"))
+                        process.map_or_else(String::new, |p| format!(" · {}", p.label))
                     ));
                 } else {
                     lines.push(format!("{label} unavailable"));
@@ -397,6 +451,7 @@ impl Recorder {
         RecordingNote {
             at: now,
             summary: lines.join("\n"),
+            app_leads: self.app_leads(),
             marks: self.marks,
             nearby: vec![],
             windows,

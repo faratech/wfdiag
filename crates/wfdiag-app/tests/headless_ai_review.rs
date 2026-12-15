@@ -246,3 +246,120 @@ fn reset_between_review_and_confirmation_cannot_expand_followup_permissions() {
     assert_eq!(h.mocks.ai.chat.requests().len(), 1);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn app_failures_are_distinct_offline_and_only_reviewed_counts_can_leave() {
+    use wfdiag_app::ports::mock::ScriptedExecutor;
+    let mut ports = ai_mocks();
+    ports.executor = ScriptedExecutor::with_tasks(&["os_info", "event_logs"]);
+    let row = |t: u64, name: &str, path: &str, code: u32| {
+        serde_json::json!({
+            "SourceName": if code==1002 {"Application Hang"}else{"Application Error"},
+            "LogFile":"Application","EventCode":code,"TimeGenerated":t,
+            "EventData":{"AppName":name,"AppPath":path,"AppVersion":"5.4.3.22","Message":"PRIVATE"}
+        })
+    };
+    let demo = r"C:\private\demo.exe";
+    ports.executor.script(
+        "event_logs",
+        TaskScript::ok(
+            serde_json::json!([
+                row(500, "demo.exe", demo, 1002),
+                row(500, "demo.exe", demo, 1002),
+                row(499, "DEMO.EXE", demo, 1002),
+                row(497, "demo.exe", r"D:\other\demo.exe", 1000),
+                row(496, "private.exe", r"D:\other\private.exe", 1000),
+                row(495, "demo.exe", "", 1000),
+                row(494, "demo.exe", "", 1000)
+            ])
+            .to_string(),
+        ),
+    );
+    let mut h = support::boot_ai_with("app_focus", ports);
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: wfdiag_native_diagnostics::ScanKind::Full
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.current.is_some(),
+        "application events",
+    );
+    let choices = h.service.snapshot().guidance.recent_apps();
+    assert_eq!(choices.len(), 5);
+    let choose = |i: usize| AppCommand::InspectApplication(choices[i].0.clone());
+    assert!(h.service.dispatch(choose(0)).is_accepted());
+    let report = h.service.snapshot().guidance.app_report(None).unwrap();
+    assert_eq!(report.events.len(), 2);
+    assert!(report.next.contains("Repeated hangs"));
+    check_app_mark(&h);
+    assert!(
+        report
+            .events
+            .iter()
+            .all(|v| v.contains("1002") && v.contains("5.4.3.22"))
+    );
+    assert!(!format!("{report:?}").contains("private"));
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareApplicationHelp)
+            .is_accepted()
+    );
+    assert!(h.service.dispatch(choose(2)).is_accepted());
+    assert!(!decide(&mut h, true));
+    assert!(h.service.dispatch(choose(0)).is_accepted());
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareApplicationHelp)
+            .is_accepted()
+    );
+    let view = h.service.snapshot().ai.review.as_ref().unwrap();
+    let prompt = view.prompt.clone().unwrap();
+    assert!(view.case_help && prompt.contains("hangs: 2, crashes: 0"));
+    for word in ["demo", "PRIVATE", "5.4.3.22", "exe", "private"] {
+        assert!(!prompt.contains(word));
+    }
+    assert_eq!(h.mocks.ai.chat.requests().len(), 0);
+    h.mocks
+        .ai
+        .chat
+        .script(AIProvider::Ollama, vec![ScriptedTurn::text("One step")]);
+    assert!(decide(&mut h, true));
+    completed(&mut h);
+    let requests = h.mocks.ai.chat.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].tools.len(), 0);
+    assert_eq!(requests[0].messages.len(), 1);
+    assert_eq!(requests[0].messages[0].content, prompt);
+    h.shutdown(Duration::from_secs(2));
+}
+
+fn check_app_mark(h: &Harness) {
+    let mark = wfdiag_native_issues::Timestamp::from_secs(501);
+    let lead = |image: &str| wfdiag_native_issues::guidance::applications::MarkLead {
+        at: mark,
+        image: image.to_owned(),
+        cpu: true,
+        memory: false,
+        gpu: false,
+    };
+    let clip = wfdiag_native_issues::guidance::RecordingNote {
+        at: mark,
+        summary: "PRIVATE".to_owned(),
+        marks: vec![mark],
+        nearby: vec![],
+        windows: vec![],
+        app_leads: vec![lead("demo.exe"), lead("other.exe")],
+        pressure: None,
+    };
+    let observations = h
+        .service
+        .snapshot()
+        .guidance
+        .app_report(Some(&clip))
+        .unwrap();
+    assert_eq!(observations.marks.len(), 1);
+    assert!(observations.marks[0].contains("CPU"));
+}
