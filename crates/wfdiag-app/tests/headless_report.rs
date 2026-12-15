@@ -204,8 +204,9 @@ fn a_new_scan_invalidates_the_report_it_described() {
     harness.shutdown(Duration::from_secs(2));
 }
 
+#[cfg(feature = "validation")]
 #[test]
-fn auto_aion_report_stays_ondevice_with_foundry_available() {
+fn explicit_preview_report_stays_ondevice_with_foundry_available() {
     let mocks = wfdiag_app::ports::mock::MockPorts::new();
     mocks.provider_backend.set_package_identity(true);
     mocks
@@ -223,6 +224,20 @@ fn auto_aion_report_stays_ondevice_with_foundry_available() {
         .chat
         .script(AIProvider::AionInstruct, vec![ScriptedTurn::text(BODY)]);
     let mut harness = support::boot_ai_with("report_aion", mocks);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::SetProviderPreference {
+                preference: "aion_instruct".into()
+            })
+            .is_accepted()
+    );
+    harness.pump_for("set preview", |e| {
+        matches!(
+            e,
+            AppEvent::Provider(wfdiag_app::ProviderEvent::PreferenceApplied { .. })
+        )
+    });
     harness.commit_scan();
     assert!(
         harness

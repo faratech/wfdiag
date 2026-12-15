@@ -24,11 +24,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod windows_ai_bindings;
 
 // Generated from the pinned preview WinMD; regenerate with scripts/aion-bindings.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 #[rustfmt::skip]
 #[allow(unsafe_code, non_snake_case, non_camel_case_types, non_upper_case_globals, dead_code, clippy::all, clippy::pedantic)]
 mod aion_bindings;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 mod aion;
 mod ondevice;
 #[cfg(any(windows, test))]
@@ -160,6 +160,7 @@ impl ChatProvider for PhiChatProvider {
 pub struct WindowsPhiStatusSource;
 
 impl PhiStatusSource for WindowsPhiStatusSource {
+    #[cfg(feature = "validation")]
     fn probe_aion(&self) -> BackendFuture<'_, PhiStatusSnapshot> {
         Box::pin(async {
             #[cfg(windows)]

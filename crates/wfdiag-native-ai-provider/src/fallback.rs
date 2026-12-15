@@ -10,8 +10,8 @@ use crate::{AIProvider, AIProviderPreference, ProviderAvailability};
 ///
 /// `None` is a status sentinel and is intentionally absent: every value in
 /// this array is an executable provider candidate.
-pub const AUTO_FALLBACK_ORDER: [AIProvider; 12] = [
-    AIProvider::AionInstruct,
+// The standalone preview requires deliberate selection even by a tester.
+pub const AUTO_FALLBACK_ORDER: [AIProvider; 11] = [
     AIProvider::PhiSilica,
     AIProvider::FoundryLocal,
     AIProvider::Ollama,
@@ -55,7 +55,7 @@ impl ProviderAvailability {
         match provider {
             AIProvider::None => false,
             AIProvider::ChatGPT => self.chatgpt || self.chatgpt_connected,
-            AIProvider::AionInstruct => self.aion,
+            AIProvider::AionInstruct => crate::PREVIEW_ENABLED && self.aion,
             AIProvider::PhiSilica => self.phi,
             AIProvider::FoundryLocal => self.foundry,
             AIProvider::Ollama => self.ollama,
@@ -318,6 +318,11 @@ mod tests {
     #[test]
     fn every_explicit_preference_is_single_provider_and_never_falls_back() {
         for (preference, provider) in EXPLICIT_PAIRS {
+            if provider == AIProvider::AionInstruct && !crate::PREVIEW_ENABLED {
+                assert_eq!(route_provider(preference, ALL_AVAILABLE), AIProvider::None);
+                assert_eq!(provider_fallback_plan(preference, ALL_AVAILABLE), []);
+                continue;
+            }
             assert_eq!(
                 provider_fallback_plan(preference, ALL_AVAILABLE),
                 vec![provider]

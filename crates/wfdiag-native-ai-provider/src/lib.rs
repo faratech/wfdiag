@@ -177,6 +177,16 @@ pub enum AIProviderPreference {
 /// Explicit on-device selection is valid only for an identified Store process.
 pub const PHI_SILICA_STORE_REQUIRED: &str = "On-device AI requires the Microsoft Store version of this app (registered package identity with the systemAIModels capability). Select Auto or another available provider in this build.";
 
+/// The standalone SDK is restricted to developer validation builds. Its
+/// legacy wire identifiers must remain recognizable in every build.
+pub const PREVIEW_ENABLED: bool = cfg!(feature = "validation");
+pub const PREVIEW_DISABLED: &str = "This profile selected a developer preview. Choose Windows AI (on device) or another provider in Settings to continue.";
+
+#[must_use]
+pub fn retired_preview(preference: &str) -> bool {
+    !PREVIEW_ENABLED && parse_provider_preference(preference) == AIProviderPreference::AionInstruct
+}
+
 /// Parse the historical provider aliases accepted by Settings and IPC.
 /// Unknown values intentionally retain the established Auto fallback.
 #[must_use]
@@ -205,6 +215,9 @@ pub fn validate_provider_preference(
     preference: AIProviderPreference,
     has_package_identity: bool,
 ) -> Result<AIProviderPreference, String> {
+    if preference == AIProviderPreference::AionInstruct && !PREVIEW_ENABLED {
+        return Err(PREVIEW_DISABLED.into());
+    }
     if (preference == AIProviderPreference::PhiSilica
         || preference == AIProviderPreference::AionInstruct)
         && !has_package_identity
@@ -222,14 +235,14 @@ pub fn parse_and_validate_provider_preference(
     validate_provider_preference(parse_provider_preference(preference), has_package_identity)
 }
 
-/// Normalize a stale explicit Phi setting to Auto for an unpackaged runtime.
+/// A saved explicit choice never grants permission to switch to Auto.
+/// A missing identity, retired preview, or unavailable model blocks use.
 #[must_use]
 pub fn provider_preference_for_runtime(
     preference: &str,
-    has_package_identity: bool,
+    _has_package_identity: bool,
 ) -> AIProviderPreference {
-    parse_and_validate_provider_preference(preference, has_package_identity)
-        .unwrap_or(AIProviderPreference::Auto)
+    parse_provider_preference(preference)
 }
 
 /// Provider capabilities and context budget.
@@ -407,7 +420,7 @@ impl AIProviderStatus {
         if self.providers.is_empty() {
             // Pre-`providers` wire payload: bridge from the legacy flags.
             return ProviderAvailability {
-                aion: self.aion_ready,
+                aion: PREVIEW_ENABLED && self.aion_ready,
                 phi: self.phi_silica_ready,
                 foundry: self.foundry_local_available,
                 openai: self.openai_available,
@@ -426,7 +439,7 @@ impl AIProviderStatus {
                 .providers
                 .iter()
                 .any(|p| p.id == AIProvider::ChatGPT && p.configured),
-            aion: row_available(AIProvider::AionInstruct),
+            aion: PREVIEW_ENABLED && row_available(AIProvider::AionInstruct),
             phi: row_available(AIProvider::PhiSilica),
             foundry: row_available(AIProvider::FoundryLocal),
             ollama: row_available(AIProvider::Ollama),
@@ -559,7 +572,7 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
     let availability = ProviderAvailability {
         chatgpt: probes.chatgpt_ready,
         chatgpt_connected: probes.chatgpt_connected,
-        aion: probes.aion_ready,
+        aion: PREVIEW_ENABLED && probes.aion_ready,
         phi: probes.phi_silica_ready,
         foundry: probes.foundry_endpoint.is_some(),
         ollama: probes.ollama_endpoint.is_some(),
@@ -582,6 +595,7 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
             .is_some_and(|value| !value.trim().is_empty());
     // Each backend owns its model name, including when both are installed.
     let providers = vec![
+        #[cfg(feature = "validation")]
         provider_info(
             AIProvider::AionInstruct,
             probes.aion_ready,
@@ -592,7 +606,7 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
                         .aion_model_name
                         .filter(|_| probes.aion_available || probes.aion_ready),
                 )
-                .unwrap_or_else(|| "Aion Instruct".to_string()),
+                .unwrap_or_else(|| "Aion Instruct Preview".to_string()),
             ),
             None,
         ),
@@ -697,9 +711,13 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
         phi_silica_available: probes.phi_silica_available,
         phi_silica_ready: probes.phi_silica_ready,
         phi_silica_message: probes.phi_silica_message,
-        aion_available: probes.aion_available,
-        aion_ready: probes.aion_ready,
-        aion_message: probes.aion_message,
+        aion_available: PREVIEW_ENABLED && probes.aion_available,
+        aion_ready: PREVIEW_ENABLED && probes.aion_ready,
+        aion_message: if PREVIEW_ENABLED {
+            probes.aion_message
+        } else {
+            None
+        },
         foundry_local_available: probes.foundry_endpoint.is_some(),
         foundry_local_endpoint: probes.foundry_endpoint,
         active_provider: active,

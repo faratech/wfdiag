@@ -259,11 +259,6 @@ pub(crate) fn onboarding_candidates(
                     SubscriptionAuthProvider::ClaudeCode,
                 )),
             }),
-            (AIProvider::AionInstruct, true, true) => candidates.push(OnboardingCandidate {
-                label: "Use on-device AI",
-                detail: "Aion Instruct is ready on this PC",
-                action: OnboardingAction::PreferOnDevice("aion_instruct"),
-            }),
             (AIProvider::PhiSilica, true, true) => candidates.push(OnboardingCandidate {
                 label: "Use on-device AI",
                 detail: "Phi Silica is ready on this PC",
@@ -1849,10 +1844,13 @@ pub(crate) mod tests {
                 .position(|candidate| *candidate == id)
                 .unwrap()]
         };
+        #[cfg(feature = "validation")]
         assert_eq!(
             label("aion_instruct"),
-            "Aion Instruct (on-device) — unavailable"
+            "Aion Instruct Preview (developer only) — unavailable"
         );
+        #[cfg(not(feature = "validation"))]
+        assert!(!AI_PROVIDER_IDS.contains(&"aion_instruct"));
         // Even though `status.active_provider` is Ollama (an explicit preference),
         // Auto resolves local-first to Phi Silica.
         assert_eq!(label("auto"), "Auto — uses Phi Silica");
@@ -1908,10 +1906,7 @@ pub(crate) mod tests {
         aion_status.aion_available = true;
         aion_status.aion_ready = true;
         aion_status.providers = vec![selector_row(AIProvider::AionInstruct, true, true)];
-        assert_eq!(
-            provider_selector_caption("auto", Some(&aion_status)),
-            Some("Auto currently resolves to Aion Instruct (on-device).".to_string())
-        );
+        assert_eq!(provider_selector_caption("auto", Some(&aion_status)), None);
 
         assert_eq!(provider_selector_caption("openai", Some(&phi_status)), None);
         assert_eq!(provider_selector_caption("auto", None), None);
@@ -1944,11 +1939,7 @@ pub(crate) mod tests {
             selector_row(AIProvider::OpenAI, false, false),
         ];
         let aion_candidates = onboarding_candidates(Some(&aion_status));
-        assert_eq!(aion_candidates.len(), 1);
-        assert_eq!(
-            aion_candidates[0].action,
-            OnboardingAction::PreferOnDevice("aion_instruct")
-        );
+        assert_eq!(aion_candidates.len(), 0);
 
         // Without a probe there is nothing to offer but also nothing to say.
         assert_eq!(onboarding_candidates(None).len(), 0);

@@ -495,15 +495,15 @@ windows_link::link!("kernel32.dll" "system" fn GetProcAddress(
     procname: *const i8,
 ) -> *mut std::ffi::c_void);
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 windows_link::link!("kernel32.dll" "system" fn GetModuleHandleW(
     modulename: *const u16,
 ) -> *mut std::ffi::c_void);
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 windows_link::link!("kernel32.dll" "system" fn GetProcessHeap() -> *mut std::ffi::c_void);
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 windows_link::link!("kernel32.dll" "system" fn HeapFree(
     hheap: *mut std::ffi::c_void,
     dwflags: u32,
@@ -782,7 +782,7 @@ fn try_direct_dll_activation() -> Result<(), String> {
 }
 
 /// Function signatures for Windows `AppModel` Package Dependency APIs in kernelbase.dll
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 type TryCreatePackageDependencyFn = unsafe extern "system" fn(
     user: *const std::ffi::c_void,
     package_family_name: windows_core::PCWSTR,
@@ -794,7 +794,7 @@ type TryCreatePackageDependencyFn = unsafe extern "system" fn(
     package_dependency_id: *mut *mut u16,
 ) -> windows_core::HRESULT;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 type AddPackageDependencyFn = unsafe extern "system" fn(
     package_dependency_id: windows_core::PCWSTR,
     rank: i32,
@@ -805,7 +805,7 @@ type AddPackageDependencyFn = unsafe extern "system" fn(
 
 /// Attach an optional installed framework for the process lifetime. Successful
 /// contexts stay attached; failures remain retryable after prerequisite setup.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "validation"))]
 pub(super) fn attach_framework(family: &str, minimum: u64) -> Result<(), String> {
     static ATTACHED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let mut attached = ATTACHED.lock().map_err(|_| "Package graph lock poisoned")?;

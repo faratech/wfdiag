@@ -958,7 +958,7 @@ pub(crate) fn provider_setup_fields(
         10 => crate::widgets::chrome::empty_view(),
         0 => text_row(
             "Phi Silica LAF token",
-            "Legacy Phi Silica only. Aion Preview needs no token, but requires the Store version, a Snapdragon ARM64 PC and Microsoft’s preview/QNN packages. First use can take several minutes.",
+            "Legacy setting for older Windows installations.",
             settings.phi_silica_laf_token.as_deref(),
             "Leave empty for the built-in token",
             0,
@@ -1390,8 +1390,8 @@ pub(crate) fn settings_content(
                 .into()
         }
         SettingsSection::AiAssistant => {
-            let provider_index =
-                selected_setting_index(&settings.preferred_ai_provider, &AI_PROVIDER_IDS);
+            // Do not display Auto for a saved explicit preview choice.
+            let provider_index = AI_PROVIDER_IDS.iter().position(|id| id.eq_ignore_ascii_case(&settings.preferred_ai_provider));
             let provider_labels = provider_selector_labels(provider_status, provider_status_loading);
             let provider_caption =
                 provider_selector_caption(&settings.preferred_ai_provider, provider_status);

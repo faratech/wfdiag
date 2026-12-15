@@ -35,6 +35,9 @@ impl OnDevicePreferenceGate {
     /// Evaluate the requested preference using that model's own probe result.
     #[must_use]
     pub fn evaluate(preference: &str, status: Option<&AIProviderStatus>, loading: bool) -> Self {
+        if wfdiag_native_ai_provider::retired_preview(preference) {
+            return Self::Blocked(wfdiag_native_ai_provider::PREVIEW_DISABLED.into());
+        }
         let preference = parse_provider_preference(preference);
         if !matches!(
             preference,
@@ -187,8 +190,14 @@ mod tests {
             status.aion_available = aion_ready;
             status.aion_ready = aion_ready;
             for (preference, expected) in [
-                ("aion_instruct", aion_ready),
-                (" AION ", aion_ready),
+                (
+                    "aion_instruct",
+                    aion_ready && wfdiag_native_ai_provider::PREVIEW_ENABLED,
+                ),
+                (
+                    " AION ",
+                    aion_ready && wfdiag_native_ai_provider::PREVIEW_ENABLED,
+                ),
                 ("phi_silica", !aion_ready),
                 ("PHISILICA", !aion_ready),
             ] {

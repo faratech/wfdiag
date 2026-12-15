@@ -83,7 +83,7 @@ fn preference_aliases_and_store_gate_match_shipping_behavior() {
     );
     assert_eq!(
         provider_preference_for_runtime("phi_silica", false),
-        AIProviderPreference::Auto
+        AIProviderPreference::PhiSilica
     );
 }
 
@@ -105,7 +105,6 @@ fn routing_preserves_complete_auto_priority_and_explicit_no_fallback() {
         deepseek: true,
     };
     for expected in [
-        AIProvider::AionInstruct,
         AIProvider::PhiSilica,
         AIProvider::FoundryLocal,
         AIProvider::Ollama,
@@ -289,7 +288,7 @@ fn status_projection_matches_legacy_shape_order_and_defaults() {
     assert_eq!(status.active_provider, AIProvider::OpenAI);
     assert!(status.openai_available);
     assert!(status.openai_api_key_set);
-    assert_eq!(status.providers.len(), 12);
+    assert_eq!(status.providers.len(), 11 + usize::from(PREVIEW_ENABLED));
     assert_eq!(
         status
             .providers
@@ -297,6 +296,7 @@ fn status_projection_matches_legacy_shape_order_and_defaults() {
             .map(|provider| provider.id)
             .collect::<Vec<_>>(),
         vec![
+            #[cfg(feature = "validation")]
             AIProvider::AionInstruct,
             AIProvider::PhiSilica,
             AIProvider::FoundryLocal,
@@ -330,112 +330,113 @@ fn status_projection_matches_legacy_shape_order_and_defaults() {
     assert!(openai.supports_streaming);
 
     let wire = serde_json::to_value(&status).unwrap();
-    assert_eq!(
-        wire,
-        serde_json::json!({
-            "preferred_provider": "openai",
-            "openai_available": true,
-            "openai_api_key_set": true,
-            "phi_silica_available": false,
-            "phi_silica_ready": false,
-            "phi_silica_message": "Store package required",
-            "aion_available": false,
-            "aion_ready": false,
-            "foundry_local_available": false,
-            "active_provider": "openai",
-            "providers": [
-                {
-                    "id": "aion_instruct",
-                    "model": "Aion Instruct",
-                    "available": false,
-                    "configured": false,
-                    "supports_tools": false,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "phi_silica",
-                    "model": "Phi Silica",
-                    "available": false,
-                    "configured": false,
-                    "supports_tools": false,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "foundry_local",
-                    "available": false,
-                    "configured": false,
-                    "model": "phi-4-mini",
-                    "supports_tools": false,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "ollama",
-                    "available": false,
-                    "configured": true,
-                    "supports_tools": true,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "chatgpt", "available": false, "configured": false, "supports_tools": true, "supports_streaming": true
-                },
-                {
-                    "id": "custom_openai",
-                    "available": false,
-                    "configured": false,
-                    "supports_tools": true,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "codex_cli",
-                    "available": false,
-                    "configured": true,
-                    "endpoint": "C:\\Tools\\codex.exe",
-                    "obstacle": "no_stored_login",
-                    "supports_tools": false,
-                    "supports_streaming": false
-                },
-                {
-                    "id": "claude_code",
-                    "available": false,
-                    "configured": false,
-                    "supports_tools": false,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "openai",
-                    "available": true,
-                    "configured": true,
-                    "model": "gpt-default",
-                    "supports_tools": true,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "anthropic",
-                    "available": false,
-                    "configured": false,
-                    "model": "claude-default",
-                    "supports_tools": true,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "gemini",
-                    "available": false,
-                    "configured": false,
-                    "model": "gemini-default",
-                    "supports_tools": true,
-                    "supports_streaming": true
-                },
-                {
-                    "id": "deepseek",
-                    "available": false,
-                    "configured": false,
-                    "model": "deepseek-default",
-                    "supports_tools": true,
-                    "supports_streaming": true
-                }
-            ]
-        })
-    );
+    let mut expected = serde_json::json!({
+        "preferred_provider": "openai",
+        "openai_available": true,
+        "openai_api_key_set": true,
+        "phi_silica_available": false,
+        "phi_silica_ready": false,
+        "phi_silica_message": "Store package required",
+        "aion_available": false,
+        "aion_ready": false,
+        "foundry_local_available": false,
+        "active_provider": "openai",
+        "providers": [
+            {
+                "id": "aion_instruct",
+                "model": "Aion Instruct Preview",
+                "available": false,
+                "configured": false,
+                "supports_tools": false,
+                "supports_streaming": true
+            },
+            {
+                "id": "phi_silica",
+                "model": "Phi Silica",
+                "available": false,
+                "configured": false,
+                "supports_tools": false,
+                "supports_streaming": true
+            },
+            {
+                "id": "foundry_local",
+                "available": false,
+                "configured": false,
+                "model": "phi-4-mini",
+                "supports_tools": false,
+                "supports_streaming": true
+            },
+            {
+                "id": "ollama",
+                "available": false,
+                "configured": true,
+                "supports_tools": true,
+                "supports_streaming": true
+            },
+            {
+                "id": "chatgpt", "available": false, "configured": false, "supports_tools": true, "supports_streaming": true
+            },
+            {
+                "id": "custom_openai",
+                "available": false,
+                "configured": false,
+                "supports_tools": true,
+                "supports_streaming": true
+            },
+            {
+                "id": "codex_cli",
+                "available": false,
+                "configured": true,
+                "endpoint": "C:\\Tools\\codex.exe",
+                "obstacle": "no_stored_login",
+                "supports_tools": false,
+                "supports_streaming": false
+            },
+            {
+                "id": "claude_code",
+                "available": false,
+                "configured": false,
+                "supports_tools": false,
+                "supports_streaming": true
+            },
+            {
+                "id": "openai",
+                "available": true,
+                "configured": true,
+                "model": "gpt-default",
+                "supports_tools": true,
+                "supports_streaming": true
+            },
+            {
+                "id": "anthropic",
+                "available": false,
+                "configured": false,
+                "model": "claude-default",
+                "supports_tools": true,
+                "supports_streaming": true
+            },
+            {
+                "id": "gemini",
+                "available": false,
+                "configured": false,
+                "model": "gemini-default",
+                "supports_tools": true,
+                "supports_streaming": true
+            },
+            {
+                "id": "deepseek",
+                "available": false,
+                "configured": false,
+                "model": "deepseek-default",
+                "supports_tools": true,
+                "supports_streaming": true
+            }
+        ]
+    });
+    if !PREVIEW_ENABLED {
+        expected["providers"].as_array_mut().unwrap().remove(0);
+    }
+    assert_eq!(wire, expected);
 }
 
 #[test]
@@ -661,10 +662,7 @@ fn ondevice_model_names_belong_only_to_the_detected_provider() {
                 input.probes.phi_model_name = name.map(str::to_string);
             }
             let status = project_provider_status(input);
-            for (provider, fallback, detected) in [
-                (AIProvider::AionInstruct, "Aion Instruct", aion),
-                (AIProvider::PhiSilica, "Phi Silica", !aion),
-            ] {
+            let check = |provider, fallback: &str, detected| {
                 let row = status
                     .providers
                     .iter()
@@ -674,7 +672,51 @@ fn ondevice_model_names_belong_only_to_the_detected_provider() {
                     .filter(|name| detected && !name.trim().is_empty())
                     .unwrap_or(fallback);
                 assert_eq!(row.model.as_deref(), Some(expected));
-            }
+            };
+            check(AIProvider::PhiSilica, "Phi Silica", !aion);
+            #[cfg(feature = "validation")]
+            check(AIProvider::AionInstruct, "Aion Instruct Preview", aion);
         }
+    }
+}
+
+#[test]
+fn explicit_preview_preferences_never_become_auto_or_grant_cloud_access() {
+    let choices = ProviderAvailability {
+        aion: true,
+        phi: true,
+        openai: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        route_provider(AIProviderPreference::Auto, choices),
+        AIProvider::PhiSilica
+    );
+    for id in ["aion_instruct", "AION", " AionInstruct "] {
+        let preference = provider_preference_for_runtime(id, false);
+        assert_eq!(preference, AIProviderPreference::AionInstruct);
+        assert!(parse_and_validate_provider_preference(id, false).is_err());
+        assert_eq!(
+            parse_and_validate_provider_preference(id, true).is_ok(),
+            PREVIEW_ENABLED
+        );
+        assert_eq!(
+            route_provider(preference, choices),
+            if PREVIEW_ENABLED {
+                AIProvider::AionInstruct
+            } else {
+                AIProvider::None
+            }
+        );
+        assert_eq!(
+            route_provider(
+                preference,
+                ProviderAvailability {
+                    openai: true,
+                    ..Default::default()
+                }
+            ),
+            AIProvider::None
+        );
     }
 }

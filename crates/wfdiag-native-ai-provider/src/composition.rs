@@ -362,7 +362,10 @@ impl ProviderManagementBackend for ProviderManagementService {
                 }
             };
             let phi_probe = self.probes.phi.probe();
+            #[cfg(feature = "validation")]
             let aion_probe = self.probes.phi.probe_aion();
+            #[cfg(not(feature = "validation"))]
+            let aion_probe = std::future::ready(PhiStatusSnapshot::default());
             let foundry_probe = self
                 .probes
                 .foundry
@@ -621,12 +624,13 @@ mod tests {
         assert_eq!(status.active_provider, AIProvider::FoundryLocal);
         assert!(status.phi_silica_available);
         assert!(!status.phi_silica_ready);
-        assert_eq!(status.providers[6].id, AIProvider::CodexCli);
-        assert!(status.providers[6].available);
-        assert_eq!(
-            status.providers[6].endpoint.as_deref(),
-            Some("C:\\Tools\\codex.exe")
-        );
+        let codex = status
+            .providers
+            .iter()
+            .find(|row| row.id == AIProvider::CodexCli)
+            .unwrap();
+        assert!(codex.available);
+        assert_eq!(codex.endpoint.as_deref(), Some("C:\\Tools\\codex.exe"));
 
         service.set_preference(AIProviderPreference::OpenAI);
         let status = project_provider_status(service.status_input().await);
@@ -653,6 +657,9 @@ mod tests {
             })
         }
         fn probe_aion(&self) -> BackendFuture<'_, PhiStatusSnapshot> {
+            #[cfg(not(feature = "validation"))]
+            panic!("production must not probe the standalone preview");
+            #[cfg(feature = "validation")]
             Box::pin(async {
                 PhiStatusSnapshot {
                     available: true,
@@ -665,7 +672,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn side_by_side_backends_remain_independently_selectable() {
+    async fn only_validation_builds_probe_and_expose_the_standalone_preview() {
         let mut service = service(SharedAiCache::new(10));
         service.probes.phi = Arc::new(BothOnDevice);
         for (preference, expected) in [
@@ -674,6 +681,24 @@ mod tests {
         ] {
             service.set_preference(preference);
             let status = project_provider_status(service.status_input().await);
+            if !crate::PREVIEW_ENABLED {
+                assert!(!status.aion_available && !status.aion_ready);
+                assert!(
+                    !status
+                        .providers
+                        .iter()
+                        .any(|p| p.id == AIProvider::AionInstruct)
+                );
+                assert_eq!(
+                    status.active_provider,
+                    if expected == AIProvider::AionInstruct {
+                        AIProvider::None
+                    } else {
+                        expected
+                    }
+                );
+                continue;
+            }
             assert!(status.aion_available && status.phi_silica_available);
             assert!(status.aion_ready && status.phi_silica_ready);
             assert_eq!(status.active_provider, expected);

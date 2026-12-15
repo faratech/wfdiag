@@ -223,6 +223,19 @@ fn only_the_ready_ondevice_model_can_be_selected() {
             harness.mocks.provider_backend.preference(),
             AIProviderPreference::Auto
         );
+        if aion && !wfdiag_native_ai_provider::PREVIEW_ENABLED {
+            assert!(
+                harness
+                    .service
+                    .dispatch(AppCommand::SetProviderPreference {
+                        preference: ready.into()
+                    })
+                    .rejection()
+                    .is_some()
+            );
+            harness.shutdown(Duration::from_secs(2));
+            continue;
+        }
         assert!(
             harness
                 .service
@@ -326,4 +339,60 @@ fn update_setting_provider_and_model_syncs_provider_runtime() {
         Some("gpt-5.4")
     );
     harness.shutdown(Duration::from_secs(2));
+}
+
+#[cfg(not(feature = "validation"))]
+#[test]
+fn retired_preview_settings_wait_for_a_deliberate_replacement() {
+    let mocks = MockPorts::new();
+    let settings = wfdiag_native_settings::AppSettings {
+        preferred_ai_provider: "aion_instruct".into(),
+        ..Default::default()
+    };
+    mocks
+        .settings_storage
+        .seed(serde_json::to_vec(&settings).unwrap());
+    mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        aion_ready: true,
+        aion_available: true,
+        openai_available: true,
+        ..Default::default()
+    });
+    let mut h = support::boot_ai_with("retired_preview", mocks);
+    for cmd in [
+        AppCommand::ChatSend {
+            prompt: "Help".into(),
+        },
+        AppCommand::GenerateReport {
+            force_refresh: true,
+        },
+        AppCommand::GenerateFixPlan,
+        AppCommand::PrioritizeIssues {
+            force_refresh: true,
+        },
+    ] {
+        let result = h.service.dispatch(cmd);
+        assert!(
+            matches!(result.rejection(),Some(RejectReason::NotReady{detail}) if detail.contains("developer preview"))
+        );
+    }
+    assert_eq!(
+        h.service.snapshot().settings.preferred_ai_provider,
+        "aion_instruct"
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::SetProviderPreference {
+                preference: "auto".into()
+            })
+            .is_accepted()
+    );
+    h.pump_for("switch", |event| {
+        matches!(
+            event,
+            AppEvent::Provider(ProviderEvent::PreferenceApplied { .. })
+        )
+    });
+    assert_eq!(h.service.snapshot().settings.preferred_ai_provider, "auto");
+    h.shutdown(Duration::from_secs(2));
 }

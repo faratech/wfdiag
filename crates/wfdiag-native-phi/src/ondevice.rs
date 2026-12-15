@@ -13,7 +13,12 @@ pub async fn prepare_ondevice(
         tokio::task::spawn_blocking(move || {
             let cancel = || cancel() || dropped.load(std::sync::atomic::Ordering::Relaxed);
             match engine {
+                #[cfg(feature = "validation")]
                 OnDeviceModelEngine::AionInstruct => crate::aion::prepare(&cancel),
+                #[cfg(not(feature = "validation"))]
+                OnDeviceModelEngine::AionInstruct => {
+                    Err(wfdiag_native_ai_provider::PREVIEW_DISABLED.into())
+                }
                 OnDeviceModelEngine::PhiSilica => crate::runtime::prepare_cached_phi(&cancel),
             }
         })
@@ -50,6 +55,11 @@ pub(crate) async fn generate_prepared(
     {
         let abandoned = Abandoned::default();
         let dropped = abandoned.0.clone();
+        #[cfg(not(feature = "validation"))]
+        if engine == OnDeviceModelEngine::AionInstruct {
+            return Err(wfdiag_native_ai_provider::PREVIEW_DISABLED.into());
+        }
+        #[cfg(feature = "validation")]
         if engine == OnDeviceModelEngine::AionInstruct {
             let prompt = prompt.to_string();
             return tokio::task::spawn_blocking(move || {

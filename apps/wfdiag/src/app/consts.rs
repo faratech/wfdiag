@@ -132,9 +132,12 @@ pub(crate) const WINDOW_HOOK_RETRY_MIN: Duration = Duration::from_millis(100);
 
 pub(crate) const WINDOW_HOOK_RETRY_MAX: Duration = Duration::from_millis(3_200);
 
-pub(crate) const AI_PROVIDER_LABELS: [&str; 13] = [
+const AI_PROVIDER_COUNT: usize = 12 + cfg!(feature = "validation") as usize;
+
+pub(crate) const AI_PROVIDER_LABELS: [&str; AI_PROVIDER_COUNT] = [
     "Auto",
-    "Aion Instruct (on-device)",
+    #[cfg(feature = "validation")]
+    "Aion Instruct Preview (developer only)",
     "Phi Silica (on-device)",
     "Foundry Local (local server)",
     "Ollama (local server)",
@@ -148,8 +151,9 @@ pub(crate) const AI_PROVIDER_LABELS: [&str; 13] = [
     "ChatGPT plan",
 ];
 
-pub(crate) const AI_PROVIDER_IDS: [&str; 13] = [
+pub(crate) const AI_PROVIDER_IDS: [&str; AI_PROVIDER_COUNT] = [
     "auto",
+    #[cfg(feature = "validation")]
     "aion_instruct",
     "phi_silica",
     "foundry_local",
@@ -167,7 +171,7 @@ pub(crate) const AI_PROVIDER_IDS: [&str; 13] = [
 pub(crate) const CODEX_MODEL_IDS: [&str; 3] = ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.5"];
 
 pub(crate) const PROVIDER_SETUP_LABELS: [&str; 11] = [
-    "On-device AI (Aion / Phi Silica)",
+    "Windows AI (on device)",
     "Foundry Local (local server)",
     "Ollama (local server)",
     "ChatGPT via Codex CLI",

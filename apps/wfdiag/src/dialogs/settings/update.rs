@@ -141,20 +141,9 @@ impl WfdiagShell {
         if !self.settings.open || self.settings.loading || self.settings.saving {
             return;
         }
-        let Some(mut provider) = provider_setup_provider(self.settings.provider_setup_index) else {
+        let Some(provider) = provider_setup_provider(self.settings.provider_setup_index) else {
             return;
         };
-        // Setup index 0 covers both on-device runtimes; prefer Aion Instruct on
-        // Copilot+ devices where Aion is ready and legacy Phi Silica is not.
-        if provider == AIProvider::PhiSilica
-            && self
-                .ai
-                .provider_status
-                .as_ref()
-                .is_some_and(|status| status.aion_ready && !status.phi_silica_ready)
-        {
-            provider = AIProvider::AionInstruct;
-        }
         let wire = provider.to_string();
         let gate = ondevice_preference_gate(
             &wire,

@@ -490,6 +490,21 @@ impl AppService {
         if self.terminating && !matches!(command, AppCommand::Shutdown) {
             return DispatchOutcome::Rejected(RejectReason::Terminating);
         }
+        if wfdiag_native_ai_provider::retired_preview(&self.snapshot.settings.preferred_ai_provider)
+            && matches!(
+                command,
+                AppCommand::ChatSend { .. }
+                    | AppCommand::GenerateReport { .. }
+                    | AppCommand::AnalyzeDiagnostic { .. }
+                    | AppCommand::PrioritizeIssues { .. }
+                    | AppCommand::GenerateFixPlan
+                    | AppCommand::ReviewAiRequest { accepted: true }
+            )
+        {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: wfdiag_native_ai_provider::PREVIEW_DISABLED.into(),
+            });
+        }
         self.queue.mark_changes(match &command {
             AppCommand::StartRecording
             | AppCommand::MarkSlowdown

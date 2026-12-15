@@ -7,6 +7,10 @@ description = "UI-framework-neutral Windows AI/Phi Silica runtime for WFDiag"
 license-file.workspace = true
 publish.workspace = true
 
+[features]
+# The standalone Aion SDK is exclusively for developer validation.
+validation = ["wfdiag-native-ai-provider/validation"]
+
 [dependencies]
 tokio-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
