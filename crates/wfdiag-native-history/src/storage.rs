@@ -313,7 +313,7 @@ impl ScanStorage {
         self.encrypted_storage
             .store(&scan.id, scan)
             .map_err(|e| DiagError::storage("save_encrypted_scan", e.to_string()))?;
-        self.upsert_summary(Self::summary_for(scan))?;
+        self.upsert_summary(Self::summary_for(scan), true)?;
 
         println!("Successfully saved encrypted scan {}", scan.id);
 
@@ -546,7 +546,7 @@ impl ScanStorage {
         Ok(summaries)
     }
 
-    fn upsert_summary(&self, summary: ScanSummary) -> Result<(), String> {
+    fn upsert_summary(&self, summary: ScanSummary, new_scan: bool) -> Result<(), String> {
         let mut summaries = if self.encrypted_storage.exists_internal(SUMMARY_INDEX_ID) {
             match self
                 .encrypted_storage
@@ -558,8 +558,16 @@ impl ScanStorage {
         } else {
             self.rebuild_summary_index()?
         };
-        summaries.retain(|existing| existing.id != summary.id);
-        summaries.push(summary);
+        // The envelope stores whole seconds. Preserve insertion order
+        // within a tie across saves, metadata edits and subsequent loads.
+        if new_scan {
+            summaries.retain(|existing| existing.id != summary.id);
+            summaries.insert(0, summary);
+        } else if let Some(existing) = summaries.iter_mut().find(|entry| entry.id == summary.id) {
+            *existing = summary;
+        } else {
+            summaries.push(summary);
+        }
         summaries.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
         self.encrypted_storage
             .store_internal(SUMMARY_INDEX_ID, &summaries)
@@ -1065,7 +1073,7 @@ impl ScanStorage {
         self.encrypted_storage
             .store(&scan.id, &scan)
             .map_err(|e| DiagError::storage("update_tags", e.to_string()))?;
-        self.upsert_summary(Self::summary_for(&scan))
+        self.upsert_summary(Self::summary_for(&scan), false)
     }
 
     pub fn update_label(&self, scan_id: &str, label: Option<String>) -> Result<(), String> {
@@ -1076,7 +1084,7 @@ impl ScanStorage {
         self.encrypted_storage
             .store(&scan.id, &scan)
             .map_err(|e| DiagError::storage("update_label", e.to_string()))?;
-        self.upsert_summary(Self::summary_for(&scan))
+        self.upsert_summary(Self::summary_for(&scan), false)
     }
 
     /// Per-task failure counts over the newest `limit` scans, for trend

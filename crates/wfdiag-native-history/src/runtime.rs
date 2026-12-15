@@ -788,6 +788,54 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn same_second_scans_keep_newest_write_and_edits_never_reorder_the_pair() {
+        let directory = temp_dir("same-second");
+        let config = || HistoryRuntimeConfig::new(directory.clone(), || (true, 2), task_catalog);
+        let runtime = NativeHistoryRuntime::start(config()).unwrap();
+        let save = |id: &str| {
+            runtime
+                .request_tracked_save(scan(id, "2026-06-12T10:00:00Z", true))
+                .unwrap()
+        };
+        for id in ["z", "a"] {
+            assert_eq!(save(id).await.unwrap().unwrap(), crate::SaveOutcome::Stored);
+        }
+        let rows = runtime.request_list().unwrap().await.unwrap().unwrap();
+        assert_eq!(
+            rows[0].id, "a",
+            "same-second order must follow the write order"
+        );
+        runtime
+            .request_update_label("z", Some("Original".into()))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        runtime
+            .request_update_tags("a", vec!["second".into()])
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        let rows = runtime.request_list().unwrap().await.unwrap().unwrap();
+        assert_eq!(rows[0].id, "a");
+        assert_eq!(
+            save("m").await.unwrap().unwrap(),
+            crate::SaveOutcome::Stored
+        );
+        drop(runtime);
+        let reopened = NativeHistoryRuntime::start(config()).unwrap();
+        let rows = reopened.request_list().unwrap().await.unwrap().unwrap();
+        assert_eq!(
+            rows.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["m", "a"]
+        );
+        assert_eq!(rows[1].tags, ["second"]);
+        drop(reopened);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn disabled_retention_acknowledges_without_writing() {
         let directory = temp_dir("disabled");
         let runtime = NativeHistoryRuntime::start(HistoryRuntimeConfig::new(
