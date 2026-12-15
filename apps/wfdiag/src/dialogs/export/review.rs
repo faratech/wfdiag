@@ -25,6 +25,10 @@ pub(crate) struct Review {
     pub(super) position: PreviewPosition,
 }
 impl Review {
+    fn reply(&self) -> bool {
+        self.forum.as_ref().is_some_and(ForumDraft::is_reply)
+    }
+
     fn target(&self) -> Destination {
         match &self.action {
             PendingExportAction::ShareToWindowsForum => Destination::Forum,
@@ -168,8 +172,13 @@ impl WfdiagShell {
         if !self.check_export_readiness() {
             return;
         }
+        let action = if review.reply() {
+            PendingExportAction::CopyDiagnosticReport
+        } else {
+            review.action
+        };
         if let Some(payload) = review.payload {
-            self.deliver_export_payload(review.action, payload, context);
+            self.deliver_export_payload(action, payload, context);
         }
     }
 }
@@ -182,6 +191,11 @@ impl ExportState {
         let p = env.palette;
         let target = review.target();
         let selection = &review.selection;
+        let confirm = if review.reply() {
+            "Copy forum update"
+        } else {
+            target.confirm_label()
+        };
         let message = |m| Message::Export(m);
         let mut rows = vec![];
         let profiles = [Privacy::Public, Privacy::Support, Privacy::Private]
@@ -210,7 +224,11 @@ impl ExportState {
                 .into(),
         );
         if selection.privacy != Privacy::Private {
-            let sections = selection.privacy.sections();
+            let sections = if review.reply() {
+                Privacy::Public.sections()
+            } else {
+                selection.privacy.sections()
+            };
             let checks = sections
                 .iter()
                 .map(|&s| {
@@ -243,7 +261,12 @@ impl ExportState {
         {
             rows = editor(env, vc, draft, selection);
         } else if let Some(payload) = &review.payload {
-            if review.forum.is_some() {
+            if let Some(draft) = &review.forum {
+                if draft.reply_choices().len() > 1 {
+                    rows.push(TextBlock::new().font_size(CAPTION)
+                        .text(if review.reply() { "Reply preview · copy and paste into your thread. Only the selected public sections are included." } else { "Already posted? Choose Edit forum post to copy an update since a recheck." })
+                        .text_wrapping(TextWrapping::Wrap).into());
+                }
                 rows.push(
                     popup_button(p, false)
                         .automation_name("Edit forum post")
@@ -348,8 +371,8 @@ impl ExportState {
                 } else {
                     popup_button(p, true)
                         .is_enabled(review.payload.is_some() && self.pending.is_none())
-                        .automation_name(target.confirm_label())
-                        .content(target.confirm_label())
+                        .automation_name(confirm)
+                        .content(confirm)
                         .on_click(vc.message(message(ExportMsg::Confirm)))
                 },
             ));
@@ -391,7 +414,24 @@ fn editor(
             .text_wrapping(TextWrapping::Wrap)
     };
     let mut rows: Vec<View> = Vec::new();
-    if selection.includes(Section::Symptom) {
+    let choices = draft.reply_choices();
+    if choices.len() > 1 {
+        rows.push(label("Post or reply to an existing thread").into());
+        rows.push(
+            ComboBox::new()
+                .items_source(choices)
+                .selected_index(Some(draft.reply_selection()))
+                .automation_name("Post or reply to an existing thread")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .on_selection_changed(vc.callback(move |i: Option<usize>| {
+                    change(ForumEdit::ReplySince(i.unwrap_or(usize::MAX)))
+                }))
+                .into(),
+        );
+    }
+    if draft.is_reply() {
+        rows.push(label("Only selected changes after this recheck and symptom feedback will be copied. Paste the preview into your existing thread.").into());
+    } else if selection.includes(Section::Symptom) {
         rows.push(label("Forum title · up to 120 characters").into());
         let title = vc.callback(move |s: String| change(ForumEdit::Title(s)));
         rows.push(
@@ -431,9 +471,9 @@ fn editor(
     } else {
         rows.push(label("Include Symptom in the report to add a title and timing.").into());
     }
-    if selection.includes(Section::Attempts) && !draft.steps.is_empty() {
+    if selection.includes(Section::Attempts) && draft.steps.len() > draft.first_step() {
         rows.push(label("Steps to include").into());
-        for (i, step) in draft.steps.iter().enumerate() {
+        for (i, step) in draft.steps.iter().enumerate().skip(draft.first_step()) {
             rows.push(
                 CheckBox::new()
                     .content(label(&step.label))

@@ -186,6 +186,14 @@ impl ShareRequest {
                 _ => Err(ExportError::InvalidSelection),
             };
         }
+        if self.target == Destination::Forum
+            && let Some(draft) = &self.forum
+            && draft.is_reply()
+        {
+            return draft
+                .reply(&self.selection, self.case.as_deref())
+                .map(ExportPayload::ForumClipboard);
+        }
         let mut sections = Vec::new();
         for &section in self.selection.privacy.sections() {
             if self.selection.includes(section) {
@@ -639,6 +647,86 @@ mod tests {
             .map(|page| PreviewPosition { document: 0, page }.show(&report).text)
             .collect::<String>();
         assert_eq!(joined, input);
+    }
+
+    #[test]
+    fn replies_bind_to_the_same_checkpoint_and_copy_only_allowlisted_later_results() {
+        use forum::{ForumDraft, ForumEdit};
+        use wfdiag_native_issues::{
+            IssueStatus,
+            guidance::{Change, ChangeKind, RuleState, SymptomAnswer},
+        };
+        let mut r = request(Destination::Forum, Privacy::Support);
+        let c = Arc::make_mut(r.case.as_mut().unwrap());
+        c.rechecks.clear();
+        let first = c.at;
+        c.recheck(first, &[], Insights::default(), Coverage::default());
+        let baseline = c.latest_checkpoint().unwrap();
+        c.log(Attempt {
+            at: first,
+            boot: None,
+            action_id: "flush_dns".into(),
+            issue_id: None,
+            outcome: Outcome::Cleared,
+        });
+        assert!(c.rate_recheck(&baseline, SymptomAnswer::Same, first));
+        c.recheck(first, &[], Insights::default(), Coverage::default());
+        c.rules.push(RuleState {
+            id: "low_disk_space".into(),
+            severity: IssueSeverity::Ok,
+            status: IssueStatus::Ok,
+        });
+        let row = c.rechecks.last_mut().unwrap();
+        row.changes.push(Change {
+            rule: Some("low_disk_space".into()),
+            kind: ChangeKind::Resolved,
+            text: "PRIVATE".into(),
+        });
+        row.coverage = Some(Coverage {
+            collected: vec!["logical_disk".into()],
+            comparable: 1,
+            ..Default::default()
+        });
+        let mut d = ForumDraft::new(Some(c));
+        assert_eq!(d.reply_choices().len(), 3);
+        d.edit(ForumEdit::Title("PRIVATE".into()));
+        d.edit(ForumEdit::ReplySince(2));
+        assert_eq!(d.first_step(), 1);
+        r.set_forum_draft(d.clone());
+        let payload = render(&r).unwrap();
+        let ExportPayload::ForumClipboard(reply) = &payload else {
+            panic!()
+        };
+        assert_eq!(PreviewPosition::default().show(&payload).text, reply);
+        assert!(reply.contains("Flush DNS cache") && reply.contains("Symptom · Same"));
+        assert!(reply.contains("Verified clear · Low Disk Space"));
+        assert!(!reply.contains("PRIVATE") && !reply.contains("Manual step"));
+        r.selection.toggle(Section::Symptom);
+        r.selection.toggle(Section::Attempts);
+        let ExportPayload::ForumClipboard(hidden) = render(&r).unwrap() else {
+            panic!()
+        };
+        assert!(!hidden.contains("Symptom") && !hidden.contains("Flush DNS"));
+        Arc::make_mut(r.case.as_mut().unwrap())
+            .rechecks
+            .last_mut()
+            .unwrap()
+            .coverage = Some(Coverage {
+            failed: vec!["logical_disk".into()],
+            ..Default::default()
+        });
+        let ExportPayload::ForumClipboard(limited) = render(&r).unwrap() else {
+            panic!()
+        };
+        assert!(limited.contains("1 failed") && !limited.contains("Verified clear"));
+        d.edit(ForumEdit::ReplySince(1));
+        r.set_forum_draft(d);
+        assert_eq!(
+            render(&r).unwrap(),
+            ExportPayload::ForumClipboard("No new shareable results since this recheck.".into())
+        );
+        Arc::make_mut(r.case.as_mut().unwrap()).session_id = "other-session".into();
+        assert!(render(&r).is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use super::{Case, Section, Selection};
 use wfdiag_native_issues::{
     IssueStatus, catalog,
-    guidance::{Attempt, Change, ChangeKind, Symptom},
+    guidance::{Attempt, Change, ChangeKind, Checkpoint, Symptom},
 };
 
 pub const ONSET: [&str; 6] = [
@@ -24,6 +24,8 @@ pub const FREQUENCY: [&str; 5] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForumEdit {
+    /// Zero starts a thread. Positive indexes select a retained checkpoint.
+    ReplySince(usize),
     Title(String),
     Onset(usize),
     Frequency(usize),
@@ -40,6 +42,8 @@ pub struct AttemptChoice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForumDraft {
+    checkpoints: Vec<(Checkpoint, usize)>,
+    since: usize,
     pub title: String,
     pub onset: usize,
     pub frequency: usize,
@@ -77,6 +81,13 @@ impl ForumDraft {
     #[must_use]
     pub fn new(case: Option<&Case>) -> Self {
         Self {
+            checkpoints: case.map_or_else(Vec::new, |case| {
+                (0..case.rechecks.len())
+                    .rev()
+                    .filter_map(|index| Some((case.checkpoint(index)?, case.attempt_start(index)?)))
+                    .collect()
+            }),
+            since: 0,
             title: title(case.and_then(|c| c.symptom)),
             onset: 0,
             frequency: 0,
@@ -96,6 +107,11 @@ impl ForumDraft {
 
     pub fn edit(&mut self, edit: ForumEdit) {
         match edit {
+            ForumEdit::ReplySince(index) => {
+                if index <= self.checkpoints.len() {
+                    self.since = index;
+                }
+            }
             ForumEdit::Title(value) => self.title = value.chars().take(120).collect(),
             ForumEdit::Onset(index) if index < ONSET.len() => self.onset = index,
             ForumEdit::Frequency(index) if index < FREQUENCY.len() => self.frequency = index,
@@ -107,6 +123,137 @@ impl ForumDraft {
             ForumEdit::ToggleChanges => self.include_changes = !self.include_changes,
             ForumEdit::Onset(_) | ForumEdit::Frequency(_) => {}
         }
+    }
+
+    #[must_use]
+    pub const fn is_reply(&self) -> bool {
+        self.since != 0
+    }
+
+    #[must_use]
+    pub fn reply_choices(&self) -> Vec<String> {
+        std::iter::once("New forum post".to_owned())
+            .chain(
+                self.checkpoints
+                    .iter()
+                    .map(|(c, _)| format!("Update since {}", c.label())),
+            )
+            .collect()
+    }
+
+    #[must_use]
+    pub const fn reply_selection(&self) -> usize {
+        self.since
+    }
+
+    #[must_use]
+    pub fn first_step(&self) -> usize {
+        self.since
+            .checked_sub(1)
+            .and_then(|i| self.checkpoints.get(i))
+            .map_or(0, |(_, start)| *start)
+    }
+
+    /// The reply has its own allowlist. No full post body, private change
+    /// text, free-form title, issue description or stored note enters it.
+    pub(super) fn reply(
+        &self,
+        selection: &Selection,
+        case: Option<&Case>,
+    ) -> Result<String, crate::ExportError> {
+        let case = case.ok_or(crate::ExportError::InvalidSelection)?;
+        let (checkpoint, _) = self
+            .since
+            .checked_sub(1)
+            .and_then(|i| self.checkpoints.get(i))
+            .ok_or(crate::ExportError::InvalidSelection)?;
+        let index = (0..case.rechecks.len())
+            .find(|&i| case.checkpoint(i).as_ref() == Some(checkpoint))
+            .ok_or(crate::ExportError::InvalidSelection)?;
+        let mut lines = Vec::new();
+        if selection.includes(Section::Attempts) {
+            let first = case
+                .attempt_start(index)
+                .ok_or(crate::ExportError::InvalidSelection)?;
+            for (step, choice) in case.attempts.iter().zip(&self.steps).skip(first) {
+                if choice.selected
+                    && *step == choice.attempt
+                    && wfdiag_native_issues::find_remediation_metadata(&step.action_id).is_some()
+                {
+                    lines.push(format!("Tried {} · {}", step.label(), step.outcome.label()));
+                }
+            }
+        }
+        let subsequent = &case.rechecks[index + 1..];
+        if selection.includes(Section::Findings) && self.include_changes {
+            let mut shown = std::collections::HashSet::new();
+            for row in subsequent.iter().rev() {
+                let Some(coverage) = &row.coverage else {
+                    continue;
+                };
+                for change in &row.changes {
+                    let Some(id) = change.rule.as_deref() else {
+                        continue;
+                    };
+                    let Some(rule) = catalog().iter().find(|spec| spec.id == id) else {
+                        continue;
+                    };
+                    let Some(state) = case.rules.iter().find(|state| state.id == id) else {
+                        continue;
+                    };
+                    let change_label = match (change.kind, state.status) {
+                        (ChangeKind::New, IssueStatus::Detected) => "New finding",
+                        (ChangeKind::Resolved, IssueStatus::Ok) => "Verified clear",
+                        _ => continue,
+                    };
+                    if !rule
+                        .source_tasks
+                        .iter()
+                        .any(|source| coverage.collected.iter().any(|task| task == source))
+                        || rule.source_tasks.iter().any(|source| {
+                            coverage
+                                .failed
+                                .iter()
+                                .chain(&coverage.skipped)
+                                .chain(&coverage.incomplete)
+                                .any(|task| task == source)
+                        })
+                    {
+                        continue;
+                    }
+                    if shown.insert(id) {
+                        lines.push(format!("{change_label} · {}", rule.title));
+                    }
+                }
+            }
+        }
+        if selection.includes(Section::Coverage) {
+            for row in subsequent {
+                match &row.coverage {
+                    Some(c)
+                        if c.failed.is_empty()
+                            && c.incomplete.is_empty()
+                            && c.skipped.is_empty()
+                            && c.comparable > 0 => {}
+                    Some(c) => lines.push(format!("Limited recheck · {}", c.summary())),
+                    None => lines.push("Recheck coverage unavailable.".into()),
+                }
+            }
+        }
+        if selection.includes(Section::Symptom)
+            && let Some(entry) = case.feedback.iter().rev().find(|f| {
+                f.checkpoint.session_id == checkpoint.session_id
+                    && f.checkpoint.sequence >= checkpoint.sequence
+            })
+        {
+            lines.push(format!("Symptom · {}", entry.answer.label()));
+        }
+        if lines.is_empty() {
+            return Ok("No new shareable results since this recheck.".into());
+        }
+        let mut text = vec!["[B]Troubleshooting update[/B]".to_owned()];
+        text.extend(lines);
+        Ok(text.join("\n"))
     }
 
     pub(super) fn steps(&self, case: Option<&Case>) -> Vec<String> {
