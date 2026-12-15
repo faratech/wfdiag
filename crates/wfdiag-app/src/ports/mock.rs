@@ -859,6 +859,8 @@ impl ElevationPort for MockElevation {
 /// Every mock, with the handles a test needs to script and inspect them.
 #[derive(Clone)]
 pub struct MockPorts {
+    /// Controlled setup backend, always offline.
+    pub ollama_setup: MockSetup,
     /// The scripted diagnostic executor.
     pub executor: ScriptedExecutor,
     /// The host identity provider.
@@ -900,6 +902,7 @@ impl MockPorts {
     #[must_use]
     pub fn new() -> Self {
         let bundle = Self {
+            ollama_setup: MockSetup::default(),
             executor: ScriptedExecutor::default(),
             system: MockSystemProvider::default(),
             settings_storage: MemorySettingsStorage::default(),
@@ -931,6 +934,7 @@ impl MockPorts {
     #[must_use]
     pub fn to_ports(&self) -> AppPorts {
         AppPorts {
+            ollama_setup: Arc::new(self.ollama_setup.clone()),
             diagnostics: Arc::new(self.executor.clone()),
             system: Arc::new(self.system.clone()),
             settings_storage: Arc::new(self.settings_storage.clone()),
@@ -957,6 +961,55 @@ impl MockPorts {
     #[must_use]
     pub fn into_ports(self) -> AppPorts {
         self.to_ports()
+    }
+}
+
+/// An in-memory local assistant installer. No network or child processes.
+#[derive(Clone, Default)]
+pub struct MockSetup {
+    runs: Arc<AtomicU64>,
+    /// Scripts a failed download when set.
+    pub fail: bool,
+    /// Wait until the caller cancels the request.
+    pub hold: bool,
+}
+impl MockSetup {
+    /// Number of approved installation attempts.
+    #[must_use]
+    pub fn runs(&self) -> u64 {
+        self.runs.load(Ordering::Relaxed)
+    }
+}
+use wfdiag_native_ai_chat::ollama_setup as setup;
+impl setup::Backend for MockSetup {
+    fn inspect(&self) -> setup::SetupFuture<'_, setup::Plan> {
+        Box::pin(async {
+            setup::Plan::recommend(6_000_000_000, Some(15_000_000_000), None, false, true)
+        })
+    }
+    fn apply(
+        &self,
+        _plan: setup::Plan,
+        confirmed: bool,
+        progress: setup::Progress,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> setup::SetupFuture<'_, ()> {
+        Box::pin(async move {
+            if !confirmed {
+                return Err("Unconfirmed".into());
+            }
+            self.runs.fetch_add(1, Ordering::Relaxed);
+            progress(setup::Stage::Installing);
+            if self.hold {
+                cancel.cancelled().await;
+                return Err("Cancelled".into());
+            }
+            if self.fail {
+                return Err("Model download failed".into());
+            }
+            progress(setup::Stage::Verifying);
+            Ok(())
+        })
     }
 }
 

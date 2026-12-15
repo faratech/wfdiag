@@ -137,6 +137,8 @@ pub struct AppPorts {
     pub current_version: Arc<dyn CurrentVersionProvider>,
     /// Probes and mutates AI provider selection.
     pub provider_backend: Arc<dyn ProviderManagementBackend>,
+    /// Explicitly requested local model setup. No installer runs at startup.
+    pub ollama_setup: Arc<dyn wfdiag_native_ai_chat::ollama_setup::Backend>,
     /// Starts live system monitoring.
     pub monitor: Arc<dyn MonitorPort>,
     /// Relaunches elevated.

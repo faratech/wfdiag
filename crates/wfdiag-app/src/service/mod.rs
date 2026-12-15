@@ -21,6 +21,7 @@
 
 mod ai;
 mod cases;
+mod local_setup;
 mod performance;
 mod review;
 
@@ -177,6 +178,7 @@ enum Internal {
         scan_id: Option<String>,
         payload: HistoryPayload,
     },
+    Setup(local_setup::Reply),
     RecordingExpired(RequestId),
     RecordingEvents {
         request: RequestId,
@@ -284,6 +286,7 @@ pub struct AppService {
     cases: cases::CaseState,
     provider_status_request: Option<RequestId>,
     ollama_models_request: Option<RequestId>,
+    local_setup: local_setup::SetupState,
     subscription_accounts_request: Option<RequestId>,
     /// The last sign-in requirement announced, so a refresh that changes
     /// nothing does not re-raise a dismissed banner.
@@ -418,6 +421,7 @@ impl AppService {
             cases: cases::CaseState::default(),
             provider_status_request: None,
             ollama_models_request: None,
+            local_setup: local_setup::SetupState::default(),
             subscription_accounts_request: None,
             last_sign_in_requirement: None,
             update_request: None,
@@ -521,7 +525,11 @@ impl AppService {
             | AppCommand::SaveSettings { .. }
             | AppCommand::UpdateSetting { .. }
             | AppCommand::ProviderCredential { .. } => crate::SnapshotChanges::SETTINGS,
-            AppCommand::RequestProviderStatus
+            AppCommand::PrepareLocalSetup
+            | AppCommand::ConfirmLocalSetup
+            | AppCommand::CancelLocalSetup
+            | AppCommand::UndoLocalSetup
+            | AppCommand::RequestProviderStatus
             | AppCommand::SetProviderPreference { .. }
             | AppCommand::ClearAiCache { .. }
             | AppCommand::ListOllamaModels
@@ -598,6 +606,10 @@ impl AppService {
             AppCommand::RequestProcessDetail { pid } => self.request_process_detail(pid),
 
             AppCommand::ChatGptAccount(command) => self.chatgpt_account(command),
+            AppCommand::PrepareLocalSetup => self.prepare_local_setup(),
+            AppCommand::ConfirmLocalSetup => self.confirm_local_setup(),
+            AppCommand::CancelLocalSetup => self.cancel_local_setup(),
+            AppCommand::UndoLocalSetup => self.undo_local_setup(),
             AppCommand::RequestProviderStatus => self.request_provider_status(),
             AppCommand::SetProviderPreference { preference } => {
                 self.set_provider_preference(preference)
@@ -745,6 +757,7 @@ impl AppService {
         if let Some((_, cancel)) = &self.chatgpt_pending {
             cancel.cancel();
         }
+        self.local_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
         self.terminating = true;
         let ai_stopped_within_budget = self.workers.stop_ai();
@@ -819,6 +832,7 @@ impl AppService {
         if let Some((_, cancel)) = &self.chatgpt_pending {
             cancel.cancel();
         }
+        self.local_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
         self.terminating = true;
         self.snapshot.terminating = true;
@@ -2308,6 +2322,7 @@ impl AppService {
                 scan_id,
                 payload,
             } => self.apply_history_reply(request, kind, scan_id, payload),
+            Internal::Setup(reply) => self.apply_local_setup(reply),
             Internal::RecordingExpired(request) => self.recording_expired(request),
             Internal::RecordingEvents { request, events } => self.recording_events(request, events),
             Internal::RecentCases { request, result } => self.restored_cases(request, result),
@@ -2888,7 +2903,8 @@ impl AppService {
             let outstanding = std::mem::take(&mut self.settings_requests);
             let mut kinds: Vec<(u64, SettingsRequestKind)> = outstanding.into_iter().collect();
             kinds.sort_by_key(|(request_id, _)| *request_id);
-            for (_, kind) in kinds {
+            for (id, kind) in kinds {
+                self.setup_setting_result(id, Some(error.clone()));
                 let failure_kind = match kind {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
                     SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
@@ -2917,6 +2933,8 @@ impl AppService {
     fn provider_models_changed(previous: &AppSettings, next: &AppSettings) -> bool {
         previous.local_ai_model != next.local_ai_model
             || previous.ollama_model != next.ollama_model
+            || previous.ollama_endpoint != next.ollama_endpoint
+            || previous.ai_enabled != next.ai_enabled
             || previous.codex_model != next.codex_model
             || previous.claude_model != next.claude_model
             || previous.open_ai_model != next.open_ai_model
@@ -3032,6 +3050,7 @@ impl AppService {
                     }
                 );
                 self.apply_settings_updated(request_id, settings, sync_provider);
+                self.setup_setting_result(request_id, None);
             }
             Ok(SettingsOutcome::Credential) => {
                 self.queue
@@ -3039,6 +3058,7 @@ impl AppService {
             }
             Err(error) => {
                 let error = error.to_string();
+                self.setup_setting_result(request_id, Some(error.clone()));
                 let failure_kind = match kind {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
                     SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,

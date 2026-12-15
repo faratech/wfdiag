@@ -188,9 +188,33 @@ pub struct ActionsSnapshot {
     pub error: Option<String>,
 }
 
+/// Every local setup transition is explicit and cancellable before saving.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalSetup {
+    /// No setup in progress.
+    #[default]
+    Idle,
+    /// Inspecting local capacity and existing installation.
+    Checking,
+    /// Awaiting explicit user confirmation.
+    Review(wfdiag_native_ai_chat::ollama_setup::Plan),
+    /// Installing, downloading or verifying.
+    Running(wfdiag_native_ai_chat::ollama_setup::Stage),
+    /// Download cancelled, waiting for the worker to release its handles.
+    Cancelling,
+    /// Saving the verified model or restoring the previous preference.
+    Saving,
+    /// A verified model and its settings are ready.
+    Ready(String),
+    /// The worker failed or cancellation was acknowledged.
+    Notice(String),
+}
+
 /// The provider-setup read model.
 #[derive(Clone, Debug, Default)]
 pub struct ProviderSetupSnapshot {
+    /// Optional local setup is independent of subscription CLI installation.
+    pub local_setup: LocalSetup,
     /// Native `ChatGPT` registrations; credentials never enter this read model.
     pub chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     /// Model catalogs, keyed by provider wire id.

@@ -571,9 +571,35 @@ impl SettingsValidator for AllowAllSettings {
     }
 }
 
+/// The non-secret subset changed by an optional local assistant setup.
+/// A long-running download cannot replace newer choices made in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssistantChoice {
+    pub enabled: bool,
+    pub preferred: String,
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub network_grounding: bool,
+}
+impl From<&AppSettings> for AssistantChoice {
+    fn from(value: &AppSettings) -> Self {
+        Self {
+            enabled: value.ai_enabled,
+            preferred: value.preferred_ai_provider.clone(),
+            endpoint: value.ollama_endpoint.clone(),
+            model: value.ollama_model.clone(),
+            network_grounding: value.network_grounding_enabled,
+        }
+    }
+}
+
 /// Typed mutation used by the native command runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsUpdate {
+    SwitchAssistant {
+        expected: Box<AssistantChoice>,
+        next: Box<AssistantChoice>,
+    },
     AutoSave(bool),
     ScanOnStartup(bool),
     MaxConcurrentTasks(u32),
@@ -598,6 +624,13 @@ pub enum SettingsUpdate {
 impl SettingsUpdate {
     fn apply(self, settings: &mut AppSettings) {
         match self {
+            Self::SwitchAssistant { next, .. } => {
+                settings.ai_enabled = next.enabled;
+                settings.preferred_ai_provider = next.preferred;
+                settings.ollama_endpoint = next.endpoint;
+                settings.ollama_model = next.model;
+                settings.network_grounding_enabled = next.network_grounding;
+            }
             Self::AutoSave(value) => settings.auto_save = value,
             Self::ScanOnStartup(value) => settings.scan_on_startup = value,
             Self::MaxConcurrentTasks(value) => settings.max_concurrent_tasks = value,
@@ -729,6 +762,14 @@ impl SettingsService {
 
     pub fn update(&self, update: SettingsUpdate) -> Result<AppSettings, SettingsError> {
         let mut settings = self.load()?;
+        if let SettingsUpdate::SwitchAssistant { expected, .. } = &update
+            && AssistantChoice::from(&settings) != **expected
+        {
+            return Err(SettingsError::Validation(
+                "Your assistant settings changed. Review the new provider before continuing."
+                    .into(),
+            ));
+        }
         update.apply(&mut settings);
         settings.normalize_persisted_values();
         self.save(&settings)?;

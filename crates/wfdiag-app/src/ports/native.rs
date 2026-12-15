@@ -360,6 +360,9 @@ pub fn windows_ports_with(
                 .unwrap_or_else(|_| StaticCurrentVersion::parse("0.0.0").expect("valid semver")),
         ),
         provider_backend,
+        ollama_setup: Arc::new(wfdiag_native_ai_chat::ollama_setup::LocalBackend::new(
+            wfdiag_native_monitor::local_capacity,
+        )),
         monitor: Arc::new(WindowsMonitor),
         elevation: elevation.unwrap_or_else(|| Arc::new(UnsupportedElevation)),
         environment: Arc::new(SystemEnvironment),

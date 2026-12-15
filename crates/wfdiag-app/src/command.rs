@@ -237,6 +237,14 @@ pub enum AppCommand {
     // ---- providers -----------------------------------------------------
     /// Refresh AI provider availability.
     RequestProviderStatus,
+    /// Check machine resources and prepare a local setup proposal.
+    PrepareLocalSetup,
+    /// Accept the current proposal. The UI cannot supply a download URL or model id.
+    ConfirmLocalSetup,
+    /// Decline a proposal or stop an installation or model download.
+    CancelLocalSetup,
+    /// Restore the previous AI selection without deleting installed software.
+    UndoLocalSetup,
     /// Apply an AI provider preference and refresh status atomically.
     SetProviderPreference {
         /// The preference wire id (`auto`, `openai`, `phi_silica`, …).
