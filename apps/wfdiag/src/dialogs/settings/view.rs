@@ -45,6 +45,7 @@ pub(crate) fn settings_dialog(
     provider_setup_partial: bool,
     provider_setup_index: usize,
     provider_catalog_state: Option<&ProviderCatalogUiState>,
+    ondevice_setup: View,
     chatgpt_accounts: View,
     subscription_auth_state: Option<&SubscriptionAuthUiState>,
     subscription_auth_runtime_error: Option<&str>,
@@ -169,6 +170,7 @@ pub(crate) fn settings_dialog(
         provider_setup_partial,
         provider_setup_index,
         provider_catalog_state,
+        ondevice_setup,
         chatgpt_accounts,
         subscription_auth_state,
         subscription_auth_runtime_error,
@@ -955,11 +957,7 @@ pub(crate) fn provider_setup_fields(
         )
     };
     match provider_setup_index {
-        10 => crate::widgets::chrome::empty_view(),
-        0 => TextBlock::new()
-            .text("Windows manages the on-device model on supported Copilot+ PCs.")
-            .text_wrapping(TextWrapping::Wrap)
-            .into(),
+        0 | 10 => crate::widgets::chrome::empty_view(),
         1 => StackPanel::new().children((
             text_row(
                 "Foundry Local endpoint",
@@ -1247,6 +1245,7 @@ pub(crate) fn settings_content(
     _provider_setup_partial: bool,
     provider_setup_index: usize,
     provider_catalog_state: Option<&ProviderCatalogUiState>,
+    ondevice_setup: View,
     chatgpt_accounts: View,
     subscription_auth_state: Option<&SubscriptionAuthUiState>,
     subscription_auth_runtime_error: Option<&str>,
@@ -1460,8 +1459,7 @@ pub(crate) fn settings_content(
                     (provider, pref),
                     (
                         AIProvider::PhiSilica,
-                        wfdiag_native_ai_provider::AIProviderPreference::PhiSilica
-                            | wfdiag_native_ai_provider::AIProviderPreference::AionInstruct,
+                        wfdiag_native_ai_provider::AIProviderPreference::PhiSilica,
                     ) | (
                         AIProvider::FoundryLocal,
                         wfdiag_native_ai_provider::AIProviderPreference::FoundryLocal,
@@ -1509,7 +1507,8 @@ pub(crate) fn settings_content(
                     Some("Configuring a provider here does not switch away from Auto or Windows AI until you activate it"),
                     Button::new()
                         .tone(palette, Tone::Secondary)
-                        .is_enabled(editable)
+                        .is_enabled(editable && (provider_setup_index != 0 ||
+                            (!provider_status_loading && provider_status.is_some_and(|s| s.phi_silica_ready))))
                         .on_click(activate_setup_provider)
                         .automation_name("Use as active provider")
                         .content("Use as active provider"),
@@ -1533,6 +1532,7 @@ pub(crate) fn settings_content(
                 ),
                 active_row,
                 StackPanel::new().children((
+                    ondevice_setup,
                     chatgpt_accounts,
                     provider_setup_fields(
                         palette,
@@ -1720,6 +1720,158 @@ pub(crate) fn settings_wrapped_row(
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .content(control),
             )),
+        )
+        .into()
+}
+
+/// Render the service-owned confirmation and status without changing the
+/// provider preference. The dialog epoch rejects stale click callbacks.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn ondevice_setup_view(
+    palette: Palette,
+    setup: &wfdiag_app::snapshot_ai::OnDeviceSetup,
+    status: Option<&AIProviderStatus>,
+    loading: bool,
+    editable: bool,
+    epoch: u64,
+    vc: &mut ViewContext<crate::app::WfdiagShell>,
+) -> View {
+    use crate::app::message::{Message, SettingsDialogAction as Action};
+    use crate::dialogs::settings::msg::SettingsMsg;
+    use wfdiag_app::snapshot_ai::OnDeviceSetup;
+    use wfdiag_native_phi::OnDeviceModelEngine as Engine;
+
+    let button = |label: &'static str, enabled: bool, action: Action| -> View {
+        Button::new()
+            .tone(palette, Tone::Secondary)
+            .automation_name(label)
+            .is_enabled(enabled && editable)
+            .on_click(vc.callback(move |()| {
+                Message::Settings(SettingsMsg::Dialog {
+                    epoch,
+                    action: action.clone(),
+                })
+            }))
+            .content(label)
+            .into()
+    };
+    let line = |text: &str| -> View {
+        TextBlock::new()
+            .text(text)
+            .font_size(BODY)
+            .text_wrapping(TextWrapping::Wrap)
+            .foreground(palette.text)
+            .into()
+    };
+    let mut rows: Vec<View> = Vec::new();
+    match setup {
+        OnDeviceSetup::Review(engine) => {
+            let disclosure = match engine {
+                Engine::PhiSilica => {
+                    "Windows may download several gigabytes of AI components and use disk space. Check your connection and data plan. Your selected provider will stay the same."
+                }
+                #[cfg(not(feature = "validation"))]
+                Engine::AionInstruct => wfdiag_native_ai_provider::PREVIEW_DISABLED,
+                #[cfg(feature = "validation")]
+                Engine::AionInstruct => {
+                    "Developer validation only. The preview may download an execution provider and load model files. Your selected provider will stay the same."
+                }
+            };
+            rows.push(line(&format!("Prepare {}?", engine.display_name())));
+            rows.push(line(disclosure));
+            rows.push(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button(
+                            "Confirm preparation",
+                            !loading,
+                            Action::ConfirmWindowsAi(*engine),
+                        ),
+                        button("Cancel", true, Action::CancelWindowsAi),
+                    ))
+                    .into(),
+            );
+        }
+        OnDeviceSetup::Running(engine, _) | OnDeviceSetup::Cancelling(engine) => {
+            let (message, running) = if let OnDeviceSetup::Running(_, stage) = setup {
+                (stage.message(), true)
+            } else {
+                ("Cancelling preparation…", false)
+            };
+            rows.push(line(engine.display_name()));
+            rows.push(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        crate::widgets::feedback::spinner(palette, 16.0),
+                        line(message),
+                    ))
+                    .into(),
+            );
+            rows.push(button(
+                "Cancel preparation",
+                running,
+                Action::CancelWindowsAi,
+            ));
+        }
+        _ => {
+            if let OnDeviceSetup::Notice(_, notice) = setup {
+                rows.push(line(notice));
+            }
+            if loading {
+                rows.push(line("Checking Windows AI availability…"));
+            } else {
+                rows.push(line(
+                    status
+                        .and_then(|s| s.phi_silica_message.as_deref())
+                        .unwrap_or("Check Windows AI availability on this PC."),
+                ));
+                if status.is_some_and(|s| s.phi_silica_available) {
+                    let label = if matches!(setup, OnDeviceSetup::Notice(Engine::PhiSilica, _)) {
+                        "Retry preparation"
+                    } else {
+                        "Prepare on-device AI"
+                    };
+                    rows.push(button(
+                        label,
+                        true,
+                        Action::ReviewWindowsAi(Engine::PhiSilica),
+                    ));
+                }
+                #[cfg(feature = "validation")]
+                if let Some(status) = status {
+                    rows.push(line(
+                        status
+                            .aion_message
+                            .as_deref()
+                            .unwrap_or("Preview framework unavailable."),
+                    ));
+                    if status.aion_available {
+                        rows.push(button(
+                            "Prepare developer preview",
+                            true,
+                            Action::ReviewWindowsAi(Engine::AionInstruct),
+                        ));
+                    }
+                }
+            }
+            rows.push(button(
+                "Check Windows AI again",
+                !loading,
+                Action::CheckWindowsAi,
+            ));
+        }
+    }
+    Border::new()
+        .padding(Thickness::xy(0.0, 12.0))
+        .content(
+            StackPanel::new()
+                .spacing(8.0)
+                .automation_name("Windows AI preparation")
+                .children(rows),
         )
         .into()
 }

@@ -1,10 +1,67 @@
 use crate::{GenerationFailure, OnDeviceModelEngine};
 
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+use wfdiag_native_ai_provider::BackendFuture;
+
+/// The preparation UI reports real stages. Windows does not promise a
+/// download size or a monotonically increasing progress percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreparationStage {
+    Checking,
+    Provisioning,
+    Loading,
+}
+
+impl PreparationStage {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Checking => "Checking package identity and Windows AI availability…",
+            Self::Provisioning => "Preparing Windows AI components. Windows may download files…",
+            Self::Loading => "Loading and verifying the on-device model…",
+        }
+    }
+}
+
+pub type PreparationProgress = Arc<dyn Fn(PreparationStage) + Send + Sync>;
+
+/// Only an explicitly confirmed setup request uses this port. Normal
+/// inference may load an installed retail model but cannot provision it.
+pub trait OnDeviceSetupBackend: Send + Sync {
+    fn provision(
+        &self,
+        engine: OnDeviceModelEngine,
+        progress: PreparationProgress,
+        cancel: CancellationToken,
+    ) -> BackendFuture<'_, Result<(), String>>;
+}
+
+impl OnDeviceSetupBackend for crate::WindowsPhiStatusSource {
+    fn provision(
+        &self,
+        engine: OnDeviceModelEngine,
+        progress: PreparationProgress,
+        cancel: CancellationToken,
+    ) -> BackendFuture<'_, Result<(), String>> {
+        Box::pin(load(engine, move || cancel.is_cancelled(), Some(progress)))
+    }
+}
+
 /// Prepare the selected backend before starting the inference deadline.
 /// Dropping this future also cancels outstanding native work.
 pub async fn prepare_ondevice(
     engine: OnDeviceModelEngine,
     cancel: impl Fn() -> bool + Send + 'static,
+) -> Result<(), String> {
+    load(engine, cancel, None).await
+}
+
+#[cfg_attr(not(windows), allow(clippy::unused_async))] // The Windows worker is awaited only on Windows.
+async fn load(
+    engine: OnDeviceModelEngine,
+    cancel: impl Fn() -> bool + Send + 'static,
+    setup: Option<PreparationProgress>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -14,12 +71,16 @@ pub async fn prepare_ondevice(
             let cancel = || cancel() || dropped.load(std::sync::atomic::Ordering::Relaxed);
             match engine {
                 #[cfg(feature = "validation")]
-                OnDeviceModelEngine::AionInstruct => crate::aion::prepare(&cancel),
+                OnDeviceModelEngine::AionInstruct => {
+                    crate::aion::prepare(&cancel, setup.as_deref())
+                }
                 #[cfg(not(feature = "validation"))]
                 OnDeviceModelEngine::AionInstruct => {
                     Err(wfdiag_native_ai_provider::PREVIEW_DISABLED.into())
                 }
-                OnDeviceModelEngine::PhiSilica => crate::runtime::prepare_cached_phi(&cancel),
+                OnDeviceModelEngine::PhiSilica => {
+                    crate::runtime::prepare_cached_phi(&cancel, setup.as_deref())
+                }
             }
         })
         .await
@@ -27,7 +88,7 @@ pub async fn prepare_ondevice(
     }
     #[cfg(not(windows))]
     {
-        let _ = (engine, cancel);
+        let _ = (engine, cancel, setup);
         Err("On-device AI requires Windows".into())
     }
 }

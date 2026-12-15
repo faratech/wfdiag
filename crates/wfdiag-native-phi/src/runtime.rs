@@ -628,7 +628,7 @@ fn retail_state() -> Result<crate::windows_ai_bindings::AIFeatureReadyState, u32
 #[cfg(windows)]
 fn prepare_phi_runtime(
     is_cancelled: &dyn Fn() -> bool,
-    provision: bool,
+    setup: Option<&(dyn Fn(crate::PreparationStage) + Send + Sync)>,
 ) -> Result<WinRtApartment, String> {
     use crate::windows_ai_bindings::{
         AIFeatureReadyResultState, AIFeatureReadyState, LanguageModel,
@@ -641,7 +641,13 @@ fn prepare_phi_runtime(
     }
     let apartment = enter_winrt_apartment();
     let mut state = retail_state().map_err(runtime_error)?;
-    if state == AIFeatureReadyState::NotReady && provision {
+    if state == AIFeatureReadyState::NotReady
+        && let Some(progress) = setup
+    {
+        progress(crate::PreparationStage::Provisioning);
+        if is_cancelled() {
+            return Err("Windows AI preparation cancelled.".into());
+        }
         let operation = LanguageModel::EnsureReadyAsync()
             .map_err(|e| runtime_error(e.code().0.cast_unsigned()))?;
         let result = wait_for_async_with_progress_blocking_timeout(
@@ -1074,37 +1080,28 @@ fn log_phi_silica(msg: &str) {
 }
 
 #[cfg(windows)]
-pub(super) fn prepare_cached_phi(cancel: &dyn Fn() -> bool) -> Result<(), String> {
-    let _apartment = prepare_phi_runtime(cancel, false)?;
-    let mut cached = cached_model_guard();
+pub(super) fn prepare_cached_phi(
+    cancel: &dyn Fn() -> bool,
+    setup: Option<&(dyn Fn(crate::PreparationStage) + Send + Sync)>,
+) -> Result<(), String> {
+    // A second download must never queue behind an ongoing request. Take
+    // the guard before rechecking the live readiness result.
+    let mut cached = try_cached_model_guard()
+        .ok_or("Windows AI is busy. Wait for the current request and try again.")?;
+    let _apartment = prepare_phi_runtime(cancel, setup)?;
+    if cancel() {
+        return Err("Windows AI preparation cancelled.".into());
+    }
+    if let Some(progress) = setup {
+        progress(crate::PreparationStage::Loading);
+    }
     ensure_cached_model_locked(&mut cached, cancel)
 }
 
-/// Ensure the Windows AI model is ready
-#[cfg(windows)]
+/// Load only an already installed model. Setup uses the explicit provisioning
+/// port, keeping every inferred and automatic route download-free.
 pub async fn ensure_phi_silica_ready() -> Result<(), String> {
-    use tokio::task::spawn_blocking;
-
-    spawn_blocking(|| {
-        log_phi_silica("=== ensure_phi_silica_ready called ===");
-        let mut cached = cached_model_guard();
-        // The guard keeps this thread in the WinRT apartment until the closure
-        // returns (#191).
-        let _apartment = prepare_phi_runtime(&|| false, true)?;
-        ensure_cached_model_locked(&mut cached, &|| false)?;
-        log_phi_silica("Windows AI runtime and cached model are ready");
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task join error: {e}"))?
-}
-
-#[cfg(not(windows))]
-pub async fn ensure_phi_silica_ready() -> Result<(), String> {
-    Err(PhiError::PlatformNotSupported {
-        operation: "Windows AI".to_string(),
-    }
-    .into())
+    crate::prepare_ondevice(OnDeviceModelEngine::PhiSilica, || false).await
 }
 
 /// Ask the installed Phi runtime how much of this exact prompt fits. This is
@@ -1122,7 +1119,7 @@ pub async fn measure_prompt_fit(prompt: &str) -> Result<PhiPromptFit, String> {
     let prompt = prompt.to_string();
     tokio::task::spawn_blocking(move || {
         let mut cached = cached_model_guard();
-        let _apartment = prepare_phi_runtime(&|| false, false)?;
+        let _apartment = prepare_phi_runtime(&|| false, None)?;
         ensure_cached_model_locked(&mut cached, &|| false)?;
         let result =
             prompt_fit_for_model(cached.as_ref().expect("cached model initialized"), &prompt);
@@ -1389,7 +1386,7 @@ pub(crate) async fn generate_response_streaming(
         // #205: model preparation and creation can take minutes on a cold
         // runtime, so the turn's cancellation reaches them too — not just the
         // generation call below.
-        let _apartment = prepare_phi_runtime(&is_cancelled, false)?;
+        let _apartment = prepare_phi_runtime(&is_cancelled, None)?;
         ensure_cached_model_locked(&mut cached, &is_cancelled)?;
         let Some(model) = cached.as_ref() else {
             return Err(GenerationFailure::runtime(

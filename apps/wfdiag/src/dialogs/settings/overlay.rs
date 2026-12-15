@@ -80,7 +80,9 @@ impl SettingsDialog {
             })
         };
         let settings_editable = !self.loading && !self.saving && !self.subscription_install_busy;
-        let settings_can_save = settings_editable && (env.deterministic_visual || engine_running);
+        let settings_can_save = settings_editable
+            && !self.ondevice_setup.busy()
+            && (env.deterministic_visual || engine_running);
         let settings_phi_gate = ondevice_preference_gate(
             &self.draft.preferred_ai_provider,
             provider_status,
@@ -129,6 +131,19 @@ impl SettingsDialog {
                 env.deterministic_visual,
                 self.provider_setup_index,
                 self.provider_catalogs.get(self.provider_setup_index),
+                if self.provider_setup_index == 0 {
+                    crate::dialogs::settings::view::ondevice_setup_view(
+                        env.palette,
+                        &self.ondevice_setup,
+                        provider_status,
+                        status_loading,
+                        settings_editable && engine_running,
+                        epoch,
+                        vc,
+                    )
+                } else {
+                    crate::widgets::chrome::empty_view()
+                },
                 crate::dialogs::settings::view::chatgpt_accounts_view(
                     env.palette,
                     &self.chatgpt,

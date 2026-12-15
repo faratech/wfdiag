@@ -25,7 +25,10 @@ mod aion;
 mod ondevice;
 #[cfg(any(windows, test))]
 mod stream;
-pub use ondevice::{generate_ondevice_response, prepare_ondevice};
+pub use ondevice::{
+    OnDeviceSetupBackend, PreparationProgress, PreparationStage, generate_ondevice_response,
+    prepare_ondevice,
+};
 
 // WinRT/COM work lives here; unsafe is scoped to this module and the
 // package-identity probe below.
@@ -104,8 +107,10 @@ impl PhiChatProvider {
 
 impl ChatProvider for PhiChatProvider {
     fn preparation_label(&self) -> Option<&str> {
-        (self.engine == OnDeviceModelEngine::AionInstruct)
-            .then_some("Preparing Aion Instruct. First use can take several minutes.")
+        Some(match self.engine {
+            OnDeviceModelEngine::PhiSilica => "Loading Windows AI on this device…",
+            OnDeviceModelEngine::AionInstruct => "Checking the developer model…",
+        })
     }
 
     fn prepare(

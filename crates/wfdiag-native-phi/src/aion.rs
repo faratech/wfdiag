@@ -79,13 +79,25 @@ fn model_lock(
     }
 }
 
-pub(crate) fn prepare(cancel: &dyn Fn() -> bool) -> Result<(), String> {
+pub(crate) fn prepare(
+    cancel: &dyn Fn() -> bool,
+    setup: Option<&(dyn Fn(crate::PreparationStage) + Send + Sync)>,
+) -> Result<(), String> {
     let _apartment = enter_winrt_apartment();
-    let mut cached = model_lock(cancel)?;
+    let mut cached = MODEL
+        .try_lock()
+        .map_err(|_| "The preview model is busy. Try again shortly.")?;
     if cached.is_some() {
         return Ok(());
     }
+    // The preview framework can fetch a WinML execution provider on first
+    // creation. Never start it from a probe, fallback or ordinary turn.
+    let progress = setup.ok_or("Prepare the developer preview in Settings > Providers first.")?;
     prerequisites()?;
+    if cancel() {
+        return Err("Aion model preparation cancelled.".into());
+    }
+    progress(crate::PreparationStage::Loading);
     let op = LanguageModel::CreateAsync().map_err(|e| format!("Cannot load Aion: {e}. {SETUP}"))?;
     let info: IAsyncInfo = op.cast().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + LOAD_TIMEOUT;

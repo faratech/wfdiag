@@ -212,6 +212,9 @@ impl WfdiagShell {
             // ---- providers -----------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::PROVIDERS) {
                 self.settings
+                    .ondevice_setup
+                    .clone_from(&snapshot.provider_setup.ondevice_setup);
+                self.settings
                     .chatgpt
                     .clone_from(&snapshot.provider_setup.chatgpt);
                 self.ai.chatgpt.clone_from(&snapshot.provider_setup.chatgpt);

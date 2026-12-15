@@ -174,10 +174,17 @@ impl WfdiagShell {
         self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
         window::set_close_to_tray(self.shell.settings.close_to_tray);
         self.settings.save_error = None;
+        let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
         self.settings.open = false;
         self.cancel_provider_model_request();
         self.cancel_subscription_auth();
         self.cancel_subscription_install();
+    }
+
+    fn windows_ai_action(&mut self, command: AppCommand) {
+        let outcome = self.dispatch(command);
+        self.settings.save_error = outcome.rejection().map(rejection_text);
+        self.report_rejection(&outcome);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -197,6 +204,18 @@ impl WfdiagShell {
             SettingsDialogAction::Cancel => self.cancel_settings(epoch),
             SettingsDialogAction::Save => self.request_settings_save(epoch),
             _ if self.settings.loading || self.settings.saving => {}
+            SettingsDialogAction::ReviewWindowsAi(engine) => {
+                self.windows_ai_action(AppCommand::ReviewOnDeviceSetup(engine))
+            }
+            SettingsDialogAction::ConfirmWindowsAi(engine) => {
+                self.windows_ai_action(AppCommand::ConfirmOnDeviceSetup(engine))
+            }
+            SettingsDialogAction::CancelWindowsAi => {
+                self.windows_ai_action(AppCommand::CancelOnDeviceSetup)
+            }
+            SettingsDialogAction::CheckWindowsAi => {
+                self.windows_ai_action(AppCommand::RequestProviderStatus)
+            }
             SettingsDialogAction::ThemeSelectionChanged(Some(index)) => {
                 self.shell.theme = match index {
                     0 => WindowTheme::System,
@@ -368,8 +387,14 @@ impl WfdiagShell {
     }
 
     pub(crate) fn request_settings_save(&mut self, epoch: u64) {
-        if !self.settings_dialog_is_current(epoch) {
+        if !self.settings_dialog_is_current(epoch) || self.settings.ondevice_setup.busy() {
             return;
+        }
+        if matches!(
+            self.settings.ondevice_setup,
+            wfdiag_app::snapshot_ai::OnDeviceSetup::Review(_)
+        ) {
+            let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
         }
         let gate = ondevice_preference_gate(
             &self.settings.draft.preferred_ai_provider,

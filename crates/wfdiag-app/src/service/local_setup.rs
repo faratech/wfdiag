@@ -40,8 +40,9 @@ impl AppService {
         self.queue.mark_changes(SnapshotChanges::PROVIDERS);
     }
 
-    fn can_switch_assistant(&self) -> bool {
-        self.snapshot.ai.review.is_none()
+    pub(super) fn can_switch_assistant(&self) -> bool {
+        !self.snapshot.provider_setup.ondevice_setup.busy()
+            && self.snapshot.ai.review.is_none()
             && self.chat_pending.is_none()
             && self.chat_consent.is_none()
             && self.pending_intent.is_none()

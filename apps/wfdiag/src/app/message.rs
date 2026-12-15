@@ -47,6 +47,10 @@ pub(crate) enum SettingsDialogAction {
     AssistantMayRunSafeFixesChanged(bool),
     CodexCliPathChanged(String),
     CodexModelSelectionChanged(Option<usize>),
+    ReviewWindowsAi(wfdiag_native_phi::OnDeviceModelEngine),
+    ConfirmWindowsAi(wfdiag_native_phi::OnDeviceModelEngine),
+    CancelWindowsAi,
+    CheckWindowsAi,
     ProviderSetupSelectionChanged(Option<usize>),
     ProviderModelSelectionChanged(Option<usize>),
     ProviderTextChanged(usize, String),
@@ -69,6 +73,10 @@ impl SettingsDialogAction {
                 | Self::CloudFallbackSelectionChanged(None)
                 | Self::CodexModelSelectionChanged(None)
                 | Self::ProviderModelSelectionChanged(None)
+                | Self::ReviewWindowsAi(_)
+                | Self::ConfirmWindowsAi(_)
+                | Self::CancelWindowsAi
+                | Self::CheckWindowsAi
                 | Self::ProviderSetupSelectionChanged(_)
                 | Self::MaxConcurrentTasksChanged(None)
                 | Self::Cancel

@@ -22,6 +22,7 @@
 mod ai;
 mod cases;
 mod local_setup;
+mod ondevice_setup;
 mod performance;
 mod review;
 
@@ -178,6 +179,7 @@ enum Internal {
         scan_id: Option<String>,
         payload: HistoryPayload,
     },
+    OnDeviceSetup(ondevice_setup::Reply),
     Setup(local_setup::Reply),
     RecordingExpired(RequestId),
     RecordingEvents {
@@ -292,6 +294,7 @@ pub struct AppService {
     cases: cases::CaseState,
     provider_status_request: Option<RequestId>,
     ollama_models_request: Option<RequestId>,
+    ondevice_setup: ondevice_setup::SetupState,
     local_setup: local_setup::SetupState,
     subscription_accounts_request: Option<RequestId>,
     /// The last sign-in requirement announced, so a refresh that changes
@@ -427,6 +430,7 @@ impl AppService {
             cases: cases::CaseState::default(),
             provider_status_request: None,
             ollama_models_request: None,
+            ondevice_setup: ondevice_setup::SetupState::default(),
             local_setup: local_setup::SetupState::default(),
             subscription_accounts_request: None,
             last_sign_in_requirement: None,
@@ -490,20 +494,28 @@ impl AppService {
         if self.terminating && !matches!(command, AppCommand::Shutdown) {
             return DispatchOutcome::Rejected(RejectReason::Terminating);
         }
-        if wfdiag_native_ai_provider::retired_preview(&self.snapshot.settings.preferred_ai_provider)
-            && matches!(
-                command,
-                AppCommand::ChatSend { .. }
-                    | AppCommand::GenerateReport { .. }
-                    | AppCommand::AnalyzeDiagnostic { .. }
-                    | AppCommand::PrioritizeIssues { .. }
-                    | AppCommand::GenerateFixPlan
-                    | AppCommand::ReviewAiRequest { accepted: true }
-            )
-        {
-            return DispatchOutcome::Rejected(RejectReason::NotReady {
-                detail: wfdiag_native_ai_provider::PREVIEW_DISABLED.into(),
-            });
+        if matches!(
+            command,
+            AppCommand::ChatSend { .. }
+                | AppCommand::GenerateReport { .. }
+                | AppCommand::AnalyzeDiagnostic { .. }
+                | AppCommand::PrioritizeIssues { .. }
+                | AppCommand::GenerateFixPlan
+                | AppCommand::ReviewAiRequest { accepted: true }
+        ) {
+            if wfdiag_native_ai_provider::retired_preview(
+                &self.snapshot.settings.preferred_ai_provider,
+            ) {
+                return DispatchOutcome::Rejected(RejectReason::NotReady {
+                    detail: wfdiag_native_ai_provider::PREVIEW_DISABLED.into(),
+                });
+            }
+            if self.snapshot.provider_setup.ondevice_setup.busy() {
+                return DispatchOutcome::Rejected(RejectReason::Busy {
+                    detail: "Wait for Windows AI preparation or cancel it in Settings > Providers."
+                        .into(),
+                });
+            }
         }
         self.queue.mark_changes(match &command {
             AppCommand::StartRecording
@@ -546,7 +558,10 @@ impl AppService {
             | AppCommand::SaveSettings { .. }
             | AppCommand::UpdateSetting { .. }
             | AppCommand::ProviderCredential { .. } => crate::SnapshotChanges::SETTINGS,
-            AppCommand::PrepareLocalSetup
+            AppCommand::ReviewOnDeviceSetup(_)
+            | AppCommand::ConfirmOnDeviceSetup(_)
+            | AppCommand::CancelOnDeviceSetup
+            | AppCommand::PrepareLocalSetup
             | AppCommand::ConfirmLocalSetup
             | AppCommand::CancelLocalSetup
             | AppCommand::UndoLocalSetup
@@ -644,6 +659,9 @@ impl AppService {
             AppCommand::RequestProcessDetail { pid } => self.request_process_detail(pid),
 
             AppCommand::ChatGptAccount(command) => self.chatgpt_account(command),
+            AppCommand::ReviewOnDeviceSetup(engine) => self.review_ondevice_setup(engine),
+            AppCommand::ConfirmOnDeviceSetup(engine) => self.confirm_ondevice_setup(engine),
+            AppCommand::CancelOnDeviceSetup => self.cancel_ondevice_setup(),
             AppCommand::PrepareLocalSetup => self.prepare_local_setup(),
             AppCommand::ConfirmLocalSetup => self.confirm_local_setup(),
             AppCommand::CancelLocalSetup => self.cancel_local_setup(),
@@ -797,6 +815,7 @@ impl AppService {
             cancel.cancel();
         }
         self.local_setup.cancel();
+        self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
         self.terminating = true;
         let ai_stopped_within_budget = self.workers.stop_ai();
@@ -873,6 +892,7 @@ impl AppService {
             cancel.cancel();
         }
         self.local_setup.cancel();
+        self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
         self.terminating = true;
         self.snapshot.terminating = true;
@@ -2390,6 +2410,7 @@ impl AppService {
                 scan_id,
                 payload,
             } => self.apply_history_reply(request, kind, scan_id, payload),
+            Internal::OnDeviceSetup(reply) => self.apply_ondevice_setup(reply),
             Internal::Setup(reply) => self.apply_local_setup(reply),
             Internal::RecordingExpired(request) => self.recording_expired(request),
             Internal::RecordingEvents { request, events } => self.recording_events(request, events),

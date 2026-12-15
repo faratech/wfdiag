@@ -263,6 +263,12 @@ pub enum AppCommand {
     // ---- providers -----------------------------------------------------
     /// Refresh AI provider availability.
     RequestProviderStatus,
+    /// Review installing/loading a Windows AI model. No model is loaded yet.
+    ReviewOnDeviceSetup(wfdiag_native_phi::OnDeviceModelEngine),
+    /// Consent applies only to the reviewed model.
+    ConfirmOnDeviceSetup(wfdiag_native_phi::OnDeviceModelEngine),
+    /// Decline or stop preparing Windows AI.
+    CancelOnDeviceSetup,
     /// Check machine resources and prepare a local setup proposal.
     PrepareLocalSetup,
     /// Accept the current proposal. The UI cannot supply a download URL or model id.

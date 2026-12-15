@@ -360,6 +360,7 @@ pub fn windows_ports_with(
                 .unwrap_or_else(|_| StaticCurrentVersion::parse("0.0.0").expect("valid semver")),
         ),
         provider_backend,
+        ondevice_setup: Arc::new(wfdiag_native_phi::WindowsPhiStatusSource),
         ollama_setup: Arc::new(wfdiag_native_ai_chat::ollama_setup::LocalBackend::new(
             wfdiag_native_monitor::local_capacity,
         )),

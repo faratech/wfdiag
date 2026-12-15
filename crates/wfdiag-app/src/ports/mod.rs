@@ -160,6 +160,8 @@ pub struct AppPorts {
     pub current_version: Arc<dyn CurrentVersionProvider>,
     /// Probes and mutates AI provider selection.
     pub provider_backend: Arc<dyn ProviderManagementBackend>,
+    /// Windows component acquisition requires a confirmed on-device review.
+    pub ondevice_setup: Arc<dyn wfdiag_native_phi::OnDeviceSetupBackend>,
     /// Explicitly requested local model setup. No installer runs at startup.
     pub ollama_setup: Arc<dyn wfdiag_native_ai_chat::ollama_setup::Backend>,
     /// Starts live system monitoring.

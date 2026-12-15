@@ -210,9 +210,41 @@ pub enum LocalSetup {
     Notice(String),
 }
 
+/// The Windows AI workflow owns its reviewed target. A confirmation is
+/// valid only while the corresponding review is current.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OnDeviceSetup {
+    /// No reviewed setup.
+    #[default]
+    Idle,
+    /// Waiting for approval of a possible download.
+    Review(wfdiag_native_phi::OnDeviceModelEngine),
+    /// Windows is working on the selected engine.
+    Running(
+        wfdiag_native_phi::OnDeviceModelEngine,
+        wfdiag_native_phi::PreparationStage,
+    ),
+    /// A cancellation was sent to the active worker.
+    Cancelling(wfdiag_native_phi::OnDeviceModelEngine),
+    /// Loading finished. Current availability still comes from the live probe.
+    Loaded(wfdiag_native_phi::OnDeviceModelEngine),
+    /// Cancellation or an actionable error. A retry requires fresh approval.
+    Notice(wfdiag_native_phi::OnDeviceModelEngine, String),
+}
+
+impl OnDeviceSetup {
+    /// Whether the worker owns the setup slot.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        matches!(self, Self::Running(..) | Self::Cancelling(_))
+    }
+}
+
 /// The provider-setup read model.
 #[derive(Clone, Debug, Default)]
 pub struct ProviderSetupSnapshot {
+    /// Explicit preparation is independent of the selected provider.
+    pub ondevice_setup: OnDeviceSetup,
     /// Optional local setup is independent of subscription CLI installation.
     pub local_setup: LocalSetup,
     /// Native `ChatGPT` registrations; credentials never enter this read model.

@@ -47,6 +47,7 @@ impl SettingsSection {
 /// Everything the Settings dialog renders.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct SettingsDialog {
+    pub(crate) ondevice_setup: wfdiag_app::snapshot_ai::OnDeviceSetup,
     pub(crate) chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     pub(crate) open: bool,
     /// The section the rail has selected (view state only; never persisted).
@@ -80,6 +81,7 @@ impl SettingsDialog {
     /// The first frame's dialog, before anything is edited.
     pub(crate) fn new(defaults: AppSettings, open: bool, provider_setup_index: usize) -> Self {
         Self {
+            ondevice_setup: Default::default(),
             chatgpt: Default::default(),
             open,
             section: SettingsSection::default(),

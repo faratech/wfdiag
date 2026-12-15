@@ -877,6 +877,8 @@ impl ElevationPort for MockElevation {
 /// Every mock, with the handles a test needs to script and inspect them.
 #[derive(Clone)]
 pub struct MockPorts {
+    /// Offline Windows AI setup, separate from the local server installer.
+    pub ondevice_setup: MockOnDeviceSetup,
     /// Controlled setup backend, always offline.
     pub ollama_setup: MockSetup,
     /// The scripted diagnostic executor.
@@ -920,6 +922,7 @@ impl MockPorts {
     #[must_use]
     pub fn new() -> Self {
         let bundle = Self {
+            ondevice_setup: MockOnDeviceSetup::default(),
             ollama_setup: MockSetup::default(),
             executor: ScriptedExecutor::default(),
             system: MockSystemProvider::default(),
@@ -952,6 +955,7 @@ impl MockPorts {
     #[must_use]
     pub fn to_ports(&self) -> AppPorts {
         AppPorts {
+            ondevice_setup: Arc::new(self.ondevice_setup.clone()),
             ollama_setup: Arc::new(self.ollama_setup.clone()),
             diagnostics: Arc::new(self.executor.clone()),
             system: Arc::new(self.system.clone()),
@@ -1003,6 +1007,51 @@ pub fn device_review_ports() -> AppPorts {
     let mut ports = mocks.into_ports();
     ports.ai.actions = Arc::new(super::ai::DeviceReviewActions);
     ports
+}
+
+/// Test backend for an explicitly approved Windows AI download.
+#[derive(Clone, Default)]
+pub struct MockOnDeviceSetup {
+    runs: Arc<Mutex<Vec<wfdiag_native_phi::OnDeviceModelEngine>>>,
+    /// Leave a worker pending until cancellation.
+    pub hold: bool,
+    /// Script a platform failure on the first run.
+    pub fail_once: bool,
+}
+
+impl MockOnDeviceSetup {
+    /// Engines submitted after confirmation, in order.
+    #[must_use]
+    pub fn runs(&self) -> Vec<wfdiag_native_phi::OnDeviceModelEngine> {
+        lock(&self.runs).clone()
+    }
+}
+
+impl wfdiag_native_phi::OnDeviceSetupBackend for MockOnDeviceSetup {
+    fn provision(
+        &self,
+        engine: wfdiag_native_phi::OnDeviceModelEngine,
+        progress: wfdiag_native_phi::PreparationProgress,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> wfdiag_native_ai_provider::BackendFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let first = {
+                let mut runs = lock(&self.runs);
+                runs.push(engine);
+                runs.len() == 1
+            };
+            progress(wfdiag_native_phi::PreparationStage::Provisioning);
+            if self.hold {
+                cancel.cancelled().await;
+                return Err("Cancelled".into());
+            }
+            if self.fail_once && first {
+                return Err("Windows Update failed.".into());
+            }
+            progress(wfdiag_native_phi::PreparationStage::Loading);
+            Ok(())
+        })
+    }
 }
 
 /// An in-memory local assistant installer. No network or child processes.
