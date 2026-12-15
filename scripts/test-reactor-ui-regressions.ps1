@@ -22,6 +22,22 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot "lib\ReactorUia.psm1") -Force
 Add-Type -AssemblyName System.Windows.Forms
+if (-not ("WfdiagInputOwner" -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WfdiagInputOwner {
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    public static uint ForegroundProcess() {
+        IntPtr window = GetForegroundWindow();
+        uint pid = 0;
+        if (window != IntPtr.Zero) GetWindowThreadProcessId(window, out pid);
+        return pid;
+    }
+}
+'@
+}
 
 $resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
 if (-not (Test-Path -LiteralPath $OutputDirectory)) {
@@ -56,6 +72,8 @@ $evidence = [ordered]@{
     suite = "ui-regressions"
     overlapTolerancePixels = $OverlapTolerancePixels
     commandPalette = [ordered]@{}
+    keyboardValidation = "unverified"
+    keyboardInputBatches = 0
     keyboardShortcuts = [ordered]@{}
     networkConnections = [ordered]@{}
     gracefulClose = $null
@@ -377,7 +395,12 @@ function Send-ReactorKeys {
     if ($null -eq $focused -or $focused.Current.ProcessId -ne $Process.Id) {
         throw "The candidate does not have keyboard focus. No keys were sent."
     }
+    if ([WfdiagInputOwner]::ForegroundProcess() -ne $Process.Id) {
+        $evidence.keyboardValidation = "unverified"
+        throw "Foreground ownership is unavailable. No keys were sent."
+    }
     [Windows.Forms.SendKeys]::SendWait($Keys)
+    $evidence.keyboardInputBatches++
     if ($WaitMilliseconds -gt 0) {
         Start-Sleep -Milliseconds $WaitMilliseconds
     }
@@ -686,7 +709,8 @@ function Invoke-CommandPaletteRegression {
             -Deadline (Get-Date).AddSeconds(3)
         $evidence.commandPalette.preOpenFocus = $focused
         if (-not $focused.passed) {
-            $failures.Add("Command Palette precondition could not focus the Open Settings button.")
+            $evidence.keyboardValidation = "unverified"
+            throw "Command Palette precondition could not focus the Open Settings button. No keys were sent."
         }
 
         Send-ReactorKeys -Process $Process -Keys "^k"
@@ -1199,9 +1223,14 @@ try {
     $root = Get-ReactorUiaRoot -Process $process
 
     try {
+        $previousFailures = $failures.Count
         Invoke-CommandPaletteRegression -Root $root -Process $process
+        if ($evidence.keyboardInputBatches -gt 0) {
+            $evidence.keyboardValidation = if ($failures.Count -eq $previousFailures) { "passed" } else { "failed" }
+        }
     }
     catch {
+        $evidence.keyboardValidation = "unverified"
         $failures.Add("Command Palette regression flow failed: $($_.Exception.Message)")
     }
     Assert-CandidateRunning

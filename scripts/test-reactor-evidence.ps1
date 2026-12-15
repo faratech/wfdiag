@@ -74,6 +74,50 @@ try {
         $header[68] = 0x64
         $header[69] = if ($arch -eq "x64") { 0x86 } else { 0xaa }
         [IO.File]::WriteAllBytes($exe, $header)
+        $binary = Get-WfdiagBinaryIdentity -Executable $exe
+        foreach ($layout in Get-WfdiagRoadmapLayouts) {
+            $path = Join-Path $root ("guided-{0}-{1}.json" -f $layout.key, $arch)
+            $check = { Assert-WfdiagRoadmapEvidence -Path $path -Layout $layout -Binary $binary }
+            Assert-Rejected $check "Missing guided-flow evidence"
+            $profiles = @("Audio or Bluetooth")
+            if ($layout.allProfiles) {
+                $profiles += @("Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
+                    "Printer problems", "Slow startup", "Security concerns", "My PC is slow",
+                    "Crashes or freezing", "Games or graphics", "Low disk space", "Check everything")
+            }
+            $mock = [ordered]@{
+                applicationVersion = $version
+                binary = $binary
+                viewport = @($layout.width, $layout.height)
+                theme = $layout.theme
+                profiles = $profiles
+                health = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
+                features = @("12 choices plus quick and full actions", "Simplified and advanced views",
+                    "Targeted recheck", "Private note and symptom state", "Reliability timeline",
+                    "Edited forum draft preview", "Review and cancel public and support sharing",
+                    "Offline assistant review", "Recording and mark linked to case", "Opt-in and opt-out pressure alerts")
+                complete = $true
+                gracefulClose = $true
+                crashCount = 0
+            }
+            $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
+            & $check
+            foreach ($bad in @(
+                @("complete", "false", "incomplete or did not close"),
+                @("crashCount", 1, "incomplete or did not close"),
+                @("gracefulClose", $false, "incomplete or did not close"),
+                @("applicationVersion", "0.0.0", "match the candidate"),
+                @("theme", "wrong", "requested layout"),
+                @("features", @("Targeted recheck"), "coverage is incomplete"),
+                @("binary", [pscustomobject]@{architecture=$arch; executableSha256="bad"}, "match the candidate")
+            )) {
+                $old = $mock[$bad[0]]
+                $mock[$bad[0]] = $bad[1]
+                $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
+                Assert-Rejected $check $bad[2]
+                $mock[$bad[0]] = $old
+            }
+        }
         $app = Get-WfdiagStoreApplication -Architecture $arch
         if ($app.Aumid -cne "$family!App" -or $app.Evidence.binary.architecture -cne $arch) {
             throw "Incorrect application identity."

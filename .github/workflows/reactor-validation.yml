@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       run-ui-suites:
-        description: "Include synthetic scan review, remediation review and the selected provider tests"
+        description: "Include guided troubleshooting, synthetic scan review, remediation review and selected provider tests"
         type: boolean
         default: true
       run-live-providers:
@@ -95,6 +95,14 @@ jobs:
         shell: powershell
         run: |
           .\scripts\test-reactor-scan-review.ps1 -Executable $env:EXE -OutputDirectory "validation-reports\scan-review"
+
+      - name: Guided troubleshooting in wide light and compact dark layouts
+        id: roadmap
+        continue-on-error: true
+        if: ${{ inputs.run-ui-suites }}
+        shell: powershell
+        run: |
+          .\scripts\validate-reactor.ps1 -Suite roadmap -Executable $env:EXE -ExpectedArchitecture "${{ matrix.arch }}" -ReportsRoot "validation-reports\roadmap"
 
       - name: Hermetic AI flow validation
         id: hermetic
@@ -173,6 +181,7 @@ jobs:
           BUILD: ${{ steps.build.outcome }}
           PROBE: ${{ steps.probe.outcome }}
           SCAN: ${{ steps.scan.outcome }}
+          ROADMAP: ${{ steps.roadmap.outcome }}
           HERMETIC: ${{ steps.hermetic.outcome }}
           SYSTEM_CHECK: ${{ steps.system.outcome }}
           CHAT: ${{ steps.chat.outcome }}
@@ -184,6 +193,7 @@ jobs:
             hermetic = $env:HERMETIC; liveSystem = $env:SYSTEM_CHECK
           }
           $optional = [ordered]@{
+            roadmap = $env:ROADMAP
             scan = $env:SCAN; chat = $env:CHAT; report = $env:REPORT; remediation = $env:REMEDIATION
           }
           $failures = @()

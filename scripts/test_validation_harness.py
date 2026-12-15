@@ -117,12 +117,33 @@ class ValidationHarnessContractTest(unittest.TestCase):
                 "live-system",
                 "about",
                 "flows",
+                "roadmap",
                 "visual",
                 "x64",
                 "readiness",
                 "gates",
             },
         )
+
+    def test_guided_layouts_are_checked_and_required_by_the_hosted_summary(self):
+        runner = _source("validate-reactor.ps1")
+        helpers = _source("lib/ReactorEvidence.psm1")
+        workflow = (SCRIPTS.parent / ".github/workflows/reactor-validation.yml").read_text()
+        self.assertIn('if ($Suite -contains "roadmap")', runner)
+        self.assertIn('Assert-WfdiagRoadmapEvidence -Path $path', runner)
+        self.assertIn('$summary.failures.Add("$name failed.', runner)
+        self.assertIn('width = 1360; height = 950; allProfiles = $true', helpers)
+        self.assertIn('width = 780; height = 720; allProfiles = $false', helpers)
+        self.assertIn("id: roadmap", workflow)
+        self.assertIn("-Suite roadmap -Executable", workflow)
+        self.assertIn("steps.roadmap.outcome", workflow)
+        self.assertIn("roadmap = $env:ROADMAP", workflow)
+        self.assertIn('$selected -and $check.Value -ne "success"', workflow)
+        keyboard = _source("test-reactor-ui-regressions.ps1")
+        self.assertIn('keyboardValidation = "unverified"', keyboard)
+        self.assertLess(keyboard.index("[WfdiagInputOwner]::ForegroundProcess()"),
+                        keyboard.index("[Windows.Forms.SendKeys]::SendWait("))
+        self.assertIn('$focused.Current.ProcessId -ne $Process.Id', keyboard)
 
     def test_visual_validation_uses_only_report_local_manifest(self):
         source = _source("validate-reactor.ps1")
