@@ -1467,3 +1467,5 @@ mod tests {
         });
     }
 }
+
+pub mod ollama_setup;

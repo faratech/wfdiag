@@ -24,6 +24,7 @@ mod provider_config;
 mod subscription_auth;
 mod subscription_catalog;
 mod subscription_install;
+pub use subscription_install::ollama_setup;
 
 // Off-UI worker runtimes plus the pure tool text and JSON envelopes a host
 // binds to its own domain types.

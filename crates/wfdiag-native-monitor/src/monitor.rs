@@ -1617,6 +1617,21 @@ fn get_cpu_frequency_uncached() -> u64 {
 // MEMORY
 // ============================================================================
 
+/// Physical RAM and available bytes on the requested local volume. Called
+/// by explicit setup preflight even when Live Monitor is paused.
+#[must_use]
+pub fn local_capacity(directory: &std::path::Path) -> (u64, Option<u64>) {
+    use std::os::windows::ffi::OsStrExt;
+    let total = get_memory_info().0;
+    let path: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0u64;
+    // SAFETY: the input is null-terminated and only available is written.
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&raw mut available), None, None) }
+            .is_ok();
+    (total, ok.then_some(available))
+}
+
 fn get_memory_info() -> (u64, u64, u64, u64, u64) {
     let mut mem_status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
