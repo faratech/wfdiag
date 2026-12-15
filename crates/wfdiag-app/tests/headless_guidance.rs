@@ -1335,3 +1335,87 @@ fn declining_an_inconclusive_connection_retry_keeps_the_session_offline() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn partial_performance_sample_preserves_prior_memory_for_recovery() {
+    use wfdiag_native_issues::{IssueStatus, guidance::ChangeKind};
+    let mut h = boot_with("audit_memory", setup());
+    let complete = |v| {
+        TaskScript::ok(
+            serde_json::json!({
+                "cpu_performance":{"LoadPercentage":20}, "memory_performance":{"UsedPercent":v}
+            })
+            .to_string(),
+        )
+    };
+    let status = |h: &Harness| {
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .find(|i| i.id == "high_memory_usage")
+            .unwrap()
+            .status
+    };
+    let retry = || AppCommand::StartTargetedScan {
+        task_ids: vec!["performance".into()],
+    };
+    h.mocks.executor.script("performance", complete(97));
+    let id = scan(&mut h, start(Symptom::Slow));
+    assert_eq!(status(&h), IssueStatus::Detected);
+    let original = h.service.snapshot().guidance.current.as_ref().unwrap().at;
+
+    h.mocks.environment.advance(2000);
+    h.mocks.executor.script(
+        "performance",
+        TaskScript::ok(r#"{"cpu_performance":{"LoadPercentage":20}}"#),
+    );
+    assert_eq!(scan(&mut h, retry()), id);
+    assert_eq!(status(&h), IssueStatus::Unknown);
+
+    // Keep only the missing rule at its own time, even across several gaps.
+    h.mocks.environment.advance(2000);
+    assert_eq!(scan(&mut h, retry()), id);
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    let readings: Vec<_> = case
+        .last_readings
+        .iter()
+        .filter(|r| r.source == "performance")
+        .collect();
+    assert_eq!(readings.len(), 2);
+    assert_eq!(readings[0].at, original);
+    assert_eq!(
+        readings[0].states,
+        [("high_memory_usage".into(), IssueStatus::Detected)]
+    );
+    assert!(readings[1].at > original);
+    let coverage = case.rechecks.last().unwrap().coverage.as_ref().unwrap();
+    let detail = &coverage.notices(|id| Some(id.to_owned()))[0].detail;
+    assert!(detail.contains("High Memory Usage · detected"));
+    assert_eq!(detail.matches("High CPU Usage · clear").count(), 1);
+
+    h.mocks.environment.advance(2000);
+    h.mocks.executor.script("performance", complete(40));
+    assert_eq!(scan(&mut h, retry()), id);
+    assert_eq!(status(&h), IssueStatus::Ok);
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    let changes = &case.rechecks.last().unwrap().changes;
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.rule.as_deref() == Some("high_memory_usage")
+                && c.kind == ChangeKind::Resolved),
+        "Memory went from 97% to unknown to 40%, but the recovery is missing. Changes = {changes:?}"
+    );
+    assert_eq!(
+        case.last_readings
+            .iter()
+            .filter(|r| r.source == "performance")
+            .count(),
+        1
+    );
+    assert_eq!(scan(&mut h, retry()), id);
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert!(case.rechecks.last().unwrap().changes.is_empty());
+    h.shutdown(Duration::from_secs(2));
+}

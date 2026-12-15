@@ -157,6 +157,7 @@ pub fn trends(cases: &[&Case]) -> Vec<Trend> {
             let at = case
                 .last_readings
                 .iter()
+                .rev()
                 .find(|r| r.source == "battery_report")
                 .map_or(case.at, |r| r.at);
             let row = days

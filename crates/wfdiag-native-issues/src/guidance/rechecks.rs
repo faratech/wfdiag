@@ -12,6 +12,21 @@ pub struct Reading {
     pub states: Vec<(String, IssueStatus)>,
 }
 
+impl Reading {
+    /// A partial check can replace one rule without measuring its siblings.
+    /// Keep only the untouched states at the original time. The old combined
+    /// description could mention replaced metrics, so rebuild it from those states.
+    fn keep_unmeasured(&mut self, fresh: &Self) -> bool {
+        self.states
+            .retain(|(id, _)| !fresh.states.iter().any(|(measured, _)| measured == id));
+        if self.states.is_empty() {
+            return false;
+        }
+        self.text = state_labels(&self.states).collect::<Vec<_>>().join(" · ");
+        true
+    }
+}
+
 /// Task counts are mutually exclusive. A completed collector can still
 /// leave a rule undecidable. No private reading is part of the summary.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,20 +71,24 @@ impl Coverage {
                 } else {
                     format!("Couldn’t recheck · {name}")
                 };
-                let detail = self
+                let previous: Vec<_> = self
                     .previous
                     .iter()
-                    .find(|row| row.source == *id)
-                    .map_or_else(
-                        || "No earlier verified reading is available.".to_owned(),
-                        |row| {
-                            format!(
-                                "Previous reading · {} UTC · {}",
-                                row.at.format("%Y-%m-%d %H:%M:%S"),
-                                row.text
-                            )
-                        },
-                    );
+                    .rev()
+                    .filter(|row| row.source == *id)
+                    .map(|row| {
+                        format!(
+                            "Previous reading · {} UTC · {}",
+                            row.at.format("%Y-%m-%d %H:%M:%S"),
+                            row.text
+                        )
+                    })
+                    .collect();
+                let detail = if previous.is_empty() {
+                    "No earlier verified reading is available.".to_owned()
+                } else {
+                    previous.join("\n")
+                };
                 Some(CheckNotice {
                     id: id.clone(),
                     title,
@@ -124,6 +143,21 @@ fn known(rule: &RuleState) -> bool {
     matches!(rule.status, IssueStatus::Ok | IssueStatus::Detected)
 }
 
+fn state_labels(states: &[(String, IssueStatus)]) -> impl Iterator<Item = String> {
+    states.iter().map(|(id, status)| {
+        let title = catalog()
+            .iter()
+            .find(|r| r.id == id)
+            .map_or("Unknown check", |r| r.title);
+        let label = if *status == IssueStatus::Detected {
+            "detected"
+        } else {
+            "clear"
+        };
+        format!("{title} · {label}")
+    })
+}
+
 fn reading(
     source: &str,
     at: Timestamp,
@@ -137,16 +171,11 @@ fn reading(
         .take(3)
         .map(|item| format!("{} · {}", item.key, item.value))
         .collect();
-    let mut states = Vec::new();
-    for rule in relevant(source, rules).filter(|r| known(r)) {
-        let label = if rule.status == IssueStatus::Detected {
-            "detected"
-        } else {
-            "clear"
-        };
-        parts.push(format!("{} · {label}", rule.title()));
-        states.push((rule.id.clone(), rule.status));
-    }
+    let states: Vec<_> = relevant(source, rules)
+        .filter(|r| known(r))
+        .map(|rule| (rule.id.clone(), rule.status))
+        .collect();
+    parts.extend(state_labels(&states));
     (!parts.is_empty()).then(|| Reading {
         source: source.to_owned(),
         at,
@@ -175,7 +204,8 @@ impl Case {
                 }) {
                     coverage.comparable += 1;
                 }
-                self.last_readings.retain(|r| r.source != task);
+                self.last_readings
+                    .retain_mut(|r| r.source != task || (undecided && r.keep_unmeasured(&row)));
                 self.last_readings.push(row);
             }
             if undecided {
