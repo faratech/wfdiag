@@ -115,6 +115,8 @@ pub struct ProcessRow {
     pub cpu_time_secs: u64,
     /// Process start time, Unix seconds.
     pub start_time: i64,
+    /// Exact creation stamp. Never use rounded seconds to match a process.
+    pub creation_ticks: i64,
     /// Reported status.
     pub status: String,
     /// Thread count.
@@ -162,10 +164,30 @@ pub struct NetworkConnection {
 pub struct ProcessDetail {
     /// The process id the facts belong to.
     pub pid: u32,
+    /// Creation stamp from the same process handle as the path.
+    pub creation_ticks: i64,
     /// The full image path, when Windows exposes it.
     pub image_path: Option<String>,
     /// Windows refused to open the process (system or elevated process).
     pub access_denied: bool,
+}
+
+impl ProcessDetail {
+    /// A missing timestamp cannot authorize showing a program location.
+    #[must_use]
+    pub const fn matches(&self, pid: u32, creation_ticks: i64) -> bool {
+        self.pid == pid && creation_ticks > 0 && self.creation_ticks == creation_ticks
+    }
+}
+
+impl ProcessPage {
+    /// Return an unambiguous process lifetime for this page.
+    #[must_use]
+    pub fn creation_stamp(&self, pid: u32) -> Option<i64> {
+        let mut matches = self.items.iter().filter(|row| row.pid == pid);
+        let stamp = matches.next()?.creation_ticks;
+        (stamp > 0 && matches.next().is_none()).then_some(stamp)
+    }
 }
 
 /// Reply handle for one process's detail.

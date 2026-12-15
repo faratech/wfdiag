@@ -71,12 +71,19 @@ impl ProcessesScreen {
                     let _ = cx.dispatch(AppCommand::RequestProcessDetail { pid: identity.pid });
                 }
             }
-            ProcessesMsg::RevealSelected => {
-                if let Some(path) = self
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail.image_path.as_deref())
-                    .filter(|path| reveal_target_is_safe(path))
+            ProcessesMsg::RevealSelected(id) => {
+                if self.selected == Some(id)
+                    && self
+                        .page
+                        .as_ref()
+                        .and_then(|page| page.creation_stamp(id.pid))
+                        == Some(id.start_time)
+                    && let Some(path) = self
+                        .detail
+                        .as_ref()
+                        .filter(|detail| detail.matches(id.pid, id.start_time))
+                        .and_then(|detail| detail.image_path.as_deref())
+                        .filter(|path| reveal_target_is_safe(path))
                 {
                     cx.reveal_in_explorer(path.to_string());
                 }
@@ -201,8 +208,14 @@ impl ProcessesScreen {
                 self.error = None;
                 self.offset = page.offset;
                 self.selected = reconcile_process_selection_by(self.selected, &page.items, |row| {
-                    ProcessIdentity::new(row.pid, row.start_time)
+                    ProcessIdentity::new(row.pid, row.creation_ticks)
                 });
+                if !self
+                    .selected
+                    .is_some_and(|id| page.creation_stamp(id.pid) == Some(id.start_time))
+                {
+                    self.detail = None;
+                }
                 cx.status(format!(
                     "Process inventory · {} of {} shown",
                     page.items.len(),
@@ -210,7 +223,11 @@ impl ProcessesScreen {
                 ));
             }
             MonitorEvent::ProcessDetail(detail) => {
-                if self.selected.map(|selected| selected.pid) == Some(detail.pid) {
+                if self.selected.is_some_and(|selected| {
+                    selected.pid == detail.pid
+                        && (detail.image_path.is_none()
+                            || detail.matches(selected.pid, selected.start_time))
+                }) {
                     self.detail = Some((**detail).clone());
                 }
             }

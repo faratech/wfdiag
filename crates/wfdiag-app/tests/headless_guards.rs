@@ -266,6 +266,7 @@ fn live_monitoring_streams_samples_pages_and_connections() {
             npu_memory_mb: None,
             cpu_time_secs: 12,
             start_time: 1_699_999_000,
+            creation_ticks: 1_699_999_000,
             status: "Running".to_string(),
             thread_count: 8,
             handle_count: 200,
@@ -291,6 +292,7 @@ fn live_monitoring_streams_samples_pages_and_connections() {
     harness.pump_for("the process page", |event| {
         matches!(event, AppEvent::Monitor(MonitorEvent::ProcessPage(_)))
     });
+    check_detail_lifetime(&mut harness);
     check_process_selection(&mut harness);
 
     assert!(
@@ -349,11 +351,13 @@ fn a_superseded_process_detail_reply_is_dropped_and_only_the_newest_updates_the_
 
     let mocks = MockPorts::new();
     mocks.monitor.set_process_detail(ProcessDetail {
+        creation_ticks: 0,
         pid: 7,
         image_path: Some(r"C:\\Program Files\\Seven\\seven.exe".to_string()),
         access_denied: false,
     });
     mocks.monitor.set_process_detail(ProcessDetail {
+        creation_ticks: 0,
         pid: 8,
         image_path: None,
         access_denied: true,
@@ -429,4 +433,57 @@ fn check_process_selection(harness: &mut support::Harness) {
     assert_eq!(report.name, "wfdiag.exe");
     assert!(report.context.contains("3.5%") && report.context.contains("GPU unavailable"));
     assert!(report.assessment.contains("No matching evidence"));
+}
+
+fn check_detail_lifetime(h: &mut support::Harness) {
+    use wfdiag_app::ports::monitor::ProcessDetail;
+    let mut page = h.service.snapshot().monitor.process_page.clone().unwrap();
+    let stamp = page.items[0].creation_ticks;
+    let query = |h: &mut support::Harness, time: i64| {
+        h.mocks.monitor.set_process_detail(ProcessDetail {
+            pid: 42,
+            creation_ticks: time,
+            image_path: Some(r"C:\Demo\example.exe".into()),
+            access_denied: false,
+        });
+        assert!(
+            h.service
+                .dispatch(AppCommand::RequestProcessDetail { pid: 42 })
+                .is_accepted()
+        );
+        h.pump_for("program details", |e| {
+            matches!(e, AppEvent::Monitor(MonitorEvent::ProcessDetail(_)))
+        });
+        h.service
+            .snapshot()
+            .monitor
+            .process_detail
+            .as_ref()
+            .unwrap()
+            .image_path
+            .clone()
+    };
+    assert_eq!(query(h, 0), None);
+    assert_eq!(query(h, stamp + 1), None);
+    assert!(query(h, stamp).is_some());
+    // Same PID and Unix second, different Windows creation time.
+    page.items[0].creation_ticks += 1;
+    h.mocks.monitor.set_page(page.clone());
+    let refresh = |h: &mut support::Harness| {
+        assert!(
+            h.service
+                .dispatch(AppCommand::RequestProcessPage(ProcessQuery::default()))
+                .is_accepted()
+        );
+        h.pump_for("replacement page", |e| {
+            matches!(e, AppEvent::Monitor(MonitorEvent::ProcessPage(_)))
+        });
+    };
+    refresh(h);
+    assert!(h.service.snapshot().monitor.process_detail.is_none());
+    assert_eq!(query(h, stamp), None);
+    assert!(query(h, stamp + 1).is_some());
+    page.items[0].creation_ticks = stamp;
+    h.mocks.monitor.set_page(page);
+    refresh(h);
 }

@@ -260,6 +260,8 @@ enum Internal {
     },
     ProcessDetail {
         request: RequestId,
+        pid: u32,
+        stamp: Option<i64>,
         detail: Result<ProcessDetail, String>,
     },
 }
@@ -2042,10 +2044,19 @@ impl AppService {
                     return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
                 };
                 self.process_detail_request = Some(request);
+                self.snapshot.monitor.process_detail = None;
+                let stamp = self
+                    .snapshot
+                    .monitor
+                    .process_page
+                    .as_ref()
+                    .and_then(|page| page.creation_stamp(pid));
                 self.replies
                     .register(WorkerKind::Monitor, request, reply, move |result| {
                         Internal::ProcessDetail {
                             request,
+                            pid,
+                            stamp,
                             detail: result.map_err(failure_text),
                         }
                     });
@@ -2801,6 +2812,15 @@ impl AppService {
                 self.process_page_request = None;
                 match outcome {
                     Ok(ProcessQueryOutcome::Page(page)) => {
+                        if self
+                            .snapshot
+                            .monitor
+                            .process_detail
+                            .as_ref()
+                            .is_some_and(|d| page.creation_stamp(d.pid) != Some(d.creation_ticks))
+                        {
+                            self.snapshot.monitor.process_detail = None;
+                        }
                         self.snapshot.monitor.process_page = Some((*page).clone());
                         self.queue
                             .push(AppEvent::Monitor(MonitorEvent::ProcessPage(page)));
@@ -2818,7 +2838,12 @@ impl AppService {
                     }
                 }
             }
-            Internal::ProcessDetail { request, detail } => {
+            Internal::ProcessDetail {
+                request,
+                pid,
+                stamp,
+                detail,
+            } => {
                 // Only the newest request's reply is applied (#198): the port
                 // answers each request on its own thread, so an older reply can
                 // land after a newer one was issued.
@@ -2827,7 +2852,22 @@ impl AppService {
                 }
                 self.process_detail_request = None;
                 match detail {
-                    Ok(detail) => {
+                    Ok(mut detail) => {
+                        if detail.pid != pid {
+                            return;
+                        }
+                        if !stamp.is_some_and(|time| {
+                            detail.matches(pid, time)
+                                && self
+                                    .snapshot
+                                    .monitor
+                                    .process_page
+                                    .as_ref()
+                                    .and_then(|page| page.creation_stamp(pid))
+                                    == Some(time)
+                        }) {
+                            detail.image_path = None;
+                        }
                         self.snapshot.monitor.process_detail = Some(detail.clone());
                         self.queue
                             .push(AppEvent::Monitor(MonitorEvent::ProcessDetail(Box::new(

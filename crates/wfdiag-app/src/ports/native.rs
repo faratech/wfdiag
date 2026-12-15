@@ -81,6 +81,7 @@ impl From<&wfdiag_native_monitor::ProcessRow> for ProcessRow {
             npu_memory_mb: row.npu_memory_mb,
             cpu_time_secs: row.cpu_time_secs,
             start_time: row.start_time,
+            creation_ticks: row.creation_ticks,
             status: row.status.clone(),
             thread_count: row.thread_count,
             handle_count: row.handle_count,
@@ -204,6 +205,7 @@ impl From<wfdiag_native_monitor::ProcessDetail> for ProcessDetail {
     fn from(detail: wfdiag_native_monitor::ProcessDetail) -> Self {
         Self {
             pid: detail.pid,
+            creation_ticks: detail.creation_ticks,
             image_path: detail.image_path,
             access_denied: detail.access_denied,
         }

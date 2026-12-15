@@ -69,10 +69,10 @@ impl ProcessViewRow {
 impl From<&ProcessRow> for ProcessViewRow {
     fn from(process: &ProcessRow) -> Self {
         Self {
-            row_key: format!("process:{}:{}", process.pid, process.start_time),
+            row_key: format!("process:{}:{}", process.pid, process.creation_ticks),
             name: process.name.clone(),
             pid: process.pid,
-            start_time: process.start_time,
+            start_time: process.creation_ticks,
             cpu: f64::from(process.cpu_percent),
             memory: format_megabytes(process.memory_mb),
             memory_percent: f64::from(process.memory_percent),
@@ -193,7 +193,7 @@ impl ProcessesScreen {
                     ),
                 )
             }),
-            vc.message(Message::Processes(ProcessesMsg::RevealSelected)),
+            vc.callback(|id| Message::Processes(ProcessesMsg::RevealSelected(id))),
             vc.message(Message::Monitor(MonitorMsg::ToggleMonitoring)),
             vc.message(Message::Shell(ShellMsg::Refresh)),
         )
@@ -225,7 +225,7 @@ pub(crate) fn processes_page(
     next: Callback<()>,
     select_process: Callback<Option<ProcessIdentity>>,
     troubleshoot: Callback<ProcessIdentity>,
-    reveal_selected: Callback<()>,
+    reveal_selected: Callback<ProcessIdentity>,
     toggle: Callback<()>,
     refresh: Callback<()>,
 ) -> View {
@@ -877,10 +877,13 @@ pub(crate) fn process_details(
     process: &ProcessViewRow,
     detail: Option<&ProcessDetail>,
     troubleshoot: Callback<ProcessIdentity>,
-    reveal: Callback<()>,
+    reveal: Callback<ProcessIdentity>,
     select_process: Callback<Option<ProcessIdentity>>,
 ) -> View {
     let selected_process = process.identity();
+    let detail = detail.filter(|d| {
+        d.image_path.is_none() || d.matches(selected_process.pid, selected_process.start_time)
+    });
     let image_path = detail
         .and_then(|detail| detail.image_path.as_deref())
         .filter(|path| reveal_target_is_safe(path));
@@ -903,7 +906,7 @@ pub(crate) fn process_details(
                         .horizontal_alignment(HorizontalAlignment::Left)
                         .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
                         .on_click(move || {
-                            reveal.call(());
+                            reveal.call(selected_process);
                         })
                         .automation_name("Open file location")
                         .content(fa_icon_label(
@@ -925,6 +928,9 @@ pub(crate) fn process_details(
     let footnote = match detail {
         Some(detail) if detail.access_denied => {
             "Windows refused to open this process: it is a system or elevated process, so its path, owner and elevation are not shown."
+        }
+        Some(detail) if detail.image_path.is_none() => {
+            "Program location unavailable. The process may have exited or changed. Select a current row to try again."
         }
         Some(_) => {
             "Owner, architecture and elevation are omitted when Windows does not expose them without an additional privileged query."

@@ -273,6 +273,10 @@ pub struct ProcessInfo {
     // Timing
     pub cpu_time_secs: u64,
     pub start_time: i64,
+    /// Exact Windows creation stamp for in-memory lifetime matching. The
+    /// public time field keeps its Unix-second wire format.
+    #[serde(skip)]
+    pub creation_ticks: i64,
     pub status: String,
 
     // Counts
@@ -385,6 +389,10 @@ pub struct ProcessRow {
     pub npu_memory_mb: Option<f64>,
     pub cpu_time_secs: u64,
     pub start_time: i64,
+    /// Exact Windows creation stamp for in-memory lifetime matching. The
+    /// public time field keeps its Unix-second wire format.
+    #[serde(skip)]
+    pub creation_ticks: i64,
     pub status: String,
     pub thread_count: u32,
     pub handle_count: u32,
@@ -415,6 +423,7 @@ impl From<&ProcessInfo> for ProcessRow {
             npu_memory_mb: (process.npu_memory_mb > 0.0).then_some(process.npu_memory_mb),
             cpu_time_secs: process.cpu_time_secs,
             start_time: process.start_time,
+            creation_ticks: process.creation_ticks,
             status: process.status.clone(),
             thread_count: process.thread_count,
             handle_count: process.handle_count,
@@ -2122,6 +2131,7 @@ async fn get_top_processes_optimized(
             npu_memory_mb: adapter.npu_memory as f64 / (1024.0 * 1024.0),
             cpu_time_secs,
             start_time: start_time.cast_signed(),
+            creation_ticks: proc.create_time.cast_signed().max(0),
             status: "Running".to_string(),
             thread_count: proc.thread_count,
             handle_count: proc.handle_count,
@@ -2268,6 +2278,10 @@ pub struct ProcessDetail {
     pub pid: u32,
     /// Creation time as Unix seconds, 0 when unavailable.
     pub start_time: i64,
+    /// Exact Windows creation stamp for in-memory lifetime matching. The
+    /// public time field keeps its Unix-second wire format.
+    #[serde(skip)]
+    pub creation_ticks: i64,
     /// The full Win32 image path, when Windows exposes it.
     pub image_path: Option<String>,
     /// Windows refused to open the process (system or elevated process).
@@ -2287,6 +2301,7 @@ pub fn query_process_detail(pid: u32) -> ProcessDetail {
     let mut detail = ProcessDetail {
         pid,
         start_time: 0,
+        creation_ticks: 0,
         image_path: None,
         access_denied: false,
     };
@@ -2336,6 +2351,7 @@ pub fn query_process_detail(pid: u32) -> ProcessDetail {
         let filetime =
             (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
         detail.start_time = filetime_to_unix(filetime).cast_signed();
+        detail.creation_ticks = filetime.cast_signed().max(0);
     }
     // SAFETY: closing the handle this function opened.
     let _ = unsafe { CloseHandle(handle) };
@@ -3189,6 +3205,7 @@ mod tests {
             npu_memory_mb: 0.0,
             cpu_time_secs: 0,
             start_time: 1,
+            creation_ticks: 1,
             status: "Running".to_string(),
             thread_count: 1,
             handle_count: 1,

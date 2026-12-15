@@ -735,6 +735,7 @@ impl MonitorHandle for ScriptedMonitorHandle {
             .cloned()
             .unwrap_or(ProcessDetail {
                 pid,
+                creation_ticks: 0,
                 image_path: None,
                 access_denied: false,
             });

@@ -151,7 +151,7 @@ pub(crate) enum ProcessesMsg {
     },
     Select(Option<ProcessIdentity>),
     /// Open File Explorer with the selected process's image selected.
-    RevealSelected,
+    RevealSelected(ProcessIdentity),
 }
 
 #[cfg(test)]
@@ -174,6 +174,7 @@ mod tests {
             npu_memory_mb: None,
             cpu_time_secs: 7,
             start_time,
+            creation_ticks: start_time,
             status: "Running".to_string(),
             thread_count: 4,
             handle_count: 40,

@@ -118,9 +118,13 @@ impl CaseSnapshot {
         let (name, observation) = match &selection {
             Selection::Running { pid, start_time } => {
                 let page = page?;
-                let row = page.items.iter().find(|row| {
-                    *start_time > 0 && row.pid == *pid && row.start_time == *start_time
-                })?;
+                if page.creation_stamp(*pid) != Some(*start_time) {
+                    return None;
+                }
+                let row = page
+                    .items
+                    .iter()
+                    .find(|row| row.pid == *pid && row.creation_ticks == *start_time)?;
                 let name = image_name(&row.name)?;
                 let at = if page.captured_at > 0 {
                     format!(
