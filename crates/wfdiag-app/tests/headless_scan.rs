@@ -614,3 +614,46 @@ fn an_undecided_baseline_never_announces_a_new_critical_issue() {
     );
     harness.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_targeted_request_without_any_targets_cannot_run_the_entire_catalog() {
+    let mut ports = MockPorts::new();
+    ports.executor = ScriptedExecutor::with_tasks(&["os_info", "logical_disk", "network_path"]);
+    let mut h = boot_with("no_implicit_targets", ports);
+    h.service
+        .dispatch(AppCommand::UpdateSetting(SettingsUpdate::NetworkTests(
+            true,
+        )));
+    h.pump_for("saved network setting", |e| {
+        matches!(e, AppEvent::Settings(SettingsEvent::Updated { .. }))
+    });
+    for command in [
+        AppCommand::StartScan {
+            kind: ScanKind::Targeted,
+        },
+        AppCommand::StartTargetedScan { task_ids: vec![] },
+        AppCommand::StartTargetedScan {
+            task_ids: vec!["unknown".into()],
+        },
+    ] {
+        assert!(
+            !h.service.dispatch(command).is_accepted(),
+            "a targeted request must name runnable tasks"
+        );
+    }
+    h.pump_briefly();
+    assert_eq!(h.mocks.executor.executed(), Vec::<String>::new());
+    assert!(h.service.snapshot().scan.session_id.is_none());
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartTargetedScan {
+                task_ids: vec!["os_info".into(), "os_info".into()]
+            })
+            .is_accepted()
+    );
+    h.pump_for("targeted result", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Finalized { .. }))
+    });
+    assert_eq!(h.mocks.executor.executed(), ["os_info"]);
+    h.shutdown(Duration::from_secs(2));
+}

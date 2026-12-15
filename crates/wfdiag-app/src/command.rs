@@ -121,7 +121,7 @@ pub enum AppCommand {
     Shutdown,
 
     // ---- scanning ------------------------------------------------------
-    /// Run a quick or full scan.
+    /// Run a quick, full or guided scan. Targeted scans require explicit task IDs.
     StartScan {
         /// Which scan to run.
         kind: ScanKind,

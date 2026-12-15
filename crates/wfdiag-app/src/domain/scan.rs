@@ -1257,8 +1257,9 @@ pub(crate) fn targeted_tasks(
 
 /// Choose the tasks one scan runs.
 ///
-/// A full or targeted scan drops admin-only tasks when the process is not
-/// elevated. A quick scan uses the user's custom set when they have one, always
+/// A full scan drops admin-only tasks when the process is not elevated.
+/// Targeted scans require a separate list of task IDs and have no default.
+/// A quick scan uses the user's custom set when they have one, always
 /// unioned with the cheap issue sources. Tasks that send probes off the
 /// machine run only when the user has turned connectivity tests on.
 #[must_use]
@@ -1285,9 +1286,9 @@ pub fn select_scan_tasks(
                 matches!(task.id.as_str(), "comp_system" | "os_info")
                     || symptom.guide().checks.contains(&task.id.as_str())
             }
-            // No default scope. Only a review can produce a checklist.
-            ScanKind::Checklist => false,
-            ScanKind::Full | ScanKind::Targeted => true,
+            // Only explicit IDs can start a targeted scan or reviewed checklist.
+            ScanKind::Checklist | ScanKind::Targeted => false,
+            ScanKind::Full => true,
         })
         .map(|task| task.id.clone())
         .collect()
