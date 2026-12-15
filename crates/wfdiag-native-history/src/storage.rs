@@ -35,6 +35,14 @@ const SUMMARY_INDEX_ID: &str = "_scan_summary_index";
 /// decrypt of the whole history directory.
 const UNREADABLE_INDEX_ID: &str = "_scan_unreadable_index";
 
+/// An acknowledged write may have been skipped by the live retention
+/// policy. Only Stored permits attaching subsequent session updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveOutcome {
+    Stored,
+    NotRetained,
+}
+
 // Simplified scan record for storage
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanRecord {
@@ -271,6 +279,10 @@ impl ScanStorage {
     }
 
     pub fn save_scan(&self, scan: &ScanRecord) -> Result<(), String> {
+        self.save_scan_tracked(scan).map(|_| ())
+    }
+
+    pub(crate) fn save_scan_tracked(&self, scan: &ScanRecord) -> Result<SaveOutcome, String> {
         if scan.id == SUMMARY_INDEX_ID || scan.id == UNREADABLE_INDEX_ID || scan.id == KNOWN_GOOD_ID
         {
             return Err(DiagError::storage(
@@ -283,8 +295,7 @@ impl ScanStorage {
 
         let (retain_history, _) = (self.retention_provider)();
         if !retain_history {
-            println!("Scan history retention is disabled; skipping persistent save");
-            return Ok(());
+            return Ok(SaveOutcome::NotRetained);
         }
 
         // Validate scan data
@@ -308,8 +319,11 @@ impl ScanStorage {
 
         // Clean up old scans
         self.cleanup_old_scans()?;
-
-        Ok(())
+        Ok(if self.encrypted_storage.exists(&scan.id) {
+            SaveOutcome::Stored
+        } else {
+            SaveOutcome::NotRetained
+        })
     }
 
     pub fn load_scan(&self, scan_id: &str) -> Result<ScanRecord, String> {

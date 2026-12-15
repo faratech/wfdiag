@@ -72,6 +72,10 @@ enum HistoryCommand {
     ),
     Cases(oneshot::Sender<Result<Vec<Case>, String>>),
     UpdateCase(Box<Case>, oneshot::Sender<Result<(), String>>),
+    SaveTracked {
+        scan: ScanRecord,
+        reply: oneshot::Sender<Result<crate::SaveOutcome, String>>,
+    },
     Save {
         scan: ScanRecord,
         reply: oneshot::Sender<Result<(), String>>,
@@ -217,6 +221,9 @@ impl NativeHistoryRuntime {
                             HistoryCommand::UpdateCase(case, reply) => {
                                 let _ = reply.send(storage.update_case(*case));
                             }
+                            HistoryCommand::SaveTracked { scan, reply } => {
+                                let _ = reply.send(storage.save_scan_tracked(&scan));
+                            }
                             HistoryCommand::Save { scan, reply } => {
                                 let _ = reply.send(storage.save_scan(&scan));
                             }
@@ -328,6 +335,19 @@ impl NativeHistoryRuntime {
     pub fn request_cases(&self) -> Result<HistoryReply<Vec<Case>>, HistoryRuntimeError> {
         let (tx, rx) = oneshot::channel();
         self.send(HistoryCommand::Cases(tx))?;
+        Ok(rx)
+    }
+
+    /// Save with explicit notification of whether a record was retained.
+    ///
+    /// # Errors
+    /// Returns an error if the history worker stopped.
+    pub fn request_tracked_save(
+        &self,
+        scan: ScanRecord,
+    ) -> Result<HistoryReply<crate::SaveOutcome>, HistoryRuntimeError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(HistoryCommand::SaveTracked { scan, reply })?;
         Ok(rx)
     }
 
@@ -776,6 +796,15 @@ mod tests {
             task_catalog,
         ))
         .expect("start runtime");
+        assert_eq!(
+            runtime
+                .request_tracked_save(scan("also_ignored", "2026-06-12T10:00:00Z", true))
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap(),
+            crate::SaveOutcome::NotRetained
+        );
         runtime
             .request_save(scan("ignored", "2026-06-12T10:00:00Z", true))
             .expect("queue save")

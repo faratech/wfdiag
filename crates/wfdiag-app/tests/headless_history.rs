@@ -612,3 +612,84 @@ fn private_mode_survives_runtime_refusal_and_a_started_cancellation_restores_the
     assert_eq!(h.service.snapshot().history.summaries[0].id, base);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn disabling_retention_never_reports_a_successful_write() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    let settings = wfdiag_native_settings::AppSettings {
+        retain_history: false,
+        ..Default::default()
+    };
+    mocks
+        .settings_storage
+        .seed(serde_json::to_vec(&settings).unwrap());
+    let mut h = support::boot_with("disabled_retention", mocks);
+    let (_, events) = run_scan(&mut h);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. })))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::Scan(ScanEvent::Finalized { history: None, .. })
+    )));
+    reload(&mut h);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 0);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn enabling_retention_after_the_review_cannot_store_an_in_memory_checklist() {
+    use wfdiag_app::domain::checklist::{Action, Permission};
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    let settings = wfdiag_native_settings::AppSettings {
+        retain_history: false,
+        ..Default::default()
+    };
+    mocks
+        .settings_storage
+        .seed(serde_json::to_vec(&settings).unwrap());
+    let mut h = support::boot_with("checklist_retention", mocks);
+    let started = h.mocks.executor.hold("os_info");
+    for action in [Action::Edit("WFDIAG/1 os_info".into()), Action::Review] {
+        assert!(
+            h.service
+                .dispatch(AppCommand::Checklist(action))
+                .is_accepted()
+        );
+    }
+    let review = h.service.snapshot().checklist.review.clone().unwrap();
+    assert!(review.storage_notice().contains("stay out of History"));
+    assert!(
+        h.service
+            .dispatch(AppCommand::Checklist(review.run(Permission::LocalOnly)))
+            .is_accepted()
+    );
+    h.pump_for("running checklist", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Started { .. }))
+    });
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    let mut updated = h.service.snapshot().settings.clone();
+    updated.retain_history = true;
+    assert!(
+        h.service
+            .dispatch(AppCommand::SaveSettings(Box::new(updated)))
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().settings.retain_history,
+        "retention enabled",
+    );
+    h.mocks.executor.release();
+    h.pump_for("checklist complete", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Finalized { .. }))
+    });
+    reload(&mut h);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 0);
+    assert!(!h.service.snapshot().guidance.retained);
+    run_scan(&mut h);
+    reload(&mut h);
+    assert_eq!(h.service.snapshot().history.summaries.len(), 1);
+    h.shutdown(Duration::from_secs(2));
+}

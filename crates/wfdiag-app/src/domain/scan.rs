@@ -659,6 +659,14 @@ impl ScanState {
         true
     }
 
+    /// Revoking permission during collection takes effect before the scan
+    /// is queued for saving. Enabling it only applies to future sessions.
+    pub(crate) fn disarm_history(&mut self) {
+        if let Some(policy) = &mut self.policy {
+            policy.auto_save = false;
+        }
+    }
+
     /// Once revoked, this scan can never arm a new automatic run.
     pub(crate) fn disarm_fixes(&mut self) {
         if let Some(policy) = &mut self.policy {

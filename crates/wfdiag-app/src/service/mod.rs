@@ -217,7 +217,7 @@ enum Internal {
     },
     HistoryAutoSave {
         session_id: String,
-        result: Result<(), String>,
+        result: Result<wfdiag_native_history::SaveOutcome, String>,
     },
     Update {
         request: RequestId,
@@ -1092,7 +1092,10 @@ impl AppService {
             after_scan_fixes: !targeted_rerun
                 && kind != ScanKind::Checklist
                 && self.snapshot.settings.auto_fix_safe_issues,
-            auto_save: auto_save_allowed(self.snapshot.settings.auto_save, targeted_rerun),
+            auto_save: auto_save_allowed(
+                self.snapshot.settings.auto_save && self.snapshot.settings.retain_history,
+                targeted_rerun,
+            ),
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
@@ -1419,7 +1422,7 @@ impl AppService {
             tag,
             self.ports.environment.now(),
         );
-        match history.request_save(record) {
+        match history.request_tracked_save(record) {
             Ok(reply) => {
                 let Some(request) = self.requests.issue() else {
                     self.finish_scan(
@@ -2340,6 +2343,9 @@ impl AppService {
     }
 
     fn apply_loaded_settings(&mut self, settings: AppSettings) {
+        if !settings.auto_save || !settings.retain_history {
+            self.scan.disarm_history();
+        }
         if !settings.auto_fix_safe_issues {
             self.scan.disarm_fixes();
             self.after_scan_pending = None;
@@ -2658,10 +2664,18 @@ impl AppService {
             }
             Internal::CaseSaved { request, result } => self.case_saved(request, result),
             Internal::HistoryAutoSave { session_id, result } => {
+                if result == Ok(wfdiag_native_history::SaveOutcome::NotRetained) {
+                    self.case_not_saved(&session_id);
+                    self.snapshot.history.error = None;
+                    self.finish_scan(session_id, None);
+                    return;
+                }
+                let result = result.map(|_| ());
                 if result.is_ok() {
                     self.scan_saved_for_case(&session_id);
                     self.snapshot.history.error = None;
                 } else if let Err(error) = result.as_ref() {
+                    self.case_not_saved(&session_id);
                     self.snapshot.history.error = Some(error.clone());
                 }
                 self.queue.push(AppEvent::History(match result.clone() {

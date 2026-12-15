@@ -363,6 +363,14 @@ impl AppService {
         self.queue.mark_changes(SnapshotChanges::HISTORY);
     }
 
+    pub(super) fn case_not_saved(&mut self, id: &str) {
+        if self.cases.awaiting_save.as_deref() == Some(id) {
+            self.cases.awaiting_save = None;
+            self.snapshot.guidance.retained = false;
+            self.queue.mark_changes(SnapshotChanges::HISTORY);
+        }
+    }
+
     pub(super) fn scan_saved_for_case(&mut self, id: &str) {
         if self.cases.awaiting_save.as_deref() != Some(id) {
             return;
