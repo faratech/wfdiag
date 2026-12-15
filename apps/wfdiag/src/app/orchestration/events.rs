@@ -206,6 +206,9 @@ impl WfdiagShell {
                     .chatgpt
                     .clone_from(&snapshot.provider_setup.chatgpt);
                 self.ai.chatgpt.clone_from(&snapshot.provider_setup.chatgpt);
+                self.ai
+                    .local_setup
+                    .clone_from(&snapshot.provider_setup.local_setup);
                 self.ai.provider_status = snapshot.provider_status.clone();
                 self.ai
                     .provider_catalogs

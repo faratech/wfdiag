@@ -59,6 +59,18 @@ impl AiScreen {
                     }
                 }
             }
+            AiMsg::PrepareLocal => Self::local_command(cx, AppCommand::PrepareLocalSetup),
+            AiMsg::ConfirmLocal => Self::local_command(cx, AppCommand::ConfirmLocalSetup),
+            AiMsg::DeclineLocal => {
+                if matches!(
+                    self.local_setup,
+                    wfdiag_app::snapshot_ai::LocalSetup::Review(_)
+                ) {
+                    Self::local_command(cx, AppCommand::CancelLocalSetup);
+                }
+            }
+            AiMsg::CancelLocal => Self::local_command(cx, AppCommand::CancelLocalSetup),
+            AiMsg::UndoLocal => Self::local_command(cx, AppCommand::UndoLocalSetup),
             AiMsg::SetMode(mode) => self.mode = mode,
             AiMsg::ChatInputChanged(value) => {
                 if !self.interaction_blocked() {

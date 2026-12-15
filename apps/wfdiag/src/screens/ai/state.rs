@@ -17,6 +17,7 @@ use windows_reactor::*;
 pub(crate) struct AiScreen {
     pub(crate) review: Option<wfdiag_app::snapshot_ai::AiReview>,
     pub(crate) summary_only: bool,
+    pub(crate) local_setup: wfdiag_app::snapshot_ai::LocalSetup,
     pub(crate) chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     pub(crate) mode: AiMode,
 
@@ -72,6 +73,7 @@ impl Default for AiScreen {
         Self {
             review: None,
             summary_only: false,
+            local_setup: wfdiag_app::snapshot_ai::LocalSetup::Idle,
             chatgpt: wfdiag_native_chatgpt::AccountSnapshot::default(),
             mode: AiMode::default(),
             chat_input: String::new(),
@@ -125,6 +127,11 @@ pub(crate) enum AiMsg {
     OpenAssistantSetup,
     CaseHelp(bool),
     ReviewRequest(bool),
+    PrepareLocal,
+    ConfirmLocal,
+    DeclineLocal,
+    CancelLocal,
+    UndoLocal,
     SetMode(AiMode),
     ChatInputChanged(String),
     UsePrompt(String),

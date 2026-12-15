@@ -253,6 +253,7 @@ impl AiScreen {
             vc.callback(|action| Message::Ai(AiMsg::SignInBannerAction(action))),
             vc.message(Message::Ai(AiMsg::DismissSignInBanner)),
             chatgpt_controls,
+            self.local_setup_strip(env, vc),
         )
     }
 }
@@ -323,6 +324,7 @@ pub(crate) fn ai_page(
     sign_in_banner_action: Callback<SignInBannerAction>,
     dismiss_sign_in_banner: Callback<()>,
     chatgpt_controls: View,
+    local_setup_strip: View,
 ) -> View {
     // #32: the one-time connect offer, derived from the probed rows. It only
     // applies to an enabled profile that has not dismissed it before.
@@ -527,7 +529,10 @@ pub(crate) fn ai_page(
             Grid::new()
                 .height(workspace_height)
                 .rows([GridLength::Auto, GridLength::Star(1.0)])
-                .children((banner, Border::new().grid_row(1).content(workspace))),
+                .children((
+                    StackPanel::new().children((local_setup_strip, banner)),
+                    Border::new().grid_row(1).content(workspace),
+                )),
         ))
         .into()
 }

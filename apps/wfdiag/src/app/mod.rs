@@ -852,6 +852,7 @@ impl Component for WfdiagShell {
                     repair_dialog,
                     subscription_install_dialog,
                     self.export.preview(&env, context),
+                    self.ai.local_setup_dialog(&env, context),
                     self.ai.request_review_dialog(&env, context),
                 )),
             ))

@@ -252,6 +252,10 @@ impl WfdiagShell {
             || self.action_review.open()
             || self.export.review.is_some()
             || self.ai.review.is_some()
+            || matches!(
+                self.ai.local_setup,
+                wfdiag_app::snapshot_ai::LocalSetup::Review(_)
+            )
             || self.settings.subscription_install_prompt.is_some()
             || self.history.clear_confirm
             || self.update_notice.visible
