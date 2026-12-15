@@ -13,6 +13,8 @@ mod focus;
 pub use focus::{DeviceKey, DeviceKind, FocusEvidence};
 mod rechecks;
 mod sessions;
+mod storage;
+pub use storage::{ConsumerId, StorageComparison, StorageReading};
 mod trends;
 pub use rechecks::{CheckNotice, Coverage, Reading};
 pub use trends::{BatteryReading, Trend, trends};

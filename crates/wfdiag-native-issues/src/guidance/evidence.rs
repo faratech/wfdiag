@@ -40,6 +40,8 @@ pub struct Insights {
     #[serde(default)]
     pub boots: Vec<(Timestamp, u64)>,
     #[serde(default)]
+    pub storage: Option<super::StorageReading>,
+    #[serde(default)]
     pub battery: Option<super::BatteryReading>,
     pub details: Vec<EvidenceDetail>,
     pub events: Vec<TimelineItem>,
@@ -254,6 +256,7 @@ impl Insights {
         let Some(usage) = ctx.cached_task_json("disk_usage") else {
             return;
         };
+        self.storage = super::StorageReading::parse(&usage);
         let mut complete = entries(&usage["consumers"])
             .iter()
             .filter(|item| {

@@ -17,6 +17,8 @@ pub struct CaseSnapshot {
     pub current: Option<Arc<Case>>,
     /// Previous saved scans, newest first. Never includes the current scan.
     pub recent: Vec<Arc<Case>>,
+    /// Growth of complete disk usage categories against one explicitly labeled scan.
+    pub storage: Option<wfdiag_native_issues::guidance::StorageComparison>,
     /// One relevant step; unresolved attempts are never recommended again.
     pub recommendation: Option<wfdiag_native_issues::next_steps::NextStep>,
     /// Each conclusion is labeled separately from its severity.
@@ -61,6 +63,7 @@ fn comparison_result(shared: usize, changes: usize) -> String {
 impl CaseSnapshot {
     fn project_comparison(&mut self) {
         self.changes.clear();
+        self.storage = None;
         self.comparison_label = None;
         let Some(current) = &self.current else { return };
         let resumed = current.resumed_from.is_some();
@@ -77,6 +80,23 @@ impl CaseSnapshot {
             self.known_good.as_deref()
         } else {
             current.reference(self.resumed.iter().chain(&self.recent).map(AsRef::as_ref))
+        };
+        self.storage = if resumed || self.known_good.is_some() {
+            current.storage_comparison(
+                reference,
+                if resumed {
+                    "Resumed session"
+                } else {
+                    "Known-good scan"
+                },
+            )
+        } else {
+            let previous = self
+                .recent
+                .iter()
+                .find(|case| current.shares_storage(case))
+                .map(AsRef::as_ref);
+            current.storage_comparison(previous, "Last comparable storage scan")
         };
         let Some(old) = reference else {
             if current.resumed_from.is_some() {

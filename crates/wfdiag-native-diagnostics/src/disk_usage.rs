@@ -11,77 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The consumers the breakdown knows how to name and act on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConsumerId {
-    Downloads,
-    Desktop,
-    Documents,
-    Videos,
-    Pictures,
-    UserTemp,
-    WindowsTemp,
-    SoftwareDistribution,
-    RecycleBin,
-    HibernationFile,
-    PageFile,
-    WindowsOld,
-    OneDriveCache,
-}
-
-impl ConsumerId {
-    /// Plain label for the issue description and the raw output.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Downloads => "Downloads",
-            Self::Desktop => "Desktop",
-            Self::Documents => "Documents",
-            Self::Videos => "Videos",
-            Self::Pictures => "Pictures",
-            Self::UserTemp => "Temporary files",
-            Self::WindowsTemp => "Windows temporary files",
-            Self::SoftwareDistribution => "Windows Update download cache",
-            Self::RecycleBin => "Recycle Bin",
-            Self::HibernationFile => "Hibernation file",
-            Self::PageFile => "Page file",
-            Self::WindowsOld => "Previous Windows installation (Windows.old)",
-            Self::OneDriveCache => "OneDrive local cache",
-        }
-    }
-
-    /// The vetted catalog remediation that reclaims or reviews this consumer.
-    /// Hibernation and page files are informational: the app never suggests
-    /// turning them off.
-    #[must_use]
-    pub const fn remediation(self) -> Option<&'static str> {
-        match self {
-            Self::Downloads => Some("open_downloads_folder"),
-            Self::Desktop
-            | Self::Documents
-            | Self::Videos
-            | Self::Pictures
-            | Self::WindowsOld
-            | Self::OneDriveCache => Some("open_storage_settings"),
-            Self::UserTemp => Some("clear_temp_files"),
-            Self::WindowsTemp => Some("clear_windows_temp"),
-            Self::SoftwareDistribution => Some("windows_update_reset"),
-            Self::RecycleBin => Some("empty_recycle_bin"),
-            Self::HibernationFile | Self::PageFile => None,
-        }
-    }
-
-    /// Whether the remediation actually frees space (as opposed to opening a
-    /// folder or settings page for the user to decide).
-    #[must_use]
-    pub const fn reclaimable(self) -> bool {
-        matches!(
-            self,
-            Self::UserTemp | Self::WindowsTemp | Self::SoftwareDistribution | Self::RecycleBin
-        )
-    }
-}
+pub use wfdiag_native_issues::guidance::ConsumerId;
 
 /// How a consumer is measured.
 #[derive(Debug, Clone, PartialEq, Eq)]

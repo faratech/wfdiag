@@ -1656,7 +1656,7 @@ fn rating_a_recheck_preserves_machine_evidence_and_cannot_be_replayed() {
         h.service
             .dispatch(AppCommand::UpdateCase {
                 session_id: id.clone(),
-                note: "".into(),
+                note: String::new(),
                 resolved: true
             })
             .is_accepted()
@@ -1689,5 +1689,47 @@ fn rating_a_recheck_preserves_machine_evidence_and_cannot_be_replayed() {
         2
     );
     assert!(!h.service.dispatch(cmd(SymptomAnswer::Same)).is_accepted());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn storage_growth_uses_the_selected_known_good_scan_and_stays_out_of_raw_changes() {
+    let mut mocks = setup();
+    mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
+    let mut h = boot_with("storage_growth", mocks);
+    let run = |h: &mut Harness, n: u64| {
+        let value = serde_json::json!({"drive":"C:","total_bytes":90000,"free_bytes":50000-n,"consumers":[
+            {"id":"downloads","label":"Downloads","bytes":n,"truncated":false,"access_denied":false,"missing":false}
+        ]});
+        h.mocks
+            .executor
+            .script("disk_usage", TaskScript::ok(value.to_string()));
+        scan(h, start(Symptom::Space))
+    };
+    let base = run(&mut h, 500);
+    assert!(
+        h.service
+            .dispatch(AppCommand::SetKnownGood {
+                session_id: Some(base)
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.known_good.is_some(),
+        "known-good storage",
+    );
+    run(&mut h, 600);
+    run(&mut h, 800);
+    let growth = h.service.snapshot().guidance.storage.as_ref().unwrap();
+    assert!(growth.summary.contains("Known-good"));
+    assert!(growth.growth[0].contains("300 B"));
+    assert!(
+        !h.service
+            .snapshot()
+            .guidance
+            .changes
+            .iter()
+            .any(|c| c.text.contains("Downloads"))
+    );
     h.shutdown(Duration::from_secs(2));
 }

@@ -607,6 +607,33 @@ impl DiagnosticsScreen {
                 views.push(text(p, format!("{label} · {}", change.text)).into());
             }
         }
+        if let Some(storage) = &self.guidance.storage {
+            let mut rows = vec![pair(p, "Where did my free space go?", &storage.summary)];
+            for growth in storage
+                .growth
+                .iter()
+                .take(if advanced { usize::MAX } else { 3 })
+            {
+                rows.push(text(p, growth).into());
+            }
+            if storage.partial {
+                rows.push(
+                    text(
+                        p,
+                        "Only categories measured completely in both scans can be compared.",
+                    )
+                    .font_size(CAPTION)
+                    .into(),
+                );
+            }
+            rows.push(text(p,"Growth can include files you need. Review the measurements before deciding what to keep.").font_size(CAPTION).into());
+            rows.push(button(
+                p,
+                "Review storage breakdown",
+                vc.message(Message::Diagnostics(Msg::Inspect("disk_usage".into()))),
+            ));
+            views.push(panel(p, rows));
+        }
         views.push(section_label(p, "PC health · select an area to check it again").into());
         let cells = self
             .guidance
