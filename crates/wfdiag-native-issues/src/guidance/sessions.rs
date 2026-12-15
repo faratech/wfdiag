@@ -227,8 +227,10 @@ impl Case {
             }
         }
         self.record_readings(at, &mut coverage);
-        let mut changes = compare_states(known_pairs(&previous, &self.rules), &old, self);
-        changes.truncate(12);
+        let changes = compare_states(known_pairs(&previous, &self.rules), &old, self)
+            .map(|(change, _)| change)
+            .take(12)
+            .collect();
         self.rechecks.push(Recheck {
             at,
             changes,
@@ -554,6 +556,8 @@ pub fn comparison(previous: &Case, current: &Case) -> Vec<Change> {
         return vec![];
     }
     compare_states(current.shared_rules(previous), &previous.insights, current)
+        .map(|(change, _)| change)
+        .collect()
 }
 
 fn known_pairs<'a>(
@@ -580,34 +584,74 @@ fn observed_pairs<'a>(
     })
 }
 
+// Carry the observation source locally so the timeline can date each
+// change without parsing display text or changing the stored case format.
 fn compare_states<'a>(
     rules: impl Iterator<Item = (&'a RuleState, &'a RuleState)>,
-    insights: &Insights,
-    current: &Case,
-) -> Vec<Change> {
-    let mut result = vec![];
-    for (old, new) in rules {
+    insights: &'a Insights,
+    current: &'a Case,
+) -> impl Iterator<Item = (Change, Option<&'a str>)> {
+    let findings = rules.filter_map(|(old, new)| {
         let kind = match (old.status, new.status) {
             (IssueStatus::Ok, IssueStatus::Detected) => ChangeKind::New,
             (IssueStatus::Detected, IssueStatus::Ok) => ChangeKind::Resolved,
-            _ => continue,
+            _ => return None,
         };
-        result.push(Change {
-            rule: Some(new.id.clone()),
-            kind,
-            text: new.title().into(),
+        Some((
+            Change {
+                rule: Some(new.id.clone()),
+                kind,
+                text: new.title().into(),
+            },
+            None,
+        ))
+    });
+    let readings = observed_pairs(insights, &current.insights)
+        .filter(|(old, obs)| old.value != obs.value)
+        .map(|(old, obs)| {
+            (
+                Change {
+                    rule: None,
+                    kind: ChangeKind::Updated,
+                    text: format!("{} · {} → {}", obs.key, old.value, obs.value),
+                },
+                Some(obs.source.as_str()),
+            )
+        });
+    findings.chain(readings)
+}
+
+fn append_comparison(previous: &Case, current: &Case, items: &mut Vec<TimelineItem>) {
+    if current.shared_readings(previous) == 0 {
+        return;
+    }
+    for (delta, source) in
+        compare_states(current.shared_rules(previous), &previous.insights, current)
+    {
+        // A recheck already has a dated entry for each transition it found.
+        if current.rechecks.iter().any(|r| r.changes.contains(&delta)) {
+            continue;
+        }
+        let at = current
+            .last_readings
+            .iter()
+            .rev()
+            .find(|row| match &delta.rule {
+                Some(rule) => row.states.iter().any(|(id, _)| id == rule),
+                None => source == Some(row.source.as_str()),
+            })
+            .map_or(current.at, |row| row.at);
+        let label = match delta.kind {
+            ChangeKind::New => "New finding",
+            ChangeKind::Resolved => "Verified clear",
+            ChangeKind::Updated => "Change observed at scan",
+        };
+        items.push(TimelineItem {
+            at,
+            title: label.into(),
+            detail: delta.text,
         });
     }
-    for (old, obs) in observed_pairs(insights, &current.insights) {
-        if old.value != obs.value {
-            result.push(Change {
-                rule: None,
-                kind: ChangeKind::Updated,
-                text: format!("{} · {} → {}", obs.key, old.value, obs.value),
-            });
-        }
-    }
-    result
 }
 
 fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
@@ -696,18 +740,7 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
             });
         }
         if let Some(previous) = current.reference(cases[i + 1..].iter().copied()) {
-            for delta in comparison(previous, current) {
-                let label = match delta.kind {
-                    ChangeKind::New => "New finding",
-                    ChangeKind::Resolved => "Verified clear",
-                    ChangeKind::Updated => "Change observed at scan",
-                };
-                items.push(TimelineItem {
-                    at: current.rechecks.last().map_or(current.at, |r| r.at),
-                    title: label.into(),
-                    detail: delta.text,
-                });
-            }
+            append_comparison(previous, current, &mut items);
         }
     }
     items.sort_by(|a, b| {

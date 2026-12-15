@@ -1528,3 +1528,51 @@ fn healthy_device_guides_can_be_references_and_show_only_related_service_changes
     }
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn timeline_dates_changes_from_their_own_evidence_without_duplicate_recoveries() {
+    let mut h = boot_with("dated_changes", setup());
+    scan(&mut h, start(Symptom::Space));
+    h.mocks.environment.advance(2000);
+    let disk = |h: &mut Harness, free| {
+        h.mocks.executor.script(
+            "logical_disk",
+            TaskScript::ok(
+                serde_json::json!([{"Name":"C:","Size":100000,"FreeSpace":free}]).to_string(),
+            ),
+        )
+    };
+    disk(&mut h, 73000);
+    scan(&mut h, start(Symptom::Space));
+    let recorded = h.service.snapshot().guidance.current.as_ref().unwrap().at;
+    let recheck = |id: &str| AppCommand::StartTargetedScan {
+        task_ids: vec![id.into()],
+    };
+    h.mocks.environment.advance(120_000);
+    scan(&mut h, recheck("os_info"));
+    let view = &h.service.snapshot().guidance;
+    for title in ["Verified clear", "Change observed at scan"] {
+        let entry = view.timeline.iter().find(|e| e.title == title).unwrap();
+        assert_eq!(entry.at, recorded);
+    }
+    // A real second recovery gets its own recheck row, not a second
+    // simultaneous copy labeled as if it came from the initial scan.
+    h.mocks.environment.advance(2000);
+    disk(&mut h, 1000);
+    scan(&mut h, recheck("logical_disk"));
+    h.mocks.environment.advance(2000);
+    disk(&mut h, 73000);
+    scan(&mut h, recheck("logical_disk"));
+    let view = &h.service.snapshot().guidance;
+    let last = view.current.as_ref().unwrap().rechecks.last().unwrap().at;
+    let clearances: Vec<_> = view
+        .timeline
+        .iter()
+        .filter(|e| {
+            e.at == last && e.title.starts_with("Verified clear") && e.detail == "Low Disk Space"
+        })
+        .collect();
+    assert_eq!(clearances.len(), 1);
+    assert_eq!(clearances[0].title, "Verified clear on recheck");
+    h.shutdown(Duration::from_secs(2));
+}
