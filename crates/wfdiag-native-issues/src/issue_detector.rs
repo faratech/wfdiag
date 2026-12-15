@@ -655,35 +655,26 @@ const BSOD_REMEDIATIONS: [&str; 4] = [
 
 /// Prefer the recorded bugcheck instant. Copying a dump to a new directory
 /// changes its creation date, not the date of the original incident.
-pub(crate) fn dump_time(dump: &Value) -> Option<i64> {
+pub(crate) fn dump_time(dump: &Value, now: crate::Timestamp) -> Option<i64> {
     dump["bugcheck"]["crash_time"]
         .as_str()
         .and_then(|s| crate::Timestamp::from_iso_string(s).ok())
         .map(|t| t.secs)
         .or_else(|| json_u64(&dump["created"]).and_then(|created| i64::try_from(created).ok()))
-        .filter(|secs| *secs > 0)
+        .filter(|secs| (1..=now.secs.saturating_add(300)).contains(secs))
 }
 
 pub fn detect_bsod_recent(ctx: &DetectCtx) -> Option<Detection> {
     let minidump = task_object(ctx, "minidump")?;
     let dumps = minidump["dumps"].as_array()?;
-    let thirty_days_ago = ctx.now.secs - 30 * 24 * 3600;
-    let recent: Vec<&Value> = dumps
+    let thirty_days_ago = ctx.now.secs.saturating_sub(30 * 24 * 3600);
+    let recent: Vec<_> = dumps
         .iter()
-        .filter(|dump| {
-            dump_time(dump).is_some_and(|created| {
-                (thirty_days_ago..=ctx.now.secs.saturating_add(300)).contains(&created)
-            })
-        })
+        .filter_map(|dump| Some((dump_time(dump, ctx.now)?, dump)))
+        .filter(|(created, _)| *created >= thirty_days_ago)
         .collect();
-    if recent.is_empty() {
-        return None;
-    }
     let count = recent.len();
-    let newest = recent
-        .iter()
-        .copied()
-        .max_by_key(|dump| dump_time(dump).unwrap_or(i64::MIN))?;
+    let (_, newest) = recent.into_iter().max_by_key(|(at, _)| *at)?;
     let bugcheck = &newest["bugcheck"];
     let Some(name) = bugcheck["name"].as_str() else {
         return Some(Detection::new(format!(

@@ -631,9 +631,8 @@ impl Insights {
         let mut grouped = BTreeMap::<String, (usize, String)>::new();
         if let Some(dumps) = ctx.cached_task_json("minidump") {
             for row in entries(&dumps["dumps"]).iter().take(10) {
-                let Some(at) = crate::issue_detector::dump_time(row)
-                    .map(Timestamp::from_secs)
-                    .filter(|t| t.secs <= ctx.now.secs.saturating_add(300))
+                let Some(at) =
+                    crate::issue_detector::dump_time(row, ctx.now).map(Timestamp::from_secs)
                 else {
                     continue;
                 };

@@ -777,6 +777,13 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             });
     }
     match id {
+        "bsod_recent" => ctx.cached_task_json("minidump").is_some_and(|report| {
+            report["dumps"].as_array().is_some_and(|dumps| {
+                dumps
+                    .iter()
+                    .all(|dump| det::dump_time(dump, ctx.now).is_some())
+            })
+        }),
         "windows_update_failing" => {
             ctx.cached_task_json("windows_update_events")
                 .is_some_and(|value| {
@@ -1102,12 +1109,7 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
             }),
         "bsod_recent" => object("minidump")?
             .get("dumps")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|dumps| {
-                dumps
-                    .iter()
-                    .all(|dump| dump.get("created").is_some_and(numeric))
-            }),
+            .is_some_and(serde_json::Value::is_array),
         "kernel_power_crashes"
         | "unexpected_shutdowns"
         | "disk_io_errors"
@@ -1506,6 +1508,33 @@ mod tests {
             output: output.to_string(),
             error: None,
             duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn crash_clearance_requires_a_usable_time_for_every_dump() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let now = test_support::fixed_now();
+        for (dumps, expected) in [
+            (json!([]), Ok),
+            (json!([{"created": 0}]), Unknown),
+            (json!([{"created": now.secs+301}]), Unknown),
+            (json!([{"created": now.secs - 31*86_400}]), Ok),
+            (json!([{"created": now.secs - 30*86_400}]), Detected),
+            (json!([{}, {"created": now.secs}]), Detected),
+            (
+                json!([{"bugcheck":{"crash_time":now.to_iso_string()}}]),
+                Detected,
+            ),
+            (
+                json!([{"created": now.secs, "bugcheck":{"crash_time":"2024-10-02T10:15:00Z"}}]),
+                Ok,
+            ),
+        ] {
+            let report = json!({"dumps":dumps});
+            let rows = HashMap::from([("minidump".into(), evidence_row(&report.to_string()))]);
+            assert_eq!(issue_for(&rows, "bsod_recent").status, expected, "{report}");
         }
     }
 
