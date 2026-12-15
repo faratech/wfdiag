@@ -130,6 +130,12 @@ impl WfdiagShell {
         self.settings.save_error = None;
         self.settings.subscription_install_error = None;
         self.settings.open = true;
+        if self.settings.draft.ai_enabled {
+            self.discover_settings_providers();
+        }
+    }
+
+    fn discover_settings_providers(&mut self) {
         let _ = self.dispatch(AppCommand::RequestProviderStatus);
         self.probe_selected_subscription_account();
         self.request_provider_model_refresh(false);
@@ -246,7 +252,9 @@ impl WfdiagShell {
             SettingsDialogAction::AiEnabledChanged(value) => {
                 self.settings.draft.ai_enabled = value;
                 if value {
-                    let _ = self.dispatch(AppCommand::RequestProviderStatus);
+                    self.discover_settings_providers();
+                } else {
+                    self.cancel_provider_model_request();
                 }
             }
             SettingsDialogAction::PreferredAiProviderSelectionChanged(Some(index)) => {
@@ -404,7 +412,13 @@ impl WfdiagShell {
             self.ai.provider_status.as_ref(),
             self.ai.status_loading,
         );
-        if let Err(reason) = gate.validate() {
+        // A previously selected device model can be unavailable when
+        // switching AI off. Keep admission checks for a new selection.
+        if (self.settings.draft.ai_enabled
+            || self.settings.draft.preferred_ai_provider
+                != self.shell.settings.preferred_ai_provider)
+            && let Err(reason) = gate.validate()
+        {
             self.settings.save_error = Some(reason);
             self.shell.status =
                 "Settings were not saved · the selected on-device model is not ready".to_string();
@@ -494,6 +508,9 @@ impl WfdiagShell {
     /// Ask the engine for a subscription account probe when the dialog opens
     /// on a CLI provider.
     pub(crate) fn probe_selected_subscription_account(&mut self) {
+        if !self.settings.draft.ai_enabled {
+            return;
+        }
         let Some(provider) = crate::app::policy::subscription_auth_provider_for_setup(
             self.settings.provider_setup_index,
         ) else {
@@ -540,7 +557,8 @@ impl WfdiagShell {
     /// catalog visible" rule all live in the engine's own refresh policy, so
     /// this is one dispatch per edit rather than a shell timer.
     pub(crate) fn request_provider_model_refresh(&mut self, forced: bool) {
-        if self.shell.deterministic_visual
+        if (!self.settings.draft.ai_enabled && !forced)
+            || self.shell.deterministic_visual
             || !self.settings.open
             || matches!(
                 provider_setup_provider(self.settings.provider_setup_index),
@@ -611,7 +629,7 @@ impl WfdiagShell {
     /// composer dropdown can offer live model selection without requiring
     /// Settings to be opened first.
     pub(crate) fn request_active_provider_model_refresh(&mut self, forced: bool) {
-        if self.shell.deterministic_visual {
+        if self.shell.deterministic_visual || !self.shell.settings.ai_enabled {
             return;
         }
         let Some(status) = self.ai.provider_status.as_ref() else {
@@ -945,9 +963,11 @@ impl WfdiagShell {
                 // Push the persisted preference to the provider runtime; the
                 // engine answers that command with a fresh status probe, so a
                 // separate `RequestProviderStatus` here would only race it.
-                let _ = self.dispatch(AppCommand::SetProviderPreference {
-                    preference: settings.preferred_ai_provider.clone(),
-                });
+                if settings.ai_enabled {
+                    let _ = self.dispatch(AppCommand::SetProviderPreference {
+                        preference: settings.preferred_ai_provider.clone(),
+                    });
+                }
                 if closes_dialog {
                     self.shell.status = "Settings saved".to_string();
                     self.show_notice(NoticeRequest::new(
@@ -970,7 +990,9 @@ impl WfdiagShell {
             SettingsEvent::CredentialsCommitted => {
                 // A stored or cleared API key changes which providers are
                 // available, so re-probe once the keys have actually landed.
-                let _ = self.dispatch(AppCommand::RequestProviderStatus);
+                if self.shell.settings.ai_enabled {
+                    let _ = self.dispatch(AppCommand::RequestProviderStatus);
+                }
             }
             SettingsEvent::Failed { kind, error } => {
                 // Only a SAVE is a save failure: a credential-commit or load

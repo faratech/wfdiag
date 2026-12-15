@@ -203,3 +203,61 @@ fn the_startup_scan_preference_is_honoured_exactly_once() {
     );
     harness.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn turning_off_ai_does_not_start_discovery_for_disabled_providers() {
+    use wfdiag_native_settings::AssistantChoice;
+    let mut h = boot("disable_discovery");
+    let mut next = AssistantChoice::from(&h.service.snapshot().settings);
+    next.enabled = false;
+    next.preferred = "openai".into();
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateSetting(SettingsUpdate::SwitchAssistant {
+                expected: Box::new(AssistantChoice::from(&h.service.snapshot().settings)),
+                next: Box::new(next.clone())
+            }))
+            .is_accepted()
+    );
+    let mut events = h.pump_for("AI disabled", |ev| {
+        matches!(
+            ev, AppEvent::Settings(SettingsEvent::Updated { settings }) if !settings.ai_enabled
+        )
+    });
+    events.extend(h.pump_briefly());
+    assert!(!h.service.snapshot().provider_loading);
+    assert!(h.service.snapshot().provider_status.is_none());
+    assert!(!events.iter().any(|ev| matches!(ev, AppEvent::Provider(_))));
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateSetting(SettingsUpdate::ProviderModel {
+                provider: "ollama".into(),
+                model: Some("other-model".into()),
+            }))
+            .is_accepted()
+    );
+    h.pump_for("stored model without discovery", |e| matches!(
+        e, AppEvent::Settings(SettingsEvent::Updated{settings}) if settings.ollama_model.as_deref()==Some("other-model")
+    ));
+    assert!(!h.service.snapshot().provider_loading);
+    assert!(h.service.snapshot().provider_status.is_none());
+    let expected = AssistantChoice::from(&h.service.snapshot().settings);
+    let mut next = expected.clone();
+    next.enabled = true;
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateSetting(SettingsUpdate::SwitchAssistant {
+                expected: Box::new(expected),
+                next: Box::new(next)
+            }))
+            .is_accepted()
+    );
+    h.pump_for("provider status after re-enabling", |ev| matches!(
+        ev, AppEvent::Provider(wfdiag_app::ProviderEvent::PreferenceApplied{ preference, .. }) if preference=="openai"
+    ));
+    assert_eq!(
+        h.mocks.provider_backend.preference(),
+        wfdiag_native_ai_provider::AIProviderPreference::OpenAI
+    );
+    h.shutdown(Duration::from_secs(2));
+}

@@ -2371,6 +2371,16 @@ impl AppService {
             self.scan.disarm_fixes();
             self.after_scan_pending = None;
         }
+        if !settings.ai_enabled && self.snapshot.settings.ai_enabled {
+            // A delayed probe or earlier provider selection must not replace
+            // an assistant choice just restored with AI disabled.
+            self.provider_status_request = None;
+            self.provider_preference_request = None;
+            self.subscription_accounts_request = None;
+            self.snapshot.provider_loading = false;
+            self.snapshot.provider_status = None;
+            self.queue.mark_changes(crate::SnapshotChanges::PROVIDERS);
+        }
         self.workers.set_retention(RetentionPolicy::from(&settings));
         self.startup_gate.apply_preference(settings.scan_on_startup);
         if self.snapshot.settings.network_tests_enabled != settings.network_tests_enabled {
@@ -3410,10 +3420,15 @@ impl AppService {
             )
         });
         let policy = settings.cloud_fallback_policy;
-        let preference_changed = sync_provider
-            && self.snapshot.settings.preferred_ai_provider != settings.preferred_ai_provider;
+        // Sync a choice restored while AI was off only when AI is
+        // re-enabled. Neither disabling nor editing a dormant model should
+        // launch a status probe.
+        let refresh = sync_provider && settings.ai_enabled;
+        let preference_changed = refresh
+            && (!self.snapshot.settings.ai_enabled
+                || self.snapshot.settings.preferred_ai_provider != settings.preferred_ai_provider);
         let model_changed =
-            sync_provider && Self::provider_models_changed(&self.snapshot.settings, &settings);
+            refresh && Self::provider_models_changed(&self.snapshot.settings, &settings);
         let next_preference = settings.preferred_ai_provider.clone();
         if !sync_provider && has_newer_write {
             // Preserve a newer optimistic provider preference while an older

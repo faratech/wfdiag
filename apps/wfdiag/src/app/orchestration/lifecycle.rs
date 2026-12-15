@@ -698,6 +698,9 @@ impl WfdiagShell {
 
     pub(crate) fn refresh_current_page(&mut self, context: &ComponentContext<Self>) {
         match self.shell.page {
+            Page::Ai if !self.shell.settings.ai_enabled => {
+                self.shell.status = "AI insights are turned off".to_string();
+            }
             Page::Ai => {
                 let accepted = self
                     .dispatch(AppCommand::RequestProviderStatus)
