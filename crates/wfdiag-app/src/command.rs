@@ -163,6 +163,11 @@ pub enum AppCommand {
     },
     /// Defer the restart reminder until another launch.
     DismissRestartCheck,
+    /// Select a retained, original scan for comparisons. None clears it.
+    SetKnownGood {
+        /// A saved scan in Sessions or History.
+        session_id: Option<String>,
+    },
     /// List stored scans, newest first.
     ListHistory,
     /// Load one stored scan in full.

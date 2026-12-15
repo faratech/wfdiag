@@ -11,6 +11,9 @@ pub(crate) struct HistoryScreen {
     pub(crate) summaries: Vec<ScanSummary>,
     pub(crate) filter: String,
     pub(crate) selected_id: Option<String>,
+    pub(crate) known_good: Option<(String, String)>,
+    pub(crate) reference_error: Option<String>,
+    pub(crate) reference_pending: bool,
     pub(crate) comparison: Option<ComparisonSummary>,
     pub(crate) comparing: bool,
     pub(crate) comparison_error: Option<String>,
@@ -47,4 +50,5 @@ pub(crate) enum HistoryMsg {
     TagDraftChanged(String),
     SaveTags,
     RequestTrends,
+    SetKnownGood(Option<String>),
 }

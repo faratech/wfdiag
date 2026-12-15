@@ -185,6 +185,11 @@ enum Internal {
         events: Option<Vec<wfdiag_native_issues::guidance::TimelineItem>>,
     },
     BootObserved(Option<wfdiag_native_issues::Timestamp>),
+    KnownGood {
+        request: RequestId,
+        reading: bool,
+        result: Result<Option<Arc<wfdiag_native_issues::guidance::Case>>, String>,
+    },
     RecentCases {
         request: RequestId,
         result: Result<Vec<wfdiag_native_issues::guidance::Case>, String>,
@@ -582,6 +587,7 @@ impl AppService {
                 }
                 DispatchOutcome::accepted()
             }
+            AppCommand::SetKnownGood { session_id } => self.set_known_good(session_id),
             AppCommand::ListHistory => self.history_request(HistoryRequest::List),
             AppCommand::LoadHistoryScan { scan_id } => self.history_load(scan_id),
             AppCommand::CompareHistory {
@@ -2062,6 +2068,7 @@ impl AppService {
         let monitoring_changed =
             self.snapshot.settings.proactive_monitoring != settings.proactive_monitoring;
         let retention_changed = self.snapshot.settings.retain_history != settings.retain_history;
+        let limit_changed = self.snapshot.settings.history_limit != settings.history_limit;
         self.snapshot.settings = settings;
         if monitoring_changed {
             self.reset_pressure();
@@ -2073,6 +2080,8 @@ impl AppService {
             } else {
                 self.forget_cases();
             }
+        } else if limit_changed && self.snapshot.settings.retain_history {
+            self.recheck_retention();
         }
         self.snapshot.settings_error = None;
     }
@@ -2341,6 +2350,11 @@ impl AppService {
             Internal::Setup(reply) => self.apply_local_setup(reply),
             Internal::RecordingExpired(request) => self.recording_expired(request),
             Internal::RecordingEvents { request, events } => self.recording_events(request, events),
+            Internal::KnownGood {
+                request,
+                reading,
+                result,
+            } => self.resolved_known_good(request, reading, result),
             Internal::RecentCases { request, result } => self.restored_cases(request, result),
             Internal::BootObserved(boot) => {
                 let now = self.ports.environment.now();
@@ -2746,6 +2760,7 @@ impl AppService {
                 {
                     self.clear_history_comparison();
                 }
+                self.reconcile_retained_cases(&scans);
                 self.snapshot.history.summaries.clone_from(&scans);
                 self.snapshot.history.error = None;
                 HistoryEvent::Listed { scans }

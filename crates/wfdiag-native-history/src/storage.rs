@@ -12,6 +12,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wfdiag_native_core::error::DiagError;
 use wfdiag_native_core::timestamp::Timestamp;
+use wfdiag_native_issues::{
+    DetectCtx, detect_all_with,
+    guidance::{Case, Insights},
+};
+
+/// The encrypted pointer contains only an id. A recheck never edits the
+/// saved scan's original task results, which define the reference.
+pub(crate) const KNOWN_GOOD_ID: &str = "_scan_known_good";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KnownGood {
+    Read,
+    Choose(String),
+    Clear,
+}
 
 const SUMMARY_INDEX_ID: &str = "_scan_summary_index";
 /// Files that failed to load during the last full rebuild. Recorded so the
@@ -256,7 +271,8 @@ impl ScanStorage {
     }
 
     pub fn save_scan(&self, scan: &ScanRecord) -> Result<(), String> {
-        if scan.id == SUMMARY_INDEX_ID || scan.id == UNREADABLE_INDEX_ID {
+        if scan.id == SUMMARY_INDEX_ID || scan.id == UNREADABLE_INDEX_ID || scan.id == KNOWN_GOOD_ID
+        {
             return Err(DiagError::storage(
                 "save_scan",
                 format!("Scan ID '{}' is reserved", scan.id),
@@ -338,12 +354,88 @@ impl ScanStorage {
             .map_err(|e| e.to_string())
     }
 
+    fn original_case(scan: ScanRecord) -> Case {
+        let ctx = DetectCtx {
+            results: &scan.results,
+            now: scan.timestamp,
+            temp_file_count: None,
+            parsed_cache: std::cell::RefCell::default(),
+        };
+        let issues = detect_all_with(&ctx, &|_| None);
+        let symptom = scan.case.as_ref().and_then(|c| c.symptom).or_else(|| {
+            wfdiag_native_issues::guidance::GUIDES
+                .iter()
+                .find(|g| scan.tags.iter().any(|tag| tag == g.label))
+                .map(|g| g.symptom)
+        });
+        let mut case = Case::new(
+            scan.id,
+            scan.timestamp,
+            symptom,
+            &issues,
+            Insights::collect(&ctx),
+        );
+        case.full = scan.tags.iter().any(|t| t == "Full Scan");
+        case
+    }
+
+    /// Read, replace or forget the single encrypted reference on the history worker.
+    /// Resolve its target against current retention every time. Never keep a
+    /// second copy of the task outputs, and never recreate a removed scan.
+    pub fn known_good(&self, action: KnownGood) -> Result<Option<Case>, String> {
+        let store = &self.encrypted_storage;
+        if action == KnownGood::Clear {
+            store
+                .delete_internal(KNOWN_GOOD_ID)
+                .map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
+        let (retain, limit) = (self.retention_provider)();
+        if !retain {
+            return Ok(None);
+        }
+        let choosing = matches!(action, KnownGood::Choose(_));
+        let id = if let KnownGood::Choose(id) = action {
+            id
+        } else {
+            if !store.exists_internal(KNOWN_GOOD_ID) {
+                return Ok(None);
+            }
+            store
+                .load_internal::<String>(KNOWN_GOOD_ID)
+                .map_err(|e| e.to_string())?
+        };
+        if !store.exists(&id)
+            || !self
+                .list_scans()?
+                .iter()
+                .take(limit as usize)
+                .any(|scan| scan.id == id)
+        {
+            if choosing {
+                return Err("Choose a scan that is still in your history.".into());
+            }
+            store
+                .delete_internal(KNOWN_GOOD_ID)
+                .map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
+        let case = Self::original_case(self.load_scan(&id)?);
+        if choosing {
+            if case.shared_readings(&case) == 0 {
+                return Err(
+                    "This scan has no comparable measurements. Choose another scan.".into(),
+                );
+            }
+            store
+                .store_internal(KNOWN_GOOD_ID, &id)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(Some(case))
+    }
+
     /// Summaries only. Work is bounded and kept off the host thread.
     pub fn recent_cases(&self) -> Result<Vec<wfdiag_native_issues::guidance::Case>, String> {
-        use wfdiag_native_issues::{
-            DetectCtx, detect_all_with,
-            guidance::{Case, Insights},
-        };
         if !(self.retention_provider)().0 {
             return Ok(Vec::new());
         }
@@ -355,26 +447,7 @@ impl ScanStorage {
             if let Some(case) = scan.case.take().filter(|c| c.session_id == scan.id) {
                 recent.push(*case);
             } else {
-                let ctx = DetectCtx {
-                    results: &scan.results,
-                    now: scan.timestamp,
-                    temp_file_count: None,
-                    parsed_cache: std::cell::RefCell::default(),
-                };
-                let issues = detect_all_with(&ctx, &|_| None);
-                let symptom = wfdiag_native_issues::guidance::GUIDES
-                    .iter()
-                    .find(|g| scan.tags.iter().any(|tag| tag == g.label))
-                    .map(|g| g.symptom);
-                let mut case = Case::new(
-                    scan.id,
-                    scan.timestamp,
-                    symptom,
-                    &issues,
-                    Insights::collect(&ctx),
-                );
-                case.full = scan.tags.iter().any(|t| t == "Full Scan");
-                recent.push(case);
+                recent.push(Self::original_case(scan));
             }
         }
         Ok(recent)
@@ -392,7 +465,7 @@ impl ScanStorage {
             .list_files()
             .map_err(|e| DiagError::storage("list_scans", e.to_string()))?
             .into_iter()
-            .filter(|id| id != SUMMARY_INDEX_ID && id != UNREADABLE_INDEX_ID)
+            .filter(|id| id != SUMMARY_INDEX_ID && id != UNREADABLE_INDEX_ID && id != KNOWN_GOOD_ID)
             .collect();
 
         if self.encrypted_storage.exists_internal(SUMMARY_INDEX_ID)
@@ -426,7 +499,7 @@ impl ScanStorage {
         let mut unreadable = Vec::new();
         for scan_id in scan_ids
             .into_iter()
-            .filter(|id| id != SUMMARY_INDEX_ID && id != UNREADABLE_INDEX_ID)
+            .filter(|id| id != SUMMARY_INDEX_ID && id != UNREADABLE_INDEX_ID && id != KNOWN_GOOD_ID)
         {
             match self.load_scan(&scan_id) {
                 Ok(scan) => {
@@ -1053,6 +1126,16 @@ impl ScanStorage {
             }
 
             let mut retained: Vec<ScanSummary> = summaries.into_iter().take(max_scans).collect();
+            if self.encrypted_storage.exists_internal(KNOWN_GOOD_ID)
+                && let Ok(id) = self
+                    .encrypted_storage
+                    .load_internal::<String>(KNOWN_GOOD_ID)
+                && !retained.iter().any(|row| row.id == id)
+            {
+                self.encrypted_storage
+                    .delete_internal(KNOWN_GOOD_ID)
+                    .map_err(|e| e.to_string())?;
+            }
             retained.extend(failed_deletions);
             self.encrypted_storage
                 .store_internal(SUMMARY_INDEX_ID, &retained)
@@ -1360,6 +1443,53 @@ mod tests {
         storage.clear_history().unwrap();
         assert!(storage.update_case(case).is_err());
         assert_eq!(storage.list_scans().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn known_good_reference_never_extends_retention_or_enters_the_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "wfdiag_reference_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = ScanStorage::new_in(dir.clone(), || (true, 1), Vec::new).unwrap();
+        let mut record = scan(
+            "first",
+            vec![(
+                "logical_disk",
+                result(
+                    true,
+                    r#"[{"Name":"C:","Size":"100000","FreeSpace":"50000"}]"#,
+                ),
+            )],
+        );
+        storage.save_scan(&record).unwrap();
+        let first = storage
+            .known_good(KnownGood::Choose("first".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(storage.known_good(KnownGood::Read).unwrap(), Some(first));
+        assert_eq!(storage.list_scans().unwrap().len(), 1);
+        assert!(storage.load_scan(KNOWN_GOOD_ID).is_err());
+        record.id = "second".into();
+        record.timestamp.secs += 10;
+        storage.save_scan(&record).unwrap();
+        assert!(storage.known_good(KnownGood::Read).unwrap().is_none());
+        assert!(!storage.encrypted_storage.exists_internal(KNOWN_GOOD_ID));
+        assert!(
+            storage
+                .known_good(KnownGood::Choose("first".into()))
+                .is_err()
+        );
+        storage
+            .known_good(KnownGood::Choose("second".into()))
+            .unwrap();
+        storage.clear_history().unwrap();
+        assert!(storage.known_good(KnownGood::Read).unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

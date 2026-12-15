@@ -13,6 +13,12 @@ use wfdiag_app::{AppCommand, AppEvent, DispatchOutcome, HistoryEvent, HistoryReq
 impl HistoryScreen {
     pub(crate) fn update(&mut self, message: HistoryMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            HistoryMsg::SetKnownGood(session_id) => {
+                let result = cx.dispatch(AppCommand::SetKnownGood { session_id });
+                if !result.is_accepted() {
+                    cx.report_rejection(&result);
+                }
+            }
             HistoryMsg::Refresh => self.request_list(cx),
             HistoryMsg::FilterChanged(value) => self.filter = value,
             HistoryMsg::Select(scan_id) => self.select_scan(scan_id, cx),

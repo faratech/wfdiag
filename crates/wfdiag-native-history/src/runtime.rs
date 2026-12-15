@@ -66,6 +66,10 @@ impl HistoryRuntimeConfig {
 }
 
 enum HistoryCommand {
+    KnownGood(
+        crate::KnownGood,
+        oneshot::Sender<Result<Option<Case>, String>>,
+    ),
     Cases(oneshot::Sender<Result<Vec<Case>, String>>),
     UpdateCase(Box<Case>, oneshot::Sender<Result<(), String>>),
     Save {
@@ -199,6 +203,9 @@ impl NativeHistoryRuntime {
                 runtime.block_on(async move {
                     while let Some(command) = command_receiver.recv().await {
                         match command {
+                            HistoryCommand::KnownGood(action, reply) => {
+                                let _ = reply.send(storage.known_good(action));
+                            }
                             HistoryCommand::Cases(reply) => {
                                 let _ = reply.send(storage.recent_cases());
                             }
@@ -293,6 +300,18 @@ impl NativeHistoryRuntime {
         self.commands
             .send(command)
             .map_err(|_| HistoryRuntimeError::WorkerStopped)
+    }
+
+    /// Ask the serialized history worker to resolve or change the reference.
+    /// # Errors
+    /// Returns an error if the worker stopped.
+    pub fn request_known_good(
+        &self,
+        action: crate::KnownGood,
+    ) -> Result<HistoryReply<Option<Case>>, HistoryRuntimeError> {
+        let (tx, rx) = oneshot::channel();
+        self.send(HistoryCommand::KnownGood(action, tx))?;
+        Ok(rx)
     }
 
     /// Queue the most recent case summaries.

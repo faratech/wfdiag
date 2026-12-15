@@ -590,3 +590,92 @@ fn resume_compares_against_selected_disk_session_even_after_a_network_scan() {
     assert!(view.changes.is_empty() && view.comparison_label.is_none());
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn known_good_compares_original_readings_survives_relaunch_and_respects_clear() {
+    let mut h = boot_with("pick_known_good", setup());
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"90000"}]"#),
+    );
+    let first = scan(&mut h, start(Symptom::Space));
+    let choose = |id| AppCommand::SetKnownGood { session_id: id };
+    assert!(
+        !h.service
+            .dispatch(choose(Some("missing".into())))
+            .is_accepted()
+    );
+    assert!(
+        h.service
+            .dispatch(choose(Some(first.clone())))
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.reference_pending,
+        "stored baseline",
+    );
+    assert_eq!(
+        h.service
+            .snapshot()
+            .guidance
+            .known_good
+            .as_ref()
+            .unwrap()
+            .session_id,
+        first
+    );
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"3000"}]"#),
+    );
+    scan(&mut h, AppCommand::RecheckCase);
+    assert!(
+        h.service
+            .snapshot()
+            .guidance
+            .changes
+            .iter()
+            .any(|c| c.text == "Low Disk Space")
+    );
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    let mut next = support::start_with("known_good_reopened", setup(), |c| {
+        c.with_history_dir(h.directory.path())
+    });
+    next.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    next.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            !s.settings_loading && s.system_info.is_some() && s.guidance.known_good.is_some()
+        },
+        "baseline restored",
+    );
+    next.mocks.environment.advance(4000);
+    scan(&mut next, start(Symptom::Space));
+    next.pump_until(
+        |h, _| !h.service.snapshot().guidance.reference_pending,
+        "baseline retention",
+    );
+    let view = &next.service.snapshot().guidance;
+    assert!(
+        view.comparison_label
+            .as_deref()
+            .unwrap()
+            .contains("Known-good scan")
+    );
+    assert!(view.changes.iter().any(|c| c.text == "Low Disk Space"));
+    assert!(next.service.dispatch(choose(None)).is_accepted());
+    next.pump_until(
+        |h, _| h.service.snapshot().guidance.known_good.is_none(),
+        "cleared reference",
+    );
+    assert!(next.service.dispatch(choose(Some(first))).is_accepted());
+    next.service.dispatch(AppCommand::ClearHistory);
+    next.pump_for("clear history", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Cleared))
+    });
+    let view = &next.service.snapshot().guidance;
+    assert!(view.known_good.is_none() && view.recent.is_empty() && view.changes.is_empty());
+    next.shutdown(Duration::from_secs(2));
+}

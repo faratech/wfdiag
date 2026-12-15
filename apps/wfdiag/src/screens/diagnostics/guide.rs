@@ -634,6 +634,42 @@ impl DiagnosticsScreen {
     ) {
         let p = env.palette;
         views.push(heading(p, "Troubleshooting sessions"));
+        if env.settings.retain_history {
+            let mark =
+                |id| Message::History(crate::screens::history::state::HistoryMsg::SetKnownGood(id));
+            let mut items=vec![pair(p,"Known-good scan",self.guidance.known_good.as_ref().map_or_else(
+                ||"Choose a time when this PC worked well. New comparisons will use the original readings while the scan is retained.".to_string(),
+                |case| case.caption()))];
+            if let Some(error) = &self.guidance.reference_error {
+                items.push(text(p, error).foreground(p.warn).into());
+            }
+            if self.guidance.reference_pending {
+                items.push(text(p, "Checking the reference…").into());
+            } else {
+                if let Some(case) = self.active_case().filter(|_| self.guidance.retained)
+                    && self
+                        .guidance
+                        .known_good
+                        .as_ref()
+                        .is_none_or(|old| old.session_id != case.session_id)
+                {
+                    items.push(button(
+                        p,
+                        "Use original scan as known good",
+                        vc.message(mark(Some(case.session_id.clone()))),
+                    ));
+                }
+                if self.guidance.known_good.is_some() || self.guidance.reference_error.is_some() {
+                    items.push(button(
+                        p,
+                        "Clear known-good reference",
+                        vc.message(mark(None)),
+                    ));
+                }
+                items.push(button(p, "Choose in History", navigate(vc, Page::History)));
+            }
+            views.push(panel(p, items));
+        }
         if let Some(case) = self.active_case() {
             let id = case.session_id.clone();
             let state = if case.symptom_resolved {

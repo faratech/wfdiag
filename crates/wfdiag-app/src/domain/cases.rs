@@ -21,6 +21,12 @@ pub struct CaseSnapshot {
     pub recommendation: Option<wfdiag_native_issues::next_steps::NextStep>,
     /// Evidence coverage and findings by area.
     pub health: Vec<AreaStatus>,
+    /// The original saved assessment selected by the user, while retained.
+    pub known_good: Option<Arc<Case>>,
+    /// A history worker operation is still resolving the reference.
+    pub reference_pending: bool,
+    /// Explain a missing or expired reference rather than quietly switching scans.
+    pub reference_error: Option<String>,
     /// Comparison choice and observation time on each side, or why it is missing.
     pub comparison_label: Option<String>,
     /// Selected session may be just outside the recent display window.
@@ -42,16 +48,26 @@ impl CaseSnapshot {
         self.changes.clear();
         self.comparison_label = None;
         let Some(current) = &self.current else { return };
-        let reference =
-            current.reference(self.resumed.iter().chain(&self.recent).map(AsRef::as_ref));
+        let resumed = current.resumed_from.is_some();
+        if !resumed && (self.reference_pending || self.reference_error.is_some()) {
+            self.comparison_label = self.reference_error.clone();
+            return;
+        }
+        let reference = if !resumed && self.known_good.is_some() {
+            self.known_good.as_deref()
+        } else {
+            current.reference(self.resumed.iter().chain(&self.recent).map(AsRef::as_ref))
+        };
         let Some(old) = reference else {
             if current.resumed_from.is_some() {
                 self.comparison_label=Some("The selected session is no longer retained. Its earlier evidence is unavailable.".into());
             }
             return;
         };
-        let label = if current.resumed_from.is_some() {
+        let label = if resumed {
             "Resumed session"
+        } else if self.known_good.is_some() {
+            "Known-good scan"
         } else {
             "Last comparable scan"
         };

@@ -173,6 +173,15 @@ impl WfdiagShell {
                     .summaries
                     .clone_from(&snapshot.history.summaries);
                 self.history.loading = snapshot.history.loading;
+                self.history.known_good = snapshot
+                    .guidance
+                    .known_good
+                    .as_ref()
+                    .map(|c| (c.session_id.clone(), c.caption()));
+                self.history
+                    .reference_error
+                    .clone_from(&snapshot.guidance.reference_error);
+                self.history.reference_pending = snapshot.guidance.reference_pending;
                 self.history.comparison = snapshot.history.comparison_summary.clone();
                 self.history.trends = if !snapshot.history.trends.is_empty() {
                     Some(snapshot.history.trends.clone())

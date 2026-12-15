@@ -59,8 +59,8 @@ pub use diagnostics::DiagnosticTask;
 pub use encrypted_storage::EncryptedStorage;
 pub use runtime::{HistoryReply, HistoryRuntimeConfig, HistoryRuntimeError, NativeHistoryRuntime};
 pub use storage::{
-    ComparisonResult, ComparisonSummary, ScanRecord, ScanStorage, ScanSummary, TaskChange,
-    TaskChangeSummary, TaskDiffDetail, TaskTrend,
+    ComparisonResult, ComparisonSummary, KnownGood, ScanRecord, ScanStorage, ScanSummary,
+    TaskChange, TaskChangeSummary, TaskDiffDetail, TaskTrend,
 };
 pub use wfdiag_native_core::timestamp::Timestamp;
 pub use wfdiag_native_issues::{

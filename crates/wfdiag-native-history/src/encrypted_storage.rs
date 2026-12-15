@@ -148,11 +148,18 @@ impl EncryptedStorage {
         }
     }
 
-    const RESERVED_IDS: [&str; 2] = ["_scan_summary_index", "_scan_unreadable_index"];
+    const RESERVED_IDS: [&str; 3] = [
+        "_scan_summary_index",
+        "_scan_unreadable_index",
+        crate::storage::KNOWN_GOOD_ID,
+    ];
 
     fn validate_filename(filename: &str) -> Result<()> {
         Self::validate_filename_internal(filename)?;
-        if Self::RESERVED_IDS.contains(&filename) {
+        if Self::RESERVED_IDS
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(filename))
+        {
             return Err(anyhow!("Reserved storage id '{filename}' is not allowed"));
         }
         Ok(())
@@ -452,7 +459,12 @@ mod tests {
     fn reserved_index_ids_are_rejected_by_store() {
         let directory = temp_dir("reserved");
         let storage = EncryptedStorage::new(directory.clone()).expect("create storage");
-        for reserved in ["_scan_summary_index", "_scan_unreadable_index"] {
+        for reserved in [
+            "_scan_summary_index",
+            "_scan_unreadable_index",
+            "_scan_known_good",
+            "_SCAN_KNOWN_GOOD",
+        ] {
             assert!(
                 storage.store(reserved, &42_u8).is_err(),
                 "reserved id {reserved} must be rejected by store"

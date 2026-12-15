@@ -54,6 +54,64 @@ const PAGE_BOTTOM_PADDING: f64 = 18.0;
 const HEADER_GAP: f64 = 16.0;
 
 impl HistoryScreen {
+    fn reference_controls(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> Option<View> {
+        if !env.settings.retain_history {
+            return None;
+        }
+        let p = env.palette;
+        let mut items: Vec<View> = vec![];
+        if let Some(error) = &self.reference_error {
+            items.push(
+                TextBlock::new()
+                    .text(error)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .foreground(p.warn)
+                    .into(),
+            );
+        }
+        if let Some((_, caption)) = &self.known_good {
+            items.push(
+                TextBlock::new()
+                    .text(format!("Known-good scan · {caption}"))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .foreground(p.secondary)
+                    .into(),
+            );
+        }
+        let mut action = |label: &str, id| {
+            items.push(
+                Button::new()
+                    .tone(p, Tone::Secondary)
+                    .automation_name(label)
+                    .is_enabled(!self.reference_pending)
+                    .content(label.to_owned())
+                    .on_click(vc.message(Message::History(HistoryMsg::SetKnownGood(id))))
+                    .into(),
+            );
+        };
+        if let Some(id) = &self.selected_id
+            && self
+                .known_good
+                .as_ref()
+                .is_none_or(|(marked, _)| marked != id)
+        {
+            action("Use original scan as known good", Some(id.clone()));
+        }
+        if self.known_good.is_some() || self.reference_error.is_some() {
+            action("Clear known-good reference", None);
+        }
+        if items.is_empty() {
+            return None;
+        }
+        items.push(TextBlock::new().text("New PC health comparisons use the original readings while this scan is retained. Resuming a session uses that session instead.")
+            .font_size(CAPTION).text_wrapping(TextWrapping::Wrap).foreground(p.secondary).into());
+        Some(StackPanel::new().spacing(8.0).children(items).into())
+    }
+
     /// Paint the page from the screen's own state plus the chrome's env.
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
         history_page(
@@ -108,6 +166,7 @@ impl HistoryScreen {
             self.trends_loading,
             self.trends_error.as_deref(),
             vc.message(Message::History(HistoryMsg::RequestTrends)),
+            self.reference_controls(env, vc),
         )
     }
 }
@@ -153,6 +212,7 @@ pub(crate) fn history_page(
     trends_loading: bool,
     trends_error: Option<&str>,
     load_trends: Callback<()>,
+    reference_controls: Option<View>,
 ) -> View {
     #[cfg(feature = "validation")]
     if deterministic_visual {
@@ -200,6 +260,7 @@ pub(crate) fn history_page(
         trends_loading,
         trends_error,
         load_trends,
+        reference_controls,
     )
 }
 
@@ -378,6 +439,7 @@ pub(crate) fn history_live_page(
     trends_loading: bool,
     trends_error: Option<&str>,
     load_trends: Callback<()>,
+    reference_controls: Option<View>,
 ) -> View {
     let needle = filter.trim().to_ascii_lowercase();
     let filtered = summaries
@@ -462,6 +524,9 @@ pub(crate) fn history_live_page(
         save_label,
         toggle_task_detail,
     )];
+    if let Some(controls) = reference_controls {
+        pane_sections.push(controls);
+    }
     if selected_scan.is_some() {
         pane_sections.push(history_tags_section(
             palette,

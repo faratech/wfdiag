@@ -5,6 +5,7 @@ use super::{
 };
 use crate::SnapshotChanges;
 use std::sync::Arc;
+use wfdiag_native_history::{KnownGood, ScanSummary};
 use wfdiag_native_issues::guidance::{Attempt, Case, Coverage, Insights, Outcome, issue_states};
 use wfdiag_native_remediation::{
     RemediationTier, remediation::FixCompletionStatus, runtime::ActionExecution,
@@ -13,6 +14,7 @@ use wfdiag_native_remediation::{
 #[derive(Default)]
 pub(super) struct CaseState {
     restore: Option<RequestId>,
+    reference: Option<RequestId>,
     write: Option<RequestId>,
     awaiting_save: Option<String>,
     pub(super) continuing: Option<Arc<Case>>,
@@ -57,10 +59,129 @@ impl AppService {
         result
     }
 
+    pub(super) fn set_known_good(&mut self, session_id: Option<String>) -> DispatchOutcome {
+        let view = &self.snapshot.guidance;
+        if let Some(id) = &session_id {
+            let visible = view
+                .current
+                .as_ref()
+                .is_some_and(|c| view.retained && &c.session_id == id)
+                || view.recent.iter().any(|c| &c.session_id == id)
+                || self.snapshot.history.summaries.iter().any(|c| &c.id == id);
+            if !visible || !self.snapshot.settings.retain_history {
+                return DispatchOutcome::Rejected(RejectReason::Invalid {
+                    detail: "Choose a retained scan from Sessions or History.".into(),
+                });
+            }
+        }
+        self.known_good(session_id.map_or(KnownGood::Clear, KnownGood::Choose))
+    }
+
+    fn known_good(&mut self, action: KnownGood) -> DispatchOutcome {
+        let history = match self.history() {
+            Ok(history) => history,
+            Err(reason) => return DispatchOutcome::Rejected(reason),
+        };
+        let Some(request) = self.requests.issue() else {
+            return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
+        };
+        let reading = matches!(action, KnownGood::Read);
+        let reply = match history.request_known_good(action) {
+            Ok(reply) => reply,
+            Err(e) => {
+                return DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
+                    worker: WorkerKind::History,
+                    detail: e.to_string(),
+                });
+            }
+        };
+        self.cases.reference = Some(request);
+        self.snapshot.guidance.reference_pending = true;
+        self.snapshot.guidance.project();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+        self.replies
+            .register(WorkerKind::History, request, reply, move |result| {
+                Internal::KnownGood {
+                    request,
+                    reading,
+                    result: flatten(result).map(|v| v.map(Arc::new)),
+                }
+            });
+        DispatchOutcome::accepted_request(request)
+    }
+
+    pub(super) fn resolved_known_good(
+        &mut self,
+        request: RequestId,
+        reading: bool,
+        result: Result<Option<Arc<Case>>, String>,
+    ) {
+        if self.cases.reference != Some(request) {
+            return;
+        }
+        self.cases.reference = None;
+        let view = &mut self.snapshot.guidance;
+        view.reference_pending = false;
+        match result {
+            Ok(reference) => {
+                view.reference_error = (reading
+                    && view.known_good.is_some()
+                    && reference.is_none())
+                .then(|| {
+                    "Your known-good scan has expired. Choose another scan or clear the reference."
+                        .into()
+                });
+                view.known_good = reference;
+            }
+            Err(error) => {
+                if reading {
+                    view.known_good = None;
+                }
+                view.reference_error = Some(format!("Could not use this reference · {error}"));
+            }
+        }
+        view.project();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn reconcile_retained_cases(&mut self, scans: &[ScanSummary]) {
+        let view = &mut self.snapshot.guidance;
+        let kept = |case: &Arc<Case>| scans.iter().any(|s| s.id == case.session_id);
+        view.recent.retain(kept);
+        if view.resumed.as_ref().is_some_and(|c| !kept(c)) {
+            view.resumed = None;
+        }
+        if view.known_good.as_ref().is_some_and(|c| !kept(c)) {
+            view.known_good = None;
+            view.reference_error=Some("Your known-good scan is no longer retained. Choose another scan or clear the reference.".into());
+        }
+        view.project();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn recheck_retention(&mut self) {
+        let view = &mut self.snapshot.guidance;
+        let remaining = (self.snapshot.settings.history_limit as usize)
+            .saturating_sub(usize::from(view.retained));
+        view.recent.truncate(remaining);
+        if remaining < 12
+            && view
+                .resumed
+                .as_ref()
+                .is_some_and(|c| !view.recent.contains(c))
+        {
+            view.resumed = None;
+        }
+        view.project();
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+        let _ = self.known_good(KnownGood::Read);
+    }
+
     pub(super) fn restore_cases(&mut self) {
         if !self.snapshot.settings.retain_history {
             return;
         }
+        let _ = self.known_good(KnownGood::Read);
         let Some(history) = self.workers.history.as_ref() else {
             return;
         };
@@ -103,7 +224,9 @@ impl AppService {
                         view.recent.push(Arc::new(record));
                     }
                 }
-                view.recent.truncate(12);
+                let remaining = (self.snapshot.settings.history_limit as usize)
+                    .saturating_sub(usize::from(view.retained));
+                view.recent.truncate(remaining.min(12));
                 view.project();
             }
             Err(error) => view.error = Some(error),
@@ -181,6 +304,9 @@ impl AppService {
         }
         self.cases.awaiting_save = None;
         self.snapshot.guidance.retained = true;
+        if self.snapshot.guidance.known_good.is_some() || self.snapshot.guidance.reference_pending {
+            let _ = self.known_good(KnownGood::Read);
+        }
         self.persist_case();
     }
 
