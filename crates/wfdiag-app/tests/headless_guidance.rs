@@ -1073,3 +1073,83 @@ fn a_disk_only_recheck_cannot_clear_a_cached_crash_at_the_thirty_day_boundary() 
     assert!(forum_preview(&mut h).contains("Verified clear · Recent Blue Screen Crashes"));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn refresh_does_not_verify_a_crash_recovery_from_the_clock_alone() {
+    use wfdiag_app::{EnvironmentPort, IssuesEvent};
+    use wfdiag_native_issues::IssueStatus;
+
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&["minidump", "logical_disk"]);
+    let crash = mocks.environment.now().secs - 30 * 86_400 + 4;
+    mocks.executor.script(
+        "minidump",
+        TaskScript::ok(serde_json::json!({"dumps":[{"created":crash}]}).to_string()),
+    );
+    let mut h = boot_with("audit_refresh", mocks);
+    let full = || AppCommand::StartScan {
+        kind: ScanKind::Full,
+    };
+    let old = scan(&mut h, full());
+    h.mocks.environment.advance(2000);
+    let current = scan(&mut h, full());
+    assert_ne!(current, old);
+    assert!(
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .any(|i| i.id == "bsod_recent" && i.status == IssueStatus::Detected)
+    );
+    let claim = "Verified clear · Recent Blue Screen Crashes";
+    assert!(!forum_preview(&mut h).contains(claim));
+
+    let before = h.mocks.executor.executed();
+    h.mocks.environment.advance(3000);
+    h.mocks.environment.set_temp_file_count(Some(101));
+    assert!(h.service.dispatch(AppCommand::RefreshIssues).is_accepted());
+    h.pump_for("refreshed findings", |event| {
+        matches!(event, AppEvent::Issues(IssuesEvent::Updated {session_id, ..}) if session_id == &current)
+    });
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "saved projection",
+    );
+    let post = forum_preview(&mut h);
+    assert_eq!(h.mocks.executor.executed(), before);
+    let snapshot = h.service.snapshot();
+    for rule in ["bsod_recent", "temp_files"] {
+        assert!(
+            snapshot
+                .issues
+                .iter()
+                .any(|i| i.id == rule && i.status == IssueStatus::Detected)
+        );
+    }
+    assert!(
+        !snapshot
+            .guidance
+            .changes
+            .iter()
+            .any(|change| change.rule.as_deref() == Some("bsod_recent"))
+    );
+    assert!(
+        !post.contains(claim),
+        "No new collector calls, yet the draft says '{claim}'. Changes = {:?}",
+        h.service.snapshot().guidance.changes
+    );
+    h.mocks
+        .executor
+        .script("minidump", TaskScript::ok(r#"{"dumps":[]}"#));
+    assert_eq!(
+        scan(
+            &mut h,
+            AppCommand::StartTargetedScan {
+                task_ids: vec!["minidump".into()]
+            }
+        ),
+        current
+    );
+    assert!(forum_preview(&mut h).contains(claim));
+    h.shutdown(Duration::from_secs(2));
+}

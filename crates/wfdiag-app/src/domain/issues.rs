@@ -21,11 +21,9 @@ pub(crate) fn preserve_unchecked_verdicts(
     incoming: &mut [Issue],
     rechecked: &[String],
 ) {
-    // An explicit RefreshIssues re-evaluates the full scan. Source-less
-    // checks such as the temporary-file count are sampled on every request.
-    if rechecked.is_empty() {
-        return;
-    }
+    // RefreshIssues reuses all collector inputs, so an empty list protects
+    // every task-backed verdict. Source-less checks such as the temporary-file
+    // count are sampled on every request and may still change.
     for issue in incoming {
         if let Some(sources) = &issue.source_tasks
             && !sources.is_empty()
