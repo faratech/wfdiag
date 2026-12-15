@@ -301,8 +301,14 @@ impl AppService {
         let chat = matches!(pending.work, Work::Chat(_));
         let outcome = if !accepted {
             DispatchOutcome::accepted()
-        } else if self.scan.is_busy()
-            || self.issues.pending().is_some()
+        // A completed assessment can be reviewed while the History worker
+        // finishes saving it. Starting or running scans still change evidence.
+        } else if matches!(
+            self.scan.phase(),
+            crate::domain::scan::ScanPhase::Starting
+                | crate::domain::scan::ScanPhase::Running
+                | crate::domain::scan::ScanPhase::Cancelling
+        ) || self.issues.pending().is_some()
             || pending.provider == AIProvider::None
             || pending.generation != self.evidence_generation
             || pending.settings != self.snapshot.settings
