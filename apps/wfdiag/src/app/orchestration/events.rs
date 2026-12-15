@@ -194,6 +194,9 @@ impl WfdiagShell {
 
             // ---- monitoring ---------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::MONITOR) {
+                self.diagnostics
+                    .recent_clip
+                    .clone_from(&snapshot.monitor.performance.report);
                 self.monitor.paused = snapshot.monitor.paused;
                 self.monitor
                     .performance

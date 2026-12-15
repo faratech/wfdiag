@@ -2937,6 +2937,7 @@ dependencies = [
 name = "wfdiag-native-issues"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "wfdiag-native-core",

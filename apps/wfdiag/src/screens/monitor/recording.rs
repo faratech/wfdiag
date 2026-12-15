@@ -70,6 +70,20 @@ impl MonitorScreen {
                         .on_selection_changed(select_mark)
                         .into(),
                 );
+                if let Some(at) = report.marks.get(self.mark_index) {
+                    use crate::screens::diagnostics::state::DiagnosticsMsg;
+                    use wfdiag_native_issues::guidance::IncidentAction;
+                    lines.push(
+                        Button::new()
+                            .tone(p, Tone::Secondary)
+                            .content("Show this mark on the timeline")
+                            .automation_name("Show this mark on the timeline")
+                            .on_click(vc.message(Message::Diagnostics(DiagnosticsMsg::Incident(
+                                IncidentAction::Around(*at),
+                            ))))
+                            .into(),
+                    );
+                }
                 lines.push(row(detail).is_text_selection_enabled(true).into());
             } else {
                 for nearby in &report.nearby {

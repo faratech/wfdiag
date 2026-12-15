@@ -111,6 +111,18 @@ impl DiagnosticsScreen {
                     cx.report_rejection(&result);
                 }
             }
+            DiagnosticsMsg::Incident(action) => {
+                self.incidents
+                    .apply(action, wfdiag_native_issues::Timestamp::now());
+                self.more_timeline = false;
+                if matches!(
+                    action,
+                    wfdiag_native_issues::guidance::IncidentAction::Around(_)
+                ) {
+                    self.tab = GuideTab::Timeline;
+                    cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
+                }
+            }
             DiagnosticsMsg::MoreTimeline => self.more_timeline = !self.more_timeline,
             DiagnosticsMsg::RequestQuickScan => cx.effect(Effect::BeginScan(ScanKind::Quick)),
             DiagnosticsMsg::RequestFullScan => cx.effect(Effect::BeginScan(ScanKind::Full)),

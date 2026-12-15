@@ -2,6 +2,7 @@
 //! dates are not installation dates. Only an observed version change between
 //! scans belongs on the local change timeline.
 use super::Symptom;
+use super::TimelineSource;
 use crate::evidence::windows_update::{decode_hresult, format_code, parse_error_code};
 use crate::issue_detector::{disk_free_percent, json_u64};
 use crate::{DetectCtx, Timestamp};
@@ -18,6 +19,8 @@ pub struct EvidenceDetail {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineItem {
+    #[serde(default)]
+    pub source: TimelineSource,
     pub at: Timestamp,
     pub title: String,
     pub detail: String,
@@ -44,6 +47,9 @@ pub struct Insights {
     #[serde(default)]
     pub battery: Option<super::BatteryReading>,
     pub details: Vec<EvidenceDetail>,
+    /// Successful, structured System and Application error log collection.
+    #[serde(default)]
+    pub error_log_checked: bool,
     pub events: Vec<TimelineItem>,
     pub observations: Vec<Observation>,
     /// Only canonical, numerically parsed codes, never event data or messages.
@@ -142,7 +148,9 @@ impl Insights {
                 .then(a.detail.cmp(&b.detail))
         });
         out.events.dedup();
-        out.events.truncate(64);
+        // Each source is independently bounded. Keep its events until the
+        // incident window is applied, including older rows past the UI cap.
+        out.events.truncate(384);
         out.details.truncate(48);
         out.codes.sort();
         out.codes.dedup();
@@ -158,8 +166,15 @@ impl Insights {
         });
     }
 
-    fn event(&mut self, at: Timestamp, title: &str, detail: String) {
+    pub(super) fn event(
+        &mut self,
+        source: TimelineSource,
+        at: Timestamp,
+        title: &str,
+        detail: String,
+    ) {
         self.events.push(TimelineItem {
+            source,
             at,
             title: title.to_owned(),
             detail,
@@ -539,6 +554,7 @@ impl Insights {
         for row in entries(&events["successes"]).iter().take(24) {
             if let Some(at) = time(&row["time_secs"]) {
                 self.event(
+                    TimelineSource::Update,
                     at,
                     "Update installed",
                     string(&row["update_title"])
@@ -557,6 +573,7 @@ impl Insights {
             let status = code.map_or_else(|| "Code unavailable".into(), format_code);
             let installed = crate::issue_detector::update_recovered(&events, row);
             self.event(
+                TimelineSource::Update,
                 at,
                 if installed {
                     "Update failed, later installed"
@@ -678,7 +695,7 @@ impl Insights {
                 });
                 let action = string(&decoded["next_action"])
                     .map_or_else(String::new, |action| format!(" {action}"));
-                self.event(at, "Blue screen", label.clone());
+                self.event(TimelineSource::Dump, at, "Blue screen", label.clone());
                 let group = grouped.entry(label).or_default();
                 group.0 += 1;
                 if group.1.is_empty() {
@@ -687,6 +704,14 @@ impl Insights {
             }
         }
         if let Some(logs) = ctx.cached_task_json("event_logs") {
+            self.error_log_checked = logs.as_array().is_some_and(|rows| {
+                rows.len() <= 100
+                    && rows.iter().all(|row| {
+                        time(&row["TimeGenerated"]).is_some()
+                            && json_u64(&row["EventCode"]).is_some()
+                            && row["SourceName"].is_string()
+                    })
+            });
             for row in entries(&logs).iter().take(100) {
                 let Some(at) = time(&row["TimeGenerated"]) else {
                     continue;
@@ -713,7 +738,7 @@ impl Insights {
                         "Windows error report"
                     };
                     let text = format!("{event} · {name}");
-                    self.event(at, event, name);
+                    self.event(TimelineSource::Application, at, event, name);
                     let group = grouped.entry(text).or_default();
                     group.0 += 1;
                     group.1 = format!(
@@ -721,6 +746,7 @@ impl Insights {
                     );
                 } else if source.eq_ignore_ascii_case("Display") && code == 4101 {
                     self.event(
+                        TimelineSource::Display,
                         at,
                         "Display driver recovery",
                         "Windows reported a graphics timeout.".into(),
@@ -749,6 +775,7 @@ impl Insights {
                     string(&row["source"]),
                 ) {
                     self.event(
+                        TimelineSource::Critical,
                         at,
                         &format!("{source} · event {code}"),
                         format!(
@@ -774,7 +801,12 @@ impl Insights {
                 .collect();
             changes.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
             for (at, name) in changes.into_iter().take(20) {
-                self.event(at, "App install date", format!("{name} · date only"));
+                self.event(
+                    TimelineSource::InstallDate,
+                    at,
+                    "App install date",
+                    format!("{name} · date only"),
+                );
             }
         }
         if let Some(drivers) = ctx.cached_task_json("drivers_list") {

@@ -726,6 +726,90 @@ impl DiagnosticsScreen {
             }
         }
     }
+    fn incident_controls(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
+        use guidance::IncidentAction as Action;
+        let p = env.palette;
+        let picker = &self.incidents;
+        let msg = |a| Message::Diagnostics(Msg::Incident(a));
+        let mut rows = vec![pair(
+            p,
+            "What happened around then?",
+            "Pick a date and time to see the 15 minutes on either side. You can also jump to a recorded slowdown.",
+        )];
+        let day = CalendarDatePicker::new()
+            .date(picker.calendar().map(DateTime::from_unix_secs))
+            .placeholder_text("Choose date")
+            .width(165.0)
+            .automation_name("Incident date")
+            .on_date_changed(vc.callback(move |value: Option<DateTime>| {
+                msg(Action::Calendar(value.map(|d| d.unix_secs())))
+            }));
+        let field = |caption: &'static str,
+                     count: usize,
+                     selected: Option<usize>,
+                     action: fn(Option<usize>) -> Action| {
+            ComboBox::new()
+                .width(98.0)
+                .automation_name(caption)
+                .placeholder_text(caption)
+                .items_source((0..count).map(|i| format!("{i:02}")).collect::<Vec<_>>())
+                .selected_index(selected)
+                .on_selection_changed(vc.callback(move |idx| msg(action(idx))))
+                .into()
+        };
+        let zone = segmented(
+            p,
+            vec![
+                segment_button(
+                    p,
+                    "Local",
+                    !picker.utc(),
+                    vc.message(msg(Action::Utc(false))),
+                ),
+                segment_button(p, "UTC", picker.utc(), vc.message(msg(Action::Utc(true)))),
+            ],
+        );
+        rows.push(flow_rows(
+            vec![
+                (day.into(), 165.0),
+                (field("Hour", 24, picker.hour(), Action::Hour), 98.0),
+                (field("Minute", 60, picker.minute(), Action::Minute), 98.0),
+                (zone, 154.0),
+                (
+                    button(p, "Find events", vc.message(msg(Action::Search))),
+                    126.0,
+                ),
+            ],
+            width(env) - 40.0,
+            8.0,
+            HorizontalAlignment::Left,
+        ));
+        rows.push(flow_rows(
+            vec![
+                (
+                    button(
+                        p,
+                        "Last 15 minutes",
+                        vc.message(msg(Action::RecentQuarterHour)),
+                    ),
+                    148.0,
+                ),
+                (
+                    button(p, "Last hour", vc.message(msg(Action::RecentHour))),
+                    110.0,
+                ),
+                (button(p, "All events", vc.message(msg(Action::All))), 115.0),
+            ],
+            width(env) - 40.0,
+            8.0,
+            HorizontalAlignment::Left,
+        ));
+        if let Some(error) = picker.problem() {
+            rows.push(text(p, error).foreground(p.warn).into());
+        }
+        panel(p, rows)
+    }
+
     fn timeline_view(
         &self,
         env: &ShellEnv<'_>,
@@ -734,7 +818,57 @@ impl DiagnosticsScreen {
     ) {
         let p = env.palette;
         views.push(heading(p, "Reliability timeline"));
-        views.push(text(p,"Compare app hangs, crashes, update events, software dates, repair attempts and changes observed between scans. Nearby events are clues. Times are in UTC.").into());
+        views.push(self.incident_controls(env, vc));
+        let report = self.incidents.project(
+            &self.guidance.timeline,
+            self.guidance.current.as_deref(),
+            &self.guidance.recent,
+            self.recent_clip.as_deref(),
+            self.more_timeline,
+        );
+        views.push(pair(p, report.summary, report.coverage));
+        let check = report.suggestion;
+        let prompt = format!("Check · {}", check.guide().label);
+        views.push(button(
+            p,
+            &prompt,
+            vc.message(Message::Diagnostics(Msg::CheckSymptom(check))),
+        ));
+        for (items, approximate) in [(&report.events, false), (&report.uncertain, true)] {
+            if approximate && !items.is_empty() {
+                views.push(
+                    section_label(p, "No exact time · date, interval or earlier evidence").into(),
+                );
+            }
+            for item in items {
+                let mut row = vec![
+                    text(p, format!("{} · {}", item.time, item.source))
+                        .foreground(p.accent)
+                        .font_size(CAPTION)
+                        .into(),
+                    pair(p, &item.title, &item.detail),
+                ];
+                if let Some(task) = item.inspect {
+                    row.push(button(
+                        p,
+                        "View source",
+                        vc.message(Message::Diagnostics(Msg::Inspect(task.into()))),
+                    ));
+                }
+                views.push(StackPanel::new().spacing(4.0).children(row).into());
+            }
+        }
+        if report.more {
+            views.push(button(
+                p,
+                if self.more_timeline {
+                    "Show fewer events"
+                } else {
+                    "Show up to 120 events"
+                },
+                vc.message(Message::Diagnostics(Msg::MoreTimeline)),
+            ));
+        }
         if !self.guidance.trends.is_empty() {
             views.push(section_label(p, "Trends across sessions").into());
             views.push(panel(
@@ -755,49 +889,6 @@ impl DiagnosticsScreen {
                     .collect(),
             ));
         }
-        if self.guidance.timeline.is_empty() {
-            views.push(text(p,"Run a scan to add evidence here. Choose Crashes or freezing for a closer look at reliability.").into());
-        } else {
-            let count = if self.more_timeline { 120 } else { 16 };
-            let mut day = String::new();
-            for item in self.guidance.timeline.iter().take(count) {
-                let date = item.at.format("%Y-%m-%d");
-                if day != date {
-                    views.push(section_label(p, &date).into());
-                    day = date;
-                }
-                views.push(
-                    Grid::new()
-                        .columns([GridLength::Pixel(60.0), GridLength::Star(1.0)])
-                        .column_spacing(8.0)
-                        .children((
-                            text(p, item.at.format("%H:%M")).foreground(p.accent),
-                            Border::new().grid_column(1).content(pair(
-                                p,
-                                &item.title,
-                                &item.detail,
-                            )),
-                        ))
-                        .into(),
-                );
-            }
-            if self.guidance.timeline.len() > 16 {
-                views.push(button(
-                    p,
-                    if self.more_timeline {
-                        "Show recent events"
-                    } else {
-                        "Show earlier events"
-                    },
-                    vc.message(Message::Diagnostics(Msg::MoreTimeline)),
-                ));
-            }
-        }
-        views.push(button(
-            p,
-            "Check crashes and freezes",
-            vc.message(Message::Diagnostics(Msg::CheckSymptom(Symptom::Crash))),
-        ));
     }
 
     pub(super) fn case_note(&self, id: &str) -> &str {

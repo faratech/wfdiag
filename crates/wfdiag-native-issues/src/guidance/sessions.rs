@@ -1,5 +1,6 @@
 //! A compact case file accompanies the original encrypted scan. Rechecks
 //! update the case without rewriting the evidence the user originally saved.
+use super::TimelineSource;
 use super::{
     Coverage, Insights, Observation, Reading, RuleState, Symptom, TimelineItem, issue_states,
 };
@@ -686,6 +687,7 @@ fn append_comparison(previous: &Case, current: &Case, items: &mut Vec<TimelineIt
             ChangeKind::Updated => "Change observed at scan",
         };
         items.push(TimelineItem {
+            source: TimelineSource::Between(previous.rechecks.last().map_or(previous.at, |r| r.at)),
             at,
             title: label.into(),
             detail: delta.text,
@@ -698,6 +700,7 @@ fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
         let count = recheck.changes.len();
         let noun = if count == 1 { "change" } else { "changes" };
         items.push(TimelineItem {
+            source: TimelineSource::Recheck,
             at: recheck.at,
             title: "Rechecked".into(),
             detail: recheck.coverage.as_ref().map_or_else(
@@ -712,6 +715,11 @@ fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
                 ChangeKind::Updated => "Changed on recheck",
             };
             items.push(TimelineItem {
+                source: if delta.kind == ChangeKind::Updated {
+                    TimelineSource::Between(current.at)
+                } else {
+                    TimelineSource::Recheck
+                },
                 at: recheck.at,
                 title: what.into(),
                 detail: delta.text.clone(),
@@ -722,10 +730,19 @@ fn append_rechecks(current: &Case, items: &mut Vec<TimelineItem>) {
 
 #[must_use]
 pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
+    let mut items = timeline_entries(cases);
+    items.truncate(120);
+    items
+}
+
+/// The explorer filters these retained events before imposing a display cap.
+#[must_use]
+pub fn timeline_entries(cases: &[&Case]) -> Vec<TimelineItem> {
     let mut items = vec![];
     for (i, current) in cases.iter().enumerate() {
         items.extend(current.insights.events.iter().cloned());
         items.extend(current.feedback.iter().map(|entry| TimelineItem {
+            source: TimelineSource::Feedback,
             at: entry.at,
             title: "Symptom feedback".into(),
             detail: format!("{} · {}", current.title(), entry.answer.label()),
@@ -733,6 +750,7 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
         append_rechecks(current, &mut items);
         if let Some(clip) = &current.recording {
             items.push(TimelineItem {
+                source: TimelineSource::Recording,
                 at: clip.at,
                 title: "Performance recording".into(),
                 detail: clip.summary.clone(),
@@ -743,6 +761,7 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
                     .iter()
                     .enumerate()
                     .map(|(index, &at)| TimelineItem {
+                        source: TimelineSource::Mark,
                         at,
                         title: "Slowdown marked".into(),
                         detail: clip.mark_detail(index).unwrap_or_else(|| {
@@ -757,6 +776,7 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
             .filter(|r| r.status == IssueStatus::Detected)
             .count();
         items.push(TimelineItem {
+            source: TimelineSource::Scan,
             at: current.at,
             title: current.title().into(),
             detail: if current.rechecks.is_empty() {
@@ -768,6 +788,7 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
         });
         for attempt in &current.attempts {
             items.push(TimelineItem {
+                source: TimelineSource::Action,
                 at: attempt.at,
                 title: attempt.label().into(),
                 detail: attempt.outcome.label().into(),
@@ -783,6 +804,5 @@ pub fn timeline(cases: &[&Case]) -> Vec<TimelineItem> {
             .then(a.detail.cmp(&b.detail))
     });
     items.dedup();
-    items.truncate(120);
     items
 }

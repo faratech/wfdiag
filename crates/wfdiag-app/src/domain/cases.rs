@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use wfdiag_native_issues::Timestamp;
 use wfdiag_native_issues::guidance::{
-    AreaStatus, Case, Change, TimelineItem, comparison, health, timeline,
+    AreaStatus, Case, Change, TimelineItem, comparison, health, timeline_entries,
 };
 
 /// The current assessment and a bounded window of local scan history.
@@ -164,7 +164,7 @@ impl CaseSnapshot {
             .map(AsRef::as_ref)
             .collect();
         self.trends = wfdiag_native_issues::guidance::trends(&records);
-        self.timeline = Arc::new(timeline(&records));
+        self.timeline = Arc::new(timeline_entries(&records));
     }
 }
 
