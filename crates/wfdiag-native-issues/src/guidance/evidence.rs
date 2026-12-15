@@ -37,6 +37,10 @@ pub struct Observation {
 pub struct Insights {
     #[serde(default)]
     pub focus: super::FocusEvidence,
+    #[serde(default)]
+    pub boots: Vec<(Timestamp, u64)>,
+    #[serde(default)]
+    pub battery: Option<super::BatteryReading>,
     pub details: Vec<EvidenceDetail>,
     pub events: Vec<TimelineItem>,
     pub observations: Vec<Observation>,
@@ -307,7 +311,10 @@ impl Insights {
                 ))
             })
             .collect();
+        boots.retain(|(time, _)| *time <= ctx.now);
         boots.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        boots.dedup_by_key(|(at, _)| *at);
+        self.boots.extend(boots.iter().take(12).copied());
         if let Some((at, ms)) = boots.first() {
             let comparison = boots.get(1).map_or_else(
                 || "No earlier boot to compare.".to_string(),
@@ -406,6 +413,19 @@ impl Insights {
             format!("{health:.0}%"),
         );
         let history = entries(&summary["battery_capacity_history"]);
+        let design_mwh = history
+            .last()
+            .and_then(|v| v["design_capacity"].as_str())
+            .and_then(|v| v.trim().strip_suffix("mWh"))
+            .map(|s| s.chars().filter(char::is_ascii_digit).collect::<String>())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .filter(|v| *v > 0);
+        if let Ok(percent) = format!("{health:.0}").parse::<u8>() {
+            self.battery = Some(super::BatteryReading {
+                percent,
+                design_mwh,
+            });
+        }
         let text = history
             .last()
             .and_then(|row| {

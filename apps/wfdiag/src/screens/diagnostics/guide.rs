@@ -568,6 +568,26 @@ impl DiagnosticsScreen {
         let p = env.palette;
         views.push(heading(p, "Reliability timeline"));
         views.push(text(p,"Compare app hangs, crashes, update events, software dates, repair attempts and changes observed between scans. Nearby events are clues. Times are in UTC.").into());
+        if !self.guidance.trends.is_empty() {
+            views.push(section_label(p, "Trends across sessions").into());
+            views.push(panel(
+                p,
+                self.guidance
+                    .trends
+                    .iter()
+                    .map(|trend| {
+                        let color = if trend.attention { p.warn } else { p.text };
+                        StackPanel::new()
+                            .spacing(3.0)
+                            .children((
+                                title(p, trend.title).foreground(color),
+                                text(p, &trend.detail),
+                            ))
+                            .into()
+                    })
+                    .collect(),
+            ));
+        }
         if self.guidance.timeline.is_empty() {
             views.push(text(p,"Run a scan to add evidence here. Choose Crashes or freezing for a closer look at reliability.").into());
         } else {

@@ -33,6 +33,8 @@ pub struct CaseSnapshot {
     pub(crate) resumed: Option<Arc<Case>>,
     /// Differences between comparable checks.
     pub changes: Vec<Change>,
+    /// Trends over distinct boots, daily battery readings and recording times.
+    pub trends: Vec<wfdiag_native_issues::guidance::Trend>,
     /// Local incidents and changes, in reverse time order.
     pub timeline: Arc<Vec<TimelineItem>>,
     /// Whether the current scan was successfully saved to history.
@@ -130,6 +132,7 @@ impl CaseSnapshot {
             .chain(&self.recent)
             .map(AsRef::as_ref)
             .collect();
+        self.trends = wfdiag_native_issues::guidance::trends(&records);
         self.timeline = Arc::new(timeline(&records));
     }
 }

@@ -365,3 +365,49 @@ fn a_clean_check_only_verifies_a_restart_after_a_later_observed_boot() {
     case.reconcile_on_boot(&tasks, new_boot);
     assert_eq!(case.attempts[0].outcome, Outcome::Cleared);
 }
+
+#[test]
+fn trends_use_independent_measurements_and_never_combine_different_design_capacities() {
+    let mut first = example();
+    first.at = Timestamp::from_secs(1_700_000_000);
+    first.insights.boots = (1..=6)
+        .map(|i| (Timestamp::from_secs(i), if i < 4 { 20_000 } else { 45_000 }))
+        .collect();
+    first.insights.battery = Some(BatteryReading {
+        percent: 92,
+        design_mwh: Some(50000),
+    });
+    first.recording = Some(RecordingNote {
+        at: first.at,
+        marks: vec![],
+        summary: String::new(),
+        nearby: vec![],
+        windows: vec![],
+        pressure: Some(PressureRecord {
+            observed: [10, 10, 10, 0],
+            longest: [6, 1, 0, 0],
+        }),
+    });
+    let mut second = first.clone();
+    second.at.secs += 86_400;
+    second.insights.battery.as_mut().unwrap().percent = 88;
+    let mut third = second.clone();
+    third.at.secs += 86_400;
+    third.insights.battery.as_mut().unwrap().percent = 84;
+    let rows = trends(&[&third, &second, &first]);
+    assert!(
+        rows[0].attention && rows[0].detail.contains("20.0 s") && rows[0].detail.contains("45.0 s")
+    );
+    assert!(rows[1].attention && rows[1].detail.contains("3 daily"));
+    assert!(!rows[2].attention && rows[2].detail.contains("two different"));
+    third.recording.as_mut().unwrap().at = third.at;
+    third.insights.battery.as_mut().unwrap().design_mwh = Some(30000);
+    for c in [&mut first, &mut second, &mut third] {
+        c.insights.boots.truncate(1);
+    }
+    let rows = trends(&[&first, &second, &third]);
+    assert!(!rows[0].attention && rows[0].detail.contains("separate boots"));
+    assert!(!rows[1].attention && rows[1].detail.contains("same design"));
+    assert!(rows[2].attention && rows[2].detail.contains("CPU · 2 of 2"));
+    assert!(!rows[2].detail.contains("GPU"));
+}

@@ -9,7 +9,9 @@ mod focus;
 pub use focus::{DeviceKey, DeviceKind, FocusEvidence};
 mod rechecks;
 mod sessions;
+mod trends;
 pub use rechecks::{CheckNotice, Coverage, Reading};
+pub use trends::{BatteryReading, Trend, trends};
 
 pub use evidence::{EvidenceDetail, Insights, Observation, TimelineItem};
 pub use sessions::{
