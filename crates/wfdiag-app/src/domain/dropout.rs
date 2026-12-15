@@ -74,9 +74,36 @@ pub(crate) struct Local {
     adapters: usize,
     connected: Option<usize>,
     gateways: Option<usize>,
-    // An index can change across a reconnect. This is a clue, not an identity.
-    indices: Option<Vec<u32>>,
+    // Keep only status bits and the transient index during capture. Two
+    // adapters can trade roles while all three displayed totals stay equal.
+    links: Option<Vec<Link>>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Link {
+    index: u32,
+    connected: Option<bool>,
+    gateway: Option<bool>,
+}
+
+fn connected(row: &Value) -> Option<bool> {
+    number(&row["NetConnectionStatus"])
+        .filter(|n| *n <= 12)
+        .map(|n| n == 2)
+}
+
+fn differs<T: Eq>(a: Option<T>, b: Option<T>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a != b)
+}
+
+impl Link {
+    fn changed(self, old: Self) -> bool {
+        self.index != old.index
+            || differs(self.connected, old.connected)
+            || differs(self.gateway, old.gateway)
+    }
+}
+
 fn number(v: &Value) -> Option<u32> {
     v.as_u64()
         .and_then(|n| u32::try_from(n).ok())
@@ -113,24 +140,29 @@ impl Local {
             rows.iter()
                 .try_fold(0, |total, row| Some(total + usize::from(found(row)?)))
         };
-        let connected = count(|row| {
-            number(&row["NetConnectionStatus"])
-                .filter(|n| *n <= 12)
-                .map(|n| n == 2)
-        });
-        let gateways = count(gateway);
-        let mut indices = rows
+        let links = rows
             .iter()
-            .map(|row| number(&row["Index"]))
-            .collect::<Option<Vec<_>>>();
-        if let Some(values) = &mut indices {
-            values.sort_unstable();
-        }
+            .map(|row| {
+                Some(Link {
+                    index: number(&row["Index"])?,
+                    connected: connected(row),
+                    gateway: gateway(row),
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|mut values| {
+                values.sort_unstable_by_key(|link| link.index);
+                // Ambiguous indices cannot identify a switch. Totals are still usable.
+                values
+                    .windows(2)
+                    .all(|pair| pair[0].index != pair[1].index)
+                    .then_some(values)
+            });
         Some(Self {
             adapters: rows.len(),
-            connected,
-            gateways,
-            indices,
+            connected: count(connected),
+            gateways: count(gateway),
+            links,
         })
     }
     fn label(&self) -> String {
@@ -144,16 +176,13 @@ impl Local {
     }
     fn changed(&self, old: &Self) -> bool {
         self.adapters != old.adapters
+            || differs(self.connected, old.connected)
+            || differs(self.gateways, old.gateways)
             || self
-                .indices
+                .links
                 .as_ref()
-                .zip(old.indices.as_ref())
-                .is_some_and(|(a, b)| a != b)
-            || self
-                .connected
-                .zip(old.connected)
-                .is_some_and(|(a, b)| a != b)
-            || self.gateways.zip(old.gateways).is_some_and(|(a, b)| a != b)
+                .zip(old.links.as_ref())
+                .is_some_and(|(a, b)| a.iter().zip(b).any(|(now, then)| now.changed(*then)))
     }
 }
 
@@ -498,6 +527,53 @@ mod tests {
         let note = &view.comparisons[0];
         assert!(note.contains("missing reading at the mark"), "{note}");
         assert!(!note.contains("no change observed"));
+    }
+
+    #[test]
+    fn adapter_handoff_is_visible_even_when_the_counts_are_identical() {
+        let wifi = serde_json::json!({"Index":22,"IPEnabled":true,"Name":"PRIVATE","NetConnectionStatus":2,"DefaultIPGateway":["192.0.2.1"]});
+        let wired = serde_json::json!({"Index":23,"IPEnabled":true,"NetConnectionStatus":7,"DefaultIPGateway":null});
+        let first = Local::parse(&serde_json::json!([wifi, wired]).to_string()).unwrap();
+        let flipped = Local::parse(&serde_json::json!([wired, wifi]).to_string()).unwrap();
+        assert!(!first.changed(&flipped));
+        let mut a = wifi.clone();
+        let mut b = wired.clone();
+        a["NetConnectionStatus"] = Value::from(7);
+        b["NetConnectionStatus"] = Value::from(2);
+        let switched = Local::parse(&serde_json::json!([a, b]).to_string()).unwrap();
+        assert_eq!(first.label(), switched.label());
+        assert!(first.changed(&switched));
+        a["NetConnectionStatus"] = Value::from(2);
+        b["NetConnectionStatus"] = Value::from(7);
+        a["DefaultIPGateway"] = Value::Null;
+        b["DefaultIPGateway"] = serde_json::json!(["192.0.2.9"]);
+        let moved = Local::parse(&serde_json::json!([b, a]).to_string()).unwrap();
+        assert!(first.changed(&moved));
+        let mut capture = Capture::default();
+        let mut view = DropoutView::default();
+        for (time, row) in [(0, first), (5, moved), (10, flipped)] {
+            capture.record(time, Reading::Adapter(Some(row)), &mut view);
+        }
+        assert!(capture.mark(5, &mut view));
+        capture.finish(11, "Stopped", &mut view);
+        let summary = view.report.as_ref().unwrap();
+        assert!(view.comparisons[0].contains("Local adapter readings changed"));
+        assert!(summary.contains("Adapter changes observed · 2"));
+        assert!(!summary.contains("192.0.2.") && !summary.contains("PRIVATE"));
+    }
+
+    #[test]
+    fn an_unmeasured_gateway_or_duplicate_index_cannot_establish_a_handoff() {
+        let first =
+            Local::parse(r#"[{"Index":1,"IPEnabled":true,"DefaultIPGateway":null}]"#).unwrap();
+        let partial = Local::parse(r#"[{"Index":1,"IPEnabled":true}]"#).unwrap();
+        assert!(!first.changed(&partial));
+        let a = serde_json::json!({"Index":8,"NetConnectionStatus":2,"DefaultIPGateway":null});
+        let b =
+            serde_json::json!({"Index":8,"NetConnectionStatus":7,"DefaultIPGateway":["192.0.2.1"]});
+        let x = Local::parse(&serde_json::json!([a, b]).to_string()).unwrap();
+        let y = Local::parse(&serde_json::json!([b, a]).to_string()).unwrap();
+        assert!(!x.changed(&y));
     }
 
     #[test]
