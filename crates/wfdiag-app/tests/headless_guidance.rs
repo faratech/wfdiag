@@ -1449,7 +1449,7 @@ fn rejecting_a_replacement_keeps_the_saved_reference_and_its_comparison() {
     let active = &h.service.snapshot().guidance;
     let before = active.changes.clone();
     let label = active.comparison_label.clone();
-    assert!(!before.is_empty());
+    assert_eq!(before.len(), 2);
     choose(&mut h, &empty);
     let after = &h.service.snapshot().guidance;
     assert!(after.reference_error.is_some());
@@ -1538,11 +1538,11 @@ fn timeline_dates_changes_from_their_own_evidence_without_duplicate_recoveries()
         h.mocks.executor.script(
             "logical_disk",
             TaskScript::ok(
-                serde_json::json!([{"Name":"C:","Size":100000,"FreeSpace":free}]).to_string(),
+                serde_json::json!([{"Name":"C:","Size":100_000,"FreeSpace":free}]).to_string(),
             ),
-        )
+        );
     };
-    disk(&mut h, 73000);
+    disk(&mut h, 73_000);
     scan(&mut h, start(Symptom::Space));
     let recorded = h.service.snapshot().guidance.current.as_ref().unwrap().at;
     let recheck = |id: &str| AppCommand::StartTargetedScan {
@@ -1561,7 +1561,7 @@ fn timeline_dates_changes_from_their_own_evidence_without_duplicate_recoveries()
     disk(&mut h, 1000);
     scan(&mut h, recheck("logical_disk"));
     h.mocks.environment.advance(2000);
-    disk(&mut h, 73000);
+    disk(&mut h, 73_000);
     scan(&mut h, recheck("logical_disk"));
     let view = &h.service.snapshot().guidance;
     let last = view.current.as_ref().unwrap().rechecks.last().unwrap().at;
