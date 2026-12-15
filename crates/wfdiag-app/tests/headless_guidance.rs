@@ -1190,7 +1190,7 @@ fn clear_history_keeps_current_disk_guidance() {
     let guidance = &h.service.snapshot().guidance;
     assert!(!guidance.retained && guidance.recent.is_empty());
     assert_eq!(guidance.current.as_ref().unwrap().session_id, id);
-    assert!(guidance.current.as_ref().unwrap().note.is_empty());
+    assert_eq!(guidance.current.as_ref().unwrap().note, "");
     assert_eq!(
         state(&h),
         before,
@@ -1416,6 +1416,6 @@ fn partial_performance_sample_preserves_prior_memory_for_recovery() {
     );
     assert_eq!(scan(&mut h, retry()), id);
     let case = h.service.snapshot().guidance.current.as_ref().unwrap();
-    assert!(case.rechecks.last().unwrap().changes.is_empty());
+    assert_eq!(case.rechecks.last().unwrap().changes, []);
     h.shutdown(Duration::from_secs(2));
 }
