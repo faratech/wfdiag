@@ -14,6 +14,48 @@ pub struct TaskResult {
     pub duration_ms: u64,
 }
 
+/// A collector can finish without producing usable evidence. A successful
+/// measurement can still lead to an inconclusive rule in the assessment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionStatus {
+    Succeeded,
+    Failed,
+    TimedOut,
+    Inconclusive,
+}
+
+impl TaskResult {
+    /// Classify the existing command and collector deadline contracts without
+    /// changing the format of saved scans. Never inspect raw diagnostic output
+    /// for timeout keywords (a log can legitimately mention other timeouts).
+    #[must_use]
+    pub fn collection_status(&self) -> CollectionStatus {
+        let error = self
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(error) = error {
+            let lower = error.to_ascii_lowercase();
+            if lower.contains("did not finish within ")
+                || lower.contains("timed out after ")
+                || lower.starts_with("timed out")
+                || lower == "timeout"
+            {
+                return CollectionStatus::TimedOut;
+            }
+        }
+        if !self.success {
+            CollectionStatus::Failed
+        } else if error.is_some() || matches!(self.output.trim(), "" | "null") {
+            CollectionStatus::Inconclusive
+        } else {
+            CollectionStatus::Succeeded
+        }
+    }
+}
+
 /// One diagnostic result shared by every in-process consumer.
 ///
 /// Native collectors allocate the potentially large `output` string once.

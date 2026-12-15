@@ -175,6 +175,31 @@ function Get-WfdiagRoadmapLayouts {
     [pscustomobject]@{ key = "compact"; theme = "dark"; width = 780; height = 720; allProfiles = $false }
 }
 
+function Assert-WfdiagScanMeasurements {
+    param([Parameter(Mandatory=$true)]$Measurement, [string]$Profile)
+    $rows = @($Measurement.tasks)
+    if ($Measurement.admin -isnot [bool] -or $Measurement.cancelled -isnot [bool] -or $Measurement.cancelled -or
+        $rows.Count -lt 1 -or $rows.Count -ne $Measurement.selected -or
+        @($Measurement.PSObject.Properties.Name | Where-Object { $_ -cnotin @("admin","cancelled","selected","tasks") }).Count) {
+        throw "Incomplete collector evidence for '$Profile'."
+    }
+    $seen = @{}
+    foreach ($row in $rows) {
+        if ($row.id -cnotmatch '^[a-z0-9_]{1,64}$' -or $seen.ContainsKey($row.id) -or
+            $row.outcome -cnotin @("succeeded","inconclusive","failed","timed_out") -or
+            ($row.queuedMs -isnot [long] -and $row.queuedMs -isnot [int]) -or $row.queuedMs -lt 0 -or
+            ($row.durationMs -isnot [long] -and $row.durationMs -isnot [int]) -or $row.durationMs -lt 0 -or
+            @($row.PSObject.Properties.Name | Where-Object { $_ -cnotin @("id","outcome","queuedMs","durationMs") }).Count) {
+            throw "Invalid collector evidence for '$Profile'."
+        }
+        $seen[$row.id] = $true
+    }
+    if ($seen.ContainsKey("network_path") -or ($Profile -ceq "Check everything" -and
+        $Measurement.admin -and (-not $seen.ContainsKey("dism_scan_health") -or -not $seen.ContainsKey("dism_health")))) {
+        throw "Wrong diagnostic scope for '$Profile'."
+    }
+}
+
 function Assert-WfdiagRoadmapEvidence {
     [CmdletBinding()]
     param(
@@ -227,6 +252,8 @@ function Assert-WfdiagRoadmapEvidence {
             $run[0].budgetSeconds -le 0) {
             throw "Missing or incomplete profile timing evidence for '$choiceName'."
         }
+        if ($null -eq $run[0].PSObject.Properties["measurements"]) { throw "Missing collector evidence." }
+        Assert-WfdiagScanMeasurements -Measurement $run[0].measurements -Profile $choiceName
     }
     if ($report.profiles.Count -ne $profiles.Count -or $report.health.Count -ne $areas.Count -or
         @($profiles | Where-Object { $_ -cnotin $report.profiles }).Count -ne 0 -or

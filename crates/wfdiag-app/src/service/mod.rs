@@ -27,6 +27,8 @@ mod local_setup;
 mod ondevice_setup;
 mod performance;
 mod review;
+#[cfg(feature = "validation")]
+mod scan_timings;
 
 use crate::command::{
     AppCommand, DispatchOutcome, ProviderCredentialCommand, RejectReason, UpdateCheckReason,
@@ -1159,8 +1161,25 @@ impl AppService {
         let sender = self.internal_tx.clone();
         let queue = Arc::clone(&self.queue);
         let fallback_session = session_id.clone();
+        #[cfg(feature = "validation")]
+        let timing = self.config.validation_scan_timing_path.clone().map(|path| {
+            (
+                path,
+                self.snapshot.is_admin(),
+                self.scan.snapshot().task_ids.clone(),
+            )
+        });
         self.spawn(async move {
-            let message = match runtime.run_session(session_id, max_concurrent).await {
+            let result = runtime.run_session(session_id, max_concurrent).await;
+            #[cfg(feature = "validation")]
+            if let (Some((path, admin, tasks)), Ok(run)) = (timing, &result) {
+                let report = scan_timings::report(admin, &tasks, run);
+                // The validation script requires a new report for each scan.
+                // A reporting error must never change a diagnostic outcome.
+                let _ =
+                    tokio::task::spawn_blocking(move || scan_timings::write(&path, &report)).await;
+            }
+            let message = match result {
                 Ok(result) if result.cancelled => Internal::ScanFinished {
                     session_id: result.session_id,
                     cancelled: true,

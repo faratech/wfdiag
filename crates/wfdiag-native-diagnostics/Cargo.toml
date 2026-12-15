@@ -7,6 +7,9 @@ description = "Tauri-independent native Windows diagnostics runtime for WFDiag U
 license-file.workspace = true
 publish.workspace = true
 
+[features]
+validation = []
+
 [dependencies]
 futures = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }

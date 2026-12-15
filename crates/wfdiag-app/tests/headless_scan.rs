@@ -657,3 +657,70 @@ fn a_targeted_request_without_any_targets_cannot_run_the_entire_catalog() {
     assert_eq!(h.mocks.executor.executed(), ["os_info"]);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[cfg(feature = "validation")]
+#[test]
+fn isolated_validation_times_only_selected_tasks_and_never_persists_payloads() {
+    let mocks = MockPorts::new();
+    mocks
+        .executor
+        .script("os_info", TaskScript::ok("private raw data"));
+    mocks.executor.script(
+        "processor",
+        TaskScript::failed("private timed out after 9 s"),
+    );
+    let mut h = support::start_with("timings", mocks, |mut config| {
+        config.validation_scan_timing_path = Some(
+            config
+                .history_storage_dir
+                .as_ref()
+                .unwrap()
+                .join("times.json"),
+        );
+        config
+    });
+    let file = h.directory.path().join("times.json");
+    assert!(
+        h.service
+            .dispatch(AppCommand::Start {
+                startup_scan: false
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().system_info.is_some() && !h.service.snapshot().settings_loading,
+        "host",
+    );
+    h.commit_scan();
+    let bytes = std::fs::read_to_string(&file).unwrap();
+    assert!(!bytes.contains("private"));
+    let evidence: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let tasks = evidence["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3);
+    assert!(
+        tasks
+            .iter()
+            .all(|row| row["queuedMs"].is_u64() && row["durationMs"].is_u64())
+    );
+    assert!(
+        tasks
+            .iter()
+            .any(|row| row["id"] == "processor" && row["outcome"] == "timed_out")
+    );
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartTargetedScan {
+                task_ids: vec!["os_info".into()]
+            })
+            .is_accepted()
+    );
+    h.pump_for("rechecked", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::TargetedCommitted { .. }))
+    });
+    let evidence: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(evidence["selected"], 1);
+    assert_eq!(evidence["tasks"][0]["id"], "os_info");
+    h.shutdown(Duration::from_secs(2));
+}

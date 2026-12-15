@@ -20,6 +20,7 @@ if (Get-Process -Name "wfdiag" -ErrorAction SilentlyContinue) {
 $target = Resolve-ReactorTestTarget -Executable $Executable
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $directory = [IO.Directory]::CreateDirectory($outputPath).FullName
+$timingsPath = $null
 $settingsPath = Join-Path $directory ("isolated-" + [guid]::NewGuid().ToString("N") + ".json")
 [IO.File]::WriteAllText($settingsPath, (@{
     autoSave = $false
@@ -105,6 +106,11 @@ function Wait-RoadmapAssessment([string]$ChoiceName) {
                 $null = Find-RoadmapButton "Recheck" 10
                 $expected = if ($ChoiceName -eq "Check everything") { "Full Scan" } else { $ChoiceName }
                 $null = Wait-RoadmapText $expected
+                $measurements = Get-Content -LiteralPath $timingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($measurements.tasks.Count -lt 1 -or $measurements.cancelled) {
+                    throw "Missing or cancelled collector evidence for '$ChoiceName'."
+                }
+                $run["measurements"] = $measurements
                 $run.complete = $true
                 return
             }
@@ -251,8 +257,10 @@ function Test-IsolatedChecklists {
 
 try {
     Test-IsolatedChecklists
+    $timingsPath = [IO.Path]::ChangeExtension($settingsPath, "timings.json")
     $session = Start-ReactorCandidate -Executable $target.Executable -Seconds 20 -Variables @{
         WFDIAG_REACTOR_SETTINGS_TEST_PATH = $settingsPath
+        WFDIAG_REACTOR_SCAN_TIMINGS = "1"
         WFDIAG_REACTOR_WIDTH = $Width
         WFDIAG_REACTOR_HEIGHT = $Height
         WFDIAG_NO_TRAY = "1"
@@ -297,6 +305,7 @@ try {
             if (-not $AllProfiles) { break }
             Invoke-RoadmapButton "Troubleshoot"
         }
+        if (Test-Path -LiteralPath $timingsPath) { Remove-Item -LiteralPath $timingsPath -Force }
         Write-Host "Checking '$label'"
         Invoke-RoadmapButton $label
         Wait-RoadmapAssessment $label
@@ -435,6 +444,7 @@ try {
         $report.gracefulClose = $stopped.gracefulClose
         $report.crashCount = @($stopped.crashEvents).Count
     }
+    if ($timingsPath) { Remove-Item -LiteralPath $timingsPath -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $settingsPath -Force -ErrorAction SilentlyContinue
     $scratchHistory = [IO.Path]::ChangeExtension($settingsPath, "history")
     if (Test-Path -LiteralPath $scratchHistory -PathType Container) {

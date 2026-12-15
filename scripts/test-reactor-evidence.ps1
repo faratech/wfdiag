@@ -96,7 +96,12 @@ try {
                 theme = $layout.theme
                 profiles = $profiles
                 profileRuns = @($profiles | ForEach-Object {
-                    [ordered]@{name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=660}
+                    [ordered]@{
+                        name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=660
+                        measurements=[ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@(
+                            [ordered]@{id="os_info";outcome="succeeded";durationMs=12;queuedMs=0}
+                        )}
+                    }
                 })
                 health = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
                 features = @("13 choices plus quick and full actions", "Simplified and advanced views",
@@ -110,12 +115,25 @@ try {
                 gracefulClose = $true
                 crashCount = 0
             }
-            $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
+            $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
             & $check
+            $timing = $mock.profileRuns[0].measurements
+            $one = $timing.tasks[0]
+            foreach ($invalid in @(
+                [ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@()},
+                [ordered]@{admin=$false;cancelled=$false;selected=2;tasks=@($one,$one)},
+                [ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@($one + @{output="private"})},
+                [ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@(@{id="os_info";outcome="invalid";queuedMs=0;durationMs=1})}
+            )) {
+                $mock.profileRuns[0].measurements=$invalid
+                $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
+                Assert-Rejected $check "collector evidence"
+            }
+            $mock.profileRuns[0].measurements=$timing
             $completeFeatures = $mock.features
             foreach ($missing in $newChecks) {
                 $mock.features = @($completeFeatures | Where-Object { $_ -cne $missing })
-                $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
+                $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
                 Assert-Rejected $check "coverage is incomplete"
             }
             $mock.features = $completeFeatures
@@ -133,7 +151,7 @@ try {
             )) {
                 $old = $mock[$bad[0]]
                 $mock[$bad[0]] = $bad[1]
-                $mock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
+                $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
                 Assert-Rejected $check $bad[2]
                 $mock[$bad[0]] = $old
             }

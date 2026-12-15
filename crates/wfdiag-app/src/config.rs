@@ -22,6 +22,9 @@ pub struct AppConfig {
     /// Where scan history lives. `None` starts no history worker, and every
     /// history command is then rejected as unavailable.
     pub history_storage_dir: Option<PathBuf>,
+    /// Disposable, explicitly requested validation evidence. No production writer.
+    #[cfg(feature = "validation")]
+    pub validation_scan_timing_path: Option<PathBuf>,
     /// Capacity of the diagnostic event bus.
     pub diagnostic_event_capacity: NonZeroUsize,
     /// Capacity of the outbound [`crate::AppEvent`] queue.
@@ -49,6 +52,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             history_storage_dir: None,
+            #[cfg(feature = "validation")]
+            validation_scan_timing_path: None,
             diagnostic_event_capacity: NonZeroUsize::new(DIAGNOSTIC_EVENT_CAPACITY)
                 .expect("the shipping diagnostic capacity is non-zero"),
             event_capacity: 1024,

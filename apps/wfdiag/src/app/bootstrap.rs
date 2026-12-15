@@ -99,6 +99,10 @@ pub(crate) fn start_application_service(
     if let Ok(directory) = history_directory() {
         config = config.with_history_dir(directory);
     }
+    #[cfg(feature = "validation")]
+    {
+        config.validation_scan_timing_path = crate::fixtures::knobs::scan_timing_path();
+    }
     AppService::start(config, ports).map_err(|error| error.to_string())
 }
 

@@ -179,6 +179,17 @@ pub(crate) fn settings_test_path() -> Option<std::ffi::OsString> {
     std::env::var_os(SETTINGS_TEST_PATH_ENV)
 }
 
+/// Validation only. Derive the destination from an isolated profile, never
+/// from the shipping profile or an independently supplied output path.
+#[cfg(feature = "validation")]
+pub(crate) fn scan_timing_path() -> Option<std::path::PathBuf> {
+    if std::env::var_os("WFDIAG_REACTOR_SCAN_TIMINGS")?.as_os_str() != "1" {
+        return None;
+    }
+    let path = std::path::PathBuf::from(settings_test_path()?);
+    (path.is_absolute() && path.is_file()).then(|| path.with_extension("timings.json"))
+}
+
 /// Name of the isolated settings-store variable, for harness diagnostics.
 #[cfg(feature = "settings-test-path")]
 pub(crate) fn settings_test_path_env_name() -> &'static str {

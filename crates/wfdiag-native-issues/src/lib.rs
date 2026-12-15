@@ -31,8 +31,8 @@ pub mod timestamp {
 }
 
 pub use diagnostics::{
-    DiagnosticTask, ScanEvidence, SharedScanEvidence, SharedTaskResult, TaskResult,
-    TaskResultLookup, ordered_scan_evidence,
+    CollectionStatus, DiagnosticTask, ScanEvidence, SharedScanEvidence, SharedTaskResult,
+    TaskResult, TaskResultLookup, ordered_scan_evidence,
 };
 pub use fix_plan::{
     FixPlanEntry, MAX_FIX_PLAN_ENTRIES, MAX_FIX_PLAN_NOTES_CHARS, MAX_FIX_PLAN_RATIONALE_CHARS,

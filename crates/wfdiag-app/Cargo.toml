@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Closed action fixture, enabled only by the validation shell.
-validation = ["wfdiag-native-phi/validation", "wfdiag-native-ai-provider/validation"]
+validation = ["wfdiag-native-phi/validation", "wfdiag-native-ai-provider/validation", "wfdiag-native-diagnostics/validation"]
 
 [dependencies]
 wfdiag-native-chatgpt.workspace = true

@@ -94,6 +94,9 @@ pub struct DiagnosticRunResult {
     /// Exact immutable result map also retained by the completed session.
     pub evidence: SharedScanEvidence,
     pub cancelled: bool,
+    /// Time spent waiting for a collector slot, without its run time.
+    #[cfg(feature = "validation")]
+    pub queue_wait_ms: HashMap<String, u64>,
 }
 
 /// Errors from validation or session ownership checks.
@@ -296,7 +299,17 @@ impl DiagnosticRuntime {
         );
 
         let expected_task_ids = selected_tasks.clone();
+        #[cfg(feature = "validation")]
+        let mut queue_wait_ms = HashMap::new();
+        #[cfg(feature = "validation")]
+        let queued = std::time::Instant::now();
+        // buffer_unordered pulls a new item only when a slot becomes free.
         let futures = selected_tasks.into_iter().map(|task_id| {
+            #[cfg(feature = "validation")]
+            queue_wait_ms.insert(
+                task_id.clone(),
+                u64::try_from(queued.elapsed().as_millis()).unwrap_or(u64::MAX),
+            );
             let runtime = self.clone();
             let task_metadata = Arc::clone(&task_metadata);
             let session_id = session_id.clone();
@@ -403,6 +416,8 @@ impl DiagnosticRuntime {
             session_id,
             evidence,
             cancelled,
+            #[cfg(feature = "validation")]
+            queue_wait_ms,
         })
     }
 
