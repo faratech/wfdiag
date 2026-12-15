@@ -458,3 +458,40 @@ fn evidence_labels_separate_conditions_from_explanations_and_incomplete_sources(
     );
     assert!(!case.investigation(false).contains("C:"));
 }
+
+#[test]
+fn comparisons_count_the_same_measurements_as_the_displayed_changes() {
+    let mut old = example();
+    let set = |case: &mut Case, id: &str, status| {
+        case.rules.iter_mut().find(|r| r.id == id).unwrap().status = status;
+    };
+    set(&mut old, "temp_files", IssueStatus::Ok);
+    set(&mut old, "high_cpu_usage", IssueStatus::Ok);
+    let mut new = old.clone();
+    set(&mut new, "low_disk_space", IssueStatus::Ok);
+    set(&mut new, "temp_files", IssueStatus::Detected);
+    // An unrelated finding should stay out of this storage comparison.
+    set(&mut new, "high_cpu_usage", IssueStatus::Detected);
+    new.insights.observations[0].value = "71 KB".into();
+    let changes = comparison(&old, &new);
+    assert_eq!(new.shared_readings(&old), 3);
+    assert_eq!(changes.len(), 3);
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.rule.as_deref() == Some("temp_files"))
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|c| c.rule.as_deref() == Some("high_cpu_usage"))
+    );
+
+    // A matching label from a different source and the ambient temp count
+    // are insufficient to select a comparison by themselves.
+    set(&mut new, "low_disk_space", IssueStatus::Unknown);
+    new.insights.observations[0].source = "unrelated".into();
+    assert_eq!(new.shared_readings(&old), 0);
+    assert_eq!(comparison(&old, &new), []);
+    assert!(new.reference([&old]).is_none());
+}

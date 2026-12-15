@@ -1,6 +1,8 @@
 //! A compact case file accompanies the original encrypted scan. Rechecks
 //! update the case without rewriting the evidence the user originally saved.
-use super::{Coverage, Insights, Reading, RuleState, Symptom, TimelineItem, issue_states};
+use super::{
+    Coverage, Insights, Observation, Reading, RuleState, Symptom, TimelineItem, issue_states,
+};
 use crate::{Issue, IssueStatus, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -225,7 +227,7 @@ impl Case {
             }
         }
         self.record_readings(at, &mut coverage);
-        let mut changes = compare_states(&previous, &old, self);
+        let mut changes = compare_states(known_pairs(&previous, &self.rules), &old, self);
         changes.truncate(12);
         self.rechecks.push(Recheck {
             at,
@@ -236,37 +238,26 @@ impl Case {
         self.rechecks.drain(..oldest);
     }
 
-    /// Count like-for-like observations and assessed rules. Ambient checks
-    /// with no source do not make two unrelated scans comparable.
+    fn shared_rules<'a>(
+        &'a self,
+        previous: &'a Self,
+    ) -> impl Iterator<Item = (&'a RuleState, &'a RuleState)> {
+        known_pairs(&previous.rules, &self.rules).filter(|(_, new)| self.relevant(&new.id))
+    }
+
+    /// Ambient checks count alongside shared diagnostic evidence but cannot
+    /// make two otherwise unrelated scans comparable on their own.
     #[must_use]
     pub fn shared_readings(&self, previous: &Self) -> usize {
-        let known =
-            |rule: &RuleState| matches!(rule.status, IssueStatus::Ok | IssueStatus::Detected);
-        let rules = self
-            .rules
-            .iter()
-            .filter(|r| {
-                known(r)
-                    && self.relevant(&r.id)
-                    && crate::catalog()
-                        .iter()
-                        .any(|s| s.id == r.id && !s.source_tasks.is_empty())
-                    && previous.rules.iter().any(|p| p.id == r.id && known(p))
-            })
-            .count();
-        rules
-            + self
-                .insights
-                .observations
+        let mut total = observed_pairs(&previous.insights, &self.insights).count();
+        let mut has_source = total > 0;
+        for (_, new) in self.shared_rules(previous) {
+            total += 1;
+            has_source |= crate::catalog()
                 .iter()
-                .filter(|a| {
-                    previous
-                        .insights
-                        .observations
-                        .iter()
-                        .any(|b| b.key == a.key)
-                })
-                .count()
+                .any(|s| s.id == new.id && !s.source_tasks.is_empty());
+        }
+        if has_source { total } else { 0 }
     }
 
     /// Explicit choices never fall back to a different scan.
@@ -556,15 +547,43 @@ pub struct Change {
 /// failed source on either side is never an improvement.
 #[must_use]
 pub fn comparison(previous: &Case, current: &Case) -> Vec<Change> {
-    compare_states(&previous.rules, &previous.insights, current)
+    if current.shared_readings(previous) == 0 {
+        return vec![];
+    }
+    compare_states(current.shared_rules(previous), &previous.insights, current)
 }
 
-fn compare_states(rules: &[RuleState], insights: &Insights, current: &Case) -> Vec<Change> {
+fn known_pairs<'a>(
+    previous: &'a [RuleState],
+    current: &'a [RuleState],
+) -> impl Iterator<Item = (&'a RuleState, &'a RuleState)> {
+    let known = |row: &RuleState| matches!(row.status, IssueStatus::Ok | IssueStatus::Detected);
+    current.iter().filter_map(move |new| {
+        let old = previous.iter().find(|r| r.id == new.id)?;
+        (known(old) && known(new)).then_some((old, new))
+    })
+}
+
+fn observed_pairs<'a>(
+    previous: &'a Insights,
+    current: &'a Insights,
+) -> impl Iterator<Item = (&'a Observation, &'a Observation)> {
+    current.observations.iter().filter_map(|new| {
+        let old = previous
+            .observations
+            .iter()
+            .find(|r| r.source == new.source && r.key == new.key)?;
+        Some((old, new))
+    })
+}
+
+fn compare_states<'a>(
+    rules: impl Iterator<Item = (&'a RuleState, &'a RuleState)>,
+    insights: &Insights,
+    current: &Case,
+) -> Vec<Change> {
     let mut result = vec![];
-    for new in &current.rules {
-        let Some(old) = rules.iter().find(|a| a.id == new.id) else {
-            continue;
-        };
+    for (old, new) in rules {
         let kind = match (old.status, new.status) {
             (IssueStatus::Ok, IssueStatus::Detected) => ChangeKind::New,
             (IssueStatus::Detected, IssueStatus::Ok) => ChangeKind::Resolved,
@@ -576,10 +595,8 @@ fn compare_states(rules: &[RuleState], insights: &Insights, current: &Case) -> V
             text: new.title().into(),
         });
     }
-    for obs in &current.insights.observations {
-        if let Some(old) = insights.observations.iter().find(|o| o.key == obs.key)
-            && old.value != obs.value
-        {
+    for (old, obs) in observed_pairs(insights, &current.insights) {
+        if old.value != obs.value {
             result.push(Change {
                 rule: None,
                 kind: ChangeKind::Updated,
