@@ -531,16 +531,25 @@ fn change_candidate(
     } else {
         5
     };
-    let side_budget = (max_chars / 3).max(24);
-    let previous = compact_diagnostic_output(&change.previous_output, question_terms, side_budget);
-    let current = compact_diagnostic_output(&change.current_output, question_terms, side_budget);
-    let value = compact_plain_text(
-        &format!(
-            "success:{}→{} before:[{}] after:[{}]",
-            change.previous_success, change.current_success, previous, current
-        ),
-        max_chars,
-    );
+    let value = if !change.current_success && !change.previous_success {
+        compact_plain_text(
+            "Collection failed in both scans. The error or partial output changed.",
+            max_chars,
+        )
+    } else {
+        let side_budget = (max_chars / 3).max(24);
+        let previous =
+            compact_diagnostic_output(&change.previous_output, question_terms, side_budget);
+        let current =
+            compact_diagnostic_output(&change.current_output, question_terms, side_budget);
+        compact_plain_text(
+            &format!(
+                "success:{}→{} before:[{}] after:[{}]",
+                change.previous_success, change.current_success, previous, current
+            ),
+            max_chars,
+        )
+    };
     Candidate {
         source_id: format!("change:{}", change.task_id),
         kind: EvidenceKind::Change,
@@ -1055,6 +1064,29 @@ mod tests {
             },
             EvidencePolicy::compact(max_chars),
         )
+    }
+
+    #[test]
+    fn an_error_change_does_not_forward_old_failure_details() {
+        let change = TaskChange {
+            task_id: "os_info".into(),
+            task_name: "System info".into(),
+            category: "System".into(),
+            current_success: false,
+            previous_success: false,
+            output_changed: true,
+            current_output: "PRIVATE-new".into(),
+            previous_output: "PRIVATE-old".into(),
+        };
+        let candidate = change_candidate(
+            &change,
+            EvidenceStatus::Changed,
+            &HashSet::new(),
+            &BTreeSet::new(),
+            400,
+        );
+        assert!(candidate.value.contains("failed in both scans"));
+        assert!(!candidate.value.contains("PRIVATE"));
     }
 
     #[test]

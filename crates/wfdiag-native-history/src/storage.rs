@@ -151,6 +151,12 @@ pub struct TaskDiffDetail {
     pub task_id: String,
     pub current_output: String,
     pub previous_output: String,
+    /// Error text stays in the on-demand local view. Full AI comparisons
+    /// need only the fact that the failure changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_error: Option<String>,
 }
 
 impl TaskDiffDetail {
@@ -158,7 +164,50 @@ impl TaskDiffDetail {
     /// Stored previous and current outputs remain byte-for-byte intact.
     #[must_use]
     pub fn differences(&self) -> Option<Vec<wfdiag_native_projection::json_diff::JsonDifference>> {
+        if self.current_error.is_some() || self.previous_error.is_some() {
+            return None;
+        }
         task_differences(&self.task_id, &self.previous_output, &self.current_output)
+    }
+
+    /// The reason and any partial output are both useful for a failed check.
+    #[must_use]
+    pub fn previous_text(&self) -> std::borrow::Cow<'_, str> {
+        detail_text(&self.previous_output, self.previous_error.as_deref())
+    }
+
+    #[must_use]
+    pub fn current_text(&self) -> std::borrow::Cow<'_, str> {
+        detail_text(&self.current_output, self.current_error.as_deref())
+    }
+}
+
+fn detail_text<'a>(output: &'a str, error: Option<&str>) -> std::borrow::Cow<'a, str> {
+    match error {
+        None => output.into(),
+        Some(reason) if output.is_empty() || output.trim() == reason => {
+            format!("Collection failed · {reason}").into()
+        }
+        Some(reason) => format!("Collection failed · {reason}\n\n{output}").into(),
+    }
+}
+
+fn collection_error(result: &TaskResult) -> Option<&str> {
+    (!result.success).then(|| {
+        result
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("No details available.")
+    })
+}
+
+fn result_changed(task: &str, current: &TaskResult, previous: &TaskResult) -> bool {
+    if current.success && previous.success {
+        !ScanStorage::outputs_are_equivalent_for_task(task, &current.output, &previous.output)
+    } else {
+        current.output != previous.output || collection_error(current) != collection_error(previous)
     }
 }
 
@@ -229,12 +278,16 @@ fn task_differences(
 
 impl From<TaskChange> for TaskChangeSummary {
     fn from(change: TaskChange) -> Self {
-        let changed_fields = task_field_count(
-            &change.task_id,
-            change.output_changed,
-            &change.previous_output,
-            &change.current_output,
-        );
+        let changed_fields = if change.current_success && change.previous_success {
+            task_field_count(
+                &change.task_id,
+                change.output_changed,
+                &change.previous_output,
+                &change.current_output,
+            )
+        } else {
+            None
+        };
         Self {
             changed_fields,
             task_id: change.task_id,
@@ -769,6 +822,8 @@ impl ScanStorage {
             .to_string()
         })?;
         Ok(TaskDiffDetail {
+            current_error: collection_error(current_result).map(str::to_owned),
+            previous_error: collection_error(previous_result).map(str::to_owned),
             task_id: task_id.to_string(),
             current_output: current_result.output.clone(),
             previous_output: previous_result.output.clone(),
@@ -809,15 +864,7 @@ impl ScanStorage {
             let task_name = task_info.map_or_else(|| task_id.clone(), |t| t.name.clone());
             let category = task_info.map_or_else(|| "Unknown".to_string(), |t| t.category.clone());
 
-            let output_changed = if current_result.success && previous_result.success {
-                !Self::outputs_are_equivalent_for_task(
-                    task_id,
-                    &current_result.output,
-                    &previous_result.output,
-                )
-            } else {
-                current_result.output != previous_result.output
-            };
+            let output_changed = result_changed(task_id, current_result, previous_result);
 
             let change = TaskChange {
                 task_id: task_id.clone(),
@@ -875,22 +922,18 @@ impl ScanStorage {
             let task_name = task_info.map_or_else(|| task_id.clone(), |t| t.name.clone());
             let category = task_info.map_or_else(|| "Unknown".to_string(), |t| t.category.clone());
 
-            let output_changed = if current_result.success && previous_result.success {
-                !Self::outputs_are_equivalent_for_task(
+            let output_changed = result_changed(task_id, current_result, previous_result);
+
+            let changed_fields = if current_result.success && previous_result.success {
+                task_field_count(
                     task_id,
-                    &current_result.output,
+                    output_changed,
                     &previous_result.output,
+                    &current_result.output,
                 )
             } else {
-                current_result.output != previous_result.output
+                None
             };
-
-            let changed_fields = task_field_count(
-                task_id,
-                output_changed,
-                &previous_result.output,
-                &current_result.output,
-            );
             let summary = TaskChangeSummary {
                 changed_fields,
                 task_id: task_id.clone(),
@@ -1371,6 +1414,52 @@ mod tests {
     }
 
     #[test]
+    fn repeated_errors_and_partial_output_keep_their_meaning() {
+        let failed = |reason: &str| {
+            let mut r = result(false, r#"{"partial":1}"#);
+            Arc::make_mut(&mut r).error = Some(reason.to_string());
+            r
+        };
+        let previous = scan("prev", vec![("os_info", failed("first error"))]);
+        for (reason, count) in [(" first error\r\n", 0), ("new reason", 1)] {
+            let current = scan("cur", vec![("os_info", failed(reason))]);
+            let full = ScanStorage::compute_comparison_with_catalog(&current, &previous, &[]);
+            let summary =
+                ScanStorage::compute_comparison_summary_with_catalog(&current, &previous, &[]);
+            assert_eq!(full.total_changes, count);
+            assert_eq!(summary.total_changes, count);
+            assert!(summary.status_unchanged[0].changed_fields.is_none());
+            assert!(
+                TaskChangeSummary::from(full.status_unchanged[0].clone())
+                    .changed_fields
+                    .is_none()
+            );
+            assert!(
+                !serde_json::to_string(&full)
+                    .unwrap()
+                    .contains("first error")
+            );
+        }
+        let detail = TaskDiffDetail {
+            previous_error: Some("first error".into()),
+            current_error: None,
+            task_id: "os_info".into(),
+            previous_output: r#"{"partial":1}"#.into(),
+            current_output: r#"{"ok":true}"#.into(),
+        };
+        assert!(detail.differences().is_none());
+        assert!(detail.previous_text().contains("first error"));
+        assert!(detail.previous_text().contains("partial"));
+        assert_eq!(detail.current_text(), detail.current_output);
+        assert_eq!(
+            detail_text("duplicate", Some("duplicate"))
+                .matches("duplicate")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn regression_lands_in_new_failures() {
         let current = scan("cur", vec![("os_info", result(false, "boom"))]);
         let previous = scan("prev", vec![("os_info", result(true, "fine"))]);
@@ -1422,6 +1511,8 @@ mod tests {
             ScanStorage::compute_comparison_summary_with_catalog(&current, &previous, &[]);
         assert_eq!(summary.status_unchanged[0].changed_fields, Some(1));
         let view = TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
             task_id: "drivers_list".into(),
             previous_output: old.into(),
             current_output: new.into(),
@@ -1436,12 +1527,16 @@ mod tests {
     #[test]
     fn ambiguous_device_rows_and_non_disk_timestamps_remain_visible() {
         let detail = TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
             task_id: "other".into(),
             previous_output: r#"{"measured_at":1,"items":[{"id":1,"v":2},{"id":1,"v":3}]}"#.into(),
             current_output: r#"{"measured_at":2,"items":[{"id":1,"v":3},{"id":1,"v":2}]}"#.into(),
         };
         assert_eq!(detail.differences().unwrap().len(), 3);
         let only_time = TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
             task_id: "disk_usage".into(),
             previous_output: r#"{"measured_at":1,"elapsed_ms":55,"bytes":5}"#.into(),
             current_output: r#"{"measured_at":2,"elapsed_ms":1,"bytes":5}"#.into(),

@@ -724,3 +724,77 @@ fn comparing_an_open_scan_uses_its_commit_time_across_a_recheck() {
     assert!(events.iter().any(|e|matches!(e,AppEvent::History(HistoryEvent::ComparedToLatest{comparison:Some(c)}) if c.current_scan.timestamp==captured && c.current_scan.id==id)));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn two_different_collector_errors_are_a_change_with_explainable_history_details() {
+    use wfdiag_app::ports::mock::TaskScript;
+    let mut h = boot("different_failures");
+    h.mocks
+        .executor
+        .script("processor", TaskScript::failed("Access denied"));
+    let (previous_id, _) = run_scan(&mut h);
+    h.mocks
+        .executor
+        .script("processor", TaskScript::failed("Timed out"));
+    let (current_id, _) = run_scan(&mut h);
+    let compare = |summary_only| AppCommand::CompareHistory {
+        current_id: current_id.clone(),
+        previous_id: previous_id.clone(),
+        summary_only,
+    };
+    assert!(h.service.dispatch(compare(true)).is_accepted());
+    h.pump_for("changed error summary", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::ComparedSummary { .. }))
+    });
+    let summary = h
+        .service
+        .snapshot()
+        .history
+        .comparison_summary
+        .as_ref()
+        .unwrap();
+    assert_eq!(summary.total_changes, 1);
+    assert!(summary.new_failures.is_empty() && summary.new_successes.is_empty());
+    let row = summary
+        .status_unchanged
+        .iter()
+        .find(|r| r.task_id == "processor")
+        .unwrap();
+    assert!(row.output_changed && row.changed_fields.is_none());
+    assert!(h.service.dispatch(compare(false)).is_accepted());
+    let events = h.pump_for("full result", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Compared { .. }))
+    });
+    let full = events
+        .iter()
+        .find_map(|e| match e {
+            AppEvent::History(HistoryEvent::Compared { comparison }) => Some(comparison),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(full.total_changes, 1);
+    assert!(
+        h.service
+            .dispatch(AppCommand::HistoryTaskDiff {
+                current_id,
+                previous_id,
+                task_id: "processor".into()
+            })
+            .is_accepted()
+    );
+    let events = h.pump_for("error details", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::TaskDiff { .. }))
+    });
+    let details = events
+        .iter()
+        .find_map(|e| match e {
+            AppEvent::History(HistoryEvent::TaskDiff { diff, .. }) => Some(diff),
+            _ => None,
+        })
+        .unwrap();
+    assert!(details.differences().is_none());
+    assert!(details.previous_text().contains("Access denied"));
+    assert!(details.current_text().contains("Timed out"));
+    assert!(details.previous_output.is_empty() && details.current_output.is_empty());
+    h.shutdown(Duration::from_secs(2));
+}

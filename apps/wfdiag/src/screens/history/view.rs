@@ -1238,17 +1238,20 @@ pub(crate) fn history_label_editor(
 fn history_change_trailing(
     palette: Palette,
     kind: HistoryChangeKind,
-    summary_fields: Option<usize>,
+    change: &TaskChangeSummary,
     detail: Option<&HistoryTaskDiffProjection>,
 ) -> (String, Color) {
     match kind {
         HistoryChangeKind::Regressed => ("now failing".to_string(), palette.err),
         HistoryChangeKind::Recovered => ("now collected".to_string(), palette.ok),
+        HistoryChangeKind::Changed if !change.current_success => {
+            ("failure changed".into(), palette.warn)
+        }
         HistoryChangeKind::Changed => {
             let loaded = detail
                 .and_then(|projection| projection.differences.as_deref())
                 .map(<[_]>::len);
-            match loaded.or(summary_fields) {
+            match loaded.or(change.changed_fields) {
                 Some(count) if count > 0 => (
                     format!("{count} field{}", if count == 1 { "" } else { "s" }),
                     palette.muted,
@@ -1276,8 +1279,7 @@ pub(crate) fn history_change_toggle(
         .as_ref()
         .map(|badge| format!(", {}", badge.description))
         .unwrap_or_default();
-    let (trailing, trailing_color) =
-        history_change_trailing(palette, kind, change.changed_fields, detail);
+    let (trailing, trailing_color) = history_change_trailing(palette, kind, change, detail);
     let task_id = change.task_id.clone();
     let button = Button::new()
         .height(ROW_HEIGHT)
@@ -1443,8 +1445,8 @@ pub(crate) fn history_task_diff_panel(
     let raw_outputs: View = StackPanel::new()
         .spacing(8.0)
         .children((
-            history_task_output(palette, "Previous", &projection.detail.previous_output),
-            history_task_output(palette, "Current", &projection.detail.current_output),
+            history_task_output(palette, "Previous", &projection.detail.previous_text()),
+            history_task_output(palette, "Current", &projection.detail.current_text()),
         ))
         .into();
     let body: View = if let Some((differences, hidden_count)) =
@@ -1957,6 +1959,8 @@ mod tests {
     #[test]
     fn history_json_projection_uses_raw_fallback_and_caps_structured_rows() {
         let malformed = HistoryTaskDiffProjection::from(TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
             task_id: "malformed".to_string(),
             previous_output: "not json".to_string(),
             current_output: "still not json".to_string(),
@@ -1965,6 +1969,8 @@ mod tests {
         assert!(history_visible_json_differences(malformed.differences.as_deref()).is_none());
 
         let identical = HistoryTaskDiffProjection::from(TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
             task_id: "identical".to_string(),
             previous_output: r#"{"value":1}"#.to_string(),
             current_output: r#"{"value":1}"#.to_string(),
@@ -1981,6 +1987,8 @@ mod tests {
             std::iter::repeat_n("1", 13).collect::<Vec<_>>().join(",")
         );
         let changed = HistoryTaskDiffProjection::from(TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
             task_id: "changed".to_string(),
             previous_output: previous,
             current_output: current.clone(),
