@@ -135,17 +135,21 @@ impl AppService {
         }
     }
 
+    /// Use the same initial route at review and approval. Auto can change
+    /// its choice while the original provider and model are still available.
+    fn case_provider(&self) -> AIProvider {
+        let preference = parse_provider_preference(&self.snapshot.settings.preferred_ai_provider);
+        self.provider_status()
+            .filter(|_| self.snapshot.settings.ai_enabled)
+            .and_then(|s| next_fallback_candidate(preference, None, &[], s.availability()))
+            .map_or(AIProvider::None, |candidate| candidate.provider)
+    }
+
     fn show_case_help(&mut self, subject: Subject) -> DispatchOutcome {
         let Some(question) = self.question(&subject) else {
             return stale();
         };
-        let preference = parse_provider_preference(&self.snapshot.settings.preferred_ai_provider);
-        let provider = self
-            .provider_status()
-            .filter(|_| self.snapshot.settings.ai_enabled)
-            .and_then(|s| next_fallback_candidate(preference, None, &[], s.availability()))
-            .map_or(AIProvider::None, |candidate| candidate.provider);
-        self.review_request(Work::Case { question, subject }, provider)
+        self.review_request(Work::Case { question, subject }, self.case_provider())
             .unwrap_or_else(stale)
     }
 
@@ -421,7 +425,10 @@ impl AppService {
     fn send_reviewed(&mut self, work: Work, provider: AIProvider) -> DispatchOutcome {
         let command = match work {
             Work::Case { question, subject } => {
-                if self.question(&subject).as_ref() != Some(&question)
+                // Reset starts a new worker session, so reject a stale
+                // destination before discarding the existing conversation.
+                if self.case_provider() != provider
+                    || self.question(&subject).as_ref() != Some(&question)
                     || self.chat_pending.is_some()
                     || self.chat_consent.is_some()
                 {

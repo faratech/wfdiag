@@ -586,3 +586,65 @@ fn reading_a_built_in_answer_and_declining_ai_preserves_the_existing_cloud_chat(
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_changed_auto_route_refuses_case_help_without_resetting_chat() {
+    let mut h = cloud();
+    h.commit_scan();
+    h.mocks.ai.chat.script(
+        AIProvider::OpenAI,
+        vec![ScriptedTurn::text("First private answer")],
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Earlier private question".into()
+            })
+            .is_accepted()
+    );
+    assert!(decide(&mut h, true));
+    completed(&mut h);
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareCaseHelp { beginner: true })
+            .is_accepted()
+    );
+    assert_eq!(
+        h.service.snapshot().ai.review.as_ref().unwrap().provider,
+        AIProvider::OpenAI
+    );
+
+    // The original model is still available but Auto would now choose a
+    // different one. A declined or stale review must preserve the conversation.
+    h.mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        openai_available: true,
+        ollama_endpoint: Some("http://127.0.0.1:11434".into()),
+        ..ProviderProbeSnapshot::default()
+    });
+    assert!(
+        h.service
+            .dispatch(AppCommand::RequestProviderStatus)
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| {
+            h.service
+                .snapshot()
+                .provider_status
+                .as_ref()
+                .is_some_and(|status| status.active_provider == AIProvider::Ollama)
+        },
+        "new local provider",
+    );
+    assert!(!decide(&mut h, true));
+    assert_eq!(h.service.snapshot().ai.chat.text, "First private answer");
+    assert!(!h.service.snapshot().ai.summary_only);
+    let events = h.pump_briefly();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AppEvent::Chat(ChatEvent::SessionReset)))
+    );
+    assert_eq!(h.mocks.ai.chat.requests().len(), 1);
+    h.shutdown(Duration::from_secs(2));
+}
