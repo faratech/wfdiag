@@ -23,6 +23,23 @@ Pick a symptom to run focused checks. **Quick Scan** is a general first look. **
 
 **Administrator access** is needed for some evidence, including boot performance, the battery report and crash-dump decoding. A missing log or an unsupported counter can leave a check unverified even with administrator access. A desktop PC may have no battery. A high startup entry count alone cannot tell you how long a program took.
 
+## Troubleshoot one app
+
+In **Processes**, select a running app and choose **Troubleshoot this app**. For an app that already closed, open **Diagnostics → Troubleshoot this app** and select a recent failure. **Collect Windows application events** refreshes the local evidence. The assessment works offline.
+
+Read the times and versions in the event list. Windows can log a separate error report for the same crash. WFDiag counts those reports separately, removes repeated observations from overlapping scans and keeps different executable locations apart. Events without a reliable file location stand alone. A name match with a running process or a resource leader near a slowdown mark is only a clue.
+
+With AI enabled, **Review app summary for AI** shows the question before you approve it. The question uses counts and evidence limits. Names, paths, process IDs, timestamps, raw events and version strings stay out of it. Approval starts a fresh conversation with tools and web searches disabled.
+
+## Use a WindowsForum checklist
+
+1. Choose **Diagnostics → WindowsForum checklist**. Tick up to eight built-in checks, or paste a single line such as `WFDIAG/1 os_info,performance,logical_disk`.
+2. Choose **Review checklist**. Check the names, permission requirements and storage notice. Unavailable checks and those needing additional privileges are skipped. **Copy checklist** copies just the version and check IDs.
+3. Choose **Run local checks only** for a new scan without a connection test. If the list includes `network_path`, **Run with one connection test** separately approves the displayed destinations for that run. This choice does not change your saved preference or authorize repeated tests.
+4. Review the findings and decide whether to use **Review sharing**. No results go back to the helper automatically. A checklist cannot supply commands, links or arguments, elevate the app, request AI, or trigger automatic fixes.
+
+A saved checklist reopens for review. Its list reflects the checks that ran. Use **Review this checklist again** to approve a fresh connection test. For version 1, separate IDs with commas and use no spaces after the commas. Remove duplicate or unrecognized IDs before trying again.
+
 ## Fill in a missing check
 
 Use the question above the results to decide what to check next. **Stay offline** dismisses the optional internet test for this session. Approving **Test connection once** pings the router, attempts connections to 1.1.1.1 and 8.8.8.8 on port 443, and looks up www.msftconnecttest.com. The test sends no diagnostic report. It gives no permission for later scans or assistant tools. To allow the same check in future scans, use **Connectivity tests during scans** in Settings.
@@ -47,6 +64,8 @@ Select a health area to rerun its source checks. The other results stay in place
 
 Open **Timeline**. Choose the day, hour and minute of the incident in **Local** or **UTC**, then select **Find events**. The view includes the 15 minutes on either side. **Last 15 minutes** and **Last hour** look back from the moment you click. **All events** clears the filter. Switch to UTC to share an unambiguous time with support. On clock changes, a repeated local time shows both windows and a skipped time asks you to pick another value.
 
+The selected time stays above the results. A marked slowdown and the nearest observations before and after it get priority even in busy logs. The short view groups similar events. Expand it for individual times. The suggested check comes from visible evidence. If the logs are missing, collect them. If the checked period has no matching event, record the next occurrence.
+
 **View source** opens the corresponding result for an event in the active scan. A date-only app installation or a driver version difference between observations has its own section. Timing alone cannot identify the cause. If the logs do not cover the selected period, a blank list cannot rule out a problem.
 
 ### Check an unexpected wake
@@ -67,7 +86,15 @@ Windows Update checks the System and Operational logs over a 30-day window. A la
 
 **Did that help?** records how the original task went after the last recheck. Choose **Fixed**, **Better**, **Same**, **Worse**, **Came back** or **Haven’t tried yet**. View dated answers in **Sessions**. The answer leaves the measured result and any pending restart intact. You can mark the session resolved separately. **Came back** reopens a previously resolved symptom. Review the suggested observation before repeating a change.
 
-With automatic scan saving and history retention enabled, the session is stored with the scan under current-user Windows encryption. Rechecks keep the original scan evidence for comparison. Resuming creates a fresh scan and carries forward the saved note, previous attempts and linked recording. The Sessions view lists recent scans. History retains the full set allowed by your retention limit. Clearing History also clears those stored sessions.
+With automatic scan saving and history retention enabled, the session is stored with the scan under current-user Windows encryption. Rechecks keep the original scan evidence for comparison. Resuming a regular session creates a fresh scan and carries forward the saved note, previous attempts and linked recording. A saved checklist opens for review instead. The Sessions view lists recent scans. History retains the full set allowed by your retention limit. Clearing History also clears those stored sessions.
+
+### Keep a scan out of History or delete one saved session
+
+With automatic saving and retention enabled, select **Keep the next scan out of History** before starting a new scan. This choice covers the new scan, notes and rechecks. Rechecking the previous scan leaves the choice in place. Once the new scan starts, even if you then cancel it, the following new scan uses your saved preferences.
+
+In **History**, select the session, choose **Delete this session** and confirm its timestamp. **Cancel deletion** keeps it. Deleting a known-good scan removes its reference and prompts you to choose a replacement. Deleting the active session leaves its diagnostic results visible in this window. Other saved sessions, including information already copied into a separate resumed session, remain intact.
+
+These controls affect local History. They leave exported files, clipboard copies, previously sent messages and the action audit log alone.
 
 ## Compare with a working PC state
 
@@ -80,6 +107,16 @@ New assessments use the known-good reference or the most recent comparable scan.
 ### Where did my free space go?
 
 Run **Low disk space** with a previous saved scan or known-good reference. The storage comparison ranks categories by growth on a matching drive and capacity. It skips missing, inaccessible and partial measurements. **Review storage breakdown** opens the collected result. Categories can overlap, and measured growth can include files you want to keep. The comparison deletes nothing.
+
+Each comparison shows when the disk readings were taken. An unrelated recheck leaves those times alone. After a partial or failed measurement, a value labeled **Historical** comes from an earlier check. Older records may say **Measurement time unavailable**.
+
+## Record an internet dropout
+
+In **Live Monitor**, find **Record an internet dropout** and choose **Record locally**. Keep the window visible during a call or game. WFDiag checks Windows adapter status every five seconds for up to two minutes. Select **Mark interruption** when the connection drops, then **Finish dropout recording**. Compare readings before and after each mark. A missing reading leaves that interval uncertain.
+
+For additional evidence, choose **Review repeated tests**. **Allow for this recording** permits up to 12 rounds, no more than once every ten seconds. Each round can ping the IPv4 default gateway twice, connect to 1.1.1.1 and 8.8.8.8 over TCP port 443, and look up www.msftconnecttest.com. Destinations can see your network address. WFDiag sends no report. Neither **Test connection once** nor the general connectivity setting grants this permission.
+
+A change in adapters or gateway availability points to a local change. If internet connections keep answering while DNS stops answering, investigate name resolution. A router can ignore pings during a working connection. Brief interruptions can fall between samples. Pausing, minimizing, hiding or locking stops this recorder. Results stay in memory, separate from scan history and exports. **Cancel dropout recording** and **Discard dropout recording** remove them.
 
 ## Record an intermittent slowdown
 
@@ -105,7 +142,7 @@ Use **Review sharing** or **Share to Forum**. Uncheck sections you want to omit.
 
 Choose **Edit forum post** to enter a short title, optionally select when the problem started and how often it happens, and choose individual steps or verified changes. The draft suggests a question for your symptom. Removing the Symptom section removes the custom title, timing and symptom-specific question. The text you type in the title will be shared, so leave out identifying information. **Update preview** lets you check the final text.
 
-**Reply to a thread.** After a recheck, choose **Preview forum update** to prepare a short reply from the latest checkpoint. To compare against an earlier recheck in the same session, choose **Edit forum post**, select the checkpoint and **Update preview**. Only selected public sections contribute new attempts, verified findings, limits on the evidence and your symptom feedback. Excluding Symptom also excludes the answer. The title, local note, private values and AI conversations stay out. **Copy forum update** puts the reviewed text on the clipboard. Paste it into the existing thread yourself. This action never posts or opens the browser.
+**Reply to a thread.** Choose **Preview forum update**. **Latest results** includes the newest recheck and the steps that led to it, even on the first follow-up. In **Edit forum post**, choose **Since original scan** for this session or select a specific checkpoint for later changes only. **Since linked session** is available while the original linked session remains in History. Select **Update preview** to check the exact draft. Only selected public sections contribute new attempts, verified findings, limits on the evidence and your symptom feedback. Excluding Symptom also excludes the answer. The title, local note, private values and AI conversations stay out. **Copy forum update** puts the reviewed text on the clipboard. Paste it into the existing thread yourself. This action never posts or opens the browser.
 
 The preview shows the content prepared for the destination. For a package or email use **Next document** to inspect each part. Longer files have additional pages. The forum action copies the reviewed post and opens the new-thread page. Email opens a draft and copies the report for pasting. You still decide whether to post or send. Cancelling the review writes nothing.
 

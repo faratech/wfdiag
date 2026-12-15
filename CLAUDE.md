@@ -80,9 +80,10 @@ AppService::start(config: AppConfig, ports: AppPorts) -> Result<(Self, AppEventR
 `AppCommand` variants (`crates/wfdiag-app/src/command.rs`) — *lifecycle*: `Start`,
 `WindowVisibility`, `Shutdown`; *scan/issues*: `StartScan`, `StartTargetedScan`, `CancelScan`,
 `RefreshIssues`, `AnswerFollowUp`, `ChooseCaseDevice`, `CheckAfterRestart`,
-`DismissRestartCheck`, `ResumeCase`, `RecheckCase`, `UpdateCase`; *history*: `SetKnownGood`, `ListHistory`, `LoadHistoryScan`, `CompareHistory`,
+`DismissRestartCheck`, `ResumeCase`, `RecheckCase`, `UpdateCase`, `InspectApplication`,
+`PrepareApplicationHelp`, `Checklist`, `KeepNextScanPrivate`; *history*: `SetKnownGood`, `ListHistory`, `LoadHistoryScan`, `CompareHistory`,
 `CompareCurrentToLatest`, `HistoryTaskDiff`, `SaveHistoryLabel`, `SaveHistoryTags`,
-`HistoryTrends`, `ClearHistory`; *monitor*: `MonitorRefresh`, `SetMonitorPaused`,
+`HistoryTrends`, `ReviewHistoryDeletion`, `DeleteHistoryScan`, `ClearHistory`; *monitor*: `Dropout`, `MonitorRefresh`, `SetMonitorPaused`,
 `SetMonitorDemand`, `RequestProcessPage`, `RequestNetworkConnections`, `RequestProcessDetail`; *provider*: `RequestProviderStatus`,
 `SetProviderPreference`, `ClearAiCache`, `ListOllamaModels`, `RefreshModelCatalog`,
 `CancelModelCatalog`; *settings*: `LoadSettings`, `SaveSettings`, `UpdateSetting`,
@@ -138,7 +139,7 @@ Cargo features (release artifacts enable **none** of them):
 | --- | --- |
 | *(default)* | framework-dependent — Reactor resolves the shared runtime through OS package-dependency APIs; no app-local bootstrap DLL |
 | `self-contained` | stages the full Windows App Runtime beside the exe for direct-installer validation; **must** be built with native Windows Cargo |
-| `settings-test-path` | the exact-path settings store used by integration validation |
+| `settings-test-path` | the exact-path settings store and a sibling .history directory used by integration validation |
 | `validation` | adds the standalone developer preview and is a superset of `settings-test-path`: also compiles in `fixtures/knobs.rs` — every env knob (`WFDIAG_REACTOR_*`, `WFDIAG_NO_*`) and the `--wfdiag-version-probe` entry point. Without it the shell performs **no** environment reads at all and every knob is a compile-time production default (#186, #212) |
 
 ## Commands
@@ -306,6 +307,10 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   one current-user DPAPI entry per provider via the closed `ProviderKeyId` set
   (`crates/wfdiag-native-settings/src/persistence.rs`).
 * **Follow-up checks** are scoped to the current offer. A one-time connectivity approval applies to `network_path` only and never reaches AI tool permissions or settings. Restart verdicts need a new boot observation and fresh sources. Resuming a case never replays an action.
+* **Checklist scans** enter through `service/checklist.rs`. The closed `WFDIAG/1` grammar in `domain/checklist.rs` accepts up to eight IDs. Revalidate the review, access and storage choice before dispatch. No general probe setting, elevation or after-scan automation can expand a checklist.
+* **Dropout recording** is an independent in-memory foreground operation. Only approval of the current disclosure enables repeated probes. The blocking collector checks its revocable permission at every network operation. No raw records enter the snapshot.
+* **Application troubleshooting** uses a process lifetime or a retained failure identity. Never combine unknown locations by name. Optional AI review sends a fresh counts-only question.
+* **Private scans** consume the one-shot choice on a new session start. Overlays keep the original privacy state. A selective deletion must match a confirmed ID and timestamp. Retire pending reads and the selected reference without recreating a missing record.
 * **Scan history** uses a versioned envelope: `VERSION_DPAPI = 2` (current-user DPAPI
   ciphertext) on Windows, with a *distinctly versioned* plaintext envelope on non-Windows dev
   hosts so the two can never be confused. Writes are atomic (`crates/wfdiag-native-core/src/fs_atomic.rs`).

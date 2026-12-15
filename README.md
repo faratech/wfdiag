@@ -35,6 +35,10 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 4. For an intermittent problem, choose **Record a slowdown** or **Record while minimized** in **Live Monitor**. Mark the moment you notice the delay, then open that mark on the timeline. You can also look up an incident by local time or UTC.
 5. Use **Review sharing** to prepare a forum post. Edit the forum title, timing and attempted steps, then review the exact report before copying or opening a draft. Public and Support summaries exclude raw output and local notes. **Private file** includes raw diagnostic data and should stay on your device.
 
+For one program, choose **Troubleshoot this app** from its process details or from Diagnostics. For a call that keeps dropping, choose **Record locally** under **Record an internet dropout** in Live Monitor. Repeated connection tests require a separate review.
+
+A helper can send you a **WindowsForum checklist** such as `WFDIAG/1 os_info,performance`. Review the requested checks and choose what to run. **Keep the next scan out of History** also covers its rechecks. You decide separately whether to share the results.
+
 See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
 
 ### **Optional AI Assistant** 🧠
@@ -169,6 +173,11 @@ testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 ## 🔄 Version History
 
 ### **v2.6.3 (Current) - Release candidate**
+- Investigate one running app or recent failure using local Windows events, versions and marked slowdowns.
+- Mark a connection interruption during a two-minute local recording. Review router, TCP and DNS destinations before opting into repeated tests.
+- Keep one scan and its rechecks out of History, or delete a single saved session without changing retention settings.
+- Create, copy and review read-only WindowsForum checklists. Checklist scans skip automatic fixes and require separate approval for a connection test.
+- Preview the first repair and recheck in a forum reply. The timeline pins selected incidents and storage comparisons date the actual measurements.
 - Find events near a remembered time, review a marked slowdown, or investigate an unexpected wake from Windows power events.
 - See which measured storage categories grew since a comparable scan. Record how a symptom changed after a recheck and preview a short forum reply.
 - Prepare Windows AI from Settings, see the model when available and keep high-priority findings in small model contexts.
