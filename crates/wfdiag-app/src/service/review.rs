@@ -33,6 +33,7 @@ struct Pending {
     settings: AppSettings,
     model: Option<String>,
     endpoint: Option<String>,
+    remote: bool,
     summary_only: bool,
 }
 
@@ -50,15 +51,20 @@ fn stale() -> DispatchOutcome {
 }
 
 impl AppService {
-    fn reviewed_model(&self, provider: AIProvider) -> Option<String> {
+    fn provider_row(
+        &self,
+        provider: AIProvider,
+    ) -> Option<&wfdiag_native_ai_provider::ProviderInfo> {
         self.snapshot
             .provider_status
             .as_ref()?
             .providers
             .iter()
-            .find(|p| p.id == provider)?
-            .model
-            .clone()
+            .find(|row| row.id == provider)
+    }
+
+    fn reviewed_model(&self, provider: AIProvider) -> Option<String> {
+        self.provider_row(provider)?.model.clone()
     }
 
     pub(super) fn prepare_case_help(&mut self, beginner: bool) -> DispatchOutcome {
@@ -144,15 +150,17 @@ impl AppService {
     }
 
     fn reviewed_endpoint(&self, provider: AIProvider) -> Option<&str> {
-        let status = self.snapshot.provider_status.as_ref()?;
-        status
-            .providers
-            .iter()
-            .find(|row| row.id == provider)
+        self.provider_row(provider)
             .and_then(|row| row.endpoint.as_deref())
             .or_else(|| {
                 (provider == AIProvider::FoundryLocal)
-                    .then_some(status.foundry_local_endpoint.as_deref())
+                    .then(|| {
+                        self.snapshot
+                            .provider_status
+                            .as_ref()?
+                            .foundry_local_endpoint
+                            .as_deref()
+                    })
                     .flatten()
             })
     }
@@ -164,19 +172,24 @@ impl AppService {
             AIProvider::FoundryLocal => settings.local_ai_endpoint.as_deref(),
             _ => return provider_trust_zone(provider) == Some(ProviderTrustZone::Cloud),
         };
-        [configured, self.reviewed_endpoint(provider)]
+        let remote_server = [configured, self.reviewed_endpoint(provider)]
             .into_iter()
             .flatten()
             .filter(|s| !s.trim().is_empty())
-            .any(|s| !wfdiag_native_ai_provider::is_loopback_endpoint(s))
+            .any(|s| !wfdiag_native_ai_provider::is_loopback_endpoint(s));
+        remote_server
             || (provider == AIProvider::Ollama
-                && [
-                    settings.ollama_model.as_deref(),
-                    self.reviewed_model(provider).as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(wfdiag_native_ai_provider::ollama_cloud_model))
+                && (self
+                    .provider_row(provider)
+                    .is_some_and(|row| row.remote_model)
+                    || [
+                        settings.ollama_model.as_deref(),
+                        self.provider_row(provider)
+                            .and_then(|row| row.model.as_deref()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(wfdiag_native_ai_provider::ollama_cloud_model)))
     }
 
     /// Both the original plan and the current provider configuration must
@@ -292,6 +305,7 @@ impl AppService {
         let endpoint = self.reviewed_endpoint(provider).map(str::to_owned);
         self.ai_review.pending = Some(Pending {
             endpoint,
+            remote: self.needs_disclosure(provider),
             work,
             provider,
             generation: self.evidence_generation,
@@ -360,6 +374,7 @@ impl AppService {
             || pending.generation != self.evidence_generation
             || pending.settings != self.snapshot.settings
             || pending.summary_only != self.snapshot.ai.summary_only
+            || self.needs_disclosure(pending.provider) != pending.remote
             || self.reviewed_endpoint(pending.provider) != pending.endpoint.as_deref()
             || self.reviewed_model(pending.provider) != pending.model
             || self.snapshot.provider_loading

@@ -79,6 +79,71 @@ pub async fn probe_http_endpoint_async(base: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The effective choice from one read of the server's model catalog. A
+/// reachable server with no installed models has no implicit choice yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OllamaTarget {
+    pub endpoint: String,
+    pub model: Option<String>,
+    pub remote: bool,
+}
+
+impl OllamaTarget {
+    pub(crate) fn from_tags(endpoint: String, preferred: Option<&str>, body: &Value) -> Self {
+        fn canonical(name: &str) -> String {
+            let name = name.trim().to_ascii_lowercase();
+            name.strip_suffix(":latest").unwrap_or(&name).to_owned()
+        }
+        let rows = body["models"].as_array().map_or(&[][..], Vec::as_slice);
+        let model = choose_model(
+            preferred,
+            rows.iter().filter_map(|row| row["name"].as_str()),
+        );
+        let remote = model.as_deref().is_some_and(|name| {
+            let selected = canonical(name);
+            ollama_cloud_model(name)
+                || rows.iter().any(|row| {
+                    (row["remote_model"].is_string() || row["remote_host"].is_string())
+                        && [row["name"].as_str(), row["model"].as_str()]
+                            .into_iter()
+                            .flatten()
+                            .any(|tag| canonical(tag) == selected)
+                })
+        });
+        Self {
+            endpoint,
+            model,
+            remote,
+        }
+    }
+
+    pub(crate) fn from_names(endpoint: String, preferred: Option<&str>, names: &[String]) -> Self {
+        let model = choose_model(preferred, names.iter().map(String::as_str));
+        let remote = model.as_deref().is_some_and(ollama_cloud_model);
+        Self {
+            endpoint,
+            model,
+            remote,
+        }
+    }
+}
+
+fn choose_model<'a>(
+    preferred: Option<&str>,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    preferred
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            names
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+}
+
 #[must_use]
 pub fn parse_ollama_tags(value: &Value) -> Vec<String> {
     value
@@ -108,6 +173,10 @@ pub fn parse_ollama_capabilities(body: &Value) -> Result<Vec<String>, String> {
 }
 
 pub async fn list_ollama_models(base: &str) -> Result<Vec<String>, String> {
+    Ok(parse_ollama_tags(&fetch_ollama_tags(base).await?))
+}
+
+async fn fetch_ollama_tags(base: &str) -> Result<Value, String> {
     let response = crate::shared_http_client()
         .get(format!("{base}/api/tags"))
         .timeout(Duration::from_secs(5))
@@ -131,7 +200,7 @@ pub async fn list_ollama_models(base: &str) -> Result<Vec<String>, String> {
     if !body.get("models").is_some_and(Value::is_array) {
         return Err("Ollama /api/tags response omitted the models array".to_string());
     }
-    Ok(parse_ollama_tags(&body))
+    Ok(body)
 }
 
 pub async fn discover_ollama_endpoint(configured: Option<&str>) -> Option<String> {
@@ -212,20 +281,40 @@ pub async fn resolve_ollama_model(base: &str, configured: Option<&str>) -> Resul
     if let Some(model) = configured.map(str::trim).filter(|model| !model.is_empty()) {
         return Ok(model.to_string());
     }
-    list_ollama_models(base)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            "No Ollama models installed. Pull one first (e.g. `ollama pull llama3.2`), or set a model name in Settings."
-                .to_string()
-        })
+    let tags = fetch_ollama_tags(base).await?;
+    OllamaTarget::from_tags(base.to_string(), None, &tags)
+        .model
+        .ok_or_else(no_ollama_model)
+}
+
+pub(crate) fn no_ollama_model() -> String {
+    "No Ollama models installed. Pull one first (e.g. `ollama pull llama3.2`), or set a model name in Settings."
+        .to_string()
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ReqwestOllamaSource;
 
 impl OllamaSource for ReqwestOllamaSource {
+    fn target(
+        &self,
+        configured: Option<String>,
+        preferred: Option<String>,
+    ) -> BackendFuture<'_, Option<OllamaTarget>> {
+        Box::pin(async move {
+            let endpoint = configured
+                .as_deref()
+                .and_then(normalize_base_url)
+                .unwrap_or_else(|| OLLAMA_DEFAULT_ENDPOINT.to_owned());
+            let tags = fetch_ollama_tags(&endpoint).await.ok()?;
+            Some(OllamaTarget::from_tags(
+                endpoint,
+                preferred.as_deref(),
+                &tags,
+            ))
+        })
+    }
+
     fn discover(&self, configured: Option<String>) -> BackendFuture<'_, Option<String>> {
         Box::pin(async move { discover_ollama_endpoint(configured.as_deref()).await })
     }
@@ -259,6 +348,36 @@ impl CustomEndpointSource for TcpCustomEndpointSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_effective_model_includes_the_first_choice_and_cloud_aliases() {
+        let tags = serde_json::json!({"models":[
+            {"name": "  "}, {"name":"regular:latest", "remote_host":"cloud"},
+            {"name":"on-device:8b"}, {"name":"alias", "remote_model":"hosted"},
+            {"name":"tag:20b-cloud"}, {"name":"different:cloud:latest"}
+        ]});
+        let target =
+            |name: Option<&str>| OllamaTarget::from_tags("http://localhost".into(), name, &tags);
+        assert_eq!(target(None).model.as_deref(), Some("regular:latest"));
+        for name in [
+            None,
+            Some("  "),
+            Some("Regular"),
+            Some("alias:latest"),
+            Some("tag:20b-cloud"),
+            Some("different:cloud:latest"),
+        ] {
+            assert!(target(name).remote, "{name:?}");
+        }
+        let explicit = target(Some(" on-device:8b "));
+        assert_eq!(explicit.model.as_deref(), Some("on-device:8b"));
+        assert!(!explicit.remote);
+        assert!(
+            OllamaTarget::from_tags(String::new(), None, &serde_json::json!({"models":[]}))
+                .model
+                .is_none()
+        );
+    }
 
     #[test]
     fn endpoint_normalization_is_shipping_compatible() {

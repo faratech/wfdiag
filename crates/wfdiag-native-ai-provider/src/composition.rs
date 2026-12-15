@@ -179,6 +179,24 @@ pub trait SubscriptionCliStatusSource: Send + Sync + 'static {
 }
 
 pub trait OllamaSource: Send + Sync + 'static {
+    /// Discover the exact choice for both review and execution. The native
+    /// source overrides this to read /api/tags once and retain remote aliases.
+    fn target(
+        &self,
+        configured: Option<String>,
+        preferred: Option<String>,
+    ) -> BackendFuture<'_, Option<crate::OllamaTarget>> {
+        Box::pin(async move {
+            let endpoint = self.discover(configured).await?;
+            let names = self.list_models(endpoint.clone()).await.ok()?;
+            Some(crate::OllamaTarget::from_names(
+                endpoint,
+                preferred.as_deref(),
+                &names,
+            ))
+        })
+    }
+
     fn discover(&self, configured: Option<String>) -> BackendFuture<'_, Option<String>>;
     fn list_models(&self, endpoint: String) -> BackendFuture<'_, Result<Vec<String>, String>>;
 }
@@ -288,6 +306,19 @@ impl fmt::Debug for ProviderManagementService {
 }
 
 impl ProviderManagementService {
+    async fn probe_chatgpt(&self) -> wfdiag_native_chatgpt::AccountSnapshot {
+        let Some(service) = &self.chatgpt else {
+            return wfdiag_native_chatgpt::AccountSnapshot::default();
+        };
+        let _ = service
+            .execute(
+                wfdiag_native_chatgpt::AccountCommand::Refresh,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await;
+        service.snapshot()
+    }
+
     #[must_use]
     pub fn new(
         probes: ProviderProbeBundle,
@@ -348,19 +379,7 @@ impl ProviderManagementBackend for ProviderManagementService {
                 tokio::task::spawn_blocking(move || configuration_source.snapshot())
                     .await
                     .unwrap_or_default();
-            let chatgpt_probe = async {
-                if let Some(service) = &self.chatgpt {
-                    let _ = service
-                        .execute(
-                            wfdiag_native_chatgpt::AccountCommand::Refresh,
-                            tokio_util::sync::CancellationToken::new(),
-                        )
-                        .await;
-                    service.snapshot()
-                } else {
-                    wfdiag_native_chatgpt::AccountSnapshot::default()
-                }
-            };
+            let chatgpt_probe = self.probe_chatgpt();
             let phi_probe = self.probes.phi.probe();
             #[cfg(feature = "validation")]
             let aion_probe = self.probes.phi.probe_aion();
@@ -370,10 +389,10 @@ impl ProviderManagementBackend for ProviderManagementService {
                 .probes
                 .foundry
                 .probe(configuration.local_ai_endpoint.clone());
-            let ollama_probe = self
-                .probes
-                .ollama
-                .discover(configuration.ollama_endpoint.clone());
+            let ollama_probe = self.probes.ollama.target(
+                configuration.ollama_endpoint,
+                configuration.status.ollama_model.clone(),
+            );
             let custom_probe = self.probes.custom.probe(
                 configuration.status.custom_endpoint.clone(),
                 configuration.status.custom_model.clone(),
@@ -394,7 +413,7 @@ impl ProviderManagementBackend for ProviderManagementService {
                 phi,
                 aion,
                 foundry_endpoint,
-                ollama_endpoint,
+                ollama_target,
                 custom_endpoint,
                 codex,
                 claude,
@@ -408,9 +427,15 @@ impl ProviderManagementBackend for ProviderManagementService {
                 codex_probe,
                 claude_probe,
             );
+            let mut settings = configuration.status;
+            let ollama_remote = ollama_target.as_ref().is_some_and(|target| target.remote);
+            let ollama_endpoint = ollama_target.map(|target| {
+                settings.ollama_model = target.model;
+                target.endpoint
+            });
             ProviderStatusInput {
                 preference: self.selection.get(),
-                settings: configuration.status,
+                settings,
                 probes: ProviderProbeSnapshot {
                     chatgpt_ready: chatgpt
                         .selected()
@@ -432,6 +457,7 @@ impl ProviderManagementBackend for ProviderManagementService {
                     phi_model_name: if phi.is_aion { None } else { phi.model_name },
                     foundry_endpoint,
                     ollama_endpoint,
+                    ollama_remote,
                     custom_endpoint,
                     codex,
                     claude,
@@ -622,6 +648,16 @@ mod tests {
         let service = service(cache.clone());
         let status = project_provider_status(service.status_input().await);
         assert_eq!(status.active_provider, AIProvider::FoundryLocal);
+        let ollama = status
+            .providers
+            .iter()
+            .find(|p| p.id == AIProvider::Ollama)
+            .unwrap();
+        assert_eq!(
+            ollama.model.as_deref(),
+            Some("llama3.2:latest"),
+            "disclose the model that would actually run when no preference is set"
+        );
         assert!(status.phi_silica_available);
         assert!(!status.phi_silica_ready);
         let codex = status

@@ -323,6 +323,7 @@ mod tests {
         obstacle: Option<CliObstacle>,
     ) -> ProviderInfo {
         ProviderInfo {
+            remote_model: false,
             id,
             available,
             configured,

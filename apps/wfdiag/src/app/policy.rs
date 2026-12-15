@@ -1812,6 +1812,7 @@ pub(crate) mod tests {
 
     fn selector_row(id: AIProvider, available: bool, configured: bool) -> ProviderInfo {
         ProviderInfo {
+            remote_model: false,
             id,
             available,
             configured,

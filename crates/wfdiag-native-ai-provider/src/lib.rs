@@ -76,7 +76,7 @@ pub use model_catalog::{
     resolve_gemini_model,
 };
 pub use network::{
-    OLLAMA_DEFAULT_ENDPOINT, ReqwestOllamaSource, TcpCustomEndpointSource,
+    OLLAMA_DEFAULT_ENDPOINT, OllamaTarget, ReqwestOllamaSource, TcpCustomEndpointSource,
     discover_ollama_endpoint, is_loopback_endpoint, list_ollama_models, normalize_base_url,
     ollama_cloud_model, ollama_model_supports_tools, parse_ollama_capabilities, parse_ollama_tags,
     probe_http_endpoint, probe_http_endpoint_async, resolve_ollama_model,
@@ -335,6 +335,9 @@ pub struct ProviderInfo {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// The server routes this model off the device, even via loopback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_model: bool,
     /// For the subscription CLIs: why an installed CLI is not usable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obstacle: Option<CliObstacle>,
@@ -496,6 +499,7 @@ pub struct ProviderProbeSnapshot {
     pub phi_model_name: Option<String>,
     pub foundry_endpoint: Option<String>,
     pub ollama_endpoint: Option<String>,
+    pub ollama_remote: bool,
     pub custom_endpoint: Option<String>,
     pub codex: CliProbeSnapshot,
     pub claude: CliProbeSnapshot,
@@ -558,6 +562,7 @@ fn provider_info(
         id,
         available,
         configured,
+        remote_model: id == AIProvider::Ollama && model.as_deref().is_some_and(ollama_cloud_model),
         model: nonempty(model),
         endpoint,
         obstacle: None,
@@ -638,13 +643,17 @@ pub fn project_provider_status(input: ProviderStatusInput) -> AIProviderStatus {
             Some(nonempty(settings.local_ai_model).unwrap_or(defaults.foundry)),
             probes.foundry_endpoint.clone(),
         ),
-        provider_info(
-            AIProvider::Ollama,
-            probes.ollama_endpoint.is_some(),
-            true,
-            settings.ollama_model,
-            probes.ollama_endpoint,
-        ),
+        {
+            let mut row = provider_info(
+                AIProvider::Ollama,
+                probes.ollama_endpoint.is_some(),
+                true,
+                settings.ollama_model,
+                probes.ollama_endpoint,
+            );
+            row.remote_model |= probes.ollama_remote;
+            row
+        },
         provider_info(
             AIProvider::ChatGPT,
             probes.chatgpt_ready,

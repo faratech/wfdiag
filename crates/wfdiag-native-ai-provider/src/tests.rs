@@ -174,6 +174,7 @@ fn availability_rows_are_authoritative_and_legacy_flags_bridge_rowless_payloads(
     }
 
     let row = |id, available| ProviderInfo {
+        remote_model: false,
         id,
         available,
         configured: available,

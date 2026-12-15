@@ -462,6 +462,14 @@ fn a_remote_probed_endpoint_needs_review_even_without_an_override() {
         (
             AIProvider::Ollama,
             ProviderProbeSnapshot {
+                ollama_endpoint: Some("http://localhost:11434".into()),
+                ollama_remote: true,
+                ..Default::default()
+            },
+        ),
+        (
+            AIProvider::Ollama,
+            ProviderProbeSnapshot {
                 ollama_endpoint: Some("https://example.invalid".into()),
                 ..Default::default()
             },

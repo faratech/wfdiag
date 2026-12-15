@@ -493,6 +493,7 @@ fn local_then_remote(policy: CloudFallbackPolicy, endpoint: &str, model: &str) -
     mocks.provider_backend.set_probes(ProviderProbeSnapshot {
         foundry_endpoint: Some("http://127.0.0.1:55222".into()),
         ollama_endpoint: Some(endpoint.into()),
+        ollama_remote: model == "plain-alias",
         ..Default::default()
     });
     mocks
@@ -534,6 +535,7 @@ fn local_then_remote(policy: CloudFallbackPolicy, endpoint: &str, model: &str) -
 fn remote_ollama_and_cloud_tags_respect_never_ask_and_allow() {
     for (endpoint, model) in [
         ("https://remote.example.invalid", "example"),
+        ("http://localhost:11434", "plain-alias"),
         ("http://localhost:11434", "example:cloud"),
         ("http://127.0.0.1:11434", "example:20b-cloud"),
     ] {
