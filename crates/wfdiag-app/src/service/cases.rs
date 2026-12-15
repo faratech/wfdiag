@@ -76,6 +76,7 @@ impl AppService {
 
     pub(super) fn forget_cases(&mut self) {
         self.cases = CaseState::default();
+        self.clear_recording_link();
         let view = &mut self.snapshot.guidance;
         let current = view.current.take();
         *view = crate::domain::cases::CaseSnapshot::default();
@@ -94,6 +95,7 @@ impl AppService {
     }
 
     pub(super) fn begin_case(&mut self, id: &str, save: bool) {
+        self.clear_recording_link();
         let view = &mut self.snapshot.guidance;
         if let Some(previous) = view.current.take()
             && view.retained

@@ -175,6 +175,9 @@ impl WfdiagShell {
             // ---- monitoring ---------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::MONITOR) {
                 self.monitor.paused = snapshot.monitor.paused;
+                self.monitor
+                    .performance
+                    .clone_from(&snapshot.monitor.performance);
                 self.monitor.user_paused = snapshot.monitor.user_paused;
                 // #194: adopting the page here (not in `view`) is what lets an
                 // unchanged row keep its `Arc` and be skipped by reconciliation.

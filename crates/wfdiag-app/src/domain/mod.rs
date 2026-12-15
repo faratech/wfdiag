@@ -14,6 +14,7 @@ pub mod consent;
 pub mod history;
 pub mod invalidation;
 pub mod issues;
+pub mod performance;
 pub mod providers;
 pub mod scan;
 pub mod startup;

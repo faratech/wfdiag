@@ -1,0 +1,320 @@
+//! Foreground recording lifecycle. Top processes are requested only while
+//! recording. A one-shot event look-up never modifies the active scan.
+use super::{
+    AppEvent, AppService, DispatchOutcome, Internal, MonitorEvent, RejectReason, RequestId,
+};
+use crate::{
+    SnapshotChanges,
+    domain::performance::{MAX_MARKS, RECORD_SECONDS, Recorder, Watcher, nearby_events},
+};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use wfdiag_native_issues::{
+    DetectCtx, Timestamp,
+    guidance::{Insights, RecordingNote, TimelineItem},
+};
+use wfdiag_ui_core::SystemStats;
+
+struct Active {
+    request: RequestId,
+    recorder: Recorder,
+    started: Timestamp,
+    timer: tokio::task::JoinHandle<()>,
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
+}
+#[derive(Default)]
+pub(super) struct PerformanceState {
+    active: Option<Active>,
+    context: Option<RequestId>,
+    session_id: Option<String>,
+    watcher: Watcher,
+}
+
+impl AppService {
+    pub(super) fn start_recording(&mut self) -> DispatchOutcome {
+        if self.performance.active.is_some() {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "A recording is already running.".into(),
+            });
+        }
+        if self.snapshot.monitor.user_paused || !self.snapshot.window_visible {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "Resume Live Monitor to record a slowdown.".into(),
+            });
+        }
+        let Some(handle) = self.workers.monitor.as_ref() else {
+            return DispatchOutcome::Rejected(self.monitor_unavailable());
+        };
+        let Some(request) = self.requests.issue() else {
+            return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
+        };
+        let Some(executor) = self.executor.as_ref() else {
+            return DispatchOutcome::Rejected(RejectReason::Terminating);
+        };
+        if !handle.set_recording(true) {
+            return DispatchOutcome::Rejected(self.monitor_unavailable());
+        }
+        let tx = self.internal_tx.clone();
+        let queue = Arc::clone(&self.queue);
+        let timer = executor.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(RECORD_SECONDS as u64)).await;
+            let _ = tx.send(Internal::RecordingExpired(request));
+            queue.wake();
+        });
+        self.performance.context = None;
+        self.performance.session_id = self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .map(|c| c.session_id.clone());
+        self.performance.active = Some(Active {
+            request,
+            recorder: Recorder::default(),
+            started: self.ports.environment.now(),
+            timer,
+        });
+        let view = &mut self.snapshot.monitor.performance;
+        view.samples = 0;
+        view.marks = 0;
+        view.report = None;
+        view.attached = false;
+        view.checking_events = false;
+        view.recording = true;
+        if let failed @ DispatchOutcome::Rejected(_) = self.apply_monitor_activity() {
+            self.discard_recording();
+            return failed;
+        }
+        DispatchOutcome::accepted()
+    }
+
+    pub(super) fn reset_pressure(&mut self) {
+        self.performance.watcher.reset_samples();
+        self.snapshot.monitor.performance.pressure = None;
+        self.queue.mark_changes(SnapshotChanges::MONITOR);
+    }
+
+    pub(super) fn accept_performance_sample(&mut self, stats: &SystemStats) {
+        if self.snapshot.monitor.paused || !self.snapshot.window_visible {
+            return;
+        }
+        let view = &mut self.snapshot.monitor.performance;
+        if self.snapshot.settings.proactive_monitoring
+            && let Some(message) = self.performance.watcher.observe(stats, view)
+        {
+            self.queue
+                .push(AppEvent::Monitor(MonitorEvent::Pressure(message)));
+        }
+        if let Some(active) = &mut self.performance.active
+            && stats.timestamp >= active.started.secs
+        {
+            active.recorder.ingest(stats);
+            view.samples = active.recorder.count();
+            if view.samples >= RECORD_SECONDS {
+                self.finish_recording();
+            }
+        }
+    }
+
+    pub(super) fn mark_slowdown(&mut self) -> DispatchOutcome {
+        let Some(active) = self.performance.active.as_mut() else {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "Start a performance recording first.".into(),
+            });
+        };
+        if self.snapshot.monitor.paused {
+            return DispatchOutcome::Rejected(RejectReason::NotReady {
+                detail: "Resume sampling before adding a mark.".into(),
+            });
+        }
+        if !active.recorder.mark(self.ports.environment.now()) {
+            return DispatchOutcome::Ignored {
+                detail: "Mark once per second, up to twelve times.",
+            };
+        }
+        let marks = &mut self.snapshot.monitor.performance.marks;
+        *marks = (*marks + 1).min(MAX_MARKS);
+        DispatchOutcome::accepted()
+    }
+
+    pub(super) fn recording_expired(&mut self, request: RequestId) {
+        if self
+            .performance
+            .active
+            .as_ref()
+            .is_some_and(|r| r.request == request)
+        {
+            self.finish_recording();
+        }
+    }
+
+    fn release_recording(&mut self) {
+        if let Some(handle) = self.workers.monitor.as_ref() {
+            let _ = handle.set_recording(false);
+        }
+        self.snapshot.monitor.performance.recording = false;
+        let _ = self.apply_monitor_activity();
+        self.queue.mark_changes(SnapshotChanges::MONITOR);
+    }
+
+    pub(super) fn finish_recording(&mut self) -> DispatchOutcome {
+        let Some(mut active) = self.performance.active.take() else {
+            return DispatchOutcome::Ignored {
+                detail: "No recording in progress.",
+            };
+        };
+        self.release_recording();
+        let request = active.request;
+        let start = active.started;
+        let end = self.ports.environment.now();
+        let report = std::mem::take(&mut active.recorder).finish(end);
+        let marks = report.marks.clone();
+        self.snapshot.monitor.performance.report = Some(Arc::new(report));
+        self.snapshot.monitor.performance.checking_events = true;
+        self.performance.context = Some(request);
+        let tasks: Vec<_> = ["event_logs", "event_codes_critical"]
+            .into_iter()
+            .filter(|id| {
+                self.snapshot.catalog.iter().any(|task| {
+                    task.id == *id
+                        && super::task_runnable(
+                            task,
+                            self.snapshot.is_admin(),
+                            self.snapshot.settings.network_tests_enabled,
+                        )
+                })
+            })
+            .collect();
+        if tasks.is_empty() || self.snapshot.monitor.performance.samples == 0 {
+            self.recording_events(request, None);
+            return DispatchOutcome::accepted();
+        }
+        let diagnostics = Arc::clone(&self.ports.diagnostics);
+        let tx = self.internal_tx.clone();
+        let queue = Arc::clone(&self.queue);
+        self.spawn(async move {
+            let collect = async {
+                let mut results = HashMap::new();
+                for id in tasks {
+                    let result = diagnostics.execute(id.to_owned()).await;
+                    if result.success {
+                        results.insert(id.to_owned(), result);
+                    }
+                }
+                if results.is_empty() {
+                    return None;
+                }
+                let events = Insights::collect(&DetectCtx {
+                    results: &results,
+                    now: end,
+                    temp_file_count: None,
+                    parsed_cache: std::cell::RefCell::default(),
+                })
+                .events;
+                Some(nearby_events(start, end, &marks, events))
+            };
+            let events = tokio::time::timeout(Duration::from_secs(20), collect)
+                .await
+                .ok()
+                .flatten();
+            let _ = tx.send(Internal::RecordingEvents { request, events });
+            queue.wake();
+        });
+        DispatchOutcome::accepted()
+    }
+
+    pub(super) fn recording_events(
+        &mut self,
+        request: RequestId,
+        events: Option<Vec<TimelineItem>>,
+    ) {
+        if self.performance.context != Some(request) {
+            return;
+        }
+        self.performance.context = None;
+        let view = &mut self.snapshot.monitor.performance;
+        view.checking_events = false;
+        let Some(report) = view.report.as_mut() else {
+            return;
+        };
+        let report = Arc::make_mut(report);
+        match events {
+            None => report
+                .summary
+                .push_str("\nWindows event correlation unavailable."),
+            Some(events) if events.is_empty() => report
+                .summary
+                .push_str("\nNo nearby incidents found in the checked logs."),
+            Some(events) => {
+                report
+                    .summary
+                    .push_str("\nNearby events within 30 seconds may be related.");
+                report.nearby = events;
+            }
+        }
+        if self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .is_some_and(|c| Some(&c.session_id) == self.performance.session_id.as_ref())
+        {
+            let completed = report.clone();
+            self.store_recording(Some(completed));
+        }
+        self.queue
+            .push(AppEvent::Monitor(MonitorEvent::RecordingFinished));
+    }
+
+    pub(super) fn clear_recording_link(&mut self) {
+        self.performance.session_id = None;
+        self.snapshot.monitor.performance.attached = false;
+        self.queue.mark_changes(SnapshotChanges::MONITOR);
+    }
+
+    fn store_recording(&mut self, note: Option<RecordingNote>) {
+        if let Some(case) = self.snapshot.guidance.current.as_mut() {
+            self.snapshot.monitor.performance.attached = note.is_some();
+            Arc::make_mut(case).recording = note;
+            self.snapshot.guidance.project();
+            self.persist_case();
+        }
+    }
+
+    pub(super) fn attach_recording(&mut self) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
+        let view = &self.snapshot.monitor.performance;
+        if let Some(report) = &view.report
+            && !view.checking_events
+            && self.snapshot.guidance.current.is_some()
+        {
+            self.store_recording(Some(report.as_ref().clone()));
+            return DispatchOutcome::accepted();
+        }
+        DispatchOutcome::Rejected(RejectReason::NotReady {
+            detail: "Finish a recording and run a scan first.".into(),
+        })
+    }
+
+    pub(super) fn discard_recording(&mut self) -> DispatchOutcome {
+        if self.performance.active.take().is_some() {
+            self.release_recording();
+        }
+        if self.snapshot.monitor.performance.attached {
+            self.store_recording(None);
+        }
+        self.performance.context = None;
+        self.clear_recording_link();
+        let view = &mut self.snapshot.monitor.performance;
+        view.checking_events = false;
+        view.report = None;
+        view.samples = 0;
+        view.marks = 0;
+        DispatchOutcome::accepted()
+    }
+}

@@ -40,9 +40,9 @@ use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
 };
 use windows::Win32::System::Performance::{
-    PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
-    PdhOpenQueryW,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
+    PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::SystemInformation::{
@@ -100,8 +100,12 @@ thread_local! {
 /// the Processes screen request its independent two-second snapshot instead.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum MonitorProfile {
-    Legacy { include_process_adapter_stats: bool },
+    Legacy {
+        include_process_adapter_stats: bool,
+    },
     SystemOnly,
+    /// One bounded user-requested recording, including per-process metrics.
+    Recording,
 }
 
 impl Default for MonitorProfile {
@@ -113,18 +117,22 @@ impl Default for MonitorProfile {
 }
 
 impl MonitorProfile {
+    pub(crate) const fn for_recording(self, recording: bool) -> Self {
+        if recording { Self::Recording } else { self }
+    }
     #[inline]
     const fn includes_processes(self) -> bool {
-        matches!(self, Self::Legacy { .. })
+        matches!(self, Self::Legacy { .. } | Self::Recording)
     }
 
     #[inline]
     const fn includes_process_adapter_stats(self) -> bool {
         matches!(
             self,
-            Self::Legacy {
-                include_process_adapter_stats: true
-            }
+            Self::Recording
+                | Self::Legacy {
+                    include_process_adapter_stats: true
+                }
         )
     }
 }
@@ -147,6 +155,12 @@ pub struct SystemStats {
     /// Backward-compatible alias for older frontends. New consumers should use
     /// `storage_used_percent`.
     pub disk_utilization: f32,
+    /// Physical disk active time. Missing counters remain unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_busy_percent: Option<f32>,
+    /// Average seconds per physical disk transfer, converted to milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_latency_ms: Option<f32>,
     pub disk_read_bytes: u64,
     pub disk_write_bytes: u64,
     pub disks: Vec<DiskInfo>,
@@ -546,6 +560,7 @@ struct FastStats {
     network_upload_kb: f64,
     network_download_kb: f64,
     top_processes: Vec<ProcessInfo>,
+    disk: DiskActivity,
     disk_read_bytes: u64,
     disk_write_bytes: u64,
     adapter_snapshot: crate::adapter_monitor::AdapterSnapshot,
@@ -673,6 +688,15 @@ impl SystemMonitor {
             include_process_adapter_stats,
         })
         .await;
+    }
+
+    /// Switch the work performed on the next tick without replacing the
+    /// sampling loop. Profile-tagged cached samples never cross this boundary.
+    pub(crate) fn set_profile(&self, profile: MonitorProfile) {
+        *self
+            .monitor_profile
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = profile;
     }
 
     /// Start one-second sampling with an explicit work profile.
@@ -996,65 +1020,15 @@ async fn presample_pdh(pdh_state: &Arc<std::sync::Mutex<PdhState>>) {
     let pdh_clone = Arc::clone(pdh_state);
     tokio::task::spawn_blocking(move || {
         if let Ok(mut state) = pdh_clone.lock() {
-            // Initialize PDH if needed and collect first sample
-            if !state.initialized {
-                unsafe {
-                    let mut query_handle: PDH_HQUERY = PDH_HQUERY::default();
-                    // PDH functions return 0 on success
-                    if PdhOpenQueryW(PCWSTR::null(), 0, &raw mut query_handle) == 0 {
-                        state.query = SendPtr(query_handle.0);
-                        let cpu_count = *CPU_COUNT.get_or_init(|| {
-                            let mut sys_info = SYSTEM_INFO::default();
-                            GetSystemInfo(&raw mut sys_info);
-                            sys_info.dwNumberOfProcessors as usize
-                        });
-                        for i in 0..cpu_count {
-                            let counter_path: Vec<u16> =
-                                format!("\\Processor({i})\\% Processor Time\0")
-                                    .encode_utf16()
-                                    .collect();
-                            let mut counter_handle: PDH_HCOUNTER = PDH_HCOUNTER::default();
-                            // PDH functions return 0 on success
-                            if PdhAddEnglishCounterW(
-                                query_handle,
-                                PCWSTR::from_raw(counter_path.as_ptr()),
-                                0,
-                                &raw mut counter_handle,
-                            ) == 0
-                            {
-                                state.counters.push(SendPtr(counter_handle.0));
-                            } else {
-                                // Keep CPU counter indices aligned with 0..cpu_count so
-                                // subsequent counters never shift into a CPU slot.
-                                state.counters.push(SendPtr(std::ptr::null_mut()));
-                            }
-                        }
-                        // The paging-file counter belongs to the same query;
-                        // registering it here (not only in get_pdh_stats's
-                        // never-taken lazy branch) keeps swap_utilization
-                        // meaningful (2026-09-03 audit).
-                        let paging_path: Vec<u16> =
-                            "\\Paging File(_Total)\\% Usage\0".encode_utf16().collect();
-                        let mut paging_counter: PDH_HCOUNTER = PDH_HCOUNTER::default();
-                        if PdhAddEnglishCounterW(
-                            query_handle,
-                            PCWSTR::from_raw(paging_path.as_ptr()),
-                            0,
-                            &raw mut paging_counter,
-                        ) == 0
-                        {
-                            state.counters.push(SendPtr(paging_counter.0));
-                        }
-                        state.initialized = true;
-                    }
-                }
-            }
-            // Collect first sample
-            if state.initialized {
-                unsafe {
-                    let _ = PdhCollectQueryData(state.query.as_query());
-                }
-                state.first_sample_done = true;
+            let cpu_count = *CPU_COUNT.get_or_init(|| unsafe {
+                let mut info = SYSTEM_INFO::default();
+                GetSystemInfo(&raw mut info);
+                info.dwNumberOfProcessors as usize
+            });
+            if state.initialize(cpu_count) {
+                // SAFETY: the mutex owns the query until it is dropped.
+                state.first_sample_done =
+                    unsafe { PdhCollectQueryData(state.query.as_query()) == 0 };
             }
         }
     })
@@ -1170,6 +1144,8 @@ async fn collect_stats_optimized(
         swap_utilization,
         storage_used_percent: disk_utilization,
         disk_utilization,
+        disk_busy_percent: fast_stats.disk.busy_percent,
+        disk_latency_ms: fast_stats.disk.latency_ms,
         disk_read_bytes: fast_stats.disk_read_bytes,
         disk_write_bytes: fast_stats.disk_write_bytes,
         disks,
@@ -1206,15 +1182,13 @@ fn compute_fast_stats(
         GetSystemInfo(&raw mut sys_info);
         sys_info.dwNumberOfProcessors as usize
     });
-    let (cpu_utilization, per_cpu_utilization, swap_utilization) =
-        get_pdh_stats(pdh_state, cpu_count);
+    let (cpu_utilization, per_cpu_utilization, disk) = get_pdh_stats(pdh_state, cpu_count);
     let cpu_frequency = *CPU_FREQUENCY.get_or_init(get_cpu_frequency_uncached);
 
     // 2. Memory. swap_used comes straight from get_memory_info so it shares the same
     // (commit-charge) denominator as swap_total instead of being recomputed from the
     // page-file-relative PDH "% Usage" counter.
     let (memory_total, memory_used, memory_available, swap_total, swap_used) = get_memory_info();
-    let _ = swap_utilization;
 
     // 3. Network
     // Need to lock async mutex in blocking context - use block_on
@@ -1234,11 +1208,17 @@ fn compute_fast_stats(
             )
             .await
         });
-        (
-            select_top_processes(&processes, profile.includes_process_adapter_stats()),
-            disk_read_bytes,
-            disk_write_bytes,
-        )
+        let mut selected =
+            select_top_processes(&processes, profile.includes_process_adapter_stats());
+        if profile == MonitorProfile::Recording
+            && let Some(largest) = processes
+                .iter()
+                .max_by(|a, b| a.memory_mb.total_cmp(&b.memory_mb))
+            && !selected.iter().any(|p| p.pid == largest.pid)
+        {
+            selected.push(largest.clone());
+        }
+        (selected, disk_read_bytes, disk_write_bytes)
     } else {
         (Vec::new(), 0, 0)
     };
@@ -1257,6 +1237,7 @@ fn compute_fast_stats(
         network_upload_kb,
         network_download_kb,
         top_processes,
+        disk,
         disk_read_bytes,
         disk_write_bytes,
         adapter_snapshot,
@@ -1411,6 +1392,7 @@ async fn get_fast_stats_cached(
                 network_upload_kb: 0.0,
                 network_download_kb: 0.0,
                 top_processes: Vec::new(),
+                disk: DiskActivity::default(),
                 disk_read_bytes: 0,
                 disk_write_bytes: 0,
                 adapter_snapshot: crate::adapter_monitor::AdapterSnapshot::default(),
@@ -1510,118 +1492,112 @@ async fn get_npu_util_cached(
 // CPU & SWAP MONITORING (PDH)
 // ============================================================================
 
-/// Read one PDH counter as a 0..=100 percentage. A null handle (counter that
-/// failed to register) and any invalid sample both read as 0, matching what the
-/// collector has always emitted for a missing counter.
-fn read_counter_percent(counter_ptr: *mut std::ffi::c_void) -> f32 {
-    if counter_ptr.is_null() {
-        return 0.0;
+#[derive(Debug, Clone, Copy, Default)]
+struct DiskActivity {
+    busy_percent: Option<f32>,
+    latency_ms: Option<f32>,
+}
+
+impl PdhState {
+    // Keep one registration path for both prewarming and lazy use. The first
+    // N slots belong to CPUs, then disk idle time and seconds per transfer.
+    fn initialize(&mut self, cpus: usize) -> bool {
+        if self.initialized {
+            return true;
+        }
+        let mut query = PDH_HQUERY::default();
+        // SAFETY: the handle is owned by this state and closed in Drop.
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &raw mut query) } != 0 {
+            return false;
+        }
+        self.query = SendPtr(query.0);
+        self.initialized = true;
+        let add = |path: &str| {
+            let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
+            let mut handle = PDH_HCOUNTER::default();
+            // SAFETY: the terminated path and output slot live through this
+            // call. A counter handle is borrowed from the open query.
+            if unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, &raw mut handle) }
+                == 0
+            {
+                SendPtr(handle.0)
+            } else {
+                SendPtr(std::ptr::null_mut())
+            }
+        };
+        self.counters
+            .extend((0..cpus).map(|i| add(&format!("\\Processor({i})\\% Processor Time"))));
+        self.counters
+            .push(add(r"\PhysicalDisk(_Total)\% Idle Time"));
+        self.counters
+            .push(add(r"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"));
+        true
+    }
+}
+
+fn read_counter(handle: &SendPtr) -> Option<f32> {
+    if handle.0.is_null() {
+        return None;
     }
     let mut value = PDH_FMT_COUNTERVALUE::default();
+    // SAFETY: callers hold the query's lock, including while reading the
+    // double union member requested by PDH_FMT_DOUBLE on success.
     let status = unsafe {
-        PdhGetFormattedCounterValue(
-            PDH_HCOUNTER(counter_ptr),
-            PDH_FMT_DOUBLE,
-            None,
-            &raw mut value,
-        )
+        PdhGetFormattedCounterValue(PDH_HCOUNTER(handle.0), PDH_FMT_DOUBLE, None, &raw mut value)
     };
-    if status == 0 && value.CStatus == PDH_CSTATUS_VALID_DATA {
-        unsafe { (value.Anonymous.doubleValue as f32).clamp(0.0, 100.0) }
-    } else {
-        0.0
+    if status != 0 || !matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
+        return None;
     }
+    let result = unsafe { value.Anonymous.doubleValue as f32 };
+    (result.is_finite() && result >= 0.0).then_some(result)
 }
 
 fn get_pdh_stats(
     pdh_state: &Arc<std::sync::Mutex<PdhState>>,
     cpu_count: usize,
-) -> (f32, Vec<f32>, f32) {
-    // Use unwrap_or_else to recover from poisoned mutex instead of panicking
+) -> (f32, Vec<f32>, DiskActivity) {
     let mut state = pdh_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    if !state.initialized {
-        unsafe {
-            let mut query = PDH_HQUERY::default();
-            let status = PdhOpenQueryW(PCWSTR::null(), 0, &raw mut query);
-            if status != 0 {
-                return (0.0, vec![0.0; cpu_count], 0.0);
-            }
-            state.query = SendPtr(query.0);
-
-            // CPU Counters (Indices 0..cpu_count-1)
-            state.counters.reserve(cpu_count + 1);
-            for i in 0..cpu_count {
-                let path = format!("\\Processor({i})\\% Processor Time\0");
-                let path_wide: Vec<u16> = path.encode_utf16().collect();
-                let mut counter = PDH_HCOUNTER::default();
-                let status =
-                    PdhAddEnglishCounterW(query, PCWSTR(path_wide.as_ptr()), 0, &raw mut counter);
-                if status == 0 {
-                    state.counters.push(SendPtr(counter.0));
-                } else {
-                    state.counters.push(SendPtr(std::ptr::null_mut()));
-                }
-            }
-
-            // Swap Counter (Index cpu_count)
-            // \Paging File(_Total)\% Usage
-            let path_wide: Vec<u16> = "\\Paging File(_Total)\\% Usage\0".encode_utf16().collect();
-            let mut counter = PDH_HCOUNTER::default();
-            let status =
-                PdhAddEnglishCounterW(query, PCWSTR(path_wide.as_ptr()), 0, &raw mut counter);
-            if status == 0 {
-                state.counters.push(SendPtr(counter.0));
-            } else {
-                state.counters.push(SendPtr(std::ptr::null_mut()));
-            }
-
-            state.initialized = true;
-        }
+    let empty = || (0.0, vec![0.0; cpu_count], DiskActivity::default());
+    // SAFETY: initialize provides an open query guarded by the mutex.
+    if !state.initialize(cpu_count) || unsafe { PdhCollectQueryData(state.query.as_query()) } != 0 {
+        return empty();
     }
-
-    unsafe {
-        let status = PdhCollectQueryData(state.query.as_query());
-        if status != 0 {
-            return (0.0, vec![0.0; cpu_count], 0.0);
-        }
-    }
-
     if !state.first_sample_done {
         state.first_sample_done = true;
-        return (0.0, vec![0.0; cpu_count], 0.0);
+        return empty();
     }
-
-    let mut per_cpu = Vec::with_capacity(cpu_count);
-    let mut total_cpu = 0.0f32;
-
-    // Process CPU counters
-    for i in 0..cpu_count {
-        if i >= state.counters.len() {
-            break;
-        }
-
-        let cpu_pct = read_counter_percent(state.counters[i].0);
-        per_cpu.push(cpu_pct);
-        total_cpu += cpu_pct;
-    }
-
-    let avg_cpu = if per_cpu.is_empty() {
-        0.0
-    } else {
-        total_cpu / per_cpu.len() as f32
+    let mut sum = 0.0;
+    let mut measured = 0usize;
+    let per_cpu = state
+        .counters
+        .iter()
+        .take(cpu_count)
+        .map(|c| {
+            let Some(value) = read_counter(c) else {
+                return 0.0;
+            };
+            let pct = value.min(100.0);
+            sum += pct;
+            measured += 1;
+            pct
+        })
+        .collect();
+    let disk = DiskActivity {
+        busy_percent: state
+            .counters
+            .get(cpu_count)
+            .and_then(read_counter)
+            .map(|idle| 100.0 - idle.min(100.0)),
+        latency_ms: state
+            .counters
+            .get(cpu_count + 1)
+            .and_then(read_counter)
+            .map(|seconds| seconds * 1000.0)
+            .filter(|n| n.is_finite()),
     };
-
-    // Process Swap counter (last element)
-    let swap_util = if state.counters.len() > cpu_count {
-        read_counter_percent(state.counters[cpu_count].0)
-    } else {
-        0.0
-    };
-
-    (avg_cpu, per_cpu, swap_util)
+    (sum / measured.max(1) as f32, per_cpu, disk)
 }
 
 fn get_cpu_frequency_uncached() -> u64 {

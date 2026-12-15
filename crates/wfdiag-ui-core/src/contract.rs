@@ -204,7 +204,7 @@ pub struct DiskStats {
 ///
 /// This is intentionally a UI projection: the backend-only full process list
 /// never enters the event contract.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemStats {
     pub cpu_utilization: f32,
     pub per_cpu_utilization: Vec<f32>,
@@ -219,6 +219,12 @@ pub struct SystemStats {
     pub storage_used_percent: f32,
     /// Compatibility alias retained while the Tauri shell coexists.
     pub disk_utilization: f32,
+    /// Physical disk active time. Missing counters remain unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_busy_percent: Option<f32>,
+    /// Average seconds per physical disk transfer, converted to milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_latency_ms: Option<f32>,
     pub disk_read_bytes: u64,
     pub disk_write_bytes: u64,
     pub disks: Vec<DiskStats>,

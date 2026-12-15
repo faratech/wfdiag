@@ -203,6 +203,16 @@ pub enum AppCommand {
     // ---- monitoring ----------------------------------------------------
     /// Request one immediate telemetry sample.
     MonitorRefresh,
+    /// Begin a two-minute performance recording with local process sampling.
+    StartRecording,
+    /// Mark the moment a slowdown was noticed.
+    MarkSlowdown,
+    /// Finish early and look for events close to the recording.
+    StopRecording,
+    /// Attach a completed recording to the current case.
+    AttachRecording,
+    /// Discard the in-memory trace and detach the report from this case.
+    DiscardRecording,
     /// Declare whether a host surface currently consumes periodic telemetry.
     SetMonitorDemand {
         /// Sampling is needed by the active surface.

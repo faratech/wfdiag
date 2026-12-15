@@ -38,6 +38,11 @@ impl MonitorEmitter for UiBusMonitorEmitter {
             return MonitorEmission::Stop;
         }
 
+        // A profile switch can briefly have no cache. Suppress the
+        // placeholder instead of drawing a zero for every metric.
+        if stats.memory_total_gb == 0.0 && stats.per_cpu_utilization.is_empty() {
+            return MonitorEmission::Continue;
+        }
         // Live samples have a dedicated latest-value slot, so capacity cannot
         // reject them. A close racing this call asks the collector to stop.
         match self
@@ -95,6 +100,8 @@ impl From<&NativeSystemStats> for SystemStats {
             swap_utilization: value.swap_utilization,
             storage_used_percent: value.storage_used_percent,
             disk_utilization: value.disk_utilization,
+            disk_busy_percent: value.disk_busy_percent,
+            disk_latency_ms: value.disk_latency_ms,
             disk_read_bytes: value.disk_read_bytes,
             disk_write_bytes: value.disk_write_bytes,
             disks: value.disks.iter().map(Into::into).collect(),
@@ -117,6 +124,7 @@ impl From<&NativeSystemStats> for SystemStats {
 }
 
 enum RuntimeCommand {
+    Recording(bool),
     ControlWake,
     ProcessWake,
     ProcessComplete,
@@ -127,6 +135,27 @@ enum RuntimeCommand {
 struct ControlSnapshot {
     running: bool,
     refresh: bool,
+}
+
+async fn update_sampling(
+    monitor: &SystemMonitor,
+    emitter: &UiBusMonitorEmitter,
+    running: &mut bool,
+    profile: MonitorProfile,
+    desired: ControlSnapshot,
+) {
+    if desired.running != *running {
+        if desired.running {
+            monitor.start_monitoring_with_profile(profile).await;
+        } else {
+            monitor.stop_monitoring().await;
+        }
+        *running = desired.running;
+    } else if *running && desired.refresh {
+        // A resume already seeds and emits its own fresh sample.
+        let stats = monitor.get_current_stats().await;
+        let _ = emitter.emit_system_stats(&stats);
+    }
 }
 
 /// Coalesces rapid lifecycle and refresh changes into one worker wake.
@@ -340,29 +369,25 @@ impl NativeMonitorRuntime {
                     let emitter = Arc::new(UiBusMonitorEmitter::new(publisher));
                     let monitor = Arc::new(SystemMonitor::with_emitter(emitter.clone()));
                     monitor.start_monitoring_with_profile(profile).await;
+                    let mut active_profile = profile;
                     let mut running = true;
                     let mut process_busy = false;
 
                     while let Some(command) = command_receiver.recv().await {
                         match command {
+                            RuntimeCommand::Recording(recording) => {
+                                active_profile = profile.for_recording(recording);
+                                monitor.set_profile(active_profile);
+                            }
                             RuntimeCommand::ControlWake => {
-                                let desired = worker_control.take_for_wake();
-                                let resumed = desired.running && !running;
-                                if desired.running != running {
-                                    if desired.running {
-                                        monitor.start_monitoring_with_profile(profile).await;
-                                    } else {
-                                        monitor.stop_monitoring().await;
-                                    }
-                                    running = desired.running;
-                                }
-
-                                // Starting seeds and immediately emits a sample;
-                                // fold any queued refresh into that transition.
-                                if desired.refresh && running && !resumed {
-                                    let stats = monitor.get_current_stats().await;
-                                    let _ = emitter.emit_system_stats(&stats);
-                                }
+                                update_sampling(
+                                    &monitor,
+                                    &emitter,
+                                    &mut running,
+                                    active_profile,
+                                    worker_control.take_for_wake(),
+                                )
+                                .await;
                             }
                             RuntimeCommand::ProcessWake | RuntimeCommand::ProcessComplete => {
                                 if matches!(command, RuntimeCommand::ProcessComplete) {
@@ -434,6 +459,14 @@ impl NativeMonitorRuntime {
     #[must_use]
     pub fn pause(&self) -> bool {
         self.send_control_wake(self.control.set_running(false))
+    }
+
+    /// Request or release the temporary process sampling profile.
+    #[must_use]
+    pub fn set_recording(&self, active: bool) -> bool {
+        self.commands
+            .send(RuntimeCommand::Recording(active))
+            .is_ok()
     }
 
     /// Resume one-second native sampling.

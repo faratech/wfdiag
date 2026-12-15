@@ -235,6 +235,8 @@ pub(crate) fn fixture_system_stats() -> SystemStats {
         swap_utilization: 12.5,
         storage_used_percent: 64.3,
         disk_utilization: 64.3,
+        disk_busy_percent: None,
+        disk_latency_ms: None,
         disk_read_bytes: 0,
         disk_write_bytes: 0,
         disks: Vec::new(),

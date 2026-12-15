@@ -10,6 +10,30 @@ impl MonitorScreen {
     pub(crate) fn update(&mut self, message: MonitorMsg, cx: &mut ScreenCx<'_>) {
         match message {
             MonitorMsg::ToggleMonitoring => self.toggle(cx),
+            MonitorMsg::Record => Self::request(
+                cx,
+                AppCommand::StartRecording,
+                "Recording for up to two minutes…",
+            ),
+            MonitorMsg::Mark => Self::request(cx, AppCommand::MarkSlowdown, "Slowdown marked"),
+            MonitorMsg::Stop => {
+                Self::request(cx, AppCommand::StopRecording, "Reviewing the recording…")
+            }
+            MonitorMsg::Attach => Self::request(
+                cx,
+                AppCommand::AttachRecording,
+                "Attached to the current session",
+            ),
+            MonitorMsg::Discard => {
+                Self::request(cx, AppCommand::DiscardRecording, "Recording discarded")
+            }
+            MonitorMsg::PressureAlerts(active) => Self::request(
+                cx,
+                AppCommand::UpdateSetting(
+                    wfdiag_native_settings::SettingsUpdate::ProactiveMonitoring(active),
+                ),
+                "Updating pressure alerts…",
+            ),
             MonitorMsg::RequestNetworkConnections => {
                 if cx.shell.deterministic_visual || self.network_loading {
                     return;
@@ -21,6 +45,14 @@ impl MonitorScreen {
                     outcome => cx.report_rejection(&outcome),
                 }
             }
+        }
+    }
+
+    fn request(cx: &mut ScreenCx<'_>, command: AppCommand, accepted: &str) {
+        match cx.dispatch(command) {
+            DispatchOutcome::Accepted { .. } => cx.status(accepted),
+            DispatchOutcome::Ignored { detail } => cx.status(detail),
+            outcome => cx.report_rejection(&outcome),
         }
     }
 
@@ -61,6 +93,16 @@ impl MonitorScreen {
                 self.history.push_stats(stats);
                 self.stats = Some(stats.as_ref().clone());
             }
+            MonitorEvent::Pressure(message) => cx.notice(
+                crate::dialogs::notice::state::NoticeKind::Warning,
+                "Sustained resource use",
+                message,
+            ),
+            MonitorEvent::RecordingFinished => cx.notice(
+                crate::dialogs::notice::state::NoticeKind::Info,
+                "Recording complete",
+                "Review the local summary in Live Monitor.",
+            ),
             MonitorEvent::NetworkConnections(_) => self.network_loading = false,
             MonitorEvent::Unavailable { reason } => {
                 self.network_loading = false;

@@ -187,6 +187,8 @@ pub type NetworkConnectionsReply = oneshot::Receiver<Vec<NetworkConnection>>;
 
 /// A running collector.
 pub trait MonitorHandle: Send + Sync {
+    /// Collect top processes while a user recording is active.
+    fn set_recording(&self, active: bool) -> bool;
     /// Stop sampling without tearing the collector down.
     fn pause(&self) -> bool;
     /// Resume one-second sampling.

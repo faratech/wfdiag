@@ -606,11 +606,17 @@ pub struct ScriptedMonitor {
 /// What a [`ScriptedMonitor`] was asked to do.
 #[derive(Debug, Default)]
 pub struct MonitorControl {
+    recording: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
     refreshes: AtomicU64,
 }
 
 impl MonitorControl {
+    /// Whether recording currently requests per-process sampling.
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        self.recording.load(Ordering::Relaxed)
+    }
     /// Whether the collector is currently paused.
     #[must_use]
     pub fn is_paused(&self) -> bool {
@@ -676,6 +682,10 @@ struct ScriptedMonitorHandle {
 }
 
 impl MonitorHandle for ScriptedMonitorHandle {
+    fn set_recording(&self, active: bool) -> bool {
+        self.control.recording.store(active, Ordering::Relaxed);
+        true
+    }
     fn pause(&self) -> bool {
         self.control.paused.store(true, Ordering::Relaxed);
         true

@@ -136,6 +136,9 @@ struct WindowsMonitorHandle {
 }
 
 impl MonitorHandle for WindowsMonitorHandle {
+    fn set_recording(&self, active: bool) -> bool {
+        self.runtime.set_recording(active)
+    }
     fn pause(&self) -> bool {
         self.runtime.pause()
     }

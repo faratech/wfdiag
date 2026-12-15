@@ -256,6 +256,10 @@ pub enum HistoryEvent {
 /// Live-monitoring facts.
 #[derive(Clone, Debug)]
 pub enum MonitorEvent {
+    /// Local advisory, only when the user opted into pressure monitoring.
+    Pressure(String),
+    /// A completed recording is available in the snapshot.
+    RecordingFinished,
     /// A new telemetry sample.
     Stats(Box<SystemStats>),
     /// A requested process page.

@@ -95,6 +95,8 @@ pub struct HistorySnapshot {
 /// Live-monitoring read model.
 #[derive(Clone, Debug, Default)]
 pub struct MonitorSnapshot {
+    /// Bounded, user-initiated performance recording and opt-in warnings.
+    pub performance: crate::domain::performance::PerformanceView,
     /// Whether a collector is running.
     pub available: bool,
     /// Whether sampling is paused.

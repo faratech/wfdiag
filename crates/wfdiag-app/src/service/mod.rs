@@ -21,6 +21,7 @@
 
 mod ai;
 mod cases;
+mod performance;
 
 use crate::command::{
     AppCommand, DispatchOutcome, ProviderCredentialCommand, RejectReason, UpdateCheckReason,
@@ -175,6 +176,11 @@ enum Internal {
         scan_id: Option<String>,
         payload: HistoryPayload,
     },
+    RecordingExpired(RequestId),
+    RecordingEvents {
+        request: RequestId,
+        events: Option<Vec<wfdiag_native_issues::guidance::TimelineItem>>,
+    },
     RecentCases {
         request: RequestId,
         result: Result<Vec<wfdiag_native_issues::guidance::Case>, String>,
@@ -263,6 +269,7 @@ pub struct AppService {
     internal_rx: mpsc::Receiver<Internal>,
     snapshot: AppSnapshot,
     monitor_demand: bool,
+    performance: performance::PerformanceState,
     scan: ScanState,
     issues: IssueTracker,
     startup_gate: StartupScanGate,
@@ -395,6 +402,7 @@ impl AppService {
             internal_rx,
             snapshot,
             monitor_demand: true,
+            performance: performance::PerformanceState::default(),
             scan: ScanState::new(),
             issues: IssueTracker::new(),
             startup_gate: StartupScanGate::default(),
@@ -470,7 +478,12 @@ impl AppService {
             return DispatchOutcome::Rejected(RejectReason::Terminating);
         }
         self.queue.mark_changes(match &command {
-            AppCommand::MonitorRefresh
+            AppCommand::StartRecording
+            | AppCommand::MarkSlowdown
+            | AppCommand::StopRecording
+            | AppCommand::AttachRecording
+            | AppCommand::DiscardRecording
+            | AppCommand::MonitorRefresh
             | AppCommand::SetMonitorDemand { .. }
             | AppCommand::SetMonitorPaused { .. }
             | AppCommand::WindowVisibility { .. }
@@ -564,6 +577,11 @@ impl AppService {
             AppCommand::HistoryTrends { limit } => self.history_trends(limit),
             AppCommand::ClearHistory => self.history_clear(),
 
+            AppCommand::StartRecording => self.start_recording(),
+            AppCommand::MarkSlowdown => self.mark_slowdown(),
+            AppCommand::StopRecording => self.finish_recording(),
+            AppCommand::AttachRecording => self.attach_recording(),
+            AppCommand::DiscardRecording => self.discard_recording(),
             AppCommand::MonitorRefresh => self.monitor_refresh(),
             AppCommand::SetMonitorPaused { paused } => self.set_monitor_paused(paused),
             AppCommand::SetMonitorDemand { active } => {
@@ -1625,7 +1643,9 @@ impl AppService {
 
     fn apply_monitor_activity(&mut self) -> DispatchOutcome {
         let paused = self.snapshot.monitor.user_paused
-            || !self.monitor_demand
+            || (!self.monitor_demand
+                && !self.snapshot.monitor.performance.recording
+                && !self.snapshot.settings.proactive_monitoring)
             || !self.snapshot.window_visible;
         let Some(handle) = self.workers.monitor.as_ref() else {
             return DispatchOutcome::Ignored {
@@ -1649,6 +1669,9 @@ impl AppService {
             });
         }
         self.snapshot.monitor.paused = paused;
+        if paused {
+            self.reset_pressure();
+        }
         self.queue
             .push(AppEvent::Monitor(MonitorEvent::PausedChanged { paused }));
         DispatchOutcome::accepted()
@@ -1998,8 +2021,14 @@ impl AppService {
         if self.snapshot.settings.network_tests_enabled != settings.network_tests_enabled {
             self.snapshot.scan_overview = None;
         }
+        let monitoring_changed =
+            self.snapshot.settings.proactive_monitoring != settings.proactive_monitoring;
         let retention_changed = self.snapshot.settings.retain_history != settings.retain_history;
         self.snapshot.settings = settings;
+        if monitoring_changed {
+            self.reset_pressure();
+            let _ = self.apply_monitor_activity();
+        }
         if retention_changed {
             if self.snapshot.settings.retain_history {
                 self.restore_cases();
@@ -2268,6 +2297,8 @@ impl AppService {
                 scan_id,
                 payload,
             } => self.apply_history_reply(request, kind, scan_id, payload),
+            Internal::RecordingExpired(request) => self.recording_expired(request),
+            Internal::RecordingEvents { request, events } => self.recording_events(request, events),
             Internal::RecentCases { request, result } => self.restored_cases(request, result),
             Internal::CaseSaved { request, result } => self.case_saved(request, result),
             Internal::HistoryAutoSave { session_id, result } => {
@@ -2778,12 +2809,17 @@ impl AppService {
         for event in events {
             if let UiEvent::SystemStats(stats) = event {
                 self.snapshot.monitor.error = None;
+                self.accept_performance_sample(&stats);
                 self.snapshot.monitor.latest = Some(stats.clone());
                 self.queue
                     .push(AppEvent::Monitor(MonitorEvent::Stats(Box::new(stats))));
             }
         }
         if terminated && !self.terminating {
+            if self.snapshot.monitor.performance.recording {
+                let _ = self.finish_recording();
+            }
+            self.reset_pressure();
             self.snapshot.monitor.available = false;
             self.workers.monitor_events = None;
             self.workers.monitor = None;

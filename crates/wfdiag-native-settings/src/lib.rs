@@ -56,6 +56,9 @@ pub struct AppSettings {
     pub nav_rail_collapsed: bool,
     #[serde(default = "default_true")]
     pub show_notifications: bool,
+    /// Watch for sustained resource pressure while the app is visible.
+    #[serde(default)]
+    pub proactive_monitoring: bool,
     #[serde(default)]
     pub custom_export_path: Option<String>,
     #[serde(default = "default_true")]
@@ -156,6 +159,7 @@ impl Default for AppSettings {
             theme: default_theme(),
             nav_rail_collapsed: false,
             show_notifications: true,
+            proactive_monitoring: false,
             custom_export_path: None,
             retain_history: true,
             history_limit: default_history_limit(),
@@ -576,6 +580,7 @@ pub enum SettingsUpdate {
     ExportFormat(String),
     Theme(String),
     ShowNotifications(bool),
+    ProactiveMonitoring(bool),
     CloseToTray(bool),
     PreferredAiProvider(String),
     NetworkGrounding(bool),
@@ -599,6 +604,7 @@ impl SettingsUpdate {
             Self::ExportFormat(value) => settings.export_format = value,
             Self::Theme(value) => settings.theme = value,
             Self::ShowNotifications(value) => settings.show_notifications = value,
+            Self::ProactiveMonitoring(value) => settings.proactive_monitoring = value,
             Self::CloseToTray(value) => settings.close_to_tray = value,
             Self::PreferredAiProvider(value) => settings.preferred_ai_provider = value,
             Self::NetworkGrounding(value) => settings.network_grounding_enabled = value,

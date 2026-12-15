@@ -221,7 +221,10 @@ impl ProcessesScreen {
                 self.loading = false;
                 self.error = Some(reason.clone());
             }
-            MonitorEvent::NetworkConnections(_) | MonitorEvent::PausedChanged { .. } => {}
+            MonitorEvent::Pressure(_)
+            | MonitorEvent::RecordingFinished
+            | MonitorEvent::NetworkConnections(_)
+            | MonitorEvent::PausedChanged { .. } => {}
         }
     }
 

@@ -207,8 +207,14 @@ impl WfdiagShell {
         self.shell.window_usable = window_is_usable(snapshot);
         // Hiding the window is the single biggest idle cost the shell has, so
         // the engine is told about visibility regardless of the current page.
+        // Passive page sampling requires focus. Explicit recording and
+        // opt-in warnings continue while the user reproduces a problem in
+        // another app, and pause when this window is hidden or minimized.
+        self.dispatch(AppCommand::SetMonitorDemand {
+            active: self.shell.window_usable && self.shell.page.consumes_live_telemetry(),
+        });
         self.dispatch(AppCommand::WindowVisibility {
-            visible: self.shell.window_usable,
+            visible: snapshot.registered && snapshot.visible && !snapshot.minimized,
         });
         if !self.shell.page.consumes_live_telemetry() {
             return;
@@ -517,7 +523,7 @@ impl WfdiagShell {
             self.processes.invalidate_request();
         }
         self.dispatch(AppCommand::SetMonitorDemand {
-            active: transition.next.consumes_live_telemetry(),
+            active: self.shell.window_usable && transition.next.consumes_live_telemetry(),
         });
         self.shell.page = transition.next;
         true

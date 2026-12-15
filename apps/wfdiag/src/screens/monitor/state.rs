@@ -12,6 +12,7 @@ use wfdiag_ui_core::SystemStats;
 /// Everything the Monitor page renders.
 #[derive(Default)]
 pub(crate) struct MonitorScreen {
+    pub(crate) performance: wfdiag_app::domain::performance::PerformanceView,
     /// Whether periodic sampling is stopped. Owned here because the Pause /
     /// Resume button is the Monitor page's, but read by the window lifecycle
     /// and by the Processes page, which rides the same tick.
@@ -58,6 +59,12 @@ pub(crate) enum MonitorMsg {
     /// Pause or resume live sampling.
     ToggleMonitoring,
     RequestNetworkConnections,
+    Record,
+    Mark,
+    Stop,
+    Attach,
+    Discard,
+    PressureAlerts(bool),
 }
 
 #[cfg(all(test, feature = "validation"))]

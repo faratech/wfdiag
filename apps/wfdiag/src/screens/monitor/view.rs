@@ -345,9 +345,10 @@ fn metric_grid_metrics(
     };
     let rows = card_count.div_ceil(columns).max(1);
     // Title bar 40, status bar 28, panel border 2, header 53 + 16, facts
-    // strip (one line wide, two narrow) + 16, connections card + 12,
-    // bottom padding 18: about 264 px wide and 286 px narrow.
-    let chrome = if narrow { 288.0 } else { 266.0 };
+    // strip (one line wide, two narrow) + 16, recorder controls,
+    // connections header and room for the first two rows after Load.
+    // Shorter windows scroll instead of shrinking a chart below 200px.
+    let chrome = if narrow { 584.0 } else { 540.0 };
     let available = (window.height - chrome - 12.0 * (rows as f64 - 1.0)).max(0.0);
     let height = (available / rows as f64).clamp(200.0, 420.0);
     (columns, height)
@@ -370,6 +371,7 @@ impl MonitorScreen {
             self.network_connections.as_deref(),
             self.network_loading,
             vc.message(Message::Monitor(MonitorMsg::RequestNetworkConnections)),
+            self.recording_panel(env, vc),
         )
     }
 }
@@ -389,6 +391,7 @@ pub(crate) fn monitor_page(
     connections: Option<&[NetworkConnection]>,
     connections_loading: bool,
     load_connections: Callback<()>,
+    recording_panel: View,
 ) -> View {
     let actions = StackPanel::new()
         .orientation(Orientation::Horizontal)
@@ -802,6 +805,7 @@ pub(crate) fn monitor_page(
             actions,
         ),
         facts_strip(palette, narrow, stats),
+        recording_panel,
     ];
     if let Some(notice) = error_notice {
         page_children.push(

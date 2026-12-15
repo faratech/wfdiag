@@ -302,6 +302,8 @@ fn system_stats_round_trip_without_backend_only_process_data() {
         swap_utilization: 12.5,
         storage_used_percent: 40.0,
         disk_utilization: 40.0,
+        disk_busy_percent: None,
+        disk_latency_ms: None,
         disk_read_bytes: 100,
         disk_write_bytes: 200,
         disks: Vec::new(),
