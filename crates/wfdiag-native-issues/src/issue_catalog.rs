@@ -777,6 +777,13 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             });
     }
     match id {
+        "dns_misconfigured" => ctx
+            .cached_task_json("network_adapter")
+            .is_some_and(|report| {
+                report
+                    .as_array()
+                    .is_some_and(|rows| det::dns_configured(rows))
+            }),
         "outdated_drivers" => ctx.cached_task_json("drivers_list").is_some_and(|drivers| {
             drivers.as_array().is_some_and(|rows| {
                 rows.iter().all(|row| {
@@ -1108,9 +1115,10 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
         "firewall_disabled" | "defender_disabled" => nonempty_array(spec.source_tasks[0])?
             .iter()
             .all(|product| product.get("productState").is_some_and(numeric)),
-        "dns_misconfigured" => nonempty_array("network_adapter")?
-            .iter()
-            .all(serde_json::Value::is_object),
+        "dns_misconfigured" => {
+            nonempty_array("network_adapter")?;
+            true
+        }
         "smart_failure_predicted" | "disk_unhealthy" => {
             // Explicit aggregate errors survive an empty device list.
             // A clean result still requires positive status from every disk.
@@ -1711,6 +1719,41 @@ mod tests {
             assert_eq!(
                 issue_for(&rows, "space_consumers").status,
                 IssueStatus::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn only_measured_gateway_and_dns_lists_can_certify_dns_configuration() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let healthy =
+            json!({"DefaultIPGateway":["192.0.2.1"],"DNSServerSearchOrder":["","192.0.2.2"]});
+        let missing = json!({"DefaultIPGateway":"192.0.2.1"});
+        let empty = json!({"DefaultIPGateway":["192.0.2.1"],"DNSServerSearchOrder":["  "]});
+        for (adapters, expected) in [
+            (json!([healthy]), Ok),
+            (json!([healthy,{"DefaultIPGateway":null}]), Ok),
+            (json!([missing]), Unknown),
+            (json!([missing, healthy]), Unknown),
+            (
+                json!([{"DefaultIPGateway":[" "],"DNSServerSearchOrder":null}]),
+                Unknown,
+            ),
+            (
+                json!([{"DefaultIPGateway":"192.0.2.1","DNSServerSearchOrder":null}]),
+                Detected,
+            ),
+            (json!([empty, missing]), Detected),
+        ] {
+            let rows = HashMap::from([(
+                "network_adapter".into(),
+                evidence_row(&adapters.to_string()),
+            )]);
+            assert_eq!(
+                issue_for(&rows, "dns_misconfigured").status,
+                expected,
+                "{adapters}"
             );
         }
     }

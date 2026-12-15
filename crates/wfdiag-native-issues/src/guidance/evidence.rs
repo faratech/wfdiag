@@ -181,11 +181,7 @@ impl Insights {
         };
         let field_count = |key: &str| {
             rows.iter()
-                .filter(|row| {
-                    entries(&row[key])
-                        .iter()
-                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-                })
+                .filter(|row| crate::issue_detector::has_address(row, key) == Some(true))
                 .count()
         };
         self.detail(

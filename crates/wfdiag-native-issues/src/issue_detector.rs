@@ -425,23 +425,44 @@ pub fn detect_temp_files(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
-/// Replaces the old `dns_cache` check (which keyed on the literal string
-/// "error" appearing anywhere in the adapter output — meaningless). Real
-/// condition: an adapter that has a default gateway (i.e. is the active
-/// route) but no DNS servers configured — the network is up but name
-/// resolution will fail.
+/// WMI can explicitly return null for an unconfigured list. A field that
+/// was never collected or an unexpected shape cannot establish an empty list.
+pub(crate) fn has_address(adapter: &Value, key: &str) -> Option<bool> {
+    match adapter.get(key)? {
+        Value::Null => Some(false),
+        Value::String(text) => Some(!text.trim().is_empty()),
+        Value::Array(entries) => {
+            if entries
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+            {
+                Some(true)
+            } else {
+                entries.iter().all(Value::is_string).then_some(false)
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn dns_configured(adapters: &[Value]) -> bool {
+    let mut routed = false;
+    for row in adapters {
+        match has_address(row, "DefaultIPGateway") {
+            Some(false) => continue,
+            Some(true) if has_address(row, "DNSServerSearchOrder") == Some(true) => routed = true,
+            _ => return false,
+        }
+    }
+    routed
+}
+
+/// Flag only an adapter with an active route and a known empty DNS list.
 pub fn detect_dns_misconfigured(ctx: &DetectCtx) -> Option<Detection> {
     for adapter in &task_array(ctx, "network_adapter")? {
-        let has_gateway = adapter["DefaultIPGateway"]
-            .as_array()
-            .is_some_and(|g| !g.is_empty());
-        if !has_gateway {
-            continue;
-        }
-        let has_dns = adapter["DNSServerSearchOrder"]
-            .as_array()
-            .is_some_and(|d| !d.is_empty());
-        if !has_dns {
+        if has_address(adapter, "DefaultIPGateway") == Some(true)
+            && has_address(adapter, "DNSServerSearchOrder") == Some(false)
+        {
             return Some(Detection::with_severity(
                 format!(
                     "Adapter '{}' has a gateway but no DNS servers configured.",
