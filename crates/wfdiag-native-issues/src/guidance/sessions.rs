@@ -93,6 +93,8 @@ pub struct Case {
     pub session_id: String,
     pub at: Timestamp,
     pub symptom: Option<Symptom>,
+    #[serde(default)]
+    pub device: Option<super::DeviceKey>,
     /// Resume full scans at full scope, with current permissions.
     #[serde(default)]
     pub full: bool,
@@ -136,6 +138,7 @@ impl Case {
             session_id,
             at,
             symptom,
+            device: None,
             full: false,
             rechecks: vec![],
             last_readings: vec![],
@@ -204,7 +207,10 @@ impl Case {
             .into_iter()
             .find(|step| {
                 (step.severity == crate::IssueSeverity::Critical
-                    || self.symptom.is_none_or(|s| s.includes_rule(&step.issue_id)))
+                    || self.relevant(&step.issue_id))
+                    // The catalog action starts five services. A symptom-specific
+                    // guide should only ask for the relevant service to be inspected.
+                    && (self.symptom.is_none() || step.issue_id != "stopped_services")
                     && (step.remediation.is_some() || step.in_app.is_some())
                     && !self.attempts.iter().any(|attempt| {
                         attempt.issue_id.as_ref() == Some(&step.issue_id)
@@ -321,8 +327,7 @@ impl Case {
             .iter()
             .filter(|r| {
                 r.status == IssueStatus::Detected
-                    && (r.severity == crate::IssueSeverity::Critical
-                        || self.symptom.is_none_or(|s| s.includes_rule(&r.id)))
+                    && (r.severity == crate::IssueSeverity::Critical || self.relevant(&r.id))
             })
             .collect::<Vec<_>>();
         findings.sort_by_key(|row| crate::next_steps::severity_rank(row.severity));
@@ -331,6 +336,9 @@ impl Case {
         }
         for row in findings.iter().take(if beginner { 1 } else { 4 }) {
             lines.push(format!("{}\n{}", row.title(), super::explain(&row.id)));
+        }
+        if let Some(advice) = self.device_advice() {
+            lines.push(advice);
         }
         if !beginner {
             for item in self
@@ -374,10 +382,7 @@ impl Case {
         for issue in self
             .rules
             .iter()
-            .filter(|r| {
-                r.status == IssueStatus::Detected
-                    && self.symptom.is_none_or(|s| s.includes_rule(&r.id))
-            })
+            .filter(|r| r.status == IssueStatus::Detected && self.relevant(&r.id))
             .take(8)
         {
             parts.push(format!("Detected {}.", issue.title()));

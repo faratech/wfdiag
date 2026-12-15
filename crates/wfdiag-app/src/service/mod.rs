@@ -568,6 +568,9 @@ impl AppService {
                 note,
                 resolved,
             } => self.update_case(&session_id, &note, resolved),
+            AppCommand::ChooseCaseDevice { session_id, device } => {
+                self.choose_case_device(&session_id, device)
+            }
             AppCommand::RecheckCase => self.recheck_case(),
             AppCommand::CheckAfterRestart { session_id } => self.check_after_restart(&session_id),
             AppCommand::DismissRestartCheck => {
@@ -1162,12 +1165,29 @@ impl AppService {
             return;
         }
         if self.snapshot.scan_overview.is_none() {
-            self.snapshot.scan_overview = Some(Arc::new(self.scan.snapshot().overview(
+            let mut overview = self.scan.snapshot().overview(
                 &self.snapshot.issues,
                 &self.snapshot.catalog,
                 self.snapshot.is_admin(),
                 self.snapshot.settings.network_tests_enabled,
-            )));
+            );
+            if let Some(case) = self
+                .snapshot
+                .guidance
+                .current
+                .as_ref()
+                .filter(|case| case.symptom.is_some())
+            {
+                overview.focused_findings = Some(
+                    overview
+                        .findings
+                        .iter()
+                        .filter(|row| case.relevant(&row.issue_id))
+                        .map(|row| row.issue_id.clone())
+                        .collect(),
+                );
+            }
+            self.snapshot.scan_overview = Some(Arc::new(overview));
             self.queue.mark_changes(SnapshotChanges::ISSUES);
         }
     }

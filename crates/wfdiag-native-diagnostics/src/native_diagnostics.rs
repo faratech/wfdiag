@@ -467,7 +467,7 @@ impl NativeDiagnostics {
     pub fn get_device_errors(&self) -> Result<Value> {
         let wmi_con = WmiConnection::new()?;
         let rows = wmi_con.query(
-            "SELECT Name, DeviceID, ConfigManagerErrorCode, Status FROM Win32_PnPEntity \
+            "SELECT Name, DeviceID, PNPClass, ConfigManagerErrorCode, Status FROM Win32_PnPEntity \
              WHERE ConfigManagerErrorCode <> 0",
         )?;
         let json_results: Vec<Value> = rows

@@ -458,3 +458,91 @@ fn failed_and_skipped_rechecks_keep_prior_readings_until_a_verified_recovery() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn printer_and_audio_advice_tracks_the_service_and_selected_device() {
+    let mut mocks = setup();
+    mocks.executor = ScriptedExecutor::with_tasks(&[
+        "comp_system",
+        "os_info",
+        "services",
+        "printer",
+        "media_devices",
+        "device_errors",
+    ]);
+    let services = |spooler: &str| {
+        TaskScript::ok(format!(
+            r#"[{{"Name":"Themes","State":"Stopped","StartMode":"Auto"}},{{"Name":"Spooler","State":"{spooler}","StartMode":"Auto"}},{{"Name":"wuauserv","State":"Running","StartMode":"Auto"}},{{"Name":"Audiosrv","State":"Running","StartMode":"Auto"}},{{"Name":"BITS","State":"Running","StartMode":"Auto"}},{{"Name":"bthserv","State":"Stopped","StartMode":"Manual"}}]"#
+        ))
+    };
+    mocks.executor.script("services", services("Running"));
+    mocks.executor.script("printer",TaskScript::ok(r#"[{"Name":"Office PRIVATE","WorkOffline":false,"PrinterStatus":3},{"Name":"Downstairs PRIVATE","WorkOffline":true}]"#));
+    mocks.executor.script(
+        "device_errors",
+        TaskScript::ok(r#"[{"Name":"GPU","PNPClass":"Display","ConfigManagerErrorCode":10}]"#),
+    );
+    mocks.executor.script(
+        "media_devices",
+        TaskScript::ok(
+            r#"[{"Name":"Headset PRIVATE","PNPClass":"Bluetooth","ConfigManagerErrorCode":0}]"#,
+        ),
+    );
+    let mut h = boot_with("specific_device", mocks);
+    for symptom in [Symptom::Audio, Symptom::Printer] {
+        h.mocks.environment.advance(2500);
+        scan(&mut h, start(symptom));
+        let s = h.service.snapshot();
+        let case = s.guidance.current.as_ref().unwrap();
+        assert!(s.guidance.recommendation.is_none());
+        let overview = s.scan_overview.as_ref().unwrap();
+        assert!(overview.first_message(&s.issues).is_none());
+        assert!(
+            overview
+                .findings
+                .iter()
+                .any(|f| f.issue_id == "stopped_services")
+        );
+        assert!(!case.investigation(false).contains("Stopped Services"));
+        assert!(!case.investigation(false).contains("PRIVATE"));
+        assert!(!case.relevant("device_manager_errors"));
+        assert!(!case.relevant("stopped_services"));
+    }
+    let case = h.service.snapshot().guidance.current.clone().unwrap();
+    let select = |i| AppCommand::ChooseCaseDevice {
+        session_id: case.session_id.clone(),
+        device: case.devices().get(i).cloned(),
+    };
+    assert!(h.service.dispatch(select(1usize)).is_accepted());
+    let current = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert!(current.device_advice().unwrap().contains("marked offline"));
+    assert!(!current.investigation(false).contains("PRIVATE"));
+    assert!(h.service.dispatch(select(0)).is_accepted());
+    assert!(
+        h.service
+            .snapshot()
+            .guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .device_advice()
+            .unwrap()
+            .contains("test page")
+    );
+    h.mocks.executor.script("services", services("Stopped"));
+    scan(&mut h, AppCommand::RecheckCase);
+    let s = h.service.snapshot();
+    assert!(
+        s.guidance
+            .current
+            .as_ref()
+            .unwrap()
+            .device_advice()
+            .unwrap()
+            .contains("Print Spooler is stopped")
+    );
+    assert!(s.guidance.recommendation.is_none());
+    h.mocks.environment.advance(2500);
+    scan(&mut h, start(Symptom::Audio));
+    assert!(!h.service.dispatch(select(0)).is_accepted());
+    h.shutdown(Duration::from_secs(2));
+}

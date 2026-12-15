@@ -35,6 +35,8 @@ pub struct Observation {
 /// Only the local UI and an explicitly private report may display them.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Insights {
+    #[serde(default)]
+    pub focus: super::FocusEvidence,
     pub details: Vec<EvidenceDetail>,
     pub events: Vec<TimelineItem>,
     pub observations: Vec<Observation>,
@@ -51,7 +53,7 @@ fn clean(s: &str) -> String {
         .to_owned()
 }
 
-fn string(value: &Value) -> Option<String> {
+pub(super) fn string(value: &Value) -> Option<String> {
     value.as_str().map(clean).filter(|s| !s.is_empty())
 }
 
@@ -83,7 +85,10 @@ impl Insights {
     /// Built on the issue worker alongside the verdicts, sharing the JSON cache.
     #[must_use]
     pub fn collect(ctx: &DetectCtx<'_>) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            focus: super::FocusEvidence::collect(ctx),
+            ..Self::default()
+        };
         if let Some(rows) = ctx.cached_task_json("logical_disk") {
             for disk in entries(&rows).iter().take(16) {
                 if let (Some((drive, percent)), Some(free)) =

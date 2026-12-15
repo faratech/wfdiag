@@ -138,6 +138,13 @@ pub enum AppCommand {
         /// A case in the local recent list.
         session_id: String,
     },
+    /// Narrow device guidance without changing a driver or starting a service.
+    ChooseCaseDevice {
+        /// The current session.
+        session_id: String,
+        /// An exact device from that session, or all available choices.
+        device: Option<wfdiag_native_issues::guidance::DeviceKey>,
+    },
     /// Save a short local note and the human's assessment of the symptom.
     UpdateCase {
         /// Identity of the case the note was composed for.

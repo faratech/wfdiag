@@ -53,6 +53,8 @@ pub struct Finding {
 pub struct ScanOverview {
     /// A focused assessment still keeps the complete finding list.
     pub focus: Option<crate::guidance::Symptom>,
+    /// Restrict only the headline to the selected service or device.
+    pub focused_findings: Option<Vec<String>>,
     pub collected: usize,
     pub failed: usize,
     pub counts: IssueCounts,
@@ -116,6 +118,7 @@ impl ScanOverview {
             .collect();
         Self {
             focus: None,
+            focused_findings: None,
             collected,
             failed,
             counts: projection.counts,
@@ -140,10 +143,22 @@ impl ScanOverview {
     pub fn first_message<'a>(&'a self, issues: &'a [Issue]) -> Option<&'a str> {
         let first = self.findings.iter().find(|item| {
             item.severity == IssueSeverity::Critical
-                || self
-                    .focus
-                    .is_none_or(|focus| focus.includes_rule(&item.issue_id))
+                || self.focused_findings.as_ref().map_or_else(
+                    || {
+                        self.focus
+                            .is_none_or(|focus| focus.includes_rule(&item.issue_id))
+                    },
+                    |ids| ids.contains(&item.issue_id),
+                )
         })?;
+        if self.focus.is_some()
+            && matches!(
+                first.issue_id.as_str(),
+                "device_manager_errors" | "stopped_services"
+            )
+        {
+            return Some(&first.title);
+        }
         let detail = issues
             .iter()
             .find(|issue| issue.id == first.issue_id)

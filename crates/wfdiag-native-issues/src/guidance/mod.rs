@@ -5,6 +5,8 @@ use crate::{Issue, IssueSeverity, IssueStatus, RemediationTier, catalog};
 use serde::{Deserialize, Serialize};
 
 mod evidence;
+mod focus;
+pub use focus::{DeviceKey, DeviceKind, FocusEvidence};
 mod rechecks;
 mod sessions;
 pub use rechecks::{CheckNotice, Coverage, Reading};

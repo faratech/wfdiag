@@ -215,6 +215,7 @@ impl AppService {
             if let Some(old) = self.cases.continuing.take() {
                 current.attempts.clone_from(&old.attempts);
                 current.note.clone_from(&old.note);
+                current.device.clone_from(&old.device);
                 current.recording.clone_from(&old.recording);
             }
             Arc::make_mut(view.current.insert(Arc::new(current)))
@@ -299,6 +300,42 @@ impl AppService {
             self.cases.continuing = Some(old);
         }
         result
+    }
+
+    pub(super) fn choose_case_device(
+        &mut self,
+        id: &str,
+        device: Option<wfdiag_native_issues::guidance::DeviceKey>,
+    ) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
+        let Some(case) = self
+            .snapshot
+            .guidance
+            .current
+            .as_mut()
+            .filter(|case| case.session_id == id)
+        else {
+            return DispatchOutcome::Rejected(RejectReason::Invalid {
+                detail: "Choose the device in the current session.".into(),
+            });
+        };
+        if device.as_ref().is_some_and(|d| !case.devices().contains(d)) {
+            return DispatchOutcome::Rejected(RejectReason::Invalid {
+                detail: "This device is no longer listed. Recheck the devices.".into(),
+            });
+        }
+        if case.device == device {
+            return DispatchOutcome::Ignored {
+                detail: "The same device is selected",
+            };
+        }
+        Arc::make_mut(case).device = device;
+        self.snapshot.scan_overview = None;
+        self.sync_overview();
+        self.persist_case();
+        DispatchOutcome::accepted()
     }
 
     pub(super) fn update_case(&mut self, id: &str, note: &str, resolved: bool) -> DispatchOutcome {

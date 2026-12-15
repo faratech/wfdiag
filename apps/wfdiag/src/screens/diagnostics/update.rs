@@ -23,6 +23,12 @@ impl DiagnosticsScreen {
             DiagnosticsMsg::CheckSymptom(symptom) => {
                 cx.effect(Effect::BeginScan(ScanKind::Guided(symptom)))
             }
+            DiagnosticsMsg::ChooseDevice(session_id, device) => {
+                let outcome = cx.dispatch(AppCommand::ChooseCaseDevice { session_id, device });
+                if matches!(outcome, DispatchOutcome::Rejected(_)) {
+                    cx.report_rejection(&outcome);
+                }
+            }
             DiagnosticsMsg::Recheck => {
                 let result = cx.dispatch(AppCommand::RecheckCase);
                 if result.is_accepted() {

@@ -315,6 +315,35 @@ impl DiagnosticsScreen {
                 .content(overview_band(env, overview, vc))
                 .into(),
         );
+        if let Some(advice) = case.device_advice() {
+            let mut content = vec![section_label(p, "Affected device").into()];
+            let choices = case.devices();
+            if !choices.is_empty() {
+                let labels = std::iter::once("All listed devices".to_owned())
+                    .chain(choices.iter().map(guidance::DeviceKey::label))
+                    .collect::<Vec<_>>();
+                let selected = case.device.as_ref().map_or(Some(0), |key| {
+                    choices.iter().position(|d| d == key).map(|index| index + 1)
+                });
+                let id = case.session_id.clone();
+                content.push(
+                    ComboBox::new()
+                        .items_source(labels)
+                        .selected_index(selected)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .automation_name("Affected device")
+                        .on_selection_changed(vc.callback(move |index: Option<usize>| {
+                            let device = index
+                                .and_then(|n| n.checked_sub(1))
+                                .and_then(|n| choices.get(n).cloned());
+                            Message::Diagnostics(Msg::ChooseDevice(id.clone(), device))
+                        }))
+                        .into(),
+                );
+            }
+            content.push(text(p, advice).into());
+            views.push(panel(p, content));
+        }
         if let Some(step) = case.attempts.last() {
             views.push(panel(
                 p,
