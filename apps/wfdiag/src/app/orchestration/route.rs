@@ -179,9 +179,9 @@ impl WfdiagShell {
     /// Recompute from the monotonic clock when visible. Navigating away,
     /// minimizing, or completing the scan drops the one-shot timer.
     pub(crate) fn sync_scan_clock(&mut self, context: &ComponentContext<Self>) {
-        if self.shell.page != crate::app::state::Page::Diagnostics
-            || !self.shell.window_usable
-            || self.diagnostics.activity.is_none()
+        if self.diagnostics.activity.is_none()
+            || self.shell.page != Page::Diagnostics
+            || !crate::app::policy::scan_clock_visible(crate::platform::window::lifecycle_snapshot())
         {
             self.diagnostics.clock = None;
         } else if self.diagnostics.clock.is_none() {

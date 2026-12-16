@@ -1246,6 +1246,13 @@ pub(crate) fn machine_card_accessibility_name(
     label
 }
 
+/// A visible scan can be read beside another app. Losing the keyboard
+/// must not freeze its elapsed time. Before hook registration, continue
+/// painting the active scan until the window publishes a visibility fact.
+pub(crate) const fn scan_clock_visible(snapshot: window::WindowLifecycleSnapshot) -> bool {
+    (!snapshot.registered || snapshot.visible) && !snapshot.minimized && !snapshot.interrupted
+}
+
 pub(crate) fn window_is_usable(snapshot: window::WindowLifecycleSnapshot) -> bool {
     snapshot.registered
         && snapshot.visible
@@ -1481,6 +1488,41 @@ pub(crate) fn monitoring_lifecycle_transition(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn scan_clock_tracks_visibility_without_activating_background_telemetry() {
+        let visible = window::WindowLifecycleSnapshot {
+            registered: true,
+            visible: true,
+            focused: false,
+            ..Default::default()
+        };
+        assert!(scan_clock_visible(visible));
+        assert!(!window_is_usable(visible));
+        assert!(scan_clock_visible(window::WindowLifecycleSnapshot {
+            focused: true,
+            ..visible
+        }));
+        assert!(scan_clock_visible(
+            window::WindowLifecycleSnapshot::default()
+        ));
+        for hidden in [
+            window::WindowLifecycleSnapshot {
+                minimized: true,
+                ..visible
+            },
+            window::WindowLifecycleSnapshot {
+                visible: false,
+                ..visible
+            },
+            window::WindowLifecycleSnapshot {
+                interrupted: true,
+                ..visible
+            },
+        ] {
+            assert!(!scan_clock_visible(hidden));
+        }
+    }
 
     #[test]
     fn the_page_host_owns_scrolling_for_every_page_but_wide_diagnostics() {
