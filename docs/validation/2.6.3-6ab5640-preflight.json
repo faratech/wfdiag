@@ -1,0 +1,769 @@
+{
+  "applicationVersion": "2.6.3",
+  "applicationCommit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+  "reviewedAtUtc": "2026-12-16 01:28:15 UTC",
+  "decision": "Hold public release",
+  "scope": "Unsigned 2.6.3 candidate. Separate validation executables exercised desktop flows. Live accounts, real repairs, installation, hardware comparisons, Microsoft Store signing, flights, certification and publication remain outside this record.",
+  "candidate": {
+    "version": "2.6.3",
+    "commit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+    "run_id": "49688855986",
+    "bundle": "WindowsForum_Diagnostics_2.6.3.msixbundle",
+    "sha256": "b87f8cbfd923a824a9c681ee14c16222cf0886807c74c3ea7716749b3e56f675",
+    "payloads": {
+      "x64": {
+        "msix_sha256": "23cc7cb14d868655c6627da104e8ba0cb611f9a33ebbbe6d09411f385e860061",
+        "exe_sha256": "ba93d25012eba40517550573ec652832e9d739bca66829f6caff478f2dfce041"
+      },
+      "arm64": {
+        "msix_sha256": "df9d85c3006924eeadaba4aca74aced5e80cce26a4f0d3a465edcbcda6942854",
+        "exe_sha256": "09adc35ff82816e674afb8458f7f02e9810da027bff09afbd7214cde0e9f414e"
+      }
+    },
+    "profile": "release",
+    "signed": false,
+    "deployment": "framework-dependent",
+    "features": []
+  },
+  "provenance": {
+    "verified": true,
+    "subject": {
+      "name": "WindowsForum_Diagnostics_2.6.3.msixbundle",
+      "digest": {
+        "sha256": "b87f8cbfd923a824a9c681ee14c16222cf0886807c74c3ea7716749b3e56f675"
+      }
+    },
+    "source": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+    "workflow": ".github/workflows/build-and-publish-store.yml",
+    "invocation": "https://github.com/faratech/wfdiag/actions/runs/49688855986/attempts/1",
+    "predicate": "https://slsa.dev/provenance/v1",
+    "store_signed": false
+  },
+  "nonPublishingRehearsal": {
+    "runId": 49689708548,
+    "commit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+    "source_bundle_sha256": "b87f8cbfd923a824a9c681ee14c16222cf0886807c74c3ea7716749b3e56f675",
+    "release_notes_chars": 1347,
+    "checked_downloads": {
+      "x64": {
+        "download_sha256": "f0b233ae9b3b7d1bf68d8382a1792e32f8ca02e0842ffaff08a5413d5b2f4af1",
+        "installer": "https://aka.ms/windowsappsdk/2.6/2.6.4/windowsappruntimeinstall-x64.exe"
+      },
+      "arm64": {
+        "download_sha256": "ccdb7292fc1e9f8f999b926b2f2d33986830a077d7534ab66ba052ed51fb9144",
+        "installer": "https://aka.ms/windowsappsdk/2.6/2.6.4/windowsappruntimeinstall-arm64.exe"
+      }
+    }
+  },
+  "directBuilds": {
+    "x64": {
+      "version": "2.6.3",
+      "revision": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+      "architecture": "x64",
+      "features": [
+        "self-contained"
+      ],
+      "payloadsVerified": [
+        "msi",
+        "nsis",
+        "portable"
+      ],
+      "signing": "unsigned",
+      "sourceExecutableSha256": "cf3438ef40647783ed0edc5e3fd58bdf87eeb68b18ad95247299386605a6f947",
+      "artifacts": {
+        "WFDiag-2.6.3-x64-unsigned.msi": "863dd80677048741876d12795f47d8bd04f1b3816b4a0d378b53ff18dd1d384b",
+        "WFDiag-2.6.3-x64-unsigned-setup.exe": "1d39e39bb6b6ac470b9b3abd8283f0a9b5b695a38444ab1fdc9e7c31966c4186",
+        "WFDiag-2.6.3-x64-unsigned-portable.zip": "fe30bdbaf52b03f7fa0bccfd5e11255aeb86054f8a7ba2581ef9fb0887dcd33f"
+      },
+      "workflow": 49688862544,
+      "id": 16950019399,
+      "file_count": 206,
+      "manifest_sha256": "4012093c059b596ab743e84440dd5763472ca31cd8a56ea386b9479afb9e0b30"
+    },
+    "arm64": {
+      "version": "2.6.3",
+      "revision": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+      "architecture": "arm64",
+      "features": [
+        "self-contained"
+      ],
+      "payloadsVerified": [
+        "msi",
+        "nsis",
+        "portable"
+      ],
+      "signing": "unsigned",
+      "sourceExecutableSha256": "7e150749434cd854f2af2eed92ae9d25e0cfa1ad3f7ca4f2a45a27218646e5d0",
+      "artifacts": {
+        "WFDiag-2.6.3-arm64-unsigned.msi": "5dce6e3a4e93f81ba92a94c93742f2aa59cba8c8ff3151b485c8a296c29c2b07",
+        "WFDiag-2.6.3-arm64-unsigned-setup.exe": "fed0c8d4642c878469b83311ab89ab7f3230f3d76a09264bda3f9bf0e9dd6f8e",
+        "WFDiag-2.6.3-arm64-unsigned-portable.zip": "7278cb3f4cfed718af5ecafc5cb601341036858a7f8e5d3f7e023fa6b67051ab"
+      },
+      "workflow": 49688862544,
+      "id": 16948099575,
+      "file_count": 206,
+      "manifest_sha256": "90683dc46739603f5b209de83ada17ebcbc6568737d60644cbdcb1841c151306"
+    }
+  },
+  "workflows": [
+    {
+      "name": "CI",
+      "trigger": "push",
+      "id": 49688699062,
+      "result": "success",
+      "url": "https://github.com/faratech/wfdiag/actions/runs/49688699062"
+    },
+    {
+      "name": "CI",
+      "trigger": "workflow_dispatch",
+      "id": 49689203776,
+      "result": "success",
+      "url": "https://github.com/faratech/wfdiag/actions/runs/49689203776"
+    },
+    {
+      "name": "reactor-validation",
+      "trigger": "workflow_dispatch",
+      "id": 49688728155,
+      "result": "success",
+      "url": "https://github.com/faratech/wfdiag/actions/runs/49688728155"
+    },
+    {
+      "name": "Rehearse direct Windows packaging",
+      "trigger": "workflow_dispatch",
+      "id": 49688862544,
+      "result": "success",
+      "url": "https://github.com/faratech/wfdiag/actions/runs/49688862544"
+    },
+    {
+      "name": "Build an unsigned Store candidate",
+      "trigger": "workflow_dispatch",
+      "id": 49688855986,
+      "result": "success",
+      "url": "https://github.com/faratech/wfdiag/actions/runs/49688855986"
+    },
+    {
+      "name": "Rehearse Store validation without submission",
+      "trigger": "workflow_dispatch",
+      "id": 49689708548,
+      "result": "success",
+      "url": "https://github.com/faratech/wfdiag/actions/runs/49689708548"
+    }
+  ],
+  "localChecks": {
+    "portable": {
+      "default": {
+        "passed": 1201,
+        "failed": 0,
+        "ignored": 0
+      },
+      "validation": {
+        "passed": 1204,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    "windowsX64": {
+      "libraries": {
+        "suites": 6,
+        "passed": 333,
+        "failed": 0,
+        "ignored": 0
+      },
+      "integration_default": {
+        "suites": 23,
+        "passed": 212,
+        "failed": 0,
+        "ignored": 0
+      },
+      "integration_validation": {
+        "suites": 23,
+        "passed": 214,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    "lint": {
+      "targets": [
+        "Linux",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc"
+      ],
+      "configurations": [
+        "default",
+        "validation"
+      ],
+      "warnings_allowed": false
+    },
+    "scriptTests": {
+      "python": 131,
+      "powershell_mock_evidence": [
+        "x64",
+        "arm64"
+      ],
+      "actionlint": "passed on changed workflows"
+    },
+    "desktopClock": {
+      "architecture": "x64",
+      "configuration": "local debug validation, scripted collectors and provider, disposable encrypted History",
+      "unfocused_visible_window": {
+        "before_elapsed_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "after_elapsed_seconds": [
+          3,
+          4,
+          5,
+          6,
+          8,
+          9
+        ],
+        "first_binary_sha256": "729a25540f837f4daa7785208d78c1e26685d7509fe9a564ef267ad760ca2027",
+        "fixed_binary_sha256": "2c31a29fb7ba20c1ff6d41c13eaa75b673d7b1a9ff2f32a998fbb6824ea2a38e"
+      },
+      "passed_viewports": [
+        [
+          1360,
+          950
+        ],
+        [
+          780,
+          720
+        ]
+      ],
+      "hardware_approval": false
+    }
+  },
+  "hostedTests": {
+    "cargo test --locked --workspace --features wfdiag/validation": 1369,
+    "cargo test --locked -p wfdiag": 130
+  },
+  "hostedDesktop": {
+    "x64": {
+      "validationExeSha256": "4cff1f8f4bb487da83c6921e44d64e02899adf8ceb8c5e6c92159ffc6010507f",
+      "artifactId": 16951029470,
+      "checks": {
+        "engine": "success",
+        "build": "success",
+        "probe": "success",
+        "hermetic": "success",
+        "liveSystem": "success",
+        "roadmap": "success",
+        "scan": "success",
+        "chat": "skipped",
+        "report": "skipped",
+        "remediation": "success"
+      },
+      "mockAI": {
+        "streamingChat": "passed",
+        "cancelCheck": "passed",
+        "toolCheck": "passed",
+        "reportCheck": "passed",
+        "regenerateCheck": "passed",
+        "declinedReview": "passed",
+        "summaryOnly": "passed"
+      },
+      "repairApproved": false,
+      "interactiveReviewDismissed": true,
+      "layouts": [
+        {
+          "theme": "dark",
+          "viewport": [
+            780,
+            720
+          ],
+          "profiles": 2,
+          "features": 30
+        },
+        {
+          "theme": "light",
+          "viewport": [
+            1360,
+            950
+          ],
+          "profiles": 13,
+          "features": 30
+        }
+      ],
+      "healthAreas": [
+        "System stability",
+        "Storage",
+        "Performance",
+        "Windows Update",
+        "Security",
+        "Network",
+        "Hardware"
+      ],
+      "compactProfiles": [
+        "Internet or Wi-Fi",
+        "Audio or Bluetooth"
+      ],
+      "requiredInteractions": [
+        "Timed out check, visible clock, focused Stop and successful retry",
+        "Keyboard review of simulated AI destination and cancellation",
+        "Keyboard cancellation from sharing preview",
+        "Unreadable History, safe default and unchanged recovered scans",
+        "App recorder focus and return",
+        "Running app assessment",
+        "Checklist review and local-only run",
+        "Private scan and selective deletion",
+        "Local symptom search and command palette",
+        "13 choices plus quick and full actions",
+        "Wi-Fi permission disclosure and keyboard decline",
+        "Connection recorder focus and return",
+        "Focused health summary and next step",
+        "Simplified and advanced views",
+        "Targeted recheck",
+        "Recheck symptom feedback",
+        "Private note and symptom state",
+        "Incident time filters",
+        "Reliability timeline",
+        "Edited forum draft preview",
+        "Redacted forum reply",
+        "Review and cancel public and support sharing",
+        "Offline explanation without provider setup",
+        "Offline assistant review",
+        "Performance recorder focus",
+        "Recording and mark linked to case",
+        "Pinned incident time",
+        "Marked incident lookup",
+        "Opt-in and opt-out pressure alerts",
+        "Dropout consent and local mark"
+      ]
+    },
+    "arm64": {
+      "validationExeSha256": "25987aef9098bc7e98e06a4d6766a89b8e2abb4ab9e9da3e97e3ae8883e3ee34",
+      "artifactId": 16949694872,
+      "checks": {
+        "engine": "success",
+        "build": "success",
+        "probe": "success",
+        "hermetic": "success",
+        "liveSystem": "success",
+        "roadmap": "success",
+        "scan": "success",
+        "chat": "skipped",
+        "report": "skipped",
+        "remediation": "success"
+      },
+      "mockAI": {
+        "streamingChat": "passed",
+        "cancelCheck": "passed",
+        "toolCheck": "passed",
+        "reportCheck": "passed",
+        "regenerateCheck": "passed",
+        "declinedReview": "passed",
+        "summaryOnly": "passed"
+      },
+      "repairApproved": false,
+      "interactiveReviewDismissed": true,
+      "layouts": [
+        {
+          "theme": "dark",
+          "viewport": [
+            780,
+            720
+          ],
+          "profiles": 2,
+          "features": 30
+        },
+        {
+          "theme": "light",
+          "viewport": [
+            1360,
+            950
+          ],
+          "profiles": 13,
+          "features": 30
+        }
+      ],
+      "healthAreas": [
+        "System stability",
+        "Storage",
+        "Performance",
+        "Windows Update",
+        "Security",
+        "Network",
+        "Hardware"
+      ],
+      "compactProfiles": [
+        "Internet or Wi-Fi",
+        "Audio or Bluetooth"
+      ],
+      "requiredInteractions": [
+        "Timed out check, visible clock, focused Stop and successful retry",
+        "Keyboard review of simulated AI destination and cancellation",
+        "Keyboard cancellation from sharing preview",
+        "Unreadable History, safe default and unchanged recovered scans",
+        "App recorder focus and return",
+        "Running app assessment",
+        "Checklist review and local-only run",
+        "Private scan and selective deletion",
+        "Local symptom search and command palette",
+        "13 choices plus quick and full actions",
+        "Wi-Fi permission disclosure and keyboard decline",
+        "Connection recorder focus and return",
+        "Focused health summary and next step",
+        "Simplified and advanced views",
+        "Targeted recheck",
+        "Recheck symptom feedback",
+        "Private note and symptom state",
+        "Incident time filters",
+        "Reliability timeline",
+        "Edited forum draft preview",
+        "Redacted forum reply",
+        "Review and cancel public and support sharing",
+        "Offline explanation without provider setup",
+        "Offline assistant review",
+        "Performance recorder focus",
+        "Recording and mark linked to case",
+        "Pinned incident time",
+        "Marked incident lookup",
+        "Opt-in and opt-out pressure alerts",
+        "Dropout consent and local mark"
+      ]
+    }
+  },
+  "timingScope": "Measurements on hosted Windows administrators. Wi-Fi probes disabled. A check that produced no valid evidence is counted separately from completed checks. Baseline timing recorded only selected tasks. Later runs also identified each skip. The highest sampled DISM percentage is in tenths. Times describe particular checks and do not predict customer scan speed.",
+  "fullScan": {
+    "baseline": {
+      "source_commit": "c9f7cfe36423ff5ee019bab5cd2d14719efd4059",
+      "run_id": 49679377153,
+      "results": {
+        "x64": {
+          "artifact_id": 16947381801,
+          "artifact_sha256": "d810690706dabcea3c8bb716a93399fe0ad8dad4dfc3f052a06e9b576e34c91f",
+          "validation_exe_sha256": "bacf6da77fe3f6d017e8b5371d5462eb633ab4add8e7e5ede7c2017ff89a6fd2",
+          "assessment_seconds": 301.6,
+          "selected": 52,
+          "outcomes": {
+            "succeeded": 49,
+            "failed": 2,
+            "timed_out": 1
+          },
+          "deep_scan": {
+            "id": "dism_scan_health",
+            "queuedMs": 1336,
+            "durationMs": 300088,
+            "outcome": "timed_out"
+          },
+          "quick_image_check": {
+            "id": "dism_health",
+            "queuedMs": 1304,
+            "durationMs": 306,
+            "outcome": "succeeded"
+          },
+          "clock_seen": null,
+          "sampled_progress_tenths": null,
+          "failed_tasks": [
+            "battery_report",
+            "boot_performance"
+          ],
+          "skipped_tasks": []
+        },
+        "arm64": {
+          "artifact_id": 16946911329,
+          "artifact_sha256": "f04f7a653c0d8525359902f73fcd8d3959cb3b41b44d4e0b8c4d20f4c211905b",
+          "validation_exe_sha256": "17e323f445d2f6ac4e71a197cfe6d8f8199a7c9b02510ce7640a54a64cf5fb00",
+          "assessment_seconds": 301.6,
+          "selected": 52,
+          "outcomes": {
+            "succeeded": 51,
+            "timed_out": 1
+          },
+          "deep_scan": {
+            "id": "dism_scan_health",
+            "queuedMs": 1407,
+            "durationMs": 300059,
+            "outcome": "timed_out"
+          },
+          "quick_image_check": {
+            "id": "dism_health",
+            "queuedMs": 1126,
+            "durationMs": 3213,
+            "outcome": "succeeded"
+          },
+          "clock_seen": null,
+          "sampled_progress_tenths": null,
+          "failed_tasks": [],
+          "skipped_tasks": []
+        }
+      }
+    },
+    "first_retest": {
+      "source_commit": "9d6c973fc7632558628a346cc6bb9074a67d73ac",
+      "run_id": 49683959949,
+      "results": {
+        "arm64": {
+          "artifact_id": 16950015583,
+          "artifact_sha256": "aa2a44d44cf48231e9b4db63480417acb297bc2bd1624edabcd37b037c5329d9",
+          "validation_exe_sha256": "a1265aed5d63769d3219e79e0240b1fa393974e0a694adf0fdc39a5fb397d061",
+          "assessment_seconds": 353.5,
+          "selected": 52,
+          "outcomes": {
+            "succeeded": 52,
+            "skipped": 1
+          },
+          "deep_scan": {
+            "id": "dism_scan_health",
+            "queuedMs": 1753,
+            "durationMs": 351423,
+            "outcome": "succeeded"
+          },
+          "quick_image_check": {
+            "id": "dism_health",
+            "queuedMs": 1379,
+            "durationMs": 507,
+            "outcome": "succeeded"
+          },
+          "clock_seen": true,
+          "sampled_progress_tenths": 968,
+          "failed_tasks": [],
+          "skipped_tasks": [
+            "network_path"
+          ]
+        },
+        "x64": {
+          "artifact_id": 16949975906,
+          "artifact_sha256": "250e395c0240207b9b57d05f4518d7dd755e0423a1d9ddf0435203fe84d1229a",
+          "validation_exe_sha256": "5c45bb770e55be86f5725a2b6db0e0e752a9aafc9f43214c83466a80eae43186",
+          "assessment_seconds": 403.2,
+          "selected": 52,
+          "outcomes": {
+            "succeeded": 50,
+            "failed": 2,
+            "skipped": 1
+          },
+          "deep_scan": {
+            "id": "dism_scan_health",
+            "queuedMs": 1375,
+            "durationMs": 401046,
+            "outcome": "succeeded"
+          },
+          "quick_image_check": {
+            "id": "dism_health",
+            "queuedMs": 1336,
+            "durationMs": 311,
+            "outcome": "succeeded"
+          },
+          "clock_seen": true,
+          "sampled_progress_tenths": 967,
+          "failed_tasks": [
+            "battery_report",
+            "boot_performance"
+          ],
+          "skipped_tasks": [
+            "network_path"
+          ]
+        }
+      }
+    },
+    "candidate": {
+      "source_commit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+      "run_id": 49688728155,
+      "results": {
+        "x64": {
+          "artifact_id": 16951029470,
+          "artifact_sha256": "e378220478891dee59bbb16c023f64b99bbd937bfbf47003cf876eb305480787",
+          "validation_exe_sha256": "4cff1f8f4bb487da83c6921e44d64e02899adf8ceb8c5e6c92159ffc6010507f",
+          "assessment_seconds": 558.6,
+          "selected": 52,
+          "outcomes": {
+            "succeeded": 50,
+            "failed": 2,
+            "skipped": 1
+          },
+          "deep_scan": {
+            "id": "dism_scan_health",
+            "queuedMs": 2004,
+            "durationMs": 556169,
+            "outcome": "succeeded"
+          },
+          "quick_image_check": {
+            "id": "dism_health",
+            "queuedMs": 1908,
+            "durationMs": 308,
+            "outcome": "succeeded"
+          },
+          "clock_seen": true,
+          "sampled_progress_tenths": 952,
+          "failed_tasks": [
+            "battery_report",
+            "boot_performance"
+          ],
+          "skipped_tasks": [
+            "network_path"
+          ]
+        },
+        "arm64": {
+          "artifact_id": 16949694872,
+          "artifact_sha256": "cb0499c19230d453fa670b625168ff4629a10335e838f7562a9437971fe77621",
+          "validation_exe_sha256": "25987aef9098bc7e98e06a4d6766a89b8e2abb4ab9e9da3e97e3ae8883e3ee34",
+          "assessment_seconds": 344.3,
+          "selected": 52,
+          "outcomes": {
+            "succeeded": 52,
+            "skipped": 1
+          },
+          "deep_scan": {
+            "id": "dism_scan_health",
+            "queuedMs": 1947,
+            "durationMs": 341970,
+            "outcome": "succeeded"
+          },
+          "quick_image_check": {
+            "id": "dism_health",
+            "queuedMs": 1441,
+            "durationMs": 505,
+            "outcome": "succeeded"
+          },
+          "clock_seen": true,
+          "sampled_progress_tenths": 951,
+          "failed_tasks": [],
+          "skipped_tasks": [
+            "network_path"
+          ]
+        }
+      }
+    }
+  },
+  "supersededRun": {
+    "runId": 49686583307,
+    "commit": "fce46809f76ef85ef8fa09f1888d8e5edb4f4878",
+    "reason": "The ARM64 UI test caught an elapsed clock that paused without foreground focus. The later candidate gates clocks by window visibility.",
+    "fix": "1b7687eaf7b090f52dcdb32da3320db6186d2cf8"
+  },
+  "tracking": {
+    "catalog": {
+      "tasks": 53,
+      "issue_rules": 37,
+      "symptom_guides": 12
+    },
+    "release_notes_utf16_units": 1356,
+    "latest_commit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+    "implementation_commits": 14,
+    "author_and_committer": "faratech",
+    "issue_commits": {
+      "519": [
+        "012afda29aec0c721cd27ce32e3c0256b9dc5138"
+      ],
+      "640": [
+        "7e9cf4ba92470482f7b95769511af4ee966dadc5",
+        "fce46809f76ef85ef8fa09f1888d8e5edb4f4878"
+      ],
+      "641": [
+        "c9f7cfe36423ff5ee019bab5cd2d14719efd4059",
+        "9d6c973fc7632558628a346cc6bb9074a67d73ac"
+      ],
+      "642": [
+        "5319d9c86ac486161a9200abcbb919cb47487362"
+      ],
+      "643": [
+        "90ec757621e5f09c51fb12a40ac296df5f23fb33",
+        "1b7687eaf7b090f52dcdb32da3320db6186d2cf8"
+      ],
+      "644": [
+        "1de308230f6aa136a40b5c1fe5422c1b6873561a",
+        "6220eb67f6d55d124582edd30d26a3424c7ccee5"
+      ],
+      "645": [
+        "5e2a524a73971c2bc79f19753af933dfa016b7dc"
+      ],
+      "646": [
+        "42593716bd12713f8c60987af0b1b60cf4b4655a",
+        "0fb5e84a61ebafd26879d8136bd2006550bdba5b",
+        "6ab5640df2838abd4bf770270662a5edcc56ff06"
+      ]
+    },
+    "source_tree": "5ff8dd79f35d64f9edc9a01f360cbe93efad0980",
+    "remainingIssues": [
+      30,
+      516,
+      517,
+      518,
+      519,
+      520,
+      521,
+      529,
+      534,
+      537,
+      578,
+      582,
+      583,
+      588,
+      641,
+      646
+    ]
+  },
+  "readiness": {
+    "decision": "HOLD",
+    "passed": [
+      "ui.contract",
+      "reactor.pin",
+      "store.contract",
+      "reactor.prototype",
+      "ui.native",
+      "types.boundary",
+      "baseline.screenshots",
+      "baseline.capture_metadata",
+      "baseline.assets",
+      "baseline.acceptance",
+      "store.identity",
+      "store.capabilities",
+      "runtime.alignment",
+      "backend.contract",
+      "upstream.contract",
+      "upstream.global_accelerators",
+      "upstream.window_lifecycle",
+      "cutover.contract",
+      "cutover.official_reactor_release"
+    ],
+    "blocked": [
+      "baseline.version",
+      "baseline.source_package",
+      "baseline.screenshot_versions",
+      "backend.parity",
+      "cutover.aion_store_validation",
+      "cutover.current_baseline_capture",
+      "cutover.direct_distribution_validation",
+      "cutover.native_control_parity",
+      "cutover.store_packaging_validation"
+    ],
+    "external_checks": 3,
+    "external_actionable": 0
+  },
+  "deploymentProtection": {
+    "checkedEnvironments": [
+      "store-flight",
+      "store-certification",
+      "public-release"
+    ],
+    "configured": 0,
+    "required": "Select required reviewers, restrict to the main branch and scope credentials before requesting any live operation.",
+    "credentialsReviewed": false,
+    "settingsChanged": false
+  },
+  "outstandingEvidence": {
+    "store": {
+      "x64SignedInstallSha256": null,
+      "arm64SignedInstallSha256": null,
+      "upgradeFrom": "2.6.2",
+      "secondaryWindowsProfile": "pending",
+      "flight": "not submitted",
+      "certification": "pending",
+      "storeDelivery": "pending"
+    },
+    "direct": {
+      "x64SignedInstallSha256": null,
+      "arm64SignedInstallSha256": null,
+      "installation": "pending",
+      "upgrade": "pending",
+      "removal": "pending"
+    },
+    "devices": "Standard user and administrator timings on the same physical PCs, Narrator, large text, contrast, display scaling, keyboard, Copilot+ inference and live service evidence remain open."
+  }
+}
