@@ -81,6 +81,21 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn("MOCK_SUMMARY_ONLY", ai)
         self.assertIn('declinedReview = "passed"', ai)
 
+    def test_accessibility_review_is_isolated_and_declines_outbound_choices(self):
+        source = _source("test-reactor-roadmap.ps1")
+        for required in [
+            'WFDIAG_REACTOR_LIVE_TEST_FIXTURE = "access-review"',
+            'Assert-RoadmapButtonFocus "Cancel"', 'Set-RoadmapButtonFocus "Cancel report"',
+            'Set-RoadmapButtonFocus "Stay offline"', 'Set-RoadmapButtonFocus "Stop scan"',
+            'Set-RoadmapButtonFocus "Cancel AI request"', 'Invoke-RoadmapButton "Verify saved scans"',
+            'Wait-RoadmapText "Local model server on this PC"', 'Wait-RoadmapText "Ollama $dot"',
+            'Get-FileHash -LiteralPath $bad', 'Get-FileHash -LiteralPath $good',
+            '@("Internet or Wi-Fi","Audio or Bluetooth")',
+        ]:
+            self.assertIn(required, source)
+        for action in ["Clear everything", "Test connection once", "Run with one connection test", "Copy and open forum"]:
+            self.assertNotIn(f'Invoke-RoadmapButton "{action}"', source)
+
     def test_local_finder_and_explanation_have_real_desktop_checks(self):
         guide = _source("test-reactor-roadmap.ps1")
         for label in ("Find a symptom", "Search commands", "Clear symptom search",
@@ -182,6 +197,10 @@ class ValidationHarnessContractTest(unittest.TestCase):
         scan = _source("test-reactor-roadmap.ps1")
         slowest = max(int(seconds) for seconds in re.findall(r'\("[a-z_]+", (\d+)\)', deadlines))
         full = re.search(r'if \(\$ChoiceName -eq "Check everything"\) \{ (\d+) \}', scan)
+        meter = (SCRIPTS.parent / "crates/wfdiag-native-core/src/security/image_scan.rs").read_text()
+        minutes = int(re.search(r"IMAGE_SCAN_LIMIT: Duration = Duration::from_mins\((\d+)\)", meter).group(1))
+        slack = int(re.search(r"IMAGE_SCAN_LIMIT\.as_secs\(\) \+ (\d+)", deadlines).group(1))
+        self.assertGreater(int(full.group(1)), minutes * 60 + slack)
         self.assertGreater(int(full.group(1)), slowest)
         self.assertIn('Find-RoadmapButton "Recheck" 10', scan)
         self.assertIn('Wait-RoadmapAssessment $label', scan)

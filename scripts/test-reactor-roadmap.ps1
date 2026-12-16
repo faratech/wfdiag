@@ -238,7 +238,7 @@ function Test-AccessibleReview {
         Invoke-RoadmapButton "Review AI question"
         $null = Wait-RoadmapText "Local model server on this PC"
         $null = Wait-RoadmapText "Explain in everyday language"
-        $null = Find-RoadmapButton "Send reviewed request"
+        $null = Wait-RoadmapText "Ollama $dot"
         Set-RoadmapButtonFocus "Cancel AI request"
         Invoke-RoadmapButton "Cancel AI request"
         Invoke-RoadmapButton "Back to PC health"
