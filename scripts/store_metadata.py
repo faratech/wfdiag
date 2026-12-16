@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import os
 from pathlib import Path
 import re
@@ -11,15 +12,16 @@ import sys
 
 if __package__:
     from . import migrate_store_draft as store
-    from .store_candidate import PRODUCT, require
+    from .store_candidate import PRODUCT, bundle_time, require
     from .store_promotion import matches_package, pointer
 else:
     import migrate_store_draft as store
-    from store_candidate import PRODUCT, require
+    from store_candidate import PRODUCT, bundle_time, require
     from store_promotion import matches_package, pointer
 
 
-def published(api, version: str) -> bool:
+def published(api, version: str, bundle_version: str) -> bool:
+    bundle_time(bundle_version)
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid release version")
     app = api.get_app()
     require(app.get("id") == store.DEFAULT_PORTAL_PRODUCT, "Unexpected Store app")
@@ -27,7 +29,7 @@ def published(api, version: str) -> bool:
     if not sid:
         return False
     row = api.get_submission(store.validate_submission_id(sid))
-    target = {"version": version, "bundle": f"{PRODUCT}_{version}.msixbundle"}
+    target = {"version": version, "bundle_version": bundle_version, "bundle": f"{PRODUCT}_{version}.msixbundle"}
     return (row.get("status") == "Published" and str(row.get("id")) == sid
             and matches_package(row, "", target, "Uploaded"))
 
@@ -66,11 +68,15 @@ def main():
     api = store.StoreApi(tenant_id=tenant, client_id=client, client_secret=secret,
                          app_id=store.DEFAULT_PORTAL_PRODUCT)
     if args.check_version:
-        verified = published(api, args.check_version)
+        inspected = json.loads(Path("inspection.json").read_text(encoding="utf-8"))
+        require(inspected["version"] == args.check_version
+                and inspected["bundle"] == f"{PRODUCT}_{args.check_version}.msixbundle",
+                "Release inspection does not match the requested application")
+        verified = published(api, args.check_version, inspected["bundle_version"])
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
             out.write(f"published={str(verified).lower()}\n")
             if verified:
-                out.write(f"store_version={args.check_version}.0\n")
+                out.write(f"store_version={inspected['bundle_version']}\n")
         if not verified:
             print("The current publication does not match the release. No change made.")
     else:
@@ -80,5 +86,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, store.MigrationError, KeyError) as error:
+    except (OSError, ValueError, store.MigrationError, KeyError) as error:
         sys.exit(str(error))

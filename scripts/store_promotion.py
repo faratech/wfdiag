@@ -24,6 +24,7 @@ else:
     import store_candidate as candidate
 
 require = candidate.require
+RECEIPT_FIELDS = ("version", "bundle_version", "application_commit", "commit", "run_id", "bundle", "sha256")
 OPERATIONS = ("verify", "flight", "certify", "status", "release")
 PROMOTION = ".github/workflows/publish-existing-to-store.yml"
 
@@ -86,14 +87,14 @@ def matches_package(row: dict, flight: str, record: dict, status: str) -> bool:
     packages = [p for p in row.get(key, []) if p.get("fileStatus") != "PendingDelete"]
     return (len(packages) == 1 and packages[0].get("fileName") == record["bundle"]
             and packages[0].get("fileStatus") == status
-            and (status != "Uploaded" or packages[0].get("version") == record["version"] + ".0"))
+            and (status != "Uploaded" or packages[0].get("version") == record["bundle_version"]))
 
 
 def report(record: dict, operation: str, flight: str, submission: str, status: str) -> dict:
     # Only allowlisted fields from Partner Center enter reports or logs.
     known = store.COMMIT_SUCCESS_STATES | store.COMMIT_FAILURE_STATES | store.COMMIT_WAIT_STATES
     state = status if status in known and status else "Unknown"
-    info = {k: record[k] for k in ("version", "commit", "run_id", "bundle", "sha256")}
+    info = {k: record[k] for k in RECEIPT_FIELDS}
     info.update(operation=operation, submission_id=submission, flight_id=flight, status=state,
                 workflow_run=os.environ.get("GITHUB_RUN_ID"))
     print(f"Submission {submission} in {flight or 'general'} channel is {state}.", flush=True)
@@ -105,7 +106,7 @@ def validate_receipt(record: dict, receipt: dict, submission: str, run: str) -> 
     require(re.fullmatch("[1-9][0-9]*", run) and receipt.get("workflow_run") == run
             and receipt.get("submission_id") == submission and receipt.get("operation") == "certify"
             and not receipt.get("flight_id") and receipt.get("status") in store.COMMIT_SUCCESS_STATES
-            and all(receipt.get(k) == record[k] for k in ("commit", "sha256", "version", "run_id", "bundle")),
+            and all(receipt.get(k) == record[k] for k in RECEIPT_FIELDS),
             "The certification receipt does not match the reviewed artifact and submission")
     repo = os.environ["GITHUB_REPOSITORY"]
     origin = json.loads(subprocess.check_output(
@@ -141,6 +142,20 @@ def check_state(api, record: dict, operation: str, flight: str, submission: str,
     raise ValueError("No Store result available")
 
 
+def check_advance(row: dict, record: dict, flight: str) -> None:
+    """Compare the actual Store bundle versions, including retained packages."""
+    key = "flightPackages" if flight else "applicationPackages"
+    candidate.bundle_time(record["bundle_version"])
+    target = candidate.version_parts(record["bundle_version"])
+    for pkg in row.get(key, []) or []:
+        if pkg.get("fileStatus") == "PendingDelete":
+            continue
+        require(pkg.get("fileStatus") == "Uploaded" and pkg.get("version"),
+                "Review the existing package status and version in Partner Center")
+        require(target > candidate.version_parts(pkg["version"]),
+                "The candidate bundle must be newer than every existing Store package")
+
+
 def submit(api, record: dict, package: Path, operation: str, flight: str, notes: str) -> dict:
     require((operation == "flight" and flight) or (operation == "certify" and not flight),
             "Only an approved flight or held certification can create a submission")
@@ -150,6 +165,14 @@ def submit(api, record: dict, package: Path, operation: str, flight: str, notes:
     require(str(parent.get("flightId") or parent.get("id")) == (flight or store.DEFAULT_PORTAL_PRODUCT),
             "Unexpected product or flight")
     require(not pointer(parent, pending), "An existing draft or submission needs review. Nothing was replaced.")
+    published = "lastPublishedFlightSubmission" if flight else "lastPublishedApplicationSubmission"
+    live = pointer(parent, published)
+    if live:
+        sid = store.validate_submission_id(live)
+        previous = api.request("GET", f"{path}/submissions/{sid}")
+        require(str(previous.get("id")) == sid and previous.get("status") == "Published",
+                "Unexpected published submission")
+        check_advance(previous, record, flight)
     with tempfile.TemporaryDirectory() as tmp:
         upload = Path(tmp) / "upload.zip"
         store.create_upload_zip(package, upload, expected_package_sha256=record["sha256"])
@@ -159,6 +182,7 @@ def submit(api, record: dict, package: Path, operation: str, flight: str, notes:
         submission = store.validate_submission_id(str(draft.get("id", "")))
         report(record, operation, flight, submission, draft.get("status", ""))
         require(draft.get("status") == "PendingCommit", "Expected a new pending draft")
+        check_advance(draft, record, flight)
         body = update_body(draft, flight, record, notes)
         require(matches_package(body, flight, record, "PendingUpload"), "Review other package formats before submitting")
         endpoint = f"{path}/submissions/{submission}"

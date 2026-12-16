@@ -19,7 +19,7 @@ A separate workflow verifies the reviewed candidate and handles one selected ope
 
 ### Deployment protection
 
-Set up the three environments in repository settings **before any live operation**. For each environment, choose required reviewers and allow only the exact branch `main`. Restrict the credentials to the environments that use them. Avoid repository-level fallback copies. Confirm the selected people can review that operation and that their accounts have access to the right product and audience.
+Configure the environment for the selected operation in repository settings before running it. A held certification uses only `store-certification`. Configure the other two before their respective operations. For each environment, choose required reviewers and allow only the exact branch `main`. Restrict the credentials to the environments that use them. Avoid repository-level fallback copies. Confirm the selected people can review that operation and that their accounts have access to the right product and audience.
 
 | Environment | Approved use |
 | --- | --- |
@@ -97,6 +97,18 @@ python3 scripts/store_candidate.py candidate --version "$VERSION" --commit "$SOU
 
 An offline inspection checks structure and bytes. The hosted workflows also check the build run and [GitHub attestation](https://cli.github.com/manual/gh_attestation_verify) against the selected workflow and source digest.
 
+### Application version and bundle version
+
+The application packages use the version in `version.json` with a fourth component of zero. For example, 2.6.3 ships x64 and ARM64 packages at `2.6.3.0`. The outer Store bundle uses [MakeAppx date-based numbering](https://learn.microsoft.com/en-us/windows/msix/package/create-app-package-with-makeappx-tool). The published 2.6.2 bundle was `2026.1205.313.0`. A lower outer version could disrupt upgrades. Inspection records both versions. The submitter compares the new bundle number with the published packages before requesting a draft, and checks the new draft again before changing it.
+
+When an existing version tag needs a new outer bundle, use the reviewed packages from its preflight record.
+
+```bash
+gh workflow run build-and-publish-store.yml --ref main -f version=2.6.3 -f repackage=true
+```
+
+This manual build requires the original attestation, unchanged application sources and the matching record under `docs/validation`. Both MSIX files and both executables must retain their SHA-256 hashes. The job writes and attests a new unsigned bundle. Use the new `run_id`, packaging `commit` and bundle `sha256` for rehearsal and certification. The `application_commit` field identifies the original tagged application. The tag stays in place. Keep the earlier preflight record for the original application evidence.
+
 ## Reviewed promotion
 
 Run `publish-existing-to-store.yml` from `main`. Supply the version, run ID, source commit and SHA-256 for the same successful build. Use a fresh candidate if the program or package inputs change. Enter the selected operation and version, separated by a space, to approve a write. For example, `flight 2.6.3` is limited to the flight operation. The result and ID are recorded directly in the workflow summary and the `store-receipt` artifact.
@@ -111,7 +123,7 @@ Run `publish-existing-to-store.yml` from `main`. Supply the version, run ID, sou
 
 Use the [app submission API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions) and [flight API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-flight-submissions) status names when recording evidence. A run can finish after Partner Center accepts the commit while certification is still processing. Check the exact submission again using `status`. If the response is ambiguous or a draft is pending, inspect it in Partner Center before retrying. The promotion workflow never deletes a pending draft.
 
-Before broad distribution, complete all device, accessibility, package and certification evidence, including the separate direct-install checks. Run `python scripts/check-reactor-readiness.py` and resolve every blocker. Manually release the held general submission in Partner Center only after approval. Confirm publication before using `release`. A pre-existing tag must point at the reviewed commit. Avoid a new build between certification and announcement.
+Before broad distribution, complete all device, accessibility, package and certification evidence, including the separate direct-install checks. Run `python scripts/check-reactor-readiness.py` and resolve every blocker. Manually release the held general submission in Partner Center only after approval. Confirm publication before using `release`. A pre-existing tag must point at the reviewed application commit. A distinct packaging revision is accepted only with unchanged application inputs and the approved package hashes. Avoid a new build between certification and announcement.
 
 Screenshot changes, release-note maintenance and the exceptional migration procedure have separate live confirmations. Do not run them as release rehearsals.
 

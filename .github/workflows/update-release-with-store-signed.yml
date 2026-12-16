@@ -56,6 +56,7 @@ jobs:
           fi
 
           echo "✅ Release $TAG exists"
+          gh release download "$TAG" --pattern inspection.json --dir .
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
@@ -131,7 +132,7 @@ jobs:
           else
             echo "⚠️ Store submission not yet published for this version."
             echo "  - Current Store version: ${{ steps.submission.outputs.store_version }}"
-            echo "  - Expected: ${{ steps.release.outputs.version }}.0"
+            echo "  - Expected the exact bundle recorded in inspection.json"
             echo ""
             echo "Wait for Store certification to complete, then run this workflow again."
           fi

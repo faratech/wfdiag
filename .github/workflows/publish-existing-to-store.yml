@@ -207,10 +207,13 @@ jobs:
           The unsigned MSIX bundle is the Store submission artifact and cannot be installed directly.
           NOTES
           tag="v$VERSION"
+          # verify_origin only permits a distinct tag when both reviewed
+          # MSIX files and the complete application inputs still match.
+          APP_COMMIT="$(python3 -c 'import json; print(json.load(open("inspection.json"))["application_commit"])')"
           if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
-            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$COMMIT"
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$APP_COMMIT"
           fi
-          gh release create "$tag" --target "$COMMIT" --title "WindowsForum Diagnostics $tag" \
+          gh release create "$tag" --target "$APP_COMMIT" --title "WindowsForum Diagnostics $tag" \
             --notes-file release-notes.md candidate/*.msixbundle downloads/*.zip inspection.json
       - name: Check whether WinGet publication is configured
         id: winget
