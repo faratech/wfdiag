@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 import re
 import subprocess
@@ -25,6 +26,33 @@ WORKFLOW = ".github/workflows/build-and-publish-store.yml"
 PRODUCT = "WindowsForum_Diagnostics"
 BUNDLE_MANIFEST = "AppxMetadata/AppxBundleManifest.xml"
 PACKAGE_METADATA = {"AppxManifest.xml", "AppxBlockMap.xml", "[Content_Types].xml"}
+
+
+# Immutable release history, not a source for the application version.
+# The last published MakeAppx bundle before the 2.6.3 packaging change.
+LAST_LEGACY_BUNDLE = (2026, 1205, 313, 0)
+APPLICATION_INPUTS = ("apps", "crates", "Cargo.lock", "Cargo.toml", ".cargo",
+                      "rust-toolchain.toml", "AppxManifest.xml", "version.json")
+
+
+def version_parts(value: str) -> tuple[int, ...]:
+    """Parse canonical numeric Store versions without lexical comparisons."""
+    require(isinstance(value, str) and re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){3}", value),
+            "Invalid Store version")
+    parts = tuple(int(x) for x in value.split("."))
+    require(parts[0] > 0 and max(parts) <= 65535, "Store version is out of range")
+    return parts
+
+
+def bundle_time(value: str) -> datetime:
+    """MakeAppx encodes UTC as year.monthday.hourminute.0, dropping leading zeros."""
+    parts = version_parts(value)
+    year, day, time, revision = parts
+    require(parts > LAST_LEGACY_BUNDLE and revision == 0, "Store bundle version must advance past 2.6.2")
+    try:
+        return datetime(year, day // 100, day % 100, time // 100, time % 100)
+    except ValueError as exc:
+        raise ValueError("Invalid MakeAppx bundle date or time") from exc
 
 
 def digest(data: bytes) -> str:
@@ -68,8 +96,9 @@ def inspect(directory: Path, version: str, commit: str, run_id: str,
         root = ET.fromstring(bundle.read(BUNDLE_MANIFEST))
         identity = root.find("./{*}Identity")
         require(identity is not None and identity.get("Name") == probe.STORE_IDENTITY_NAME
-                and identity.get("Publisher") == probe.STORE_PUBLISHER
-                and identity.get("Version") == version + ".0", "Wrong bundle identity or version")
+                and identity.get("Publisher") == probe.STORE_PUBLISHER, "Wrong bundle identity")
+        bundle_version = identity.get("Version", "")
+        bundle_time(bundle_version)
         rows = root.findall("./{*}Packages/{*}Package")
         require(len(rows) == len(probe.TARGETS), "Expected two application packages")
         application = ET.parse(probe.STORE_MANIFEST).getroot()
@@ -91,7 +120,8 @@ def inspect(directory: Path, version: str, commit: str, run_id: str,
             payloads[arch] = {"msix_sha256": digest(raw), "exe_sha256": digest(exe)}
             executables[arch] = exe
     record = {
-        "version": version, "commit": commit, "run_id": run_id, "bundle": path.name,
+        "version": version, "bundle_version": bundle_version, "commit": commit,
+        "application_commit": commit, "run_id": run_id, "bundle": path.name,
         "sha256": sha, "payloads": payloads, "profile": "release", "signed": False,
         "deployment": "framework-dependent", "features": [],
     }
@@ -106,8 +136,11 @@ def inspect(directory: Path, version: str, commit: str, run_id: str,
     return record
 
 
-def verify_origin(record: dict, bundle: Path) -> None:
-    """Verify the Actions run and the signed subject against the reviewed source."""
+def verify_build(record: dict, bundle: Path) -> None:
+    """Validate the completed build and its attested bundle, including prior inputs."""
+    require(re.fullmatch(r"[1-9][0-9]*", record["run_id"])
+            and re.fullmatch(r"[0-9a-f]{40}", record["commit"])
+            and digest(bundle.read_bytes()) == record["sha256"], "Invalid build reference or digest")
     repo = os.environ["GITHUB_REPOSITORY"]
     run = json.loads(subprocess.check_output(
         ["gh", "api", f"repos/{repo}/actions/runs/{record['run_id']}"], text=True
@@ -117,16 +150,62 @@ def verify_origin(record: dict, bundle: Path) -> None:
             and run.get("head_repository", {}).get("full_name") == repo
             and run.get("event") in {"push", "workflow_dispatch"},
             "Run is incomplete or does not match the approved workflow and source")
-    subprocess.run(["git", "merge-base", "--is-ancestor", record["commit"], "HEAD"], check=True)
-    # Review evidence may be committed later. Source, manifest and build inputs
-    # must continue to match the selected candidate.
-    subprocess.run(["git", "diff", "--quiet", record["commit"], "HEAD", "--",
-                    "apps", "crates", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
-                    "AppxManifest.xml", "version.json", WORKFLOW, "scripts/build-reactor-msix-probe.py"],
-                   check=True)
     subprocess.run(["gh", "attestation", "verify", str(bundle), "--repo", repo,
                     "--signer-workflow", f"github.com/{repo}/{WORKFLOW}",
                     "--source-digest", record["commit"]], check=True)
+
+
+def tag_source(version: str) -> str | None:
+    """Resolve an existing tag as a commit without ever changing it."""
+    require(version == probe.canonical_version(), "Tag version does not match this checkout")
+    ref = f"refs/tags/v{version}"
+    exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", ref], check=False)
+    if exists.returncode == 1:
+        return None
+    exists.check_returncode()
+    return subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"], text=True).strip()
+
+
+def reviewed_application(version: str, revision: str) -> dict:
+    """Only accept the exact two approved packages from the tagged application."""
+    require(re.fullmatch("[0-9a-f]{40}", revision) and version == probe.canonical_version(),
+            "Invalid tagged application reference")
+    subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
+    subprocess.run(["git", "diff", "--quiet", revision, "HEAD", "--", *APPLICATION_INPUTS], check=True)
+    path = release_content.ROOT / "docs/validation" / f"{version}-{revision[:7]}-preflight.json"
+    reviewed = json.loads(path.read_text(encoding="utf-8"))
+    previous = reviewed["candidate"]
+    require(reviewed["applicationCommit"] == previous["commit"] == revision
+            and reviewed["applicationVersion"] == previous["version"] == version
+            and previous["bundle"] == f"{PRODUCT}_{version}.msixbundle"
+            and previous["profile"] == "release" and previous["signed"] is False
+            and previous["features"] == [] and previous["deployment"] == "framework-dependent"
+            and set(previous["payloads"]) == set(probe.TARGETS)
+            and re.fullmatch(r"[1-9][0-9]*", previous["run_id"])
+            and re.fullmatch(r"[a-f0-9]{64}", previous["sha256"]),
+            "The preflight record does not identify this tagged Store release")
+    return previous
+
+
+def bind_tag(record: dict) -> None:
+    """A packaging-only build must preserve all original signed-off input bytes."""
+    source = tag_source(record["version"])
+    if source and source != record["commit"]:
+        original = reviewed_application(record["version"], source)
+        require(record["payloads"] == original["payloads"],
+                "Existing release tag requires the exact reviewed MSIX and executable hashes")
+        record["application_commit"] = source
+        record["repackaged_from"] = original["run_id"]
+
+
+def verify_origin(record: dict, bundle: Path) -> None:
+    """Require provenance for the packaging revision and bind any existing tag."""
+    verify_build(record, bundle)
+    subprocess.run(["git", "merge-base", "--is-ancestor", record["commit"], "HEAD"], check=True)
+    subprocess.run(["git", "diff", "--quiet", record["commit"], "HEAD", "--", *APPLICATION_INPUTS,
+                    WORKFLOW, "scripts/build-reactor-msix-probe.py", "scripts/rebundle_store.py",
+                    "scripts/store_candidate.py"], check=True)
+    bind_tag(record)
 
 
 def main() -> None:
@@ -145,9 +224,15 @@ def main() -> None:
     record = inspect(args.directory, args.version, args.commit, args.run_id, args.sha256, args.downloads)
     if args.verify_origin:
         verify_origin(record, args.directory / record["bundle"])
-    args.record.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    summary = (f"### Inspected WFDiag {args.version} candidate\n\n"
+    write_record(record, args.record)
+
+
+def write_record(record: dict, path: Path) -> None:
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    summary = (f"### Inspected WFDiag {record['version']} candidate\n\n"
                f"- Build run `{record['run_id']}`\n- Source `{record['commit']}`\n"
+               f"- Application source `{record['application_commit']}`\n"
+               f"- Store bundle version `{record['bundle_version']}`\n"
                f"- Unsigned bundle `{record['bundle']}`\n- SHA-256 `{record['sha256']}`\n")
     print(summary)
     if file := os.getenv("GITHUB_STEP_SUMMARY"):
@@ -158,6 +243,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError,
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, ET.ParseError,
             subprocess.CalledProcessError, probe.ProbeBuildError) as error:
         sys.exit(str(error))

@@ -762,9 +762,10 @@ def pack_bundle(makeappx: Path, packages_dir: Path, bundle: Path) -> None:
     run_command(
         [
             str(makeappx),
+            # MakeAppx gives the outer bundle a date-based version. This is
+            # the sequence used by existing Store installations. The two
+            # application packages still use the version from version.json.
             "bundle",
-            "/bv",
-            canonical_version() + ".0",
             "/d",
             windows_path(packages_dir),
             "/p",

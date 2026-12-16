@@ -12,6 +12,11 @@ on:
         description: 'Candidate version (X.Y.Z, defaults to version.json)'
         required: false
         type: string
+      repackage:
+        description: 'Rebundle the exact MSIX files approved for the current tag, with a fresh Store bundle version'
+        required: false
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,6 +41,7 @@ jobs:
   # Build x64 executable
   # =============================================================================
   build-x64:
+    if: inputs.repackage != true
     runs-on: windows-latest
     env:
       __COMPAT_LAYER: RunAsInvoker
@@ -92,6 +98,7 @@ jobs:
   # Build ARM64 executable
   # =============================================================================
   build-arm64:
+    if: inputs.repackage != true
     runs-on: windows-latest
     env:
       __COMPAT_LAYER: RunAsInvoker
@@ -266,12 +273,62 @@ jobs:
           path: candidate.json
           if-no-files-found: error
 
+  repackage:
+    if: inputs.repackage == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify the tagged payloads and replace only the outer bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          python scripts/check-version-sync.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python scripts/release_content.py check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python scripts/rebundle_store.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-x64
+          path: artifacts/x64/wfdiag.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-arm64
+          path: artifacts/arm64/wfdiag.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msixbundle-unsigned
+          path: msix-build/*.msixbundle
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-record
+          path: candidate.json
+          if-no-files-found: error
+
   # =============================================================================
   # Generate Attestations for all artifacts
   # =============================================================================
   attest-artifacts:
-    needs: [build-x64, build-arm64, create-msix-bundle]
-    if: needs.build-x64.result == 'success' && needs.build-arm64.result == 'success' && needs.create-msix-bundle.result == 'success'
+    needs: [build-x64, build-arm64, create-msix-bundle, repackage]
+    if: >-
+      !cancelled() &&
+      ((inputs.repackage != true && needs.build-x64.result == 'success' &&
+        needs.build-arm64.result == 'success' && needs.create-msix-bundle.result == 'success') ||
+       (inputs.repackage == true && needs.repackage.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       id-token: write
