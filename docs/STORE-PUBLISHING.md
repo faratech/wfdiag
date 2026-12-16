@@ -19,15 +19,17 @@ A separate workflow verifies the reviewed candidate and handles one selected ope
 
 ### Deployment protection
 
-Configure the environment for the selected operation in repository settings before running it. A held certification uses only `store-certification`. Configure the other two before their respective operations. For each environment, choose required reviewers and allow only the exact branch `main`. Restrict the credentials to the environments that use them. Avoid repository-level fallback copies. Confirm the selected people can review that operation and that their accounts have access to the right product and audience.
+A held submission runs on the exact `main` branch in `store-certification`. The operator chooses the version, the attested candidate and the `certify` operation. The repository does not require a second GitHub review for that operation or for general status checks. Leave the required-reviewer list empty on this environment for unattended submission. Microsoft still performs certification and holds distribution for a separate release decision.
+
+Configure required reviewers on `store-flight` and `public-release` before using them. All environments must permit only `main`. Restrict credentials to the environments that use them. Avoid repository-level fallback copies.
 
 | Environment | Approved use |
 | --- | --- |
 | `store-flight` | Restricted flight and its status |
-| `store-certification` | Held general certification, general status and the separate submission inspection or cancellation workflow |
-| `public-release` | Publication checks, release announcement, listing operations and draft migration. Only the announcement uses the optional `WINGET_TOKEN`. |
+| `store-certification` | Held general certification, general status and read-only submission inspection |
+| `public-release` | Publication checks, release announcement, listing operations, draft migration and explicit submission cancellation. Only the announcement uses the optional `WINGET_TOKEN`. |
 
-Run `python3 scripts/check_store_environment.py` with the GitHub CLI to inspect all three. The reusable check reads [environment rules](https://docs.github.com/en/rest/deployments/environments#get-an-environment) and [deployment branch policies](https://docs.github.com/en/rest/deployments/branch-policies#list-deployment-branch-policies) before a job requests its environment. Missing rules, absent reviewers, tag permissions, wildcard branches and API failures stop the live job. Reviewers must still check the actual authorization and credential scope. The check cannot inspect secrets or choose reviewers.
+Run `python3 scripts/check_store_environment.py` with the GitHub CLI to inspect all three. The reusable check reads [environment rules](https://docs.github.com/en/rest/deployments/environments#get-an-environment) and [deployment branch policies](https://docs.github.com/en/rest/deployments/branch-policies#list-deployment-branch-policies) before a job requests its environment. Missing environments, invalid branch rules, tag permissions and API failures stop the live job. Missing reviewers also stop operations in the two reviewed environments. The check cannot inspect secrets or choose reviewers.
 
 The build, offline rehearsal and `verify` operation do not require production access. Release and announcement jobs use the same protected environment and may each require approval.
 

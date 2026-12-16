@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - name: Check reviewers and branch rules before requesting a deployment
+      - name: Check branch restrictions and applicable reviewer rules
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}

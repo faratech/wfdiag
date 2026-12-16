@@ -34,6 +34,32 @@ class EnvironmentTests(unittest.TestCase):
         self.rules["protection_rules"][0]["reviewers"][0]["type"] = "User"
         self.verify()
 
+    def test_held_certification_accepts_main_without_a_reviewer(self):
+        self.name = self.rules["name"] = "store-certification"
+        self.rules["protection_rules"] = [{"type": "branch_policy"}]
+        self.verify()
+        for policy in (None, {"protected_branches": True, "custom_branch_policies": False}):
+            with self.subTest(policy), self.assertRaises(ValueError):
+                self.verify({**self.rules, "deployment_branch_policy":policy})
+        for pattern in ({"type": "tag", "name": "main"}, {"type": "branch", "name": "*"},
+                        {"type": "branch", "name": "release"}, {"name": "main"}):
+            with self.subTest(pattern), self.assertRaises(ValueError):
+                self.verify(patterns={"total_count": 1, "branch_policies": [pattern]})
+        with self.assertRaises(ValueError):
+            self.verify(patterns={**self.patterns, "total_count": 2})
+        with self.assertRaises(ValueError):
+            self.verify({**self.rules, "protection_rules": None})
+
+    def test_distribution_and_cancellation_still_require_reviewers(self):
+        for name in ["store-flight", "public-release"]:
+            self.name = self.rules["name"] = name
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "reviewer"):
+                self.verify({**self.rules, "protection_rules": [{"type": "branch_policy"}]})
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        source = (workflows / "check-store-submission.yml").read_text()
+        self.assertIn("inputs.cancel_submission && 'public-release' || 'store-certification'", source)
+        self.assertIn("environment: ${{ needs.protections.outputs.target }}", source)
+
     def test_unprotected_or_unverifiable_environments_block(self):
         for patch_data in [
             {"name": "another"}, {"protection_rules": None}, {"protection_rules": []},

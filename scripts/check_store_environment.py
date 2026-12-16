@@ -50,7 +50,13 @@ def check(repository, name, read=github_get):
     if metadata.get("name") != name:
         raise ValueError("GitHub returned the wrong environment.")
     rules = metadata.get("protection_rules")
-    if not isinstance(rules, list) or not any(map(reviewer_present, rules)):
+    if not isinstance(rules, list):
+        raise ValueError("GitHub did not report environment protection rules.")
+    has_review = any(map(reviewer_present, rules))
+    # Certification uses a deliberate dispatch and Partner Center's manual
+    # publication hold. Only distribution and destructive operations require
+    # a second GitHub reviewer. All jobs still need the exact main policy.
+    if name != "store-certification" and not has_review:
         raise ValueError("Configure a required reviewer or team.")
     policy = metadata.get("deployment_branch_policy")
     if (not isinstance(policy, dict)
@@ -64,6 +70,7 @@ def check(repository, name, read=github_get):
             or not isinstance(patterns[0], dict)
             or patterns[0].get("type") != "branch" or patterns[0].get("name") != "main"):
         raise ValueError("The only deployment policy must be the exact main branch, without tag rules.")
+    return has_review
 
 
 def main():
@@ -74,12 +81,13 @@ def main():
     failed = False
     for name in (options.environment,) if options.environment else ENVIRONMENTS:
         try:
-            check(options.repository, name)
+            has_review = check(options.repository, name)
         except ValueError as exc:
             print(f"{name} blocked. {exc}", file=sys.stderr)
             failed = True
         else:
-            print(f"{name} has required reviewers and permits only the main branch.")
+            review = "required reviewers" if has_review else "no additional GitHub review"
+            print(f"{name} permits only the main branch with {review}.")
     return int(failed)
 
 

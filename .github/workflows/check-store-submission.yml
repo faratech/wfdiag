@@ -27,12 +27,13 @@ jobs:
       actions: read
     uses: ./.github/workflows/store-environment.yml
     with:
-      target: store-certification
+      # Keep the destructive operation behind a reviewed environment.
+      target: ${{ inputs.cancel_submission && 'public-release' || 'store-certification' }}
 
   check-submission:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.protections.outputs.target != ''
     needs: protections
-    environment: store-certification
+    environment: ${{ needs.protections.outputs.target }}
     runs-on: ubuntu-latest
     steps:
       - name: Query Partner Center submission status
