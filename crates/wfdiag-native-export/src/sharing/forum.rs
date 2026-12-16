@@ -403,11 +403,7 @@ fn shareable_change(
         (ChangeKind::Resolved, IssueStatus::Ok) if case.can_verify(id) => "Verified clear",
         _ => return None,
     };
-    let sources = if id == wfdiag_native_issues::windows_image::RULE {
-        case.insights.image_health.sources()
-    } else {
-        rule.source_tasks
-    };
+    let sources = case.evidence_sources(id);
     if let Some(c) = coverage
         && (!sources
             .iter()

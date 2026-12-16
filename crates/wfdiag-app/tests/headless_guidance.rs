@@ -1973,6 +1973,13 @@ fn check_deep_timeout(h: &Harness) {
     use wfdiag_native_issues::windows_image::DEEP;
     let s = h.service.snapshot();
     let overview = s.scan_overview.as_deref().unwrap();
+    let image = s
+        .guidance
+        .conclusions
+        .iter()
+        .find(|r| r.issue_id == wfdiag_native_issues::windows_image::RULE)
+        .unwrap();
+    assert_eq!(image.sources(), [DEEP]);
     assert_eq!(overview.timed_out, 1);
     assert_eq!(overview.failed, 0);
     assert_eq!(overview.retry_tasks, [DEEP]);
@@ -2084,5 +2091,84 @@ fn deep_image_results_survive_quick_rechecks_and_are_shared_without_raw_output()
     let original = store.load_scan(&id).unwrap();
     assert!(original.results[DEEP].output.contains("Corrupted"));
     assert!(original.case.unwrap().insights.image_health.deep_verified());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_changed_quick_image_flag_cannot_leave_a_stale_repair_when_deep_is_missing() {
+    use wfdiag_native_issues::{
+        IssueStatus,
+        windows_image::{DEEP, QUICK, RULE},
+    };
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&[QUICK, DEEP]);
+    mocks
+        .executor
+        .script(QUICK, TaskScript::ok(r#"{"status":"Repairable"}"#));
+    mocks.executor.script(DEEP, TaskScript::failed("timeout"));
+    let mut h = boot_with("image_changed_flag", mocks);
+    let image = |h: &Harness| {
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .find(|i| i.id == RULE)
+            .unwrap()
+            .clone()
+    };
+    let details = |h: &Harness| {
+        h.service
+            .snapshot()
+            .guidance
+            .conclusions
+            .iter()
+            .find(|i| i.issue_id == RULE)
+            .unwrap()
+            .clone()
+    };
+    scan(
+        &mut h,
+        AppCommand::StartScan {
+            kind: ScanKind::Full,
+        },
+    );
+    assert_eq!(image(&h).status, IssueStatus::Detected);
+    assert!(image(&h).remediation.is_some());
+    h.mocks
+        .executor
+        .script(QUICK, TaskScript::ok(r#"{"status":"Healthy"}"#));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec![QUICK.into()],
+        },
+    );
+    let verdict = image(&h);
+    assert_eq!(verdict.status, IssueStatus::Unknown);
+    assert!(verdict.remediation.is_none());
+    assert_eq!(details(&h).reason, verdict.description);
+    assert_eq!(details(&h).sources(), [DEEP]);
+    h.mocks
+        .executor
+        .script(DEEP, TaskScript::ok(r#"{"status":"Repairable"}"#));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec![DEEP.into()],
+        },
+    );
+    assert_eq!(image(&h).status, IssueStatus::Detected);
+    assert_eq!(details(&h).sources(), [DEEP]);
+    h.mocks
+        .executor
+        .script(QUICK, TaskScript::ok(r#"{"status":"NonRepairable"}"#));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec![QUICK.into()],
+        },
+    );
+    assert!(image(&h).remediation.is_none());
+    assert_eq!(details(&h).sources(), [QUICK, DEEP]);
     h.shutdown(Duration::from_secs(2));
 }

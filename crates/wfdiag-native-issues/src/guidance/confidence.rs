@@ -30,6 +30,7 @@ pub struct Conclusion {
     pub title: String,
     pub confidence: Confidence,
     pub reason: String,
+    sources: &'static [&'static str],
     pub critical: bool,
 }
 
@@ -42,11 +43,8 @@ impl Conclusion {
     }
 
     #[must_use]
-    pub fn sources(&self) -> &'static [&'static str] {
-        catalog()
-            .iter()
-            .find(|s| s.id == self.issue_id)
-            .map_or(&[], |s| s.source_tasks)
+    pub const fn sources(&self) -> &'static [&'static str] {
+        self.sources
     }
 }
 
@@ -94,6 +92,20 @@ fn missing_reason(gap: CheckGap) -> &'static str {
 }
 
 impl Case {
+    /// Resolve optional sources from the same evidence as the verdict.
+    /// The catalog alone describes only the normal, quick image check.
+    #[must_use]
+    pub fn evidence_sources(&self, id: &str) -> &'static [&'static str] {
+        if id == crate::windows_image::RULE {
+            self.insights.image_health.sources()
+        } else {
+            catalog()
+                .iter()
+                .find(|s| s.id == id)
+                .map_or(&[], |s| s.source_tasks)
+        }
+    }
+
     /// The first applicable relationship is a hypothesis, even when both
     /// observations are verified. Shared sources must also match the symptom.
     #[must_use]
@@ -157,6 +169,7 @@ impl Case {
                 continue;
             }
             rows.push(Conclusion {
+                sources: self.evidence_sources(&item.issue_id),
                 issue_id: item.issue_id.clone(),
                 title: item.title.clone(),
                 confidence: confidence(&item.issue_id, IssueStatus::Detected),
@@ -170,6 +183,7 @@ impl Case {
             }
             if let Some(spec) = catalog().iter().find(|s| s.id == id) {
                 rows.push(Conclusion {
+                    sources: self.evidence_sources(id),
                     issue_id: id.clone(),
                     title: spec.ok_title.into(),
                     confidence: Confidence::Missing,

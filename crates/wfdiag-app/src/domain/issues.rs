@@ -25,6 +25,16 @@ pub(crate) fn preserve_unchecked_verdicts(
     // every task-backed verdict. Source-less checks such as the temporary-file
     // count can change on regular requests. Checklists disable sampling.
     for issue in incoming {
+        // A fresh value can *remove* itself from the decisive sources.
+        // In particular, when a quick corruption flag disappears and the
+        // deep check timed out, the new verdict names only the deep check.
+        if issue.id == wfdiag_native_issues::windows_image::RULE
+            && rechecked
+                .iter()
+                .any(|id| wfdiag_native_issues::windows_image::VERIFICATION.contains(&id.as_str()))
+        {
+            continue;
+        }
         if let Some(sources) = &issue.source_tasks
             && !sources.is_empty()
             && !sources.iter().any(|id| rechecked.contains(id))

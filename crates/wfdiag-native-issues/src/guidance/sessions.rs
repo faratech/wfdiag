@@ -678,19 +678,13 @@ impl Case {
         if id == crate::windows_image::RULE && !self.insights.image_health.deep_verified() {
             return false;
         }
-        let Some(rule) = crate::catalog().iter().find(|spec| spec.id == id) else {
+        if !crate::catalog().iter().any(|spec| spec.id == id) {
             return false;
-        };
+        }
         self.rules
             .iter()
             .any(|s| s.id == id && s.status == IssueStatus::Ok)
-            && (if id == crate::windows_image::RULE {
-                self.insights.image_health.sources()
-            } else {
-                rule.source_tasks
-            })
-            .iter()
-            .all(|task| {
+            && self.evidence_sources(id).iter().all(|task| {
                 self.rechecks
                     .iter()
                     .rev()
