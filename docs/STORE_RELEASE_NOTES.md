@@ -8,7 +8,10 @@
 - Keep one scan and its rechecks out of History, delete one session or compare against a known-good scan.
 - Review WindowsForum checklists before running them. Preview what you share and include only the steps and results you choose.
 - Read a built-in explanation offline, even when an AI account is connected. You can review a separate request and its destination before sending it.
-- Rechecks and summaries now distinguish a verified result from an earlier success that could not be confirmed again.
+- See elapsed time and which check is taking the longest. Retry incomplete checks without repeating successful ones. Stopping a scan keeps your previous results.
+- PC health distinguishes the quick Windows image check from the deep scan and explains when the results disagree.
+- History shows how many saved scans could not be opened. Use Verify saved scans to refresh the list after restoring files. Your original scans stay unchanged.
+- Rechecks and summaries distinguish a verified result from an earlier success that could not be confirmed again.
 
 ---
 

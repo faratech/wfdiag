@@ -39,6 +39,8 @@ For one program, choose **Troubleshoot this app** from its process details or fr
 
 A helper can send you a **WindowsForum checklist** such as `WFDIAG/1 os_info,performance`. Review the requested checks and choose what to run. **Keep the next scan out of History** also covers its rechecks. You decide separately whether to share the results.
 
+If a scan seems stuck, check the elapsed time and the longest running check. After it finishes, retry incomplete checks without repeating successful ones. If a restored scan is missing, open **History** and choose **Verify saved scans** to refresh the list without changing the files.
+
 See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
 
 ### **Optional AI Assistant** 🧠
@@ -173,6 +175,8 @@ testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 ## 🔄 Version History
 
 ### **v2.6.3 (Current) - Release candidate**
+- See which check is taking the longest and retry timeouts. PC health distinguishes a quick Windows image flag from a deep scan result.
+- See how many saved scans could not be opened and refresh the History list after restoring files.
 - Find a guide using your own words. See the evidence age and one next action for your symptom in Simplified PC health.
 - Read a built-in explanation offline even when AI is connected. Review the provider, model and destination before asking AI.
 - Open the matching recorder and return to the original session without starting a capture automatically.

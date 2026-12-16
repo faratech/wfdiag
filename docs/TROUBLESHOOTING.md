@@ -42,6 +42,12 @@ With AI enabled, **Review app summary for AI** shows the question before you app
 
 A saved checklist reopens for review. Its list reflects the checks that ran. Use **Review this checklist again** to approve a fresh connection test. For version 1, separate IDs with commas and use no spaces after the commas. Remove duplicate or unrecognized IDs before trying again.
 
+## When a scan takes several minutes
+
+The percentage counts finished checks. **Elapsed** shows how long the entire scan has run. **Longest running check** names the oldest check still in progress and shows how long it has been active. A separate percentage beside DISM is Windows' progress through the image scan. It can pause while Windows examines a large set of files.
+
+**Stop scan** prevents queued checks from starting. WFDiag asks the deep image check to stop and waits for active work to finish. The previous results remain available. To keep the new results, let the scan finish and retry just the checks that need attention.
+
 ## Fill in a missing check
 
 Use the question above the results to decide what to check next. **Stay offline** dismisses the optional internet test for this session. Approving **Test connection once** pings the router, attempts connections to 1.1.1.1 and 8.8.8.8 on port 443, and looks up www.msftconnecttest.com. The test sends no diagnostic report. It gives no permission for later scans or assistant tools. To allow the same check in future scans, use **Connectivity tests during scans** in Settings.
@@ -61,6 +67,24 @@ For printer, audio or Bluetooth problems, choose the **Affected device** when se
 - **Needs evidence** explains why the conclusion is uncertain. A task may be unavailable, blocked by permissions or incomplete.
 
 Select a health area to rerun its source checks. The other results stay in place. **Results** opens the individual tasks, including their raw output and errors. Review these locally before deciding what to share.
+
+### What the counts mean
+
+Each requested task appears once in the counts. A guide leaves out unrelated tasks.
+
+| Result | What to do |
+| --- | --- |
+| Collected | Open **Results** to see the measurement. The PC may still have a finding. |
+| Failed | Review the task error. Choose **Retry incomplete check** to repeat a failed measurement. |
+| Timed out | Windows took too long to answer. Retry the individual check when the PC is less busy. |
+| Skipped | Check availability and permissions. You can leave optional network tests off. |
+| Inconclusive | The check returned incomplete data. Look for a suggested follow-up before drawing a conclusion. |
+
+When several checks need another attempt, the retry button shows how many can run with current permissions. A one-time connection approval expires after that test. Other results remain in place.
+
+### Windows image health
+
+The quick image check looks for an existing corruption flag. The deep check examines the Windows component store and can take several minutes. Neither check repairs Windows. If a deep result reports damage, a quick check with no flag cannot clear it. If the quick check reports damage and a deep scan finds none, recheck both before deciding on a repair. If the deep scan times out, image health can remain unverified even when there is no quick flag. **Advanced** links each finding to its evidence.
 
 ### Find a problem by time
 
@@ -84,7 +108,7 @@ Windows Update checks the System and Operational logs over a 30-day window. A la
 4. If a restart is needed, save your work and restart Windows. On a later boot, **Recheck after restart** offers the relevant checks from a retained session. You can defer the reminder. The app never repeats a repair as part of this follow-up. A passing check on the same boot can show that connectivity returned while a restart is still pending. Missing boot evidence leaves the restart unverified.
 5. Try the original task again. Choose **Mark symptom resolved** only when the problem is gone. You can reopen the symptom later. If the problem persists, review the timeline and previous attempts before repeating a change.
 
-**Last recheck** distinguishes collected, failed, skipped and inconclusive tasks. A failed reading can display its previous value and timestamp. Treat that reading as historical. Use **Retry disk check** or the corresponding retry button for fresh evidence. Only comparable checks can show a recovery.
+**Last recheck** distinguishes collected, failed, timed out, skipped and inconclusive tasks. A failed reading can display its previous value and timestamp. Treat that reading as historical. Use **Retry disk check** or the corresponding retry button for fresh evidence. Only comparable checks can show a recovery.
 
 **Did that help?** records how the original task went after the last recheck. Choose **Fixed**, **Better**, **Same**, **Worse**, **Came back** or **Haven’t tried yet**. View dated answers in **Sessions**. The answer leaves the measured result and any pending restart intact. You can mark the session resolved separately. **Came back** reopens a previously resolved symptom. Review the suggested observation before repeating a change.
 
@@ -97,6 +121,12 @@ With automatic saving and retention enabled, select **Keep the next scan out of 
 In **History**, select the session, choose **Delete this session** and confirm its timestamp. **Cancel deletion** keeps it. Deleting a known-good scan removes its reference and prompts you to choose a replacement. Deleting the active session leaves its diagnostic results visible in this window. Other saved sessions, including information already copied into a separate resumed session, remain intact.
 
 These controls affect local History. They leave exported files, clipboard copies, previously sent messages and the action audit log alone.
+
+### When a saved scan is missing
+
+Open **History** and check the available and unreadable counts. **Verify saved scans** reads the original files again and refreshes the list, even after you restore a file with its original date. It leaves the saved scans, labels, tags and notes unchanged. **Cancel verification** stops after the current file and keeps the previous list.
+
+If a scan still cannot be opened, try the Windows account that saved it. Verification cannot repair corrupted data or decrypt another account's scans. **Clear history** permanently removes both available and unreadable records. Check both counts before confirming. **Cancel** is the default.
 
 ## Compare with a working PC state
 
