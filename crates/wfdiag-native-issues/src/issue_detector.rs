@@ -715,20 +715,7 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_dism_corruption(ctx: &DetectCtx) -> Option<Detection> {
-    let dism = task_object(ctx, "dism_health")?;
-    let status = dism["status"].as_str().unwrap_or("");
-    if status.eq_ignore_ascii_case("corrupted") {
-        return Some(Detection::with_severity(
-            "The Windows component store is corrupted.".to_string(),
-            IssueSeverity::Critical,
-        ));
-    }
-    if status.eq_ignore_ascii_case("repairable") || dism["repairable"].as_bool() == Some(true) {
-        return Some(Detection::new(
-            "The Windows component store has repairable corruption.",
-        ));
-    }
-    None
+    crate::windows_image::ImageHealth::read(ctx).detection()
 }
 
 /// The remediations `bsod_recent` may select; mirrors its spec.

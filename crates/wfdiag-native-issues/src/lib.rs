@@ -23,6 +23,7 @@ pub mod overview;
 pub mod projection;
 mod remediation;
 mod runtime;
+pub mod windows_image;
 /// UTC timestamps, re-exported from `wfdiag-native-core` where the
 /// implementation now lives. Kept as a module because `issue_catalog.rs`,
 /// `issue_detector.rs` and both shells spell it `…::timestamp::Timestamp`.

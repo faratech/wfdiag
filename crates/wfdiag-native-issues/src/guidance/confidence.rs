@@ -98,6 +98,9 @@ impl Case {
     /// observations are verified. Shared sources must also match the symptom.
     #[must_use]
     pub fn evidence_reason(&self, id: &str) -> String {
+        if id == crate::windows_image::RULE && self.insights.image_health.attempted() {
+            return self.insights.image_health.description();
+        }
         let guidance = explain(id);
         let description = match confidence(id, IssueStatus::Detected) {
             Confidence::Possible
@@ -170,7 +173,13 @@ impl Case {
                     issue_id: id.clone(),
                     title: spec.ok_title.into(),
                     confidence: Confidence::Missing,
-                    reason: missing_reason(*gap).into(),
+                    reason: if id == crate::windows_image::RULE
+                        && self.insights.image_health.attempted()
+                    {
+                        self.insights.image_health.description()
+                    } else {
+                        missing_reason(*gap).into()
+                    },
                     critical: false,
                 });
             }

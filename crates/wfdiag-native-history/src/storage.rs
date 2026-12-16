@@ -621,7 +621,13 @@ impl ScanStorage {
             let Ok(mut scan) = self.load_scan(&row.id) else {
                 continue;
             };
-            if let Some(case) = scan.case.take().filter(|c| c.session_id == scan.id) {
+            if let Some(mut case) = scan.case.take().filter(|c| c.session_id == scan.id) {
+                case.recover_image_evidence(&DetectCtx {
+                    results: &scan.results,
+                    now: scan.timestamp,
+                    temp_file_count: None,
+                    parsed_cache: std::cell::RefCell::default(),
+                });
                 recent.push(*case);
             } else {
                 recent.push(Self::original_case(scan));
@@ -1827,6 +1833,42 @@ mod tests {
         let rows = storage.list_scans().unwrap();
         assert_eq!(rows.len(), 2);
         assert_ne!(rows[0].id, rows[1].id);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_case_health_is_recovered_from_the_saved_deep_scan_in_memory_only() {
+        use wfdiag_native_issues::{
+            IssueStatus,
+            windows_image::{DEEP, QUICK, RULE},
+        };
+        let (dir, storage) = index_fixture("dism_legacy", 30);
+        let mut scan = scan(
+            "earlier",
+            vec![(QUICK, result(true, r#"{"status":"Healthy"}"#))],
+        );
+        let mut case = ScanStorage::original_case(scan.clone());
+        case.insights.image_health = wfdiag_native_issues::windows_image::ImageHealth::default();
+        assert!(
+            case.rules
+                .iter()
+                .any(|r| r.id == RULE && r.status == IssueStatus::Ok)
+        );
+        case.note = "same note".into();
+        scan.case = Some(Box::new(case));
+        scan.results
+            .insert(DEEP.into(), result(true, r#"{"status":"Corrupted"}"#));
+        storage.save_scan(&scan).unwrap();
+        let raw = fs::read(dir.join("earlier.enc")).unwrap();
+        let recent = storage.recent_cases().unwrap();
+        assert!(
+            recent[0]
+                .rules
+                .iter()
+                .any(|r| r.id == RULE && r.status == IssueStatus::Detected)
+        );
+        assert_eq!(recent[0].note, "same note");
+        assert_eq!(fs::read(dir.join("earlier.enc")).unwrap(), raw);
         let _ = fs::remove_dir_all(dir);
     }
 

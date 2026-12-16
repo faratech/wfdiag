@@ -134,8 +134,15 @@ impl Coverage {
     }
 }
 
-fn relevant<'a>(source: &'a str, rules: &'a [RuleState]) -> impl Iterator<Item = &'a RuleState> {
+fn relevant<'a>(
+    source: &'a str,
+    rules: &'a [RuleState],
+    image: crate::windows_image::ImageHealth,
+) -> impl Iterator<Item = &'a RuleState> {
     rules.iter().filter(move |rule| {
+        if rule.id == crate::windows_image::RULE {
+            return source == image.primary();
+        }
         catalog()
             .iter()
             .any(|spec| spec.id == rule.id && spec.source_tasks == [source])
@@ -174,7 +181,7 @@ fn reading(
         .take(3)
         .map(|item| format!("{} · {}", item.key, item.value))
         .collect();
-    let states: Vec<_> = relevant(source, rules)
+    let states: Vec<_> = relevant(source, rules, insights.image_health)
         .filter(|r| known(r))
         .map(|rule| (rule.id.clone(), rule.status))
         .collect();
@@ -195,7 +202,8 @@ impl Case {
         let mut collected = Vec::new();
         for task in std::mem::take(&mut coverage.collected) {
             let current = reading(&task, at, &self.rules, &self.insights);
-            let undecided = relevant(&task, &self.rules).any(|r| !known(r));
+            let undecided =
+                relevant(&task, &self.rules, self.insights.image_health).any(|r| !known(r));
             if let Some(row) = current {
                 if self.last_readings.iter().any(|old| {
                     old.source == task
@@ -233,6 +241,7 @@ impl Case {
         let mut sources: Vec<&str> = catalog()
             .iter()
             .flat_map(|spec| spec.source_tasks.iter().copied())
+            .chain([self.insights.image_health.primary()])
             .chain(self.insights.observations.iter().map(|o| o.source.as_str()))
             .filter(|id| !id.is_empty())
             .collect();

@@ -1121,30 +1121,15 @@ impl NativeDiagnostics {
         if output.status.success() {
             let output_str = wfdiag_native_core::security::decode_windows_output(&output.stdout);
 
-            // Parse DISM output
-            let mut health_info = json!({
-                "raw_output": output_str.clone(),
-                "status": "Unknown",
-                "repairable": false,
+            let (status, repairable, message) =
+                wfdiag_native_issues::windows_image::parse_health_output(&output_str);
+            Ok(json!({
+                "raw_output": output_str,
+                "status": status,
+                "repairable": repairable,
+                "message": message,
                 "check": label
-            });
-
-            // Check for common DISM responses
-            if output_str.contains("No component store corruption detected") {
-                health_info["status"] = json!("Healthy");
-                health_info["message"] = json!("No component store corruption detected");
-                health_info["repairable"] = json!(false);
-            } else if output_str.contains("The component store is repairable") {
-                health_info["status"] = json!("Repairable");
-                health_info["message"] = json!("The component store is repairable");
-                health_info["repairable"] = json!(true);
-            } else if output_str.contains("The component store is corrupted") {
-                health_info["status"] = json!("Corrupted");
-                health_info["message"] = json!("The component store is corrupted");
-                health_info["repairable"] = json!(true);
-            }
-
-            Ok(health_info)
+            }))
         } else {
             let error_str = wfdiag_native_core::security::decode_windows_output(&output.stderr);
             Err(anyhow::anyhow!("DISM {label} failed: {error_str}"))

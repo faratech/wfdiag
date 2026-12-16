@@ -38,6 +38,9 @@ pub struct Observation {
 /// Only the local UI and an explicitly private report may display them.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Insights {
+    /// Bounded flags only, including for a deep check without `CheckHealth`.
+    #[serde(default)]
+    pub image_health: crate::windows_image::ImageHealth,
     #[serde(default)]
     pub focus: super::FocusEvidence,
     #[serde(default)]
@@ -107,9 +110,17 @@ impl Insights {
     #[must_use]
     pub fn collect(ctx: &DetectCtx<'_>) -> Self {
         let mut out = Self {
+            image_health: crate::windows_image::ImageHealth::read(ctx),
             focus: super::FocusEvidence::collect(ctx),
             ..Self::default()
         };
+        if out.image_health.attempted() {
+            out.detail(
+                Symptom::Update,
+                "Windows image health",
+                out.image_health.description(),
+            );
+        }
         if let Some(rows) = ctx.cached_task_json("logical_disk") {
             for disk in entries(&rows).iter().take(16) {
                 if let (Some((drive, percent)), Some(free)) =

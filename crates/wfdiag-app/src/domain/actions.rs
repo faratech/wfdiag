@@ -147,6 +147,17 @@ pub struct PendingVerification {
     pub evidence_ready: bool,
 }
 
+fn verification_sources(issue: &Issue) -> Vec<String> {
+    if issue.id == wfdiag_native_issues::windows_image::RULE {
+        wfdiag_native_issues::windows_image::VERIFICATION
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    } else {
+        issue.source_tasks.clone().unwrap_or_default()
+    }
+}
+
 /// Arm a verification: remember what the run fixed and which tasks decide
 /// whether the fixes held.
 #[must_use]
@@ -164,12 +175,7 @@ pub fn arm_verification(
     let known: std::collections::HashMap<&str, Vec<String>> = issues
         .iter()
         .filter(|issue| issue_ids.contains(&issue.id))
-        .map(|issue| {
-            (
-                issue.id.as_str(),
-                issue.source_tasks.iter().flatten().cloned().collect(),
-            )
-        })
+        .map(|issue| (issue.id.as_str(), verification_sources(issue)))
         .collect();
     let issue_tasks = issue_ids
         .iter()
@@ -192,9 +198,9 @@ pub fn arm_verification(
 pub fn verification_tasks(issue_ids: &[String], issues: &[Issue]) -> Vec<String> {
     let mut tasks: Vec<String> = Vec::new();
     for issue in issues.iter().filter(|issue| issue_ids.contains(&issue.id)) {
-        for task in issue.source_tasks.iter().flatten() {
-            if !tasks.contains(task) {
-                tasks.push(task.clone());
+        for task in verification_sources(issue) {
+            if !tasks.contains(&task) {
+                tasks.push(task);
             }
         }
     }
@@ -604,6 +610,52 @@ mod tests {
                 ],
             )
         );
+    }
+
+    #[test]
+    fn a_quick_image_flag_alone_cannot_verify_a_repair() {
+        use wfdiag_native_issues::{
+            DetectCtx, TaskResult, Timestamp,
+            windows_image::{DEEP, QUICK, RULE},
+        };
+        let collect = |deep: Option<&str>| {
+            let mut results = std::collections::HashMap::new();
+            for (id, state) in [(QUICK, Some("Healthy")), (DEEP, deep)] {
+                if let Some(status) = state {
+                    results.insert(
+                        id.to_owned(),
+                        TaskResult {
+                            success: true,
+                            output: serde_json::json!({"status":status}).to_string(),
+                            error: None,
+                            duration_ms: 1,
+                        },
+                    );
+                }
+            }
+            wfdiag_native_issues::detect_all_with(
+                &DetectCtx {
+                    results: &results,
+                    now: Timestamp::from_secs(123),
+                    temp_file_count: None,
+                    parsed_cache: std::cell::RefCell::default(),
+                },
+                &|_| None,
+            )
+        };
+        let prior = collect(Some("Repairable"));
+        let ids = vec![RULE.to_owned()];
+        let tasks = verification_tasks(&ids, &prior);
+        assert_eq!(tasks, [QUICK, DEEP]);
+        let short = arm_verification("short".into(), &ids, &prior, vec![QUICK.into()], true);
+        let full = arm_verification("full".into(), &ids, &prior, tasks, true);
+        assert_eq!(verification_result(&short, &collect(None)).2, ids);
+        assert_eq!(verification_result(&full, &collect(Some("Unknown"))).2, ids);
+        assert_eq!(
+            verification_result(&full, &collect(Some("Corrupted"))).1,
+            ids
+        );
+        assert_eq!(verification_result(&full, &collect(Some("Healthy"))).0, ids);
     }
 
     #[test]

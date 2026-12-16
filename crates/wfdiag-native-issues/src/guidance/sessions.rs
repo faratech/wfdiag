@@ -275,6 +275,63 @@ impl Case {
             "WindowsForum checklist"
         }
     }
+    /// Project a pre-2.6.3 image check from the original scan without
+    /// rewriting History. A later recheck may have superseded those raw
+    /// values. In that case do not guess which reading was authoritative.
+    pub fn recover_image_evidence(&mut self, ctx: &crate::DetectCtx<'_>) {
+        if self.insights.image_health.attempted() {
+            return;
+        }
+        let image = crate::windows_image::ImageHealth::read(ctx);
+        if !image.attempted() {
+            return;
+        }
+        let newer = self.rechecks.iter().any(|row| {
+            row.coverage.as_ref().is_none_or(|c| {
+                c.collected
+                    .iter()
+                    .chain(c.retryable())
+                    .chain(&c.skipped)
+                    .any(|id| crate::windows_image::VERIFICATION.contains(&id.as_str()))
+            })
+        });
+        let Some(rule) = self
+            .rules
+            .iter_mut()
+            .find(|r| r.id == crate::windows_image::RULE)
+        else {
+            return;
+        };
+        if newer {
+            // Prior releases could declare a clear image using CheckHealth
+            // alone. Keep positive flags, but withdraw any unsupported clear.
+            if rule.status == IssueStatus::Ok {
+                rule.status = IssueStatus::Unknown;
+                rule.severity = crate::IssueSeverity::Info;
+            }
+            return;
+        }
+        self.insights.image_health = image;
+        let Some(assessed) = crate::detect_all_with(ctx, &|_| None)
+            .into_iter()
+            .find(|i| i.id == crate::windows_image::RULE)
+        else {
+            return;
+        };
+        rule.status = assessed.status;
+        rule.severity = assessed.severity;
+        self.last_readings
+            .retain(|r| !crate::windows_image::VERIFICATION.contains(&r.source.as_str()));
+        if matches!(rule.status, IssueStatus::Ok | IssueStatus::Detected) {
+            self.last_readings.push(Reading {
+                source: image.primary().to_string(),
+                at: self.at,
+                text: image.description(),
+                states: vec![(rule.id.clone(), rule.status)],
+            });
+        }
+    }
+
     /// Retire annotations and follow-ups when removing a saved session.
     /// Live diagnostic results are still visible in this window.
     pub fn forget_session_details(&mut self) {
@@ -520,7 +577,12 @@ impl Case {
                 continue;
             }
             if let Some(rule) = crate::catalog().iter().find(|r| r.id == id) {
-                for task in rule.source_tasks {
+                let sources = if id == crate::windows_image::RULE {
+                    crate::windows_image::VERIFICATION
+                } else {
+                    rule.source_tasks
+                };
+                for task in sources {
                     if !out.iter().any(|candidate| candidate == task) {
                         out.push((*task).to_string());
                     }
@@ -559,6 +621,27 @@ impl Case {
             let Some(spec) = crate::catalog().iter().find(|r| r.id == id) else {
                 continue;
             };
+            if id == crate::windows_image::RULE {
+                // A clean quick flag cannot verify a past repair.
+                if !requested
+                    .iter()
+                    .any(|task| task == crate::windows_image::DEEP)
+                {
+                    continue;
+                }
+                attempt.outcome = if self.insights.image_health.deep_verified() {
+                    Outcome::Cleared
+                } else if self
+                    .rules
+                    .iter()
+                    .any(|rule| rule.id == *id && rule.status == IssueStatus::Detected)
+                {
+                    Outcome::StillDetected
+                } else {
+                    Outcome::Unverified
+                };
+                continue;
+            }
             if requested.is_empty()
                 || (spec.source_tasks.is_empty() && id != "temp_files")
                 || !spec
@@ -592,13 +675,22 @@ impl Case {
     /// success for the same source, even if the cached rule still reads OK.
     #[must_use]
     pub fn can_verify(&self, id: &str) -> bool {
+        if id == crate::windows_image::RULE && !self.insights.image_health.deep_verified() {
+            return false;
+        }
         let Some(rule) = crate::catalog().iter().find(|spec| spec.id == id) else {
             return false;
         };
         self.rules
             .iter()
             .any(|s| s.id == id && s.status == IssueStatus::Ok)
-            && rule.source_tasks.iter().all(|task| {
+            && (if id == crate::windows_image::RULE {
+                self.insights.image_health.sources()
+            } else {
+                rule.source_tasks
+            })
+            .iter()
+            .all(|task| {
                 self.rechecks
                     .iter()
                     .rev()

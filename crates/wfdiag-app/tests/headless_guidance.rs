@@ -1964,3 +1964,101 @@ fn a_wifi_brief_distinguishes_opted_out_from_failed_and_keeps_unrelated_critical
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn deep_image_results_survive_quick_rechecks_and_are_shared_without_raw_output() {
+    use wfdiag_native_issues::{
+        IssueSeverity, IssueStatus,
+        windows_image::{DEEP, QUICK, RULE},
+    };
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&["os_info", QUICK, DEEP]);
+    mocks.executor.script(
+        QUICK,
+        TaskScript::ok(r#"{"status":"Healthy","check":"CheckHealth"}"#),
+    );
+    mocks.executor.script(
+        DEEP,
+        TaskScript::ok(
+            r#"{"status":"Corrupted","check":"ScanHealth","raw_output":"PRIVATE WINDOWS DETAILS"}"#,
+        ),
+    );
+    let mut h = boot_with("image_sources", mocks);
+    let id = scan(
+        &mut h,
+        AppCommand::StartScan {
+            kind: ScanKind::Full,
+        },
+    );
+    let image = |h: &Harness| {
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .find(|i| i.id == RULE)
+            .unwrap()
+            .clone()
+    };
+    let initial = image(&h);
+    assert_eq!(initial.status, IssueStatus::Detected);
+    assert_eq!(initial.severity, IssueSeverity::Critical);
+    assert!(brief(&h).reason.contains("Deep Windows image scan"));
+    let shared = forum_preview(&mut h);
+    assert!(shared.contains("Deep Windows image scan"));
+    assert!(!shared.contains("PRIVATE WINDOWS DETAILS"));
+
+    h.mocks.environment.advance(240_000);
+    assert_eq!(
+        scan(
+            &mut h,
+            AppCommand::StartTargetedScan {
+                task_ids: vec![QUICK.into()]
+            }
+        ),
+        id
+    );
+    assert_eq!(image(&h).severity, IssueSeverity::Critical);
+    assert!(brief(&h).evidence.contains("4 min ago"));
+    h.mocks
+        .executor
+        .script(DEEP, TaskScript::failed("timed out after 300 s"));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec![DEEP.into()],
+        },
+    );
+    assert_eq!(image(&h).status, IssueStatus::Unknown);
+    assert!(forum_preview(&mut h).contains("deep scan was incomplete"));
+    assert!(
+        h.service
+            .snapshot()
+            .scan_overview
+            .as_ref()
+            .unwrap()
+            .retry_tasks
+            .contains(&DEEP.to_owned())
+    );
+    h.mocks
+        .executor
+        .script(DEEP, TaskScript::ok(r#"{"status":"Healthy"}"#));
+    scan(
+        &mut h,
+        AppCommand::StartTargetedScan {
+            task_ids: vec![DEEP.into()],
+        },
+    );
+    assert_eq!(image(&h).status, IssueStatus::Ok);
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert!(case.can_verify(RULE));
+    let store = wfdiag_native_history::ScanStorage::new_in(
+        h.directory.path().to_path_buf(),
+        || (true, 30),
+        Vec::new,
+    )
+    .unwrap();
+    let original = store.load_scan(&id).unwrap();
+    assert!(original.results[DEEP].output.contains("Corrupted"));
+    assert!(original.case.unwrap().insights.image_health.deep_verified());
+    h.shutdown(Duration::from_secs(2));
+}

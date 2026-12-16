@@ -695,52 +695,74 @@ pub fn detect_all_with(
 ) -> Vec<Issue> {
     catalog()
         .iter()
-        .map(|spec| match evaluate(spec, ctx) {
-            DetectionOutcome::Detected(detection) => Issue {
-                id: spec.id.to_string(),
-                category: spec.category.to_string(),
-                severity: detection.severity.unwrap_or(spec.default_severity),
-                status: IssueStatus::Detected,
-                title: spec.title.to_string(),
-                description: detection.description,
-                recommendation: spec.recommendation.to_string(),
-                detected: true,
-                source_tasks: source_tasks_for_issue(spec),
-                remediation: chosen_remediation(spec, detection.remediation_id)
-                    .and_then(remediation_summary),
-            },
-            DetectionOutcome::Clear => Issue {
-                id: spec.id.to_string(),
-                category: spec.category.to_string(),
-                severity: IssueSeverity::Ok,
-                status: IssueStatus::Ok,
-                title: spec.ok_title.to_string(),
-                description: spec.ok_description.to_string(),
-                recommendation: "No action needed.".to_string(),
-                detected: false,
-                source_tasks: source_tasks_for_issue(spec),
-                remediation: None,
-            },
-            DetectionOutcome::Unknown(reason) => Issue {
-                id: spec.id.to_string(),
-                category: spec.category.to_string(),
-                severity: IssueSeverity::Info,
-                status: IssueStatus::Unknown,
-                title: spec.ok_title.to_string(),
-                description: format!("Couldn't verify this check: {}", reason),
-                recommendation: if spec.id == "pending_windows_updates" {
-                    "Open Windows Update in Settings to check what is pending.".into()
-                } else if spec.source_tasks==["defender_health"] {
-                    "Check the active antivirus and its status in Windows Security.".into()
-                } else {
-                    "Retry the required diagnostic tasks, or restart as administrator for access-restricted checks.".into()
-                },
-                detected: false,
-                source_tasks: source_tasks_for_issue(spec),
-                remediation: None,
-            },
+        .map(|spec| {
+            // The catalog lists the quick source for ordinary checks.
+            // An optional deep scan can independently establish a verdict.
+            let image = (spec.id == crate::windows_image::RULE)
+                .then(|| crate::windows_image::ImageHealth::read(ctx));
+            let outcome = image.map_or_else(
+                || evaluate(spec, ctx),
+                crate::windows_image::ImageHealth::outcome,
+            );
+            let mut issue = project_verdict(spec, outcome, remediation_summary);
+            if let Some(image) = image {
+                image.annotate(&mut issue);
+            }
+            issue
         })
         .collect()
+}
+
+fn project_verdict(
+    spec: &IssueSpec,
+    outcome: DetectionOutcome,
+    remediation_summary: &dyn Fn(&str) -> Option<RemediationSummary>,
+) -> Issue {
+    match outcome {
+        DetectionOutcome::Detected(detection) => Issue {
+            id: spec.id.to_string(),
+            category: spec.category.to_string(),
+            severity: detection.severity.unwrap_or(spec.default_severity),
+            status: IssueStatus::Detected,
+            title: spec.title.to_string(),
+            description: detection.description,
+            recommendation: spec.recommendation.to_string(),
+            detected: true,
+            source_tasks: source_tasks_for_issue(spec),
+            remediation: chosen_remediation(spec, detection.remediation_id)
+                .and_then(remediation_summary),
+        },
+        DetectionOutcome::Clear => Issue {
+            id: spec.id.to_string(),
+            category: spec.category.to_string(),
+            severity: IssueSeverity::Ok,
+            status: IssueStatus::Ok,
+            title: spec.ok_title.to_string(),
+            description: spec.ok_description.to_string(),
+            recommendation: "No action needed.".to_string(),
+            detected: false,
+            source_tasks: source_tasks_for_issue(spec),
+            remediation: None,
+        },
+        DetectionOutcome::Unknown(reason) => Issue {
+            id: spec.id.to_string(),
+            category: spec.category.to_string(),
+            severity: IssueSeverity::Info,
+            status: IssueStatus::Unknown,
+            title: spec.ok_title.to_string(),
+            description: format!("Couldn't verify this check: {}", reason),
+            recommendation: if spec.id == "pending_windows_updates" {
+                "Open Windows Update in Settings to check what is pending.".into()
+            } else if spec.source_tasks == ["defender_health"] {
+                "Check the active antivirus and its status in Windows Security.".into()
+            } else {
+                "Retry the required diagnostic tasks, or restart as administrator for access-restricted checks.".into()
+            },
+            detected: false,
+            source_tasks: source_tasks_for_issue(spec),
+            remediation: None,
+        },
+    }
 }
 
 /// The remediation an issue carries: the detector's evidence-based choice when
@@ -1117,15 +1139,6 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
                 .get("disks")
                 .is_some_and(serde_json::Value::is_array)
         }
-        "dism_corruption" => object("dism_health")?
-            .get("status")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|status| {
-                matches!(
-                    status.to_ascii_lowercase().as_str(),
-                    "healthy" | "repairable" | "corrupted"
-                )
-            }),
         "bsod_recent" => object("minidump")?
             .get("dumps")
             .is_some_and(serde_json::Value::is_array),

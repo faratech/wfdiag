@@ -321,6 +321,42 @@ fn system_basics<R: Borrow<TaskResult>>(results: &HashMap<String, R>) -> Vec<Str
     facts
 }
 
+fn finding_lines(case: Option<&Case>, overview: &ScanOverview) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    // Use only static catalog labels even if a caller supplied free text.
+    for row in &overview.findings {
+        if let Some(spec) = catalog().iter().find(|s| s.id == row.issue_id) {
+            let label = match row.severity {
+                IssueSeverity::Critical => "Critical",
+                IssueSeverity::Warning => "Warning",
+                IssueSeverity::Info => "Information",
+                IssueSeverity::Ok => "Clear",
+            };
+            lines.push(format!("{label} · {}", spec.title));
+            if spec.id == wfdiag_native_issues::windows_image::RULE
+                && let Some(case) = case.filter(|c| c.insights.image_health.attempted())
+            {
+                lines.push(case.insights.image_health.description());
+            }
+        }
+    }
+    if overview
+        .gap_for(wfdiag_native_issues::windows_image::RULE)
+        .is_some()
+        && let Some(case) = case.filter(|c| c.insights.image_health.attempted())
+    {
+        lines.push(format!(
+            "Image health unverified · {}",
+            case.insights.image_health.description()
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("No findings in the completed checks.".into());
+    }
+    lines
+}
+
 fn section_lines<R: Borrow<TaskResult>>(
     section: Section,
     case: Option<&Case>,
@@ -337,23 +373,7 @@ fn section_lines<R: Borrow<TaskResult>>(
                 lines.push("Marked resolved by the user.".into());
             }
         }
-        Section::Findings => {
-            // Use only static catalog labels even if a caller supplied free text.
-            for row in &overview.findings {
-                if let Some(spec) = catalog().iter().find(|s| s.id == row.issue_id) {
-                    let label = match row.severity {
-                        IssueSeverity::Critical => "Critical",
-                        IssueSeverity::Warning => "Warning",
-                        IssueSeverity::Info => "Information",
-                        IssueSeverity::Ok => "Clear",
-                    };
-                    lines.push(format!("{label} · {}", spec.title));
-                }
-            }
-            if lines.is_empty() {
-                lines.push("No findings in the completed checks.".into());
-            }
-        }
+        Section::Findings => return finding_lines(case, overview),
         Section::Coverage => {
             lines.push(format!(
                 "{} tasks collected · {} failed · {} checks unverified",
