@@ -127,6 +127,8 @@ Use the [app submission API](https://learn.microsoft.com/en-us/windows/uwp/monet
 
 Before broad distribution, complete all device, accessibility, package and certification evidence, including the separate direct-install checks. Run `python scripts/check-reactor-readiness.py` and resolve every blocker. Manually release the held general submission in Partner Center only after approval. Confirm publication before using `release`. A pre-existing tag must point at the reviewed application commit. A distinct packaging revision is accepted only with unchanged application inputs and the approved package hashes. Avoid a new build between certification and announcement.
 
+A source prerelease may list an existing tag while certification is pending. It includes release notes and links to the reviewed evidence. Stable updates continue to use the previous release. After the normal publication checks, the announcement job can promote the same entry if its tag, target commit and final `<!-- wfdiag-source-prerelease APPLICATION_COMMIT BUNDLE_SHA256 -->` marker match the approved candidate. It verifies each uploaded asset digest before changing the release status. A mismatched or unrelated entry stops the job.
+
 Screenshot changes, release-note maintenance and the exceptional migration procedure have separate live confirmations. Do not run them as release rehearsals.
 
 ## Build Artifacts
