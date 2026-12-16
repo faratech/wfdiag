@@ -1,0 +1,47 @@
+{
+  "applicationVersion": "2.6.3",
+  "applicationCommit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+  "packagingCommit": "487b6d22c1871b97cca63a7e7df159cb1277541e",
+  "tag": "v2.6.3",
+  "candidate": {
+    "version": "2.6.3",
+    "bundle_version": "2026.1216.201.0",
+    "commit": "487b6d22c1871b97cca63a7e7df159cb1277541e",
+    "application_commit": "6ab5640df2838abd4bf770270662a5edcc56ff06",
+    "run_id": "49697704980",
+    "bundle": "WindowsForum_Diagnostics_2.6.3.msixbundle",
+    "sha256": "36da7c1e752eb31500da33ad239508cbac8974312b7fe4694f324e284a85a4c9",
+    "payloads": {
+      "x64": {
+        "msix_sha256": "23cc7cb14d868655c6627da104e8ba0cb611f9a33ebbbe6d09411f385e860061",
+        "exe_sha256": "ba93d25012eba40517550573ec652832e9d739bca66829f6caff478f2dfce041"
+      },
+      "arm64": {
+        "msix_sha256": "df9d85c3006924eeadaba4aca74aced5e80cce26a4f0d3a465edcbcda6942854",
+        "exe_sha256": "09adc35ff82816e674afb8458f7f02e9810da027bff09afbd7214cde0e9f414e"
+      }
+    },
+    "profile": "release",
+    "signed": false,
+    "deployment": "framework-dependent",
+    "features": [],
+    "repackaged_from": "49688855986"
+  },
+  "source": {
+    "verifiedOriginalBundleSha256": "b87f8cbfd923a824a9c681ee14c16222cf0886807c74c3ea7716749b3e56f675",
+    "review": "2.6.3-6ab5640-preflight.json",
+    "payloadsByteIdentical": true,
+    "previousPublishedBundleVersion": "2026.1205.313.0"
+  },
+  "evidence": {
+    "build": 49697704980,
+    "rehearsal": 49697972560,
+    "promotionVerification": 49697978685,
+    "workflow": "build-and-publish-store.yml",
+    "attestationVerified": true,
+    "tests": 140,
+    "certificationRequest": 49698411579,
+    "ci": 49697685664
+  },
+  "scope": "Repackaged unsigned Store candidate for held certification. The tag and all MSIX contents are unchanged. Only the outer bundle has a new version. Signed device evidence and Store publication require separate confirmation."
+}

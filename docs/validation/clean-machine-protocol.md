@@ -6,6 +6,8 @@ an unsigned ZIP cannot establish installation, hardware or certification results
 
 ## Reviewed 2.6.3 candidate
 
+For Store certification use the [date-versioned bundle record](2.6.3-487b6d2-bundle.json) from [build 49697704980](https://github.com/faratech/wfdiag/actions/runs/49697704980). It supersedes the original outer bundle for Store delivery and retains both original MSIX files byte for byte. Use the packaging commit in this record for workflow verification. The application tag and its desktop evidence remain unchanged. [Certification request](https://github.com/faratech/wfdiag/actions/runs/49698411579) tracks submission separately from publication.
+
 Use the [candidate record](2.6.3-6ab5640-preflight.json) for [6ab5640](https://github.com/faratech/wfdiag/commit/6ab5640df2838abd4bf770270662a5edcc56ff06). The [unsigned Store build](https://github.com/faratech/wfdiag/actions/runs/49688855986), [non-publishing rehearsal](https://github.com/faratech/wfdiag/actions/runs/49689708548), [direct packages](https://github.com/faratech/wfdiag/actions/runs/49688862544) and [hosted desktop checks](https://github.com/faratech/wfdiag/actions/runs/49688728155) refer to this application revision. The signed installation hashes remain unrecorded until physical testing. Capture them separately.
 
 **Hold public release.** The hosted tests used simulated AI providers. The two live-account checks were skipped. Complete the physical and Store checks below, including signed upgrade and removal, before approving release. Track the original image-health, timing and History fixes in [#640](https://github.com/faratech/wfdiag/issues/640), [#641](https://github.com/faratech/wfdiag/issues/641) and [#642](https://github.com/faratech/wfdiag/issues/642).
