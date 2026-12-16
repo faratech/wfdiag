@@ -174,25 +174,16 @@ testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 
 ## 🔄 Version History
 
-### **v2.6.3 (Current) - Release candidate**
-- See which check is taking the longest and retry timeouts. PC health distinguishes a quick Windows image flag from a deep scan result.
-- See how many saved scans could not be opened and refresh the History list after restoring files.
-- Find a guide using your own words. See the evidence age and one next action for your symptom in Simplified PC health.
-- Read a built-in explanation offline even when AI is connected. Review the provider, model and destination before asking AI.
-- Open the matching recorder and return to the original session without starting a capture automatically.
-- Investigate one running app or recent failure using local Windows events, versions and marked slowdowns.
-- Mark a connection interruption during a two-minute local recording. Review router, TCP and DNS destinations before opting into repeated tests.
-- Keep one scan and its rechecks out of History, or delete a single saved session without changing retention settings.
-- Create, copy and review read-only WindowsForum checklists. Checklist scans skip automatic fixes and require separate approval for a connection test.
-- Preview the first repair and recheck in a forum reply. The timeline pins selected incidents and storage comparisons date the actual measurements.
-- Find events near a remembered time, review a marked slowdown, or investigate an unexpected wake from Windows power events.
-- See which measured storage categories grew since a comparable scan. Record how a symptom changed after a recheck and preview a short forum reply.
-- Prepare Windows AI from Settings, see the model when available and keep high-priority findings in small model contexts.
-- Start from a symptom, review PC health, keep a troubleshooting session and recheck the results of a repair.
-- Offer a one-time connection check, device selection and follow-up measurements after a restart. Failed rechecks preserve the last trustworthy reading as historical evidence.
-- Compare with the session you resumed or an explicitly selected known-good scan. Inspect trends, slowdown windows and nearby incidents.
-- Preview selected report sections, choose how much to share with the assistant, and optionally set up a local model.
-- This is the source version under validation. See [published releases](https://github.com/faratech/wfdiag/releases) for downloadable builds.
+### **v2.6.3 (Current) - Guided troubleshooting and repair verification**
+
+- Type a symptom to find one of 12 guides. PC health shows the most relevant finding, its age and a next step.
+- See startup delays, battery status, audio and Bluetooth errors, and sleep and wake history. The diagnostic catalog now has 53 checks.
+- Record a slowdown or connection drop, mark the moment it happens and investigate events around that time. You can also troubleshoot one app.
+- Retry incomplete checks, compare with a known-good scan and verify a repair after restart. Record whether the original symptom improved.
+- Keep one session out of History, review a WindowsForum checklist and preview a post or follow-up before sharing it.
+- Read an explanation offline, review an optional AI question before sending it, or test Windows AI and set up Ollama on supported PCs.
+
+[Full 2.6.3 release notes](docs/RELEASE_NOTES_v2.6.3.md) · [Downloads and checksums](https://github.com/faratech/wfdiag/releases/tag/v2.6.3) · [Troubleshooting guide](docs/TROUBLESHOOTING.md)
 
 ### **v2.6.2 - Starts on Clean Windows Installs**
 - ✅ **No VC++ Redistributable needed**: `wfdiag.exe` now links the C runtime statically, so it no longer fails with "VCRUNTIME140.dll was not found" on machines without the Visual C++ Redistributable (#433).
