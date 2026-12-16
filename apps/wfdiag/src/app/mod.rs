@@ -508,6 +508,7 @@ impl Component for WfdiagShell {
         // Outcome notices raised anywhere above get their dismissal timer
         // here, where a context is at hand; the keyboard hook learns whether
         // a bare Enter now belongs to the chat composer.
+        self.sync_scan_clock(context);
         self.arm_pending_notice(context);
         self.sync_composer_send_arming();
     }
@@ -616,7 +617,11 @@ impl Component for WfdiagShell {
                 cancelling: self.diagnostics.cancelling(),
                 completed: self.diagnostics.completed,
                 total: self.diagnostics.total,
-                current_task: self.diagnostics.current_task.as_deref(),
+                current_task: self
+                    .diagnostics
+                    .activity
+                    .as_ref()
+                    .and_then(|a| a.running.as_deref()),
                 has_results: !self.diagnostics.results.is_empty(),
                 session_id: self
                     .diagnostics
@@ -755,7 +760,7 @@ impl Component for WfdiagShell {
                 .into()
         } else if page_host_scrolls(
             self.shell.page,
-            diagnostics_compact || self.diagnostics.guide_active(&env),
+            diagnostics_compact || self.diagnostics.busy() || self.diagnostics.guide_active(&env),
         ) {
             ScrollViewer::new()
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)

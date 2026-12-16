@@ -424,6 +424,80 @@ pub enum RunOutcome {
     },
 }
 
+/// Live, monotonic measurements are intentionally absent from saved scans.
+/// The host can repaint a clock without polling workers or copying evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanActivity {
+    started: Instant,
+    longest: Option<(String, Instant)>,
+    /// Checks that have actually started and have not produced a result yet.
+    pub running: Option<String>,
+    /// A stable explanation, separate from the clock for screen readers.
+    pub explanation: &'static str,
+    /// Stop applies to queued work. No partial replacement is committed.
+    pub stop_help: &'static str,
+    /// Stop has been requested, even during session startup.
+    pub stopping: bool,
+    /// No new cancellation request is meaningful while saving or stopping.
+    pub can_stop: bool,
+}
+
+impl ScanActivity {
+    /// Wall-clock estimates would jump when the user corrects the PC clock.
+    /// Show the real wait, without pretending to predict time remaining.
+    #[must_use]
+    pub fn elapsed(&self, now: Instant) -> String {
+        fn time(seconds: u64) -> String {
+            if seconds >= 60 {
+                format!("{} min {:02} s", seconds / 60, seconds % 60)
+            } else {
+                format!("{seconds} s")
+            }
+        }
+        let since = |start| time(now.saturating_duration_since(start).as_secs());
+        let total = since(self.started);
+        if let Some((name, at)) = &self.longest {
+            format!(
+                "Elapsed {total} · Longest running check · {name} ({})",
+                since(*at)
+            )
+        } else {
+            format!("Elapsed {total}")
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RunningCheck {
+    id: String,
+    name: String,
+    started: Instant,
+}
+
+fn check_explanation(id: &str) -> &'static str {
+    match id {
+        "dism_scan_health" => {
+            "Windows is checking its system image for corruption. This deep check can take several minutes and makes no repairs."
+        }
+        "dism_health" => {
+            "Windows is checking whether it has already recorded a problem with its system image."
+        }
+        "disk_fragmentation" | "chkdsk" | "disk_usage" => {
+            "Windows is inspecting storage. On large or busy drives this can take several minutes."
+        }
+        "windows_update" | "windows_update_events" => {
+            "Windows is reading recent update records. This check does not install updates."
+        }
+        "event_logs" | "event_codes_critical" => {
+            "Windows is reading recent event records. Large logs can take longer to search."
+        }
+        "network_path" => {
+            "Checking the network path. A connection that does not respond can take longer to check."
+        }
+        _ => "Some checks take longer than others. Progress counts finished checks.",
+    }
+}
+
 /// The portable scan session machine.
 #[derive(Debug, Default)]
 pub struct ScanState {
@@ -436,7 +510,7 @@ pub struct ScanState {
     current_task: Option<String>,
     /// The tasks still running, in start order: the label names them all, so a
     /// slow task is never hidden behind the one that merely started last.
-    running: Vec<(String, String)>,
+    running: Vec<RunningCheck>,
     cancel_requested: bool,
     started_at: Option<Instant>,
 }
@@ -445,15 +519,15 @@ pub struct ScanState {
 /// first, at most three named.
 #[must_use]
 pub fn running_label(running: &[(String, String)]) -> Option<String> {
-    if running.is_empty() {
+    running_names(running.iter().map(|(_, name)| name.as_str()))
+}
+
+fn running_names<'a>(running: impl ExactSizeIterator<Item = &'a str>) -> Option<String> {
+    if running.len() == 0 {
         return None;
     }
-    let names: Vec<&str> = running
-        .iter()
-        .take(3)
-        .map(|(_, name)| name.as_str())
-        .collect();
     let rest = running.len().saturating_sub(3);
+    let names: Vec<_> = running.take(3).collect();
     let label = names.join(" · ");
     Some(if rest > 0 {
         format!("{label} · +{rest} more")
@@ -501,6 +575,41 @@ impl ScanState {
     #[must_use]
     pub fn current_task(&self) -> Option<&str> {
         self.current_task.as_deref()
+    }
+
+    /// The oldest unfinished task changes only when a task starts or ends.
+    #[must_use]
+    pub fn activity(&self) -> Option<ScanActivity> {
+        let started = self.started_at?;
+        let first = self.running.first();
+        let finishing = self.phase == ScanPhase::Finalizing;
+        let stopping = self.cancel_requested;
+        let explanation = if finishing {
+            "Checks finished. Saving the results to History…"
+        } else if let Some(task) = first {
+            check_explanation(&task.id)
+        } else if stopping {
+            "Waiting for Windows to finish stopping the scan…"
+        } else if self.snapshot.completed == self.snapshot.total && self.snapshot.total > 0 {
+            "Preparing your results…"
+        } else {
+            "Preparing the next checks…"
+        };
+        Some(ScanActivity {
+            started,
+            longest: first.map(|task| (task.name.clone(), task.started)),
+            running: self.current_task.clone(),
+            explanation,
+            stop_help: if finishing {
+                "The checks are complete."
+            } else if stopping {
+                "Queued checks have stopped. Waiting for active checks to finish. Your previous results will be kept."
+            } else {
+                "Stop prevents queued checks from starting and waits for active checks to finish. Your previous results are kept."
+            },
+            stopping,
+            can_stop: !stopping && !finishing,
+        })
     }
 
     /// Whether a targeted-rerun transaction is open.
@@ -599,7 +708,12 @@ impl ScanState {
     /// Apply one streamed progress event. Returns `false` when it belongs to
     /// another session.
     pub fn apply_progress(&mut self, progress: &TaskProgress, catalog: &[DiagnosticTask]) -> bool {
-        if self.snapshot.session_id.as_deref() != Some(progress.session_id.as_str()) {
+        if !matches!(self.phase, ScanPhase::Running | ScanPhase::Cancelling)
+            || self.snapshot.session_id.as_deref() != Some(progress.session_id.as_str())
+            || !self.statuses.contains_key(&progress.task_id)
+            || (progress.status == TaskProgressStatus::Running
+                && self.statuses[&progress.task_id].is_terminal())
+        {
             return false;
         }
         self.statuses
@@ -611,13 +725,21 @@ impl ScanState {
                     .find(|task| task.id == progress.task_id)
                     .map_or_else(|| progress.task_id.clone(), |task| task.name.clone())
             });
-            if !self.running.iter().any(|(id, _)| *id == progress.task_id) {
-                self.running.push((progress.task_id.clone(), name));
+            if !self
+                .running
+                .iter()
+                .any(|check| check.id == progress.task_id)
+            {
+                self.running.push(RunningCheck {
+                    id: progress.task_id.clone(),
+                    name,
+                    started: Instant::now(),
+                });
             }
         } else {
-            self.running.retain(|(id, _)| *id != progress.task_id);
+            self.running.retain(|check| check.id != progress.task_id);
         }
-        self.current_task = running_label(&self.running);
+        self.current_task = running_names(self.running.iter().map(|check| check.name.as_str()));
         self.update_counts();
         true
     }
@@ -629,7 +751,10 @@ impl ScanState {
         result: DiagnosticTaskResult,
         catalog: &[DiagnosticTask],
     ) -> bool {
-        if self.snapshot.session_id.as_deref() != Some(result.session_id.as_str()) {
+        if !matches!(self.phase, ScanPhase::Running | ScanPhase::Cancelling)
+            || self.snapshot.session_id.as_deref() != Some(result.session_id.as_str())
+            || !self.statuses.contains_key(&result.task_id)
+        {
             return false;
         }
         self.statuses.insert(
@@ -640,8 +765,8 @@ impl ScanState {
                 TaskProgressStatus::Failed
             },
         );
-        self.running.retain(|(id, _)| *id != result.task_id);
-        self.current_task = running_label(&self.running);
+        self.running.retain(|check| check.id != result.task_id);
+        self.current_task = running_names(self.running.iter().map(|check| check.name.as_str()));
         if let Some(overlay) = self.overlay.as_mut() {
             overlay.stage(result);
             self.update_counts();
@@ -1010,6 +1135,56 @@ mod tests {
             ]),
             Some("A · B · C · +1 more".to_string())
         );
+    }
+
+    #[test]
+    fn scan_clock_follows_the_oldest_active_check_and_stop_restores_the_base() {
+        use std::time::Duration;
+        let mut state = committed_quick_scan();
+        let previous = state.snapshot().clone();
+        assert!(state.activity().is_none());
+        let ids = vec!["dism_scan_health".to_owned(), "chkdsk".to_owned()];
+        assert!(state.begin(ScanKind::Full, ids, policy()));
+        assert!(state.session_started("slow".into(), ScanKind::Full, 2));
+        let start = state.started_at.unwrap();
+        let running = |id: &str| TaskProgress {
+            session_id: "slow".into(),
+            task_id: id.into(),
+            task_name: Some(id.to_string()),
+            status: TaskProgressStatus::Running,
+            success: None,
+        };
+        assert!(state.apply_progress(&running("dism_scan_health"), &[]));
+        assert!(state.apply_progress(&running("chkdsk"), &[]));
+        state.running[0].started = start + Duration::from_secs(3);
+        state.running[1].started = start + Duration::from_secs(20);
+        assert!(state.apply_progress(&running("dism_scan_health"), &[]));
+        let now = start + Duration::from_secs(121);
+        let waiting = state.activity().unwrap();
+        assert_eq!(
+            waiting.elapsed(now),
+            "Elapsed 2 min 01 s · Longest running check · dism_scan_health (1 min 58 s)"
+        );
+        assert!(waiting.explanation.contains("several minutes") && waiting.can_stop);
+        assert!(state.apply_result(row("slow", "dism_scan_health", false), &[]));
+        assert!(!state.apply_progress(&running("dism_scan_health"), &[]));
+        assert!(
+            state
+                .activity()
+                .unwrap()
+                .elapsed(now)
+                .ends_with("chkdsk (1 min 41 s)")
+        );
+        assert!(state.request_cancel());
+        let stopping = state.activity().unwrap();
+        assert!(stopping.stopping && !stopping.can_stop);
+        assert!(stopping.stop_help.contains("active checks"));
+        assert!(matches!(
+            state.finish_run("slow", true, Ok(evidence("slow", &[])), &[]),
+            RunOutcome::Cancelled
+        ));
+        assert!(state.activity().is_none());
+        assert_eq!(state.snapshot(), &previous);
     }
 
     #[test]

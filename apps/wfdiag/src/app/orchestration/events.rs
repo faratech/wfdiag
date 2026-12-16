@@ -158,6 +158,7 @@ impl WfdiagShell {
                 self.diagnostics.total = snapshot.scan.total;
                 self.diagnostics.completed = snapshot.scan.completed;
                 self.diagnostics.errors = snapshot.scan.errors;
+                self.diagnostics.activity = app.scan_activity();
                 self.diagnostics.scan_phase = snapshot.scan_phase;
                 // A running scan seeds every requested task as Queued; live
                 // transitions arrive as `ScanEvent::Progress`.

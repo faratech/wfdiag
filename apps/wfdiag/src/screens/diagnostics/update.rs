@@ -8,13 +8,13 @@ use crate::app::policy::{
 use crate::app::screen::{Effect, ScreenCx};
 use crate::screens::diagnostics::state::{DiagnosticsMsg, DiagnosticsScreen, GuideTab};
 use crate::screens::diagnostics::view::diagnostic_matches_filter;
-use wfdiag_app::running_label;
 use wfdiag_app::{AnalysisEvent, AppCommand, AppEvent, DispatchOutcome, ScanEvent};
 use wfdiag_native_diagnostics::ScanKind;
 
 impl DiagnosticsScreen {
     pub(crate) fn update(&mut self, message: DiagnosticsMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            DiagnosticsMsg::Elapsed => self.clock = None,
             DiagnosticsMsg::Checklist(action) => {
                 use wfdiag_app::domain::checklist::Action;
                 if cx.shell.deterministic_visual {
@@ -314,8 +314,6 @@ impl DiagnosticsScreen {
         match event {
             ScanEvent::Started { kind, .. } => {
                 self.task_statuses.clear();
-                self.current_task = None;
-                self.running_tasks.clear();
                 cx.status(format!("{} started", scan_kind_label(*kind)));
             }
             ScanEvent::StartFailed { error } => {
@@ -335,16 +333,6 @@ impl DiagnosticsScreen {
                         .map_or_else(|| task_id.clone(), |task| task.name.clone())
                 });
                 self.task_statuses.insert(task_id.clone(), *status);
-                if *status == wfdiag_ui_core::TaskProgressStatus::Running {
-                    if !self.running_tasks.iter().any(|(id, _)| id == task_id) {
-                        self.running_tasks
-                            .push((task_id.clone(), task_name.clone()));
-                    }
-                } else {
-                    self.running_tasks.retain(|(id, _)| id != task_id);
-                }
-                // Name what is still running, not what merely started last.
-                self.current_task = running_label(&self.running_tasks);
                 cx.status(scan_progress_text(
                     self.scan_label(),
                     self.cancelling(),
@@ -401,8 +389,6 @@ impl DiagnosticsScreen {
                 ));
             }
             ScanEvent::Cancelled => {
-                self.current_task = None;
-                self.running_tasks.clear();
                 cx.status(format!(
                     "{} stopped · previous results restored",
                     self.scan_label()
@@ -418,8 +404,6 @@ impl DiagnosticsScreen {
                 cx.status(format!("Could not stop the scan · {error}"));
             }
             ScanEvent::Failed { error, stopped } => {
-                self.current_task = None;
-                self.running_tasks.clear();
                 let label = self.scan_label();
                 cx.status(if *stopped {
                     format!("{label} stopped · previous results restored")
@@ -438,10 +422,7 @@ impl DiagnosticsScreen {
             }
             // The shell owns finalization: the completion toast, the history
             // reload, and the final status line all outlive this screen.
-            ScanEvent::Finalized { .. } => {
-                self.current_task = None;
-                self.running_tasks.clear();
-            }
+            ScanEvent::Finalized { .. } => {}
         }
     }
 

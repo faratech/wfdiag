@@ -182,6 +182,17 @@ pub(crate) fn diagnostic_category_progress_chip(
         .into()
 }
 
+fn scan_line(palette: Palette, text: impl Into<String>, size: f64) -> TextBlock {
+    TextBlock::new()
+        .text(text.into())
+        .max_width(540.0)
+        .text_wrapping(TextWrapping::Wrap)
+        .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
+        .font_size(size)
+        .foreground(palette.secondary)
+        .horizontal_alignment(HorizontalAlignment::Center)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn diagnostics_scanning_page(
     palette: Palette,
@@ -190,8 +201,7 @@ pub(crate) fn diagnostics_scanning_page(
     task_statuses: &HashMap<String, TaskProgressStatus>,
     completed: usize,
     total: usize,
-    current_task: Option<&str>,
-    cancelling: bool,
+    activity: Option<&wfdiag_app::domain::scan::ScanActivity>,
     cancel_scan: Callback<()>,
 ) -> View {
     let progress = if total == 0 {
@@ -199,11 +209,16 @@ pub(crate) fn diagnostics_scanning_page(
     } else {
         (completed as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
     };
-    let activity = if cancelling {
-        "Stopping after in-flight checks finish…".to_string()
-    } else {
-        current_task.unwrap_or("Starting…").to_string()
-    };
+    let cancelling = activity.is_some_and(|a| a.stopping);
+    let can_stop = activity.is_some_and(|a| a.can_stop);
+    let help = activity.map_or("Preparing your checks…", |a| a.stop_help);
+    let running = activity
+        .and_then(|a| a.running.as_deref())
+        .unwrap_or_default();
+    let elapsed = activity
+        .map(|a| a.elapsed(std::time::Instant::now()))
+        .unwrap_or_default();
+    let explanation = activity.map_or("Preparing your checks…", |a| a.explanation);
     let progress_text = if total == 0 {
         "0%".to_string()
     } else {
@@ -228,13 +243,16 @@ pub(crate) fn diagnostics_scanning_page(
     );
     let stop = Button::new()
         .tone(palette, Tone::Secondary)
-        .is_enabled(!cancelling)
+        .is_enabled(can_stop)
+        .automation_help_text(help)
         .on_click(cancel_scan)
         .automation_name("Stop scan")
         .content(fa_icon_label(
             FaIcon::Xmark,
             if cancelling {
                 "Stopping…"
+            } else if !can_stop {
+                "Finishing…"
             } else {
                 "Stop scan"
             },
@@ -260,19 +278,25 @@ pub(crate) fn diagnostics_scanning_page(
                     crate::widgets::feedback::progress_line(palette, progress / 100.0),
                 )),
             TextBlock::new()
-                .text("Scanning this PC…")
+                .text(if cancelling {
+                    "Stopping scan…"
+                } else if can_stop {
+                    "Scanning this PC…"
+                } else {
+                    "Finishing scan…"
+                })
                 .margin(Thickness::new(0.0, 20.0, 0.0, 0.0))
                 .font_size(DISPLAY)
                 .font_weight(FontWeight::SEMI_BOLD)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .automation_heading_level(AutomationHeadingLevel::Level2),
-            TextBlock::new()
-                .text(activity)
-                .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
-                .font_size(BODY)
-                .foreground(palette.secondary)
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .horizontal_alignment(HorizontalAlignment::Center),
+            scan_line(palette, running, BODY),
+            // The changing clock is available to UI Automation on demand.
+            // Only the stable explanation is a live region.
+            scan_line(palette, elapsed, BODY),
+            scan_line(palette, explanation, BODY)
+                .automation_live_setting(AutomationLiveSetting::Polite),
+            scan_line(palette, help, CAPTION),
             VariableSizedWrapGrid::new()
                 .margin(Thickness::new(0.0, 18.0, 0.0, 0.0))
                 .max_width(640.0)
@@ -1651,8 +1675,7 @@ impl DiagnosticsScreen {
                 &self.task_statuses,
                 self.completed,
                 self.total,
-                self.current_task.as_deref(),
-                self.cancelling(),
+                self.activity.as_ref(),
                 vc.message(Message::Diagnostics(DiagnosticsMsg::CancelScan)),
             );
         }

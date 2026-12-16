@@ -504,6 +504,12 @@ impl AppService {
         &self.snapshot
     }
 
+    /// A small activity summary with monotonic start times for the visible clock.
+    #[must_use]
+    pub fn scan_activity(&self) -> Option<crate::domain::scan::ScanActivity> {
+        self.scan.activity()
+    }
+
     /// A second handle on the event stream, for another thread's wake wiring.
     #[must_use]
     pub fn events(&self) -> AppEventReceiver {

@@ -48,9 +48,8 @@ pub(crate) struct DiagnosticsScreen {
     pub(crate) total: usize,
     pub(crate) completed: usize,
     pub(crate) errors: usize,
-    pub(crate) current_task: Option<String>,
-    /// The tasks still running (id, name), in start order.
-    pub(crate) running_tasks: Vec<(String, String)>,
+    pub(crate) activity: Option<wfdiag_app::domain::scan::ScanActivity>,
+    pub(crate) clock: Option<windows_reactor::ComponentTimer>,
     pub(crate) scan_phase: ScanPhase,
     pub(crate) selected_task_id: Option<String>,
     pub(crate) filter: String,
@@ -85,6 +84,8 @@ impl DiagnosticsScreen {
 /// Everything the Diagnostics page can ask for.
 #[derive(Clone)]
 pub(crate) enum DiagnosticsMsg {
+    /// Repaint the visible elapsed time without polling the diagnostic workers.
+    Elapsed,
     Checklist(wfdiag_app::domain::checklist::Action),
     CopyChecklist,
     KeepNextPrivate(bool),
