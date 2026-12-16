@@ -376,8 +376,9 @@ fn section_lines<R: Borrow<TaskResult>>(
         Section::Findings => return finding_lines(case, overview),
         Section::Coverage => {
             lines.push(format!(
-                "{} tasks collected · {} failed · {} checks unverified",
-                overview.collected, overview.failed, overview.counts.unknown
+                "{} · {} checks unverified",
+                overview.task_summary(),
+                overview.counts.unknown
             ));
             if let Some(latest) = case
                 .and_then(|c| c.rechecks.last())
@@ -428,11 +429,7 @@ fn section_lines<R: Borrow<TaskResult>>(
                     lines.push(format!(
                         "{} · {}",
                         t.name,
-                        if r.borrow().success {
-                            "Collected"
-                        } else {
-                            "Failed"
-                        }
+                        r.borrow().status_for(&t.id).label()
                     ));
                 }
             }

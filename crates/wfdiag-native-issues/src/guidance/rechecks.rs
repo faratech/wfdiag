@@ -33,6 +33,8 @@ impl Reading {
 pub struct Coverage {
     pub collected: Vec<String>,
     pub failed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timed_out: Vec<String>,
     pub skipped: Vec<String>,
     pub incomplete: Vec<String>,
     pub comparable: usize,
@@ -65,6 +67,8 @@ impl Coverage {
                 let history_only = id == "windows_update" && self.incomplete.contains(id);
                 let title = if skipped {
                     format!("Skipped · {name}")
+                } else if self.timed_out.contains(id) {
+                    format!("Timed out · {name}")
                 } else if history_only {
                     "Check pending updates in Windows Update settings".to_owned()
                 } else if self.incomplete.contains(id) {
@@ -111,9 +115,10 @@ impl Coverage {
     #[must_use]
     pub fn summary(&self) -> String {
         format!(
-            "{} collected · {} failed · {} skipped · {} inconclusive · {} comparable",
+            "{} collected · {} failed · {} timed out · {} skipped · {} inconclusive · {} comparable",
             self.collected.len(),
             self.failed.len(),
+            self.timed_out.len(),
             self.skipped.len(),
             self.incomplete.len(),
             self.comparable
@@ -121,7 +126,10 @@ impl Coverage {
     }
 
     pub fn retryable(&self) -> impl Iterator<Item = &String> {
-        self.failed.iter().chain(&self.incomplete)
+        self.failed
+            .iter()
+            .chain(&self.timed_out)
+            .chain(&self.incomplete)
     }
 
     #[must_use]

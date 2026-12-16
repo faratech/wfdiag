@@ -96,11 +96,19 @@ try {
                 theme = $layout.theme
                 profiles = $profiles
                 profileRuns = @($profiles | ForEach-Object {
+                    $rows = @([ordered]@{id="os_info";outcome="succeeded";durationMs=12;queuedMs=0})
+                    if ($_ -cin @("Check everything","Internet or Wi-Fi")) {
+                        $rows += [ordered]@{id="network_path";outcome="skipped";durationMs=0;queuedMs=0}
+                    }
+                    if ($_ -ceq "Check everything") {
+                        $rows += [ordered]@{id="dism_health";outcome="skipped";durationMs=0;queuedMs=0}
+                        $rows += [ordered]@{id="dism_scan_health";outcome="skipped";durationMs=0;queuedMs=0}
+                        1..49 | ForEach-Object { $rows += [ordered]@{id="check_$_";outcome="succeeded";durationMs=18;queuedMs=1} }
+                    }
+                    $omitted = @($rows | Where-Object { $_.outcome -ceq "skipped" }).Count
                     [ordered]@{
                         name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=660
-                        measurements=[ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@(
-                            [ordered]@{id="os_info";outcome="succeeded";durationMs=12;queuedMs=0}
-                        )}
+                        measurements=[ordered]@{admin=$false;cancelled=$false;selected=($rows.Count-$omitted);skipped=$omitted;tasks=$rows}
                     }
                 })
                 health = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
@@ -120,10 +128,12 @@ try {
             $timing = $mock.profileRuns[0].measurements
             $one = $timing.tasks[0]
             foreach ($invalid in @(
-                [ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@()},
-                [ordered]@{admin=$false;cancelled=$false;selected=2;tasks=@($one,$one)},
-                [ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@($one + @{output="private"})},
-                [ordered]@{admin=$false;cancelled=$false;selected=1;tasks=@(@{id="os_info";outcome="invalid";queuedMs=0;durationMs=1})}
+                [ordered]@{admin=$false;cancelled=$false;selected=1;skipped=1;tasks=@($one,@{id="network_path";outcome="skipped";queuedMs=0;durationMs=1})},
+                [ordered]@{admin=$false;cancelled=$false;selected=1;skipped=1;tasks=@($one,@{id="os_build";outcome="succeeded";queuedMs=0;durationMs=1})},
+                [ordered]@{admin=$false;cancelled=$false;selected=1;skipped=0;tasks=@()},
+                [ordered]@{admin=$false;cancelled=$false;selected=2;skipped=0;tasks=@($one,$one)},
+                [ordered]@{admin=$false;cancelled=$false;selected=1;skipped=0;tasks=@($one + @{output="private"})},
+                [ordered]@{admin=$false;cancelled=$false;selected=1;skipped=0;tasks=@(@{id="os_info";outcome="invalid";queuedMs=0;durationMs=1})}
             )) {
                 $mock.profileRuns[0].measurements=$invalid
                 $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8

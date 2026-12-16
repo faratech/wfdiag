@@ -25,7 +25,37 @@ pub enum CollectionStatus {
     Inconclusive,
 }
 
+impl CollectionStatus {
+    /// Fixed vocabulary suitable even for a public report.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Succeeded => "Collected",
+            Self::Failed => "Failed",
+            Self::TimedOut => "Timed out",
+            Self::Inconclusive => "Inconclusive",
+        }
+    }
+}
+
 impl TaskResult {
+    /// Identify incomplete results even when the command itself succeeded.
+    /// Successful empty lists can legitimately mean there are no entries.
+    #[must_use]
+    pub fn status_for(&self, task_id: &str) -> CollectionStatus {
+        let status = self.collection_status();
+        if status == CollectionStatus::Succeeded
+            && matches!(
+                task_id,
+                crate::windows_image::QUICK | crate::windows_image::DEEP
+            )
+            && !crate::windows_image::usable_reading(task_id, &self.output)
+        {
+            return CollectionStatus::Inconclusive;
+        }
+        status
+    }
+
     /// Classify the existing command and collector deadline contracts without
     /// changing the format of saved scans. Never inspect raw diagnostic output
     /// for timeout keywords (a log can legitimately mention other timeouts).

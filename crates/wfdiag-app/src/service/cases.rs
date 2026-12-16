@@ -421,10 +421,17 @@ impl AppService {
                     ..Coverage::default()
                 };
                 for id in &self.cases.rechecked {
-                    if scan.results.iter().any(|r| r.task_id == *id && r.success) {
-                        coverage.collected.push(id.clone());
-                    } else {
-                        coverage.failed.push(id.clone());
+                    use wfdiag_native_issues::CollectionStatus;
+                    let status = scan
+                        .results
+                        .iter()
+                        .find(|row| row.task_id == *id)
+                        .map_or(CollectionStatus::Failed, |row| row.status_for(id));
+                    match status {
+                        CollectionStatus::Succeeded => coverage.collected.push(id.clone()),
+                        CollectionStatus::Failed => coverage.failed.push(id.clone()),
+                        CollectionStatus::TimedOut => coverage.timed_out.push(id.clone()),
+                        CollectionStatus::Inconclusive => coverage.incomplete.push(id.clone()),
                     }
                 }
                 current.recheck(
@@ -866,7 +873,12 @@ impl AppService {
                 let kind = restart.as_ref().map_or(ScanKind::Targeted, |old| {
                     old.symptom.map_or(ScanKind::Quick, ScanKind::Guided)
                 });
-                let outcome = self.start_scoped_scan(kind, Some(vec!["network_path".into()]), true);
+                let outcome = self.start_scoped_scan(
+                    kind,
+                    Some(vec!["network_path".into()]),
+                    true,
+                    Vec::new(),
+                );
                 if outcome.is_accepted()
                     && let Some(old) = restart
                 {

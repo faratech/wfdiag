@@ -289,8 +289,7 @@ impl ForumDraft {
             for row in subsequent {
                 match &row.coverage {
                     Some(c)
-                        if c.failed.is_empty()
-                            && c.incomplete.is_empty()
+                        if c.retryable().next().is_none()
                             && c.skipped.is_empty()
                             && c.comparable > 0 => {}
                     Some(c) => lines.push(format!("Limited recheck · {}", c.summary())),
@@ -404,18 +403,18 @@ fn shareable_change(
         (ChangeKind::Resolved, IssueStatus::Ok) if case.can_verify(id) => "Verified clear",
         _ => return None,
     };
+    let sources = if id == wfdiag_native_issues::windows_image::RULE {
+        case.insights.image_health.sources()
+    } else {
+        rule.source_tasks
+    };
     if let Some(c) = coverage
-        && (!rule
-            .source_tasks
+        && (!sources
             .iter()
             .any(|source| c.collected.iter().any(|task| task == source))
-            || rule.source_tasks.iter().any(|source| {
-                c.failed
-                    .iter()
-                    .chain(&c.skipped)
-                    .chain(&c.incomplete)
-                    .any(|task| task == source)
-            }))
+            || sources
+                .iter()
+                .any(|source| c.retryable().chain(&c.skipped).any(|task| task == source)))
     {
         return None;
     }

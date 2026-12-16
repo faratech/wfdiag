@@ -78,6 +78,12 @@ pub enum Permission {
     IncludeOneConnectionTest,
 }
 
+/// Only the runnable subset can reach the executor or be saved for reuse.
+pub(crate) struct ChecklistTasks {
+    pub allowed: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
 /// A token can only answer the specific preview that issued it.
 #[derive(Debug, Clone)]
 pub struct Approval(Arc<()>);
@@ -299,7 +305,7 @@ impl Checklist {
         catalog: &[DiagnosticTask],
         admin: bool,
         save: bool,
-    ) -> Result<Vec<String>, &'static str> {
+    ) -> Result<ChecklistTasks, &'static str> {
         let stale = "Review this checklist again. The list, permissions or History choice changed.";
         let Some(review) = self
             .review
@@ -322,8 +328,17 @@ impl Checklist {
         if tasks.is_empty() {
             return Err("No checks are available with that permission.");
         }
+        let skipped = review
+            .checks
+            .iter()
+            .filter(|check| !tasks.iter().any(|id| id == check.id))
+            .map(|check| check.id.to_owned())
+            .collect();
         self.review = None;
-        Ok(tasks)
+        Ok(ChecklistTasks {
+            allowed: tasks,
+            skipped,
+        })
     }
 }
 

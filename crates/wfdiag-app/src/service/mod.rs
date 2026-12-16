@@ -1018,7 +1018,7 @@ impl AppService {
         if kind == ScanKind::Checklist {
             return self.checklist_error("Review your checklist before starting this scan.");
         }
-        self.start_scoped_scan(kind, task_ids, false)
+        self.start_scoped_scan(kind, task_ids, false, Vec::new())
     }
 
     fn scan_targets(
@@ -1027,38 +1027,33 @@ impl AppService {
         task_ids: Option<Vec<String>>,
         connectivity_once: bool,
     ) -> (Vec<String>, Vec<String>) {
-        match task_ids {
-            Some(requested) => {
-                // A reviewed list always needs its own network choice.
-                // Even a recheck of that session cannot reuse the grant.
-                let network = match kind {
-                    ScanKind::Checklist => connectivity_once,
-                    ScanKind::Targeted
-                        if self.scan.snapshot().scan_kind == Some(ScanKind::Checklist) =>
-                    {
-                        false
-                    }
-                    _ => self.snapshot.settings.network_tests_enabled,
-                };
-                crate::domain::scan::targeted_tasks(
-                    requested,
-                    &self.snapshot.catalog,
-                    self.snapshot.is_admin(),
-                    network,
-                    connectivity_once,
-                )
+        // Compute requested scope first. Enforce permissions once, immediately
+        // before queuing, without ever widening an explicit selection.
+        let requested = task_ids.unwrap_or_else(|| {
+            select_scan_tasks(
+                &self.snapshot.catalog,
+                kind,
+                true,
+                self.snapshot.settings.quick_scan_tasks.as_deref(),
+                true,
+            )
+        });
+        // A reviewed list always needs its own network choice. Even a
+        // recheck of that session cannot reuse the grant.
+        let network = match kind {
+            ScanKind::Checklist => connectivity_once,
+            ScanKind::Targeted if self.scan.snapshot().scan_kind == Some(ScanKind::Checklist) => {
+                false
             }
-            None => (
-                select_scan_tasks(
-                    &self.snapshot.catalog,
-                    kind,
-                    self.snapshot.is_admin(),
-                    self.snapshot.settings.quick_scan_tasks.as_deref(),
-                    self.snapshot.settings.network_tests_enabled,
-                ),
-                vec![],
-            ),
-        }
+            _ => self.snapshot.settings.network_tests_enabled,
+        };
+        crate::domain::scan::targeted_tasks(
+            requested,
+            &self.snapshot.catalog,
+            self.snapshot.is_admin(),
+            network,
+            connectivity_once,
+        )
     }
 
     fn start_scoped_scan(
@@ -1066,6 +1061,7 @@ impl AppService {
         kind: ScanKind,
         task_ids: Option<Vec<String>>,
         connectivity_once: bool,
+        omitted: Vec<String>,
     ) -> DispatchOutcome {
         if self.action_pending.is_some() || self.verification.is_some() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
@@ -1091,7 +1087,8 @@ impl AppService {
             Ok(runtime) => runtime,
             Err(reason) => return DispatchOutcome::Rejected(reason),
         };
-        let (task_ids, skipped) = self.scan_targets(kind, task_ids, connectivity_once);
+        let (task_ids, mut skipped) = self.scan_targets(kind, task_ids, connectivity_once);
+        skipped.extend(omitted);
         if task_ids.is_empty() {
             return DispatchOutcome::Rejected(RejectReason::Invalid {
                 detail: if skipped.iter().any(|task| task == "network_path") {
@@ -1124,8 +1121,9 @@ impl AppService {
         };
         self.retire_scan_reviews();
         self.snapshot.checklist.review = None;
-        self.cases.skipped = skipped;
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
+        self.scan.record_skipped(&skipped);
+        self.cases.skipped = skipped;
         self.after_scan_pending = None;
         if !targeted_rerun {
             self.cases.continuing = None;
@@ -1183,14 +1181,15 @@ impl AppService {
             (
                 path,
                 self.snapshot.is_admin(),
+                self.scan.snapshot().skipped_ids.clone(),
                 self.scan.snapshot().task_ids.clone(),
             )
         });
         self.spawn(async move {
             let result = runtime.run_session(session_id, max_concurrent).await;
             #[cfg(feature = "validation")]
-            if let (Some((path, admin, tasks)), Ok(run)) = (timing, &result) {
-                let report = scan_timings::report(admin, &tasks, run);
+            if let (Some((path, admin, skipped, tasks)), Ok(run)) = (timing, &result) {
+                let report = scan_timings::report(admin, &tasks, &skipped, run);
                 // The validation script requires a new report for each scan.
                 // A reporting error must never change a diagnostic outcome.
                 let _ =

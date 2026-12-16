@@ -141,7 +141,7 @@ pub(crate) fn suggest(
         });
     }
     let failed = scan.results.iter().find(|r| {
-        !r.success
+        r.status_for(&r.task_id) != wfdiag_native_issues::CollectionStatus::Succeeded
             && symptom.guide().checks.contains(&r.task_id.as_str())
             && (network || r.task_id != "network_path")
     })?;
@@ -153,7 +153,11 @@ pub(crate) fn suggest(
         task: task.id.clone(),
         choice: CheckChoice::Measure,
         question: "Try the missing check again?",
-        detail: format!("{} failed. Other readings stay in this session.", task.name),
+        detail: format!(
+            "{} · {}. Other readings stay in this session.",
+            task.name,
+            failed.status_for(&failed.task_id).label()
+        ),
         label: format!("Recheck {}", task.name),
         decline: "Skip for now",
     })

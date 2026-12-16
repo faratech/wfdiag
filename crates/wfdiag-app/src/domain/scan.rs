@@ -18,7 +18,9 @@
 use std::collections::HashMap;
 use std::time::Instant;
 use wfdiag_native_diagnostics::{DiagnosticTask, ScanKind};
-use wfdiag_native_issues::{ScanEvidence, SharedScanEvidence};
+use wfdiag_native_issues::{
+    CollectionStatus, ScanEvidence, SharedScanEvidence, overview::ScanOverview,
+};
 use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgress, TaskProgressStatus};
 
 /// Everything the UI shows about one committed or in-flight scan.
@@ -35,6 +37,9 @@ pub struct ScanSnapshot {
     pub scan_kind: Option<ScanKind>,
     /// The task ids the scan was asked to collect.
     pub task_ids: Vec<String>,
+    /// Selected for this scope but unavailable or not authorized. Excludes
+    /// other guides, and never grants permission for a retry.
+    pub skipped_ids: Vec<String>,
     /// The diagnostic session id that produced `results`.
     pub session_id: Option<String>,
     /// Wall-clock duration of the run that produced `results`.
@@ -56,46 +61,107 @@ impl ScanSnapshot {
         catalog: &[DiagnosticTask],
         is_admin: bool,
         network_tests_enabled: bool,
-    ) -> wfdiag_native_issues::overview::ScanOverview {
-        use wfdiag_native_issues::overview::{CheckGap, ScanOverview};
-        let mut overview = ScanOverview::new(
-            issues,
-            self.completed.saturating_sub(self.errors),
-            self.errors,
-            |id| {
-                if !task_allowed_by_privacy(id, network_tests_enabled) {
-                    CheckGap::ConnectivityOff
-                } else if !is_admin
-                    && catalog
-                        .iter()
-                        .any(|task| task.id == id && task.admin_required)
-                {
-                    CheckGap::Administrator
-                } else if id == "windows_update"
-                    && self
-                        .results
-                        .iter()
-                        .any(|row| row.task_id == id && row.success)
-                {
-                    CheckGap::WindowsUpdate
-                } else if self.results.iter().any(|row| row.task_id == id) {
-                    CheckGap::Inconclusive
-                } else {
-                    CheckGap::NotRun
-                }
-            },
-        );
+    ) -> ScanOverview {
+        use wfdiag_native_issues::overview::CheckGap;
+        // Checklists require a new, explicit review on every connection test.
+        let network = retry_network_allowed(self.scan_kind, network_tests_enabled);
+        let mut overview = ScanOverview::new(issues, 0, 0, |id| {
+            if !task_allowed_by_privacy(id, network) {
+                CheckGap::ConnectivityOff
+            } else if !is_admin
+                && catalog
+                    .iter()
+                    .any(|task| task.id == id && task.admin_required)
+            {
+                CheckGap::Administrator
+            } else if id == "windows_update"
+                && self.results.iter().any(|row| {
+                    row.task_id == id && row.status_for(id) == CollectionStatus::Succeeded
+                })
+            {
+                CheckGap::WindowsUpdate
+            } else if self.results.iter().any(|row| row.task_id == id) {
+                CheckGap::Inconclusive
+            } else {
+                CheckGap::NotRun
+            }
+        });
         if let Some(ScanKind::Guided(symptom)) = self.scan_kind {
             overview.focus = Some(symptom);
         }
-        let eligible = |id: &String| {
+        self.complete_overview(&mut overview, catalog, is_admin, network);
+        overview
+    }
+
+    fn complete_overview(
+        &self,
+        view: &mut ScanOverview,
+        catalog: &[DiagnosticTask],
+        admin: bool,
+        network: bool,
+    ) {
+        let eligible = |id: &str| {
             catalog
                 .iter()
-                .any(|task| task.id == *id && task_runnable(task, is_admin, network_tests_enabled))
+                .any(|task| task.id == id && task_runnable(task, admin, network))
         };
-        overview.additional_tasks.retain(eligible);
-        overview.retry_tasks.retain(eligible);
-        overview
+        view.additional_tasks
+            .retain(|id| self.scan_kind != Some(ScanKind::Checklist) && eligible(id));
+        let unknown = std::mem::take(&mut view.retry_tasks);
+        for row in &self.results {
+            view.record_task(&row.task_id, row.status_for(&row.task_id));
+        }
+        view.skipped = self.skipped_ids.len();
+        let task = |id: &String| catalog.iter().find(|t| t.id == *id);
+        let mut details = Vec::new();
+        for (id, status) in &view.incomplete_tasks {
+            let Some(source) = task(id) else { continue };
+            details.push(format!("{} · {}", status.label(), source.name));
+            if eligible(id) {
+                view.retry_tasks.push(id.clone());
+            }
+        }
+        // A failed source is the first retry. Do not make the user repeat
+        // already successful checks from the same or unrelated rules.
+        if view.incomplete_tasks.is_empty() {
+            view.retry_tasks
+                .extend(unknown.into_iter().filter(|id| eligible(id)));
+        }
+        if !details.is_empty() {
+            let more = details.len().saturating_sub(3);
+            details.truncate(3);
+            if more > 0 {
+                details.push(format!("{more} more in Results"));
+            }
+            details.push("These checks could not verify their part of the assessment.".into());
+        }
+        let needs_access = |id: &str| {
+            self.skipped_ids.iter().any(|skipped| skipped == id)
+                || view
+                    .incomplete_tasks
+                    .iter()
+                    .any(|(task, _)| task == id && !eligible(id))
+        };
+        if catalog
+            .iter()
+            .any(|t| needs_access(&t.id) && t.admin_required && !admin)
+        {
+            details.push("Some checks require administrator access.".into());
+        }
+        if self.skipped_ids.iter().any(|id| task(id).is_none()) {
+            details.push("Some requested checks are unavailable on this PC.".into());
+        }
+        if needs_access("network_path") && !network {
+            details.push(
+                if self.scan_kind == Some(ScanKind::Checklist) {
+                    "A connection test needs a new checklist review."
+                } else {
+                    "A connection test needs permission. Choose Internet or Wi-Fi to review it."
+                }
+                .into(),
+            );
+        }
+        view.collection_details = details;
     }
 
     /// True when no scan has ever committed evidence.
@@ -240,6 +306,13 @@ impl TargetedOverlay {
             scan_kind: self.base.scan_kind,
             total: task_ids.len(),
             task_ids,
+            skipped_ids: self
+                .base
+                .skipped_ids
+                .iter()
+                .filter(|id| !self.target_task_ids.contains(id))
+                .cloned()
+                .collect(),
             session_id: self.base.session_id.clone(),
             duration_ms: self.base.duration_ms,
             completed,
@@ -657,6 +730,7 @@ impl ScanState {
             .cloned()
             .map(|task_id| (task_id, TaskProgressStatus::Queued))
             .collect();
+        self.snapshot.skipped_ids.clear();
         self.snapshot.task_ids = task_ids;
         self.snapshot.scan_kind = Some(scan_kind);
         self.snapshot.total = self.snapshot.task_ids.len();
@@ -670,6 +744,12 @@ impl ScanState {
         self.running.clear();
         self.started_at = Some(Instant::now());
         replacement
+    }
+
+    /// Record scope separately from runnable task IDs. These IDs are never
+    /// forwarded to the executor or promoted to a future approval.
+    pub(crate) fn record_skipped(&mut self, ids: &[String]) {
+        self.snapshot.skipped_ids = ids.to_vec();
     }
 
     /// Accept the runtime's session id.
@@ -891,7 +971,14 @@ impl ScanState {
                 ));
             }
             return match overlay.commit(staged, catalog) {
-                Ok(committed) => {
+                Ok(mut committed) => {
+                    // A denied recheck cannot erase a previously collected
+                    // measurement. Its own coverage still records the denial.
+                    for id in &self.snapshot.skipped_ids {
+                        if !committed.task_ids.contains(id) && !committed.skipped_ids.contains(id) {
+                            committed.skipped_ids.push(id.clone());
+                        }
+                    }
                     let committed_session = committed
                         .effective_session_id()
                         .unwrap_or_else(|| session_id.to_string());
@@ -1481,6 +1568,13 @@ pub fn task_allowed_by_privacy(task_id: &str, network_tests_enabled: bool) -> bo
     network_tests_enabled || !NETWORK_PROBE_TASK_IDS.contains(&task_id)
 }
 
+/// A connection approval from a checklist expires after that run, even
+/// when the general connection setting is on.
+#[must_use]
+pub const fn retry_network_allowed(kind: Option<ScanKind>, enabled: bool) -> bool {
+    enabled && !matches!(kind, Some(ScanKind::Checklist))
+}
+
 /// Whether a diagnostic can be selected or rechecked under current policy.
 #[must_use]
 pub fn task_runnable(task: &DiagnosticTask, is_admin: bool, network_tests_enabled: bool) -> bool {
@@ -1582,7 +1676,10 @@ mod selection_tests {
         );
         assert_eq!(overview.additional_tasks, ["drivers_list"]);
         assert_eq!(overview.retry_tasks, ["performance"]);
-        assert_eq!((overview.collected, overview.failed), (0, 1));
+        assert_eq!(
+            (overview.collected, overview.failed, overview.timed_out),
+            (0, 0, 1)
+        );
         let enabled = scan.overview(&issues, &catalog, true, true);
         assert_eq!(
             enabled.additional_tasks,

@@ -698,12 +698,7 @@ impl Case {
                         let Some(c) = row.coverage.as_ref() else {
                             return Some(false);
                         };
-                        if c.failed
-                            .iter()
-                            .chain(&c.incomplete)
-                            .chain(&c.skipped)
-                            .any(|item| item == task)
-                        {
+                        if c.retryable().chain(&c.skipped).any(|item| item == task) {
                             return Some(false);
                         }
                         c.collected.iter().any(|item| item == task).then_some(true)

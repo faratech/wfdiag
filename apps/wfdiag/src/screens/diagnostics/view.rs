@@ -35,6 +35,7 @@ use crate::widgets::typography::{
 use std::collections::HashMap;
 use wfdiag_native_ai_analysis::{GroundingTrace, GroundingTraceSource};
 use wfdiag_native_diagnostics::DiagnosticTask;
+use wfdiag_native_issues::CollectionStatus;
 use wfdiag_native_issues::overview::ScanOverview;
 use wfdiag_native_projection::markdown::safe_markdown_link_target;
 use wfdiag_native_projection::task_output::{PropertyRow, property_rows};
@@ -639,6 +640,7 @@ struct TaskRowModel {
 
 /// The selected result, projected for the detail pane.
 struct DetailModel {
+    status: CollectionStatus,
     name: String,
     category: String,
     duration_ms: u64,
@@ -1090,7 +1092,7 @@ fn detail_pane(
     status_row.push(if detail.success {
         status_pill("Collected", palette.ok, palette.ok_bg)
     } else {
-        status_pill("Collection error", palette.err, palette.err_bg)
+        status_pill(detail.status.label(), palette.err, palette.err_bg)
     });
     if detail.admin_required {
         status_row.push(status_pill("Admin", palette.warn, palette.warn_bg));
@@ -1158,11 +1160,7 @@ fn detail_pane(
                                     .text(format!(
                                         "{} · {} in {}",
                                         detail.category,
-                                        if detail.success {
-                                            "completed"
-                                        } else {
-                                            "failed"
-                                        },
+                                        detail.status.label(),
                                         format_diagnostic_duration(detail.duration_ms)
                                     ))
                                     .font_size(CAPTION)
@@ -1337,6 +1335,22 @@ fn detail_pane(
         .into()
 }
 
+pub(super) fn retry_incomplete(
+    palette: Palette,
+    overview: &ScanOverview,
+    vc: &mut ViewContext<WfdiagShell>,
+) -> Option<View> {
+    let label = overview.retry_label()?;
+    let msg = IssuesMsg::RunMissingChecks(overview.retry_tasks.clone());
+    Some(Button::new()
+        .tone(palette, Tone::Secondary)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .automation_name(label.clone())
+        .automation_help_text("Only retry the checks that need evidence and are currently permitted. Keep other results.")
+        .on_click(vc.message(Message::Issues(msg)))
+        .content(label).into())
+}
+
 /// Local findings and coverage sit above the detailed evidence. Stack the
 /// actions below the summary on a narrow window.
 pub(super) fn overview_band(
@@ -1379,6 +1393,22 @@ pub(super) fn overview_band(
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
         );
+    }
+    lines.push(
+        scan_line(palette, overview.task_counts(), CAPTION)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .into(),
+    );
+    if !overview.collection_details.is_empty() {
+        lines.push(
+            scan_line(palette, overview.collection_details.join(" · "), CAPTION)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .foreground(palette.warn)
+                .into(),
+        );
+    }
+    if let Some(retry) = retry_incomplete(palette, overview, vc) {
+        lines.push(retry);
     }
     let gaps = overview.coverage_text();
     if !gaps.is_empty() {
@@ -1589,7 +1619,10 @@ fn diagnostics_live_results_page(
     analysis_available: bool,
     callbacks: ResultCallbacks,
 ) -> View {
-    let collected = results.iter().filter(|result| result.success).count();
+    let collected = results
+        .iter()
+        .filter(|result| result.status_for(&result.task_id) == CollectionStatus::Succeeded)
+        .count();
     let summary = ScanSummary {
         collected,
         total: results.len(),
@@ -1608,7 +1641,7 @@ fn diagnostics_live_results_page(
                 task_id: result.task_id.clone(),
                 name: task.map_or_else(|| result.task_id.clone(), |task| task.name.clone()),
                 category: task.map_or_else(|| "Other".to_string(), |task| task.category.clone()),
-                success: result.success,
+                success: result.status_for(&result.task_id) == CollectionStatus::Succeeded,
                 duration_ms: result.duration_ms,
             }
         })
@@ -1633,12 +1666,19 @@ fn diagnostics_live_results_page(
         } else {
             DetailBody::Text(diagnostic_output_preview(selected))
         };
+        let status = selected.status_for(&selected.task_id);
         DetailModel {
+            status,
             name: task.map_or_else(|| selected.task_id.clone(), |task| task.name.clone()),
             category: task.map_or_else(|| "Other".to_string(), |task| task.category.clone()),
             duration_ms: selected.duration_ms,
-            success: selected.success,
-            error: selected.error.clone(),
+            success: status == CollectionStatus::Succeeded,
+            error: selected.error.clone().or_else(|| {
+                (status == CollectionStatus::Inconclusive).then(|| {
+                    "This check returned incomplete evidence. Retry the check to verify it."
+                        .to_owned()
+                })
+            }),
             admin_required: task.is_some_and(|task| task.admin_required),
             body,
         }
@@ -1690,7 +1730,10 @@ impl DiagnosticsScreen {
             wfdiag_app::domain::scan::task_runnable(
                 task,
                 env.is_admin,
-                env.settings.network_tests_enabled,
+                wfdiag_app::domain::scan::retry_network_allowed(
+                    self.scan_kind,
+                    env.settings.network_tests_enabled,
+                ),
             )
             .then(|| {
                 vc.message(Message::Diagnostics(DiagnosticsMsg::RetryCheck(
@@ -1827,6 +1870,7 @@ fn visual_fixture_results_page(
         &rows,
         Some("Computer System"),
         Some(DetailModel {
+            status: CollectionStatus::Succeeded,
             name: "Computer System".to_string(),
             category: "System".to_string(),
             duration_ms: 29,

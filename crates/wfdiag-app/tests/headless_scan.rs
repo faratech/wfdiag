@@ -658,6 +658,93 @@ fn a_targeted_request_without_any_targets_cannot_run_the_entire_catalog() {
     h.shutdown(Duration::from_secs(2));
 }
 
+#[test]
+fn five_disjoint_outcomes_and_a_retry_only_collect_the_permitted_gaps() {
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&[
+        "os_info",
+        "processor",
+        "battery_report",
+        "dism_scan_health",
+        "network_path",
+    ]);
+    for (task, result) in [
+        (
+            "os_info",
+            TaskScript::ok(r#"{"text":"timed out after 3 s"}"#),
+        ),
+        ("processor", TaskScript::failed("PRIVATE")),
+        (
+            "battery_report",
+            TaskScript::failed("Battery did not finish within 120 s."),
+        ),
+        (
+            "dism_scan_health",
+            TaskScript::ok(r#"{"status":"Unreadable"}"#),
+        ),
+    ] {
+        mocks.executor.script(task, result);
+    }
+    let mut h = boot_with("five_outcomes", mocks);
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Full
+            })
+            .is_accepted()
+    );
+    pump_scan_settled(&mut h, "full scope");
+    let s = h.service.snapshot();
+    let before = s.scan.session_id.clone();
+    let original = s.scan.results[0].result.clone();
+    let summary = s.scan_overview.as_deref().unwrap();
+    assert_eq!(
+        summary.task_summary(),
+        "1 task collected · 1 failed · 1 timed out · 1 skipped · 1 inconclusive"
+    );
+    assert_eq!(s.scan.skipped_ids, ["network_path"]);
+    assert_eq!(
+        summary.retry_tasks,
+        ["processor", "battery_report", "dism_scan_health"]
+    );
+    assert!(!summary.collection_details.join(" ").contains("PRIVATE"));
+    let retry = summary.retry_tasks.clone();
+    for id in &retry {
+        h.mocks
+            .executor
+            .script(id, TaskScript::ok(r#"{"status":"Healthy"}"#));
+    }
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartTargetedScan { task_ids: retry })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some() && !h.service.snapshot().scan_busy(),
+        "retry only",
+    );
+    let s = h.service.snapshot();
+    assert_eq!(s.scan.session_id, before);
+    assert!(std::sync::Arc::ptr_eq(&s.scan.results[0].result, &original));
+    let view = s.scan_overview.as_deref().unwrap();
+    assert_eq!(
+        (
+            view.collected,
+            view.failed,
+            view.timed_out,
+            view.skipped,
+            view.inconclusive
+        ),
+        (4, 0, 0, 1, 0)
+    );
+    assert!(view.retry_label().is_none());
+    let executed = h.mocks.executor.executed();
+    assert_eq!(executed.len(), 7);
+    assert_eq!(executed.iter().filter(|id| *id == "os_info").count(), 1);
+    assert!(!executed.iter().any(|id| id == "network_path"));
+    h.shutdown(Duration::from_secs(2));
+}
+
 #[cfg(feature = "validation")]
 #[test]
 fn isolated_validation_times_only_selected_tasks_and_never_persists_payloads() {

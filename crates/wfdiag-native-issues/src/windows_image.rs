@@ -21,6 +21,13 @@ enum Reading {
     NonRepairable,
 }
 
+/// Validate a successful image collector using exactly the rule parser.
+/// A malformed "success" is still an incomplete check for retry and sharing.
+pub(crate) fn usable_reading(id: &str, output: &str) -> bool {
+    serde_json::from_str(output)
+        .is_ok_and(|value| Reading::parsed(id, &value) != Reading::Incomplete)
+}
+
 impl Reading {
     fn read(ctx: &DetectCtx<'_>, id: &str) -> Self {
         let Some(result) = ctx.results.get_task_result(id) else {
@@ -37,6 +44,10 @@ impl Reading {
         let Some(value) = ctx.cached_task_json(id) else {
             return Self::Incomplete;
         };
+        Self::parsed(id, &value)
+    }
+
+    fn parsed(id: &str, value: &serde_json::Value) -> Self {
         let Some(object) = value.as_object() else {
             return Self::Incomplete;
         };

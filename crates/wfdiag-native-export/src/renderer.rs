@@ -303,11 +303,7 @@ where
                     text.push_str(&format!("{}:\n", task.name));
                     text.push_str(&format!(
                         "  Status: {}\n",
-                        if result.success {
-                            "Collected"
-                        } else {
-                            "Failed"
-                        }
+                        result.status_for(task_id).label()
                     ));
                     text.push_str(&format!("  Duration: {} ms\n", result.duration_ms));
 
@@ -384,11 +380,7 @@ where
                     ));
                     html.push_str(&format!(
                         "<div class=\"meta\">Status: {} - Duration: {} ms</div>\n",
-                        if result.success {
-                            "Collected"
-                        } else {
-                            "Failed"
-                        },
+                        result.status_for(task_id).label(),
                         result.duration_ms
                     ));
 
@@ -493,12 +485,9 @@ fn shared_content<R: Borrow<TaskResult>>(
     let mut content = String::new();
     if overview.counts.total > 0 {
         content.push_str(&format!(
-            "=== Findings ===\n{}\n{} task{} collected · {} collection error{}\n",
+            "=== Findings ===\n{}\n{}\n",
             overview.summary_text(),
-            overview.collected,
-            if overview.collected == 1 { "" } else { "s" },
-            overview.failed,
-            if overview.failed == 1 { "" } else { "s" },
+            overview.task_summary(),
         ));
         let coverage = overview.coverage_text();
         if !coverage.is_empty() {

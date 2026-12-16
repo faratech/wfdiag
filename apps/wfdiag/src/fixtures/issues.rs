@@ -168,6 +168,7 @@ pub(crate) fn load_scan_review(shell: &mut crate::app::WfdiagShell) {
     let scan = ScanSnapshot {
         captured_at: None,
         private: false,
+        skipped_ids: Vec::new(),
         task_ids: results.iter().map(|row| row.task_id.clone()).collect(),
         session_id: Some(session.into()),
         scan_kind: Some(ScanKind::Quick),

@@ -4,12 +4,18 @@ use serde_json::{Value, json};
 use std::path::Path;
 use wfdiag_native_diagnostics::DiagnosticRunResult;
 
-pub(super) fn report(admin: bool, selected: &[String], run: &DiagnosticRunResult) -> Value {
+pub(super) fn report(
+    admin: bool,
+    selected: &[String],
+    skipped: &[String],
+    run: &DiagnosticRunResult,
+) -> Value {
     // These are the built-in IDs selected against the native task catalog.
     #[cfg(windows)]
     let catalog = wfdiag_native_diagnostics::catalog::get_all_tasks();
     let tasks: Vec<_> = selected
         .iter()
+        .chain(skipped)
         .map(|id| {
             let valid = !id.is_empty()
                 && id.len() <= 64
@@ -21,11 +27,14 @@ pub(super) fn report(admin: bool, selected: &[String], run: &DiagnosticRunResult
             if !valid {
                 return json!({"id":"invalid", "outcome":"missing", "queuedMs":0,"durationMs":0});
             }
+            if skipped.contains(id) {
+                return json!({"id":id, "outcome":"skipped", "queuedMs":0,"durationMs":0});
+            }
             let queue_ms = run.queue_wait_ms.get(id);
             match run.evidence.get(id) {
                 Some(result) => json!({
                     "id":id, "queuedMs":queue_ms, "durationMs":result.duration_ms,
-                    "outcome":result.collection_status(),
+                    "outcome":result.status_for(id),
                 }),
                 None => json!({
                     "id":id, "queuedMs":queue_ms, "durationMs":0,
@@ -34,7 +43,7 @@ pub(super) fn report(admin: bool, selected: &[String], run: &DiagnosticRunResult
             }
         })
         .collect();
-    json!({"admin":admin, "cancelled":run.cancelled, "selected":selected.len(), "tasks":tasks})
+    json!({"admin":admin, "cancelled":run.cancelled, "selected":selected.len(), "skipped":skipped.len(), "tasks":tasks})
 }
 
 pub(super) fn write(path: &Path, data: &Value) -> std::io::Result<()> {
@@ -93,6 +102,7 @@ mod tests {
                 "battery_report".into(),
                 "device_errors".into(),
             ],
+            &["network_path".into()],
             &run,
         );
         assert!(!json.to_string().contains("PRIVATE"));
@@ -101,6 +111,10 @@ mod tests {
         assert_eq!(rows[1]["outcome"], "timed_out");
         assert_eq!(rows[1]["queuedMs"], 18);
         assert_eq!(rows[2]["outcome"], "failed");
+        assert_eq!(rows[4]["outcome"], "skipped");
+        assert_eq!(rows[4]["durationMs"], 0);
+        assert_eq!(json["skipped"], 1);
+        assert_eq!(json["selected"], 4);
         assert_eq!(rows[3]["outcome"], "cancelled");
     }
 }

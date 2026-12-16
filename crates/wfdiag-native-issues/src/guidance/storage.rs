@@ -156,9 +156,7 @@ impl StorageReading {
         let collected = coverage.collected.iter().any(|id| id == "disk_usage");
         let attempted = collected
             || coverage
-                .failed
-                .iter()
-                .chain(&coverage.incomplete)
+                .retryable()
                 .chain(&coverage.skipped)
                 .any(|id| id == "disk_usage");
         if !collected

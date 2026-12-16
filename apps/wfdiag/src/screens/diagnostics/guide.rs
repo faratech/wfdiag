@@ -711,6 +711,17 @@ impl DiagnosticsScreen {
         {
             self.brief_view(p, brief, vc, views);
         }
+        if !advanced && !overview.collection_details.is_empty() {
+            let mut lines: Vec<View> = overview
+                .collection_details
+                .iter()
+                .map(|line| text(p, line).foreground(p.warn).into())
+                .collect();
+            if let Some(retry) = super::view::retry_incomplete(p, overview, vc) {
+                lines.push(retry);
+            }
+            views.push(panel(p, lines));
+        }
         if let Some(advice) = case.device_advice() {
             let mut content = vec![section_label(p, "Affected device").into()];
             let choices = case.devices();
@@ -861,7 +872,10 @@ impl DiagnosticsScreen {
                     coverage,
                     &self.catalog,
                     env.is_admin,
-                    env.settings.network_tests_enabled,
+                    wfdiag_app::domain::scan::retry_network_allowed(
+                        self.scan_kind,
+                        env.settings.network_tests_enabled,
+                    ),
                 ) {
                     let mut details = vec![pair(p, row.title, row.detail)];
                     if let Some(label) = row.retry {

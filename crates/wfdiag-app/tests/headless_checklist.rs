@@ -150,6 +150,19 @@ fn local_review_overrides_general_network_access_and_never_triggers_safe_fixes()
                 && issue.status == wfdiag_native_issues::IssueStatus::Detected)
     );
     assert_eq!(s.scan.task_ids, ["defender_health"]);
+    assert_eq!(
+        s.scan.skipped_ids,
+        ["boot_performance", "logical_disk", "network_path"]
+    );
+    let overview = s.scan_overview.as_deref().unwrap();
+    assert_eq!(overview.skipped, 3);
+    assert!(!overview.retry_tasks.iter().any(|id| id == "network_path"));
+    assert!(
+        !overview
+            .additional_tasks
+            .iter()
+            .any(|id| id == "network_path")
+    );
     assert_eq!(s.scan.results.len(), 1);
     assert_eq!(
         &h.mocks.executor.executed()[previous..],

@@ -81,8 +81,9 @@ impl AppService {
         };
         self.start_scoped_scan(
             ScanKind::Checklist,
-            Some(tasks),
+            Some(tasks.allowed),
             permission == Permission::IncludeOneConnectionTest,
+            tasks.skipped,
         )
     }
 }

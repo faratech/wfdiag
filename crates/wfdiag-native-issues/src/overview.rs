@@ -3,7 +3,7 @@
 
 use crate::next_steps::do_this_first;
 use crate::projection::{IssueCounts, project_issues};
-use crate::{Issue, IssueSeverity};
+use crate::{CollectionStatus, Issue, IssueSeverity};
 
 /// Why an issue rule could not be decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,14 @@ pub struct ScanOverview {
     pub focused_findings: Option<Vec<String>>,
     pub collected: usize,
     pub failed: usize,
+    /// Each requested task contributes to exactly one of the five counts.
+    pub timed_out: usize,
+    pub skipped: usize,
+    pub inconclusive: usize,
+    /// Built-in IDs only. Keep collector failures independent of rule coverage.
+    pub incomplete_tasks: Vec<(String, CollectionStatus)>,
+    /// Local descriptions for incomplete or permission-limited tasks.
+    pub collection_details: Vec<String>,
     pub counts: IssueCounts,
     pub findings: Vec<Finding>,
     pub gaps: Vec<(String, CheckGap)>,
@@ -126,12 +134,71 @@ impl ScanOverview {
             focused_findings: None,
             collected,
             failed,
+            timed_out: 0,
+            skipped: 0,
+            inconclusive: 0,
+            incomplete_tasks: Vec::new(),
+            collection_details: Vec::new(),
             counts: projection.counts,
             findings,
             gaps,
             additional_tasks,
             retry_tasks,
         }
+    }
+
+    /// Classify one requested, attempted task, including those used only
+    /// in detailed Results and by no issue detector.
+    pub fn record_task(&mut self, id: &str, status: CollectionStatus) {
+        match status {
+            CollectionStatus::Succeeded => self.collected += 1,
+            CollectionStatus::Failed => self.failed += 1,
+            CollectionStatus::TimedOut => self.timed_out += 1,
+            CollectionStatus::Inconclusive => self.inconclusive += 1,
+        }
+        if status != CollectionStatus::Succeeded {
+            self.incomplete_tasks.push((id.to_owned(), status));
+        }
+    }
+
+    /// Counts are safe to share. Local notes, task names, errors and timings
+    /// are intentionally excluded from this line.
+    #[must_use]
+    pub fn task_summary(&self) -> String {
+        format!(
+            "{} task{} collected · {} failed · {} timed out · {} skipped · {} inconclusive",
+            self.collected,
+            if self.collected == 1 { "" } else { "s" },
+            self.failed,
+            self.timed_out,
+            self.skipped,
+            self.inconclusive
+        )
+    }
+
+    /// Keep incomplete collection separate from the rules it could not verify.
+    #[must_use]
+    pub fn task_counts(&self) -> String {
+        format!(
+            "Tasks collected · {}   Failed · {}   Timed out · {}   Skipped · {}   Inconclusive · {}",
+            self.collected, self.failed, self.timed_out, self.skipped, self.inconclusive
+        )
+    }
+
+    /// Short visible caption for a retry of just the unsuccessful measurements.
+    #[must_use]
+    pub fn retry_label(&self) -> Option<String> {
+        if self.incomplete_tasks.is_empty() {
+            return None;
+        }
+        let count = self.retry_tasks.len();
+        (count > 0).then(|| {
+            if count == 1 {
+                "Retry incomplete check".into()
+            } else {
+                format!("Retry {count} incomplete checks")
+            }
+        })
     }
 
     #[must_use]

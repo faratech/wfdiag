@@ -161,7 +161,18 @@ fn a_partial_scan_cannot_be_shared_and_failed_progress_is_preserved() {
         "assessment",
     );
     let overview = harness.service.snapshot().scan_overview.as_ref().unwrap();
-    assert_eq!((overview.collected, overview.failed), (2, 1));
+    assert_eq!(
+        (overview.collected, overview.failed, overview.timed_out),
+        (2, 0, 1)
+    );
+    assert_eq!(overview.retry_tasks, ["os_info"]);
+    let body = shared_report(
+        &mut harness,
+        ExportRequestKind::WindowsForumPost {
+            metadata: metadata(),
+        },
+    );
+    assert!(body.contains("1 timed out") && body.contains("Status: Timed out"));
     harness.shutdown(Duration::from_secs(2));
 }
 

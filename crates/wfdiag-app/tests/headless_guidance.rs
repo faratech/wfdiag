@@ -1269,7 +1269,11 @@ fn one_time_connection_retries_require_a_new_decision_for_each_failed_run() {
     let s = h.service.snapshot();
     let case = s.guidance.current.as_ref().unwrap();
     let coverage = case.rechecks.last().unwrap().coverage.as_ref().unwrap();
-    assert_eq!(coverage.failed, ["network_path"]);
+    assert_eq!(coverage.failed.len(), 0);
+    assert_eq!(coverage.timed_out, ["network_path"]);
+    let summary = s.scan_overview.as_deref().unwrap();
+    assert_eq!((summary.timed_out, summary.skipped), (1, 0));
+    assert!(!summary.retry_tasks.iter().any(|id| id == "network_path"));
     let notices = |network| recheck_notices(coverage, &s.catalog, false, network);
     assert!(notices(false)[0].retry.is_none());
     assert!(notices(true)[0].retry.is_some());
@@ -1965,6 +1969,34 @@ fn a_wifi_brief_distinguishes_opted_out_from_failed_and_keeps_unrelated_critical
     h.shutdown(Duration::from_secs(2));
 }
 
+fn check_deep_timeout(h: &Harness) {
+    use wfdiag_native_issues::windows_image::DEEP;
+    let s = h.service.snapshot();
+    let overview = s.scan_overview.as_deref().unwrap();
+    assert_eq!(overview.timed_out, 1);
+    assert_eq!(overview.failed, 0);
+    assert_eq!(overview.retry_tasks, [DEEP]);
+    assert_eq!(
+        overview.retry_label().as_deref(),
+        Some("Retry incomplete check")
+    );
+    assert!(overview.collection_details[0].starts_with("Timed out"));
+    let last = s
+        .guidance
+        .current
+        .as_ref()
+        .unwrap()
+        .rechecks
+        .last()
+        .unwrap()
+        .coverage
+        .as_ref()
+        .unwrap();
+    assert_eq!(last.timed_out, [DEEP]);
+    assert!(last.summary().contains("1 timed out"));
+    assert_eq!(last.notices(|id| Some(id.to_owned()))[0].id, DEEP);
+}
+
 #[test]
 fn deep_image_results_survive_quick_rechecks_and_are_shared_without_raw_output() {
     use wfdiag_native_issues::{
@@ -2029,16 +2061,8 @@ fn deep_image_results_survive_quick_rechecks_and_are_shared_without_raw_output()
         },
     );
     assert_eq!(image(&h).status, IssueStatus::Unknown);
+    check_deep_timeout(&h);
     assert!(forum_preview(&mut h).contains("deep scan was incomplete"));
-    assert!(
-        h.service
-            .snapshot()
-            .scan_overview
-            .as_ref()
-            .unwrap()
-            .retry_tasks
-            .contains(&DEEP.to_owned())
-    );
     h.mocks
         .executor
         .script(DEEP, TaskScript::ok(r#"{"status":"Healthy"}"#));

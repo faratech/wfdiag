@@ -96,10 +96,7 @@ fn in_scope(case: &Case, id: &str) -> bool {
 }
 
 fn coverage(case: &Case, overview: &ScanOverview) -> String {
-    let mut text = format!(
-        "Tasks collected · {}   Failed · {}",
-        overview.collected, overview.failed
-    );
+    let mut text = overview.task_counts();
     // Unknown checks outside a guide must not make a focused scan look
     // like a long list of failures or requests for elevation.
     let gaps = CheckGap::ALL

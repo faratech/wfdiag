@@ -110,6 +110,18 @@ function Wait-RoadmapAssessment([string]$ChoiceName) {
                 if ($measurements.tasks.Count -lt 1 -or $measurements.cancelled) {
                     throw "Missing or cancelled collector evidence for '$ChoiceName'."
                 }
+                # Check the same outcome counts the user reads. Never put
+                # the text of a task output or an error in the UIA report.
+                $counts = @{}
+                foreach ($category in @("succeeded","failed","timed_out","skipped","inconclusive")) {
+                    $counts[$category] = @($measurements.tasks | Where-Object { $_.outcome -ceq $category }).Count
+                }
+                $dot = [char]0x00b7
+                $line = "Tasks collected $dot $($counts.succeeded)   Failed $dot $($counts.failed)   Timed out $dot $($counts.timed_out)   Skipped $dot $($counts.skipped)   Inconclusive $dot $($counts.inconclusive)"
+                $null = Wait-RoadmapText $line
+                foreach ($timeout in @($measurements.tasks | Where-Object { $_.outcome -ceq "timed_out" })) {
+                    Write-Warning ("Timed out during '{0}' after {1} ms" -f $timeout.id,$timeout.durationMs)
+                }
                 $run["measurements"] = $measurements
                 $run.complete = $true
                 return

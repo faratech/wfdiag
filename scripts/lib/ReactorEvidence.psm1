@@ -179,23 +179,40 @@ function Assert-WfdiagScanMeasurements {
     param([Parameter(Mandatory=$true)]$Measurement, [string]$Profile)
     $rows = @($Measurement.tasks)
     if ($Measurement.admin -isnot [bool] -or $Measurement.cancelled -isnot [bool] -or $Measurement.cancelled -or
-        $rows.Count -lt 1 -or $rows.Count -ne $Measurement.selected -or
-        @($Measurement.PSObject.Properties.Name | Where-Object { $_ -cnotin @("admin","cancelled","selected","tasks") }).Count) {
+        ($Measurement.selected -isnot [long] -and $Measurement.selected -isnot [int]) -or $Measurement.selected -lt 1 -or
+        ($Measurement.skipped -isnot [long] -and $Measurement.skipped -isnot [int]) -or $Measurement.skipped -lt 0 -or
+        $rows.Count -ne ($Measurement.selected + $Measurement.skipped) -or
+        @($Measurement.PSObject.Properties.Name | Where-Object { $_ -cnotin @("admin","cancelled","selected","skipped","tasks") }).Count) {
         throw "Incomplete collector evidence for '$Profile'."
     }
     $seen = @{}
     foreach ($row in $rows) {
         if ($row.id -cnotmatch '^[a-z0-9_]{1,64}$' -or $seen.ContainsKey($row.id) -or
-            $row.outcome -cnotin @("succeeded","inconclusive","failed","timed_out") -or
+            $row.outcome -cnotin @("succeeded","inconclusive","failed","timed_out","skipped") -or
             ($row.queuedMs -isnot [long] -and $row.queuedMs -isnot [int]) -or $row.queuedMs -lt 0 -or
             ($row.durationMs -isnot [long] -and $row.durationMs -isnot [int]) -or $row.durationMs -lt 0 -or
             @($row.PSObject.Properties.Name | Where-Object { $_ -cnotin @("id","outcome","queuedMs","durationMs") }).Count) {
             throw "Invalid collector evidence for '$Profile'."
         }
-        $seen[$row.id] = $true
+        if ($row.outcome -ceq "skipped" -and ($row.queuedMs -ne 0 -or $row.durationMs -ne 0)) {
+            throw "Unexpected timing on skipped collector evidence for '$Profile'."
+        }
+        $seen[$row.id] = $row.outcome
     }
-    if ($seen.ContainsKey("network_path") -or ($Profile -ceq "Check everything" -and
-        $Measurement.admin -and (-not $seen.ContainsKey("dism_scan_health") -or -not $seen.ContainsKey("dism_health")))) {
+    if (@($rows | Where-Object { $_.outcome -ceq "skipped" }).Count -ne $Measurement.skipped) {
+        throw "Mismatched skipped collector evidence for '$Profile'."
+    }
+    if (($seen.ContainsKey("network_path") -and $seen["network_path"] -cne "skipped") -or
+        ($Profile -cin @("Check everything","Internet or Wi-Fi") -and -not $seen.ContainsKey("network_path"))) {
+        throw "Wrong diagnostic scope for '$Profile'."
+    }
+    if ($Profile -cne "Check everything") { return }
+    foreach ($id in @("dism_scan_health", "dism_health")) {
+        if (-not $seen.ContainsKey($id) -or (($seen[$id] -ceq "skipped") -eq $Measurement.admin)) {
+            throw "Wrong diagnostic scope for '$Profile'."
+        }
+    }
+    if ($rows.Count -ne 53) {
         throw "Wrong diagnostic scope for '$Profile'."
     }
 }
