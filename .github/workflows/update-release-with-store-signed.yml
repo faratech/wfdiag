@@ -18,11 +18,22 @@ env:
   STORE_URL: https://apps.microsoft.com/detail/9nj59rh053pv
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
+  protections:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/store-environment.yml
+    with:
+      target: public-release
+
   update-release:
     if: github.ref == 'refs/heads/main'
+    needs: protections
     environment: public-release
     runs-on: ubuntu-latest
     steps:

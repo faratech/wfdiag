@@ -96,10 +96,20 @@ jobs:
         if: inputs.operation == 'release'
         run: python3 scripts/check-reactor-readiness.py
 
-  store:
+  protections:
     needs: verify
     if: inputs.operation != 'verify' && github.ref == 'refs/heads/main'
-    environment: ${{ inputs.operation == 'flight' && 'store-flight' || inputs.operation == 'release' && 'public-release' || 'store-certification' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/store-environment.yml
+    with:
+      target: ${{ (inputs.operation == 'flight' || (inputs.operation == 'status' && inputs.flight_id != '')) && 'store-flight' || inputs.operation == 'release' && 'public-release' || 'store-certification' }}
+
+  store:
+    needs: [verify, protections]
+    if: inputs.operation != 'verify' && github.ref == 'refs/heads/main' && needs.protections.outputs.target != ''
+    environment: ${{ needs.protections.outputs.target }}
     timeout-minutes: 45
     runs-on: ubuntu-latest
     steps:
@@ -154,8 +164,9 @@ jobs:
           if-no-files-found: warn
 
   announce:
-    needs: store
-    if: inputs.operation == 'release' && needs.store.result == 'success'
+    needs: [store, protections]
+    environment: ${{ needs.protections.outputs.target }}
+    if: inputs.operation == 'release' && needs.store.result == 'success' && needs.protections.outputs.target == 'public-release'
     permissions:
       contents: write
       actions: read

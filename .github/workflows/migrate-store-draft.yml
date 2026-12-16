@@ -44,8 +44,18 @@ env:
   SCREENSHOT_PROVENANCE_SUBMISSION_ID: '1152921505701400128'
 
 jobs:
+  protections:
+    if: inputs.confirm_submission && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/store-environment.yml
+    with:
+      target: public-release
+
   migrate-and-publish:
     if: inputs.confirm_submission && github.ref == 'refs/heads/main'
+    needs: protections
     environment: public-release
     runs-on: ubuntu-latest
     timeout-minutes: 300

@@ -21,6 +21,7 @@ on:
         required: true
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -28,8 +29,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  protections:
+    if: inputs.confirm_submission && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/store-environment.yml
+    with:
+      target: public-release
+
   update-release-notes:
     if: inputs.confirm_submission && github.ref == 'refs/heads/main'
+    needs: protections
     environment: public-release
     runs-on: windows-latest
     steps:

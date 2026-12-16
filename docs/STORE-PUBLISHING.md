@@ -17,7 +17,19 @@ A separate workflow verifies the reviewed candidate and handles one selected ope
 | `AZURE_CLIENT_SECRET` | Azure AD application client secret |
 
 
-Configure the `store-flight`, `store-certification` and `public-release` GitHub environments with appropriate reviewers and branch restrictions. Limit access to production credentials. The repository checks the selected operation and approval phrase independently. Only the final release job uses the optional `WINGET_TOKEN`. Keep candidate building and rehearsals free of production credentials.
+### Deployment protection
+
+Set up the three environments in repository settings **before any live operation**. For each environment, choose required reviewers and allow only the exact branch `main`. Restrict the credentials to the environments that use them. Avoid repository-level fallback copies. Confirm the selected people can review that operation and that their accounts have access to the right product and audience.
+
+| Environment | Approved use |
+| --- | --- |
+| `store-flight` | Restricted flight and its status |
+| `store-certification` | Held general certification, general status and the separate submission inspection or cancellation workflow |
+| `public-release` | Publication checks, release announcement, listing operations and draft migration. Only the announcement uses the optional `WINGET_TOKEN`. |
+
+Run `python3 scripts/check_store_environment.py` with the GitHub CLI to inspect all three. The reusable check reads [environment rules](https://docs.github.com/en/rest/deployments/environments#get-an-environment) and [deployment branch policies](https://docs.github.com/en/rest/deployments/branch-policies#list-deployment-branch-policies) before a job requests its environment. Missing rules, absent reviewers, tag permissions, wildcard branches and API failures stop the live job. Reviewers must still check the actual authorization and credential scope. The check cannot inspect secrets or choose reviewers.
+
+The build, offline rehearsal and `verify` operation do not require production access. Release and announcement jobs use the same protected environment and may each require approval.
 
 ## Setting Up Microsoft Store API Access
 

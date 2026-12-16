@@ -1,0 +1,37 @@
+name: Verify Store deployment protection
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+    outputs:
+      target:
+        description: Existing protected environment
+        value: ${{ jobs.inspect.outputs.target }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.verify.outputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Check reviewers and branch rules before requesting a deployment
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          python3 scripts/check_store_environment.py --environment "$TARGET"
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"

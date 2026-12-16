@@ -16,10 +16,23 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
+  protections:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/store-environment.yml
+    with:
+      target: store-certification
+
   check-submission:
+    if: github.ref == 'refs/heads/main'
+    needs: protections
+    environment: store-certification
     runs-on: ubuntu-latest
     steps:
       - name: Query Partner Center submission status
@@ -33,6 +46,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          [[ "$APP_ID" =~ ^[A-Za-z0-9]+$ && "$SUBMISSION_ID" =~ ^[0-9]+$ ]] || exit 1
           token_response="$(curl -sS -X POST \
             "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/token" \
             -H "Content-Type: application/x-www-form-urlencoded" \
