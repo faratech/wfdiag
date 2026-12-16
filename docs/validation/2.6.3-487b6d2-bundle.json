@@ -39,9 +39,22 @@
     "promotionVerification": 49697978685,
     "workflow": "build-and-publish-store.yml",
     "attestationVerified": true,
-    "tests": 140,
-    "certificationRequest": 49698411579,
-    "ci": 49697685664
+    "tests": 142,
+    "certificationRequest": 49699272415,
+    "ci": 49697685664,
+    "certificationWorkflowCommit": "0101fd69cff10240471d63747b90d79ed81ca914",
+    "workflowCI": 49699204856,
+    "firstStatusCheck": 49700225434,
+    "cancelledBeforeStoreAccess": 49698411579
   },
-  "scope": "Repackaged unsigned Store candidate for held certification. The tag and all MSIX contents are unchanged. Only the outer bundle has a new version. Signed device evidence and Store publication require separate confirmation."
+  "scope": "Partner Center accepted the package for processing. The initial receipt records the submission state at that time. Microsoft certification, signed-device evidence and public distribution are separate.",
+  "storeSubmission": {
+    "id": "1152921505702726915",
+    "mode": "Manual",
+    "channel": "general",
+    "initialStatus": "PreProcessing",
+    "observedAtUTC": "2026-12-16T02:16:53.2178510Z",
+    "receiptArtifactId": 16954771487,
+    "receiptArchiveSha256": "6a40eb136a9137bf42e0b94593265dc0c9b702366146ecccc951824bef2bf7df"
+  }
 }
