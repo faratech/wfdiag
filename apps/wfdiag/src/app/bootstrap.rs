@@ -33,6 +33,27 @@ fn history_directory() -> Result<std::path::PathBuf, String> {
     ScanStorage::default_storage_directory()
 }
 
+/// A validation-only desktop with synthetic collectors and providers.
+/// Refuse an existing store, a missing path or any fallback to real ports.
+#[cfg(feature = "validation")]
+pub(super) fn start_access_review() -> Result<(AppService, AppEventReceiver), String> {
+    let path = crate::fixtures::knobs::settings_test_path()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file() && p.ends_with("access-review.json"))
+        .ok_or("The desktop review needs an isolated settings file.")?;
+    let store = path.with_extension("history");
+    if store.try_exists().map_err(|e| e.to_string())? {
+        return Err("The desktop review needs an empty test directory.".into());
+    }
+    let config = AppConfig::default()
+        .with_history_dir(store)
+        .with_interactive_ai_review();
+    let (mut app, events) = AppService::start(config, wfdiag_app::ports::access_review::ports())
+        .map_err(|e| e.to_string())?;
+    app.dispatch(wfdiag_app::AppCommand::RequestProviderStatus);
+    Ok((app, events))
+}
+
 /// Relaunching this process elevated, as the engine's [`ElevationPort`].
 ///
 /// The UAC prompt and its COM call block; the facade already runs this on its

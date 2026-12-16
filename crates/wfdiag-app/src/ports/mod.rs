@@ -5,9 +5,12 @@
 //! service itself never names a platform API, which is what lets its
 //! integration tests run on Linux with no GUI.
 
+#[cfg(feature = "validation")]
+pub mod access_review;
 pub mod ai;
 pub mod audit;
 pub mod chat_tools;
+
 pub mod mock;
 pub mod mock_ai;
 pub mod monitor;

@@ -204,7 +204,9 @@ impl Component for WfdiagShell {
             (None, None)
         } else {
             #[cfg(feature = "validation")]
-            let started = if live_test_fixture == Some(LiveTestFixture::DeviceManager) {
+            let started = if live_test_fixture == Some(LiveTestFixture::AccessReview) {
+                bootstrap::start_access_review()
+            } else if live_test_fixture == Some(LiveTestFixture::DeviceManager) {
                 AppService::start(
                     wfdiag_app::AppConfig::default(),
                     wfdiag_app::ports::mock::device_review_ports(),

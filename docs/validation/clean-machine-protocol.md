@@ -166,6 +166,18 @@ Retain device sign-off separately for the following features. Keep other release
 
 For offline UI checks, try a remembered time on both sides of midnight and a clock change. Compare saved storage categories, including an incomplete reading. Mark an unchanged symptom after recheck, then preview a reply and compare its contents with the expected public changes. Check keyboard access, screen-reader labels and compact layout. The automated desktop suite never copies the post or runs a repair. It selects the candidate's own process, reviews an inert checklist, runs its local checks only, verifies one-scan privacy, and cancels then confirms deletion of its own temporary session. The session test requires an isolated validation History directory and never operates on the shipping store. It exercises the dropout controls with external tests declined. That result cannot replace the controlled-network checks in #588.
 
+### Scan and History checks before 2.6.3 sign-off
+
+Use the same clean test PC and the same permissions for each 2.6.2 comparison. Use separate evidence rows for each architecture and privilege level. Report elapsed times and outcome counts without command output, paths, account names or identifiers.
+
+| Open evidence | Required exercise | Acceptance |
+| --- | --- | --- |
+| [#641](https://github.com/faratech/wfdiag/issues/641) | Run Quick and Full as a standard user and administrator on x64 and ARM64 before and after upgrade. Keep connection tests off. Measure queue wait separately from run time in a paired validation build. | Account for every requested check exactly once. Confirm the skipped administrator and network checks. An advancing DISM meter may continue past five minutes. A stall or timeout never counts as healthy. Check Stop near completion, then retry only the missing measurements. Retain the initial results and the final outcome. |
+| [#646](https://github.com/faratech/wfdiag/issues/646) | At 780 × 720 and 1360 × 950, use keyboard only and Narrator. Repeat with large text, high contrast, reduced motion, 150% and 200% display scaling. Exercise the Wi-Fi refusal, long check, timeout, retry, offline explanation, AI destination, sharing preview and History warning. | The focused control stays visible and usable when the clock updates. Narrator can read elapsed time on demand without announcing each tick. Cancel wins on Escape and on the default History confirmation. Check for clipped controls, lost focus, missing names and unexpected network activity. Record each result separately. |
+| [#519](https://github.com/faratech/wfdiag/issues/519) | Use disposable scans in two Windows profiles. In the second profile place a copy of a scan encrypted under the first beside its own working record. Check an unreadable-only store too. Restore a saved file under its original profile and verify again. | The second account cannot see the first account's details. Counts match, usable rows survive, the known-good reference remains recoverable and labels, notes, tags and file hashes are unchanged. Check that cancelling verification preserves the previous list. Confirm Clear history discloses both counts and defaults to Cancel. |
+
+Keep the signed installation and the paired validation build distinct. The latter has test-only timing and simulation support. Record each executable hash and the signed package identity separately.
+
 ## 4. Visual and service evidence
 
 ### Signed reference capture

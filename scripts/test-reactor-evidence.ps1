@@ -84,11 +84,18 @@ try {
                 $profiles += @("Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
                     "Printer problems", "Slow startup", "Security concerns", "My PC is slow",
                     "Crashes or freezing", "Games or graphics", "Low disk space", "Sleep and unexpected wake-ups", "Check everything")
+            } else {
+                $profiles += "Internet or Wi-Fi"
             }
             $newChecks = @("App recorder focus and return", "Performance recorder focus",
                 "Local symptom search and command palette", "Focused health summary and next step",
-                "Offline explanation without provider setup")
-            if ($layout.allProfiles) { $newChecks += "Connection recorder focus and return" }
+                "Offline explanation without provider setup",
+                "Timed out check, visible clock, focused Stop and successful retry",
+                "Keyboard review of simulated AI destination and cancellation",
+                "Keyboard cancellation from sharing preview",
+                "Unreadable History, safe default and unchanged recovered scans",
+                "Wi-Fi permission disclosure and keyboard decline",
+                "Connection recorder focus and return")
             $mock = [ordered]@{
                 applicationVersion = $version
                 binary = $binary
@@ -107,7 +114,7 @@ try {
                     }
                     $omitted = @($rows | Where-Object { $_.outcome -ceq "skipped" }).Count
                     [ordered]@{
-                        name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=660
+                        name=$_; complete=$true; elapsedSeconds=5; budgetSeconds=1260; clockSeen=$false; deepProgressTenths=0
                         measurements=[ordered]@{admin=$false;cancelled=$false;selected=($rows.Count-$omitted);skipped=$omitted;tasks=$rows}
                     }
                 })
@@ -125,6 +132,17 @@ try {
             }
             $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
             & $check
+            $observation = $mock.profileRuns[0]
+            $observation.elapsedSeconds = 301
+            $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
+            Assert-Rejected $check "visible scan clock evidence"
+            $observation.clockSeen = $true
+            $observation.deepProgressTenths = 1001
+            $mock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding UTF8
+            Assert-Rejected $check "visible scan clock evidence"
+            $observation.elapsedSeconds = 5
+            $observation.clockSeen = $false
+            $observation.deepProgressTenths = 0
             $timing = $mock.profileRuns[0].measurements
             $one = $timing.tasks[0]
             foreach ($invalid in @(

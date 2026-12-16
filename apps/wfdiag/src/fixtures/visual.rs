@@ -134,6 +134,8 @@ impl VisualState {
 /// action fixture permits only the one non-mutating catalog item named below.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LiveTestFixture {
+    #[cfg(feature = "validation")]
+    AccessReview,
     DeviceManager,
     ExportFallback,
     AdminRelaunch,
@@ -145,6 +147,8 @@ impl LiveTestFixture {
     /// feature, and a shipping build calls this with `""` (always `None`).
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
+            #[cfg(feature = "validation")]
+            "access-review" => Some(Self::AccessReview),
             "device-manager" => Some(Self::DeviceManager),
             "export-fallback" => Some(Self::ExportFallback),
             "admin-relaunch" => Some(Self::AdminRelaunch),
@@ -153,7 +157,7 @@ impl LiveTestFixture {
     }
 
     pub(crate) const fn injects_scan(self) -> bool {
-        !matches!(self, Self::DeviceManager)
+        matches!(self, Self::ExportFallback | Self::AdminRelaunch)
     }
 
     pub(crate) fn permits_actions(self, actions: &[ActionRequest]) -> bool {

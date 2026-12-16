@@ -281,6 +281,14 @@ mod tests {
         assert!(
             LiveTestFixture::DeviceManager.permits_actions(std::slice::from_ref(&device_manager))
         );
+        #[cfg(feature = "validation")]
+        {
+            let access = LiveTestFixture::parse("access-review").unwrap();
+            assert!(!access.injects_scan());
+            assert!(!access.permits_actions(std::slice::from_ref(&device_manager)));
+        }
+        #[cfg(not(feature = "validation"))]
+        assert_eq!(LiveTestFixture::parse("access-review"), None);
         assert!(!LiveTestFixture::DeviceManager.permits_actions(&[]));
         assert!(!LiveTestFixture::DeviceManager.permits_actions(&[device_manager, disallowed]));
         assert!(!LiveTestFixture::ExportFallback.permits_actions(&[]));

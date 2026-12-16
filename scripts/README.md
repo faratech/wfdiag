@@ -189,7 +189,7 @@ The mock binds an available loopback port by default. The harness checks the lis
 
 ## Guided troubleshooting and sharing checks
 
-Run these on an interactive Windows desktop with the self-contained validation build. Use a fresh output directory. The first command covers all symptom choices. The compact run uses one focused check to exercise the same controls.
+Run these on an interactive Windows desktop with the self-contained validation build. Use a fresh output directory. The first command covers all symptom choices. The compact run checks Internet or Wi-Fi and Audio or Bluetooth. Both layouts also exercise a deterministic timeout, cancellation, recovery, sharing, AI review and unreadable History.
 
 ```powershell
 .\scripts\validate-reactor.ps1 -Suite roadmap -Executable $exe
@@ -199,7 +199,9 @@ Run these on an interactive Windows desktop with the self-contained validation b
 .\scripts\test-reactor-ai-flows.ps1 -Executable $exe
 ```
 
-The **roadmap** suite also runs in **all** and the hosted validation workflow when UI suites are selected. Both layouts must complete against the same executable. The runner checks the binary identity, viewports, profile completion times, the seven health areas, required interactions and clean shutdown. The full inventory can wait up to 660 seconds to include queue time and the 330-second deep Windows image check. A missing report fails the run. The keyboard regression suite separately records unavailable foreground focus as unverified and refuses to send input without checking ownership.
+The **roadmap** suite also runs in **all** and the hosted validation workflow when UI suites are selected. Both layouts must complete against the same executable. The runner checks the binary identity, viewports, profile completion times, the seven health areas, required interactions and clean shutdown. The full inventory allows 1,260 seconds for the queue, collectors and UI. The deep image check stops after five minutes without advancing Windows progress and has a 15-minute hard limit. The worker deadline adds 30 seconds for cleanup. The clock reports elapsed time, never a prediction. A missing report fails the run. The keyboard regression suite separately records unavailable foreground focus as unverified and refuses to send input without checking ownership.
+
+The accessibility pass uses only validation builds with a fresh test directory. It substitutes in-memory diagnostic and AI ports and exercises the encrypted History worker in this directory. It checks the visible clock and keyboard focus through cancellation, restores an unavailable test record and verifies file hashes. The simulated provider never receives a real request. Live desktop tests then run in a separate profile. Their reports record only catalog task IDs, queue and execution times, outcome categories, elevation and numeric progress. Skips must have zero duration. A timed-out collector stays visible even if the assessment itself completes.
 
 The roadmap suite disables history, automatic fixes, AI and external connectivity tests in a temporary settings file. It checks 13 starting choices on the full profile pass, health navigation, both diagnostic views, recheck feedback, private notes, incident filters, forum replies, sharing exclusions, offline assistance, recorded marks and pressure alerts. It cancels before delivery. The AI suite additionally declines one disclosure, then checks a summary-only conversation with a local mock server. Never approve a real installation, external provider transmission or repair during this test.
 

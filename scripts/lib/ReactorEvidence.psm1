@@ -246,6 +246,8 @@ function Assert-WfdiagRoadmapEvidence {
         $profiles += @("Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
             "Printer problems", "Slow startup", "Security concerns", "My PC is slow",
             "Crashes or freezing", "Games or graphics", "Low disk space", "Sleep and unexpected wake-ups", "Check everything")
+    } else {
+        $profiles += "Internet or Wi-Fi"
     }
     $areas = @("System stability", "Storage", "Performance", "Windows Update", "Security", "Network", "Hardware")
     $required = @("13 choices plus quick and full actions", "Simplified and advanced views",
@@ -257,10 +259,13 @@ function Assert-WfdiagRoadmapEvidence {
         "Pinned incident time", "Dropout consent and local mark",
         "App recorder focus and return", "Performance recorder focus",
         "Local symptom search and command palette", "Focused health summary and next step",
-        "Offline explanation without provider setup")
-    if ($Layout.allProfiles) {
-        $required += "Connection recorder focus and return"
-    }
+        "Offline explanation without provider setup",
+        "Timed out check, visible clock, focused Stop and successful retry",
+        "Keyboard review of simulated AI destination and cancellation",
+        "Keyboard cancellation from sharing preview",
+        "Unreadable History, safe default and unchanged recovered scans",
+        "Wi-Fi permission disclosure and keyboard decline",
+        "Connection recorder focus and return")
     if ($report.profileRuns.Count -ne $profiles.Count) { throw "Missing profile timing evidence." }
     foreach ($choiceName in $profiles) {
         $run = @($report.profileRuns | Where-Object { $_.name -ceq $choiceName })
@@ -268,6 +273,14 @@ function Assert-WfdiagRoadmapEvidence {
             $null -eq $run[0].elapsedSeconds -or $run[0].elapsedSeconds -lt 0 -or
             $run[0].budgetSeconds -le 0) {
             throw "Missing or incomplete profile timing evidence for '$choiceName'."
+        }
+        if ($null -eq $run[0].PSObject.Properties["clockSeen"] -or
+            $null -eq $run[0].PSObject.Properties["deepProgressTenths"] -or
+            $run[0].clockSeen -isnot [bool] -or
+            ($run[0].deepProgressTenths -isnot [int] -and $run[0].deepProgressTenths -isnot [long]) -or
+            $run[0].deepProgressTenths -lt 0 -or $run[0].deepProgressTenths -gt 1000 -or
+            (-not $run[0].clockSeen -and ($run[0].deepProgressTenths -ne 0 -or $run[0].elapsedSeconds -ge 30))) {
+            throw "Missing or invalid visible scan clock evidence for '$choiceName'."
         }
         if ($null -eq $run[0].PSObject.Properties["measurements"]) { throw "Missing collector evidence." }
         Assert-WfdiagScanMeasurements -Measurement $run[0].measurements -Profile $choiceName
