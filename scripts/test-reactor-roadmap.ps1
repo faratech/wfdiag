@@ -81,9 +81,12 @@ function Assert-RoadmapButtonFocus([string]$Label) {
 }
 function Wait-RoadmapAssessment([string]$ChoiceName) {
     # A full scan can queue behind other collectors. DISM alone has a
-    # 330-second deadline. Allow for both collection and the UI projection.
-    $seconds = if ($ChoiceName -eq "Check everything") { 660 } else { 360 }
+    # 930-second deadline with a live meter. Leave room for queueing and UI projection.
+    $seconds = if ($ChoiceName -eq "Check everything") { 1260 } else { 360 }
     $run = [ordered]@{ name = $ChoiceName; budgetSeconds = $seconds; elapsedSeconds = 0; complete = $false }
+    $nextSample = 4
+    $run["clockSeen"] = $false
+    $run["deepProgressTenths"] = 0
     $report.profileRuns += $run
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $condition = [Windows.Automation.PropertyCondition]::new(
@@ -101,6 +104,21 @@ function Wait-RoadmapAssessment([string]$ChoiceName) {
             } catch [System.Management.Automation.MethodInvocationException] {
                 # A WinUI redraw can replace the element during the search.
                 $present = $null
+            }
+            if ($null -eq $present -and $timer.Elapsed.TotalSeconds -ge $nextSample) {
+                # Sample occasionally on long runs. Keep numbers only, no
+                # UIA records, window titles, names, paths or task output.
+                $nextSample += 15
+                $clocks = @(Find-UiaElementsByNamePrefix -Root $root -Prefix "Elapsed ")
+                foreach ($clock in $clocks) {
+                    $run.clockSeen = $true
+                    if ($clock.record.name -match 'DISM Deep Health Scan . (\d{1,3})\.(\d)%') {
+                        $amount = [int]$Matches[1] * 10 + [int]$Matches[2]
+                        if ($amount -ge 1 -and $amount -le 1000) {
+                            $run.deepProgressTenths = [Math]::Max([int]$run.deepProgressTenths,$amount)
+                        }
+                    }
+                }
             }
             if ($null -ne $present) {
                 $null = Find-RoadmapButton "Recheck" 10

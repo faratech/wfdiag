@@ -6,6 +6,10 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod image_scan;
+pub use image_scan::IMAGE_SCAN_LIMIT;
+use image_scan::{ImageScan, MeterReader};
+
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Decode Windows command output from OEM code page to UTF-8
@@ -181,6 +185,36 @@ impl SecureCommandExecutor {
     /// entry's budget or fail its per-command validation, when the trusted
     /// executable cannot be resolved, or when the child fails or times out.
     pub fn execute_command(&self, cmd: &str, args: &[&str]) -> Result<std::process::Output> {
+        let command = self.validated_command(cmd, args)?;
+        self.output_with_timeout(command, DEFAULT_COMMAND_TIMEOUT, cmd, None)
+    }
+
+    /// Run only the fixed, read-only Windows image scan. The callback
+    /// receives tenths of a percent, never any command output.
+    ///
+    /// # Errors
+    /// Returns an error on refusal, cancellation, a stalled meter or timeout.
+    pub fn scan_image(
+        &self,
+        permitted: &dyn Fn() -> bool,
+        report: &mut dyn FnMut(u16),
+    ) -> Result<std::process::Output> {
+        if !permitted() {
+            return Err(anyhow::anyhow!("Image scan cancelled."));
+        }
+        let command = self.validated_command(
+            "dism",
+            &["/online", "/cleanup-image", "/scanhealth", "/english"],
+        )?;
+        self.output_with_timeout(
+            command,
+            IMAGE_SCAN_LIMIT,
+            "dism",
+            Some(ImageScan { permitted, report }),
+        )
+    }
+
+    fn validated_command(&self, cmd: &str, args: &[&str]) -> Result<Command> {
         // Check if command is allowed
         let config = self
             .allowed_commands
@@ -204,7 +238,7 @@ impl SecureCommandExecutor {
         let mut command = self.create_secure_command(&config.executable)?;
         command.args(args);
 
-        self.output_with_timeout(command, DEFAULT_COMMAND_TIMEOUT, cmd)
+        Ok(command)
     }
 
     fn validate_arguments(&self, cmd: &str, args: &[&str], config: &CommandConfig) -> Result<()> {
@@ -408,6 +442,7 @@ impl SecureCommandExecutor {
         mut command: Command,
         timeout: Duration,
         label: &str,
+        mut scan: Option<ImageScan<'_>>,
     ) -> Result<std::process::Output> {
         let temp_files = TempOutputFiles {
             stdout_path: unique_output_path(label, "stdout"),
@@ -422,13 +457,20 @@ impl SecureCommandExecutor {
             .create_new(true)
             .open(&temp_files.stderr_path)?;
 
+        let reader = scan
+            .as_ref()
+            .and_then(|_| fs::File::open(&temp_files.stdout_path).ok());
         command.stdout(Stdio::from(stdout_file));
         command.stderr(Stdio::from(stderr_file));
 
         let mut child = command
             .spawn()
             .map_err(|e| anyhow::anyhow!("Failed to execute command '{label}': {e}"))?;
-        let deadline = Instant::now() + timeout;
+        // Release the parent's copies of the redirected handles before cleanup.
+        drop(command);
+        let started = Instant::now();
+        let deadline = started + timeout;
+        let mut meter = MeterReader::new(reader, started);
 
         loop {
             if let Some(status) = child
@@ -444,9 +486,23 @@ impl SecureCommandExecutor {
                 });
             }
 
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            let cancelled = scan.as_ref().is_some_and(|watch| !(watch.permitted)());
+            let stalled = scan
+                .as_mut()
+                .is_some_and(|watch| meter.stalled(now, watch.report));
+            if cancelled || stalled || now >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
+                if cancelled {
+                    return Err(anyhow::anyhow!("Image scan cancelled."));
+                }
+                if stalled {
+                    return Err(anyhow::anyhow!(
+                        "The Windows image scan timed out after {} seconds without reported progress. Retry the deep check on its own.",
+                        DEFAULT_COMMAND_TIMEOUT.as_secs()
+                    ));
+                }
                 return Err(anyhow::anyhow!(
                     "Command '{}' timed out after {} second(s)",
                     label,

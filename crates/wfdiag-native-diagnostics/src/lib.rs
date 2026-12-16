@@ -71,15 +71,16 @@ mod windows_executor {
             &self,
             permitted: crate::network_path::ProbePermit,
         ) -> DiagnosticFuture<'_> {
-            Box::pin(async move {
-                let result = catalog::run_scoped_task("network_path", permitted).await;
-                DiagnosticOutput {
-                    success: result.success,
-                    output: result.output,
-                    error: result.error,
-                    duration_ms: result.duration_ms,
-                }
-            })
+            self.execute_scoped("network_path".into(), permitted, None)
+        }
+
+        fn execute_scoped(
+            &self,
+            task_id: String,
+            permitted: crate::network_path::ProbePermit,
+            progress: Option<tokio::sync::watch::Sender<u16>>,
+        ) -> DiagnosticFuture<'_> {
+            Box::pin(async move { catalog::run_scoped_task(&task_id, permitted, progress).await })
         }
 
         fn execute(&self, task_id: String) -> DiagnosticFuture<'_> {

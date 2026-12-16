@@ -432,7 +432,7 @@ pub fn run_diagnostic_task_sync(task_id: &str) -> Result<TaskResult, String> {
 }
 
 pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
-    run_scoped_task(task_id, std::sync::Arc::new(|| true)).await
+    run_scoped_task(task_id, std::sync::Arc::new(|| true), None).await
 }
 
 // One exhaustive task-id dispatch table plus its command fallbacks; splitting it
@@ -442,6 +442,7 @@ pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
 pub(crate) async fn run_scoped_task(
     task_id: &str,
     permitted: crate::network_path::ProbePermit,
+    progress: Option<tokio::sync::watch::Sender<u16>>,
 ) -> TaskResult {
     let start = std::time::Instant::now();
 
@@ -498,7 +499,9 @@ pub(crate) async fn run_scoped_task(
             "minidump" => diagnostics.get_minidumps(),
             "chkdsk" => diagnostics.get_disk_health(),
             "dism_health" => diagnostics.run_dism_health(),
-            "dism_scan_health" => diagnostics.run_dism_scan_health(),
+            "dism_scan_health" => NativeDiagnostics::scan_image(permitted.as_ref(), &mut |amount| {
+                if let Some(progress) = &progress { let _ = progress.send(amount); }
+            }),
             "ipconfig" => diagnostics.run_ipconfig(),
             "hosts_file" => diagnostics.read_hosts_file(),
             "dsregcmd" => diagnostics.run_dsregcmd(),
@@ -575,10 +578,8 @@ pub(crate) async fn run_scoped_task(
                 "ipconfig" => run_command("ipconfig", &["/all"]),
                 "hosts_file" => read_hosts_file(),
                 "dsregcmd" => run_command("dsregcmd", &["/status"]),
-                "dism_health" => run_command(
-                    "dism",
-                    &["/online", "/cleanup-image", "/checkhealth", "/english"],
-                ),
+                // Neither image check may rerun its identical command or
+                // substitute unparsed output for a failed health verdict.
                 "driver_verifier" => run_command("verifier", &["/querysettings"]),
                 // These now have native implementations, return detailed error
                 _ if get_all_tasks().iter().any(|task| task.id == fallback_id) => TaskResult {

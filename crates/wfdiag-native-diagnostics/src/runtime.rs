@@ -5,6 +5,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -36,6 +37,18 @@ pub type DiagnosticFuture<'a> = Pin<Box<dyn Future<Output = DiagnosticOutput> + 
 pub trait DiagnosticExecutor: Send + Sync {
     fn available_tasks(&self) -> Vec<DiagnosticTask>;
     fn execute(&self, task_id: String) -> DiagnosticFuture<'_>;
+
+    /// A session may revoke its own permission to continue. Blocking
+    /// collectors that cannot stop safely still finish before the run ends.
+    /// Only the deep image check receives a meter (in tenths of a percent).
+    fn execute_scoped(
+        &self,
+        task_id: String,
+        _permitted: crate::network_path::ProbePermit,
+        _progress: Option<tokio::sync::watch::Sender<u16>>,
+    ) -> DiagnosticFuture<'_> {
+        self.execute(task_id)
+    }
 
     /// A time-limited, individually revocable connection check. The native
     /// executor also checks the permit inside each blocking operation.
@@ -83,8 +96,7 @@ pub struct DiagnosticSession {
 struct CoordinatorState {
     current: Option<DiagnosticSession>,
     previous: Option<DiagnosticSession>,
-    cancelled: HashSet<String>,
-    active_runners: HashSet<String>,
+    active_runners: HashMap<String, Arc<AtomicBool>>,
 }
 
 /// Complete results returned after a scan runner drains.
@@ -242,6 +254,7 @@ impl DiagnosticRuntime {
         struct ActiveRunnerGuard {
             state: Arc<Mutex<CoordinatorState>>,
             session_id: String,
+            stopped: Arc<AtomicBool>,
             armed: bool,
         }
 
@@ -250,21 +263,21 @@ impl DiagnosticRuntime {
                 if !self.armed {
                     return;
                 }
+                self.stopped.store(true, Ordering::Release);
                 let state = Arc::clone(&self.state);
                 let session_id = std::mem::take(&mut self.session_id);
                 if let Ok(mut guard) = state.try_lock() {
                     guard.active_runners.remove(&session_id);
-                    guard.cancelled.remove(&session_id);
                 } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
                         let mut guard = state.lock().await;
                         guard.active_runners.remove(&session_id);
-                        guard.cancelled.remove(&session_id);
                     });
                 }
             }
         }
 
+        let stopped = Arc::new(AtomicBool::new(false));
         let selected_tasks = {
             let mut state = self.state.lock().await;
             let session = state
@@ -278,14 +291,18 @@ impl DiagnosticRuntime {
                 });
             }
             let selected = session.selected_tasks.clone();
-            if !state.active_runners.insert(session_id.clone()) {
+            let std::collections::hash_map::Entry::Vacant(slot) =
+                state.active_runners.entry(session_id.clone())
+            else {
                 return Err(DiagnosticRuntimeError::AlreadyRunning { session_id });
-            }
+            };
+            slot.insert(Arc::clone(&stopped));
             selected
         };
         let mut active_guard = ActiveRunnerGuard {
             state: Arc::clone(&self.state),
             session_id: session_id.clone(),
+            stopped: Arc::clone(&stopped),
             armed: true,
         };
 
@@ -313,8 +330,9 @@ impl DiagnosticRuntime {
             let runtime = self.clone();
             let task_metadata = Arc::clone(&task_metadata);
             let session_id = session_id.clone();
+            let signal = Arc::clone(&stopped);
             async move {
-                if runtime.state.lock().await.cancelled.contains(&session_id) {
+                if signal.load(Ordering::Acquire) {
                     return None;
                 }
 
@@ -345,8 +363,14 @@ impl DiagnosticRuntime {
                     return None;
                 }
 
+                // Event delivery can wait for capacity. Recheck permission
+                // before starting a collector after that wait.
+                if signal.load(Ordering::Acquire) {
+                    return None;
+                }
+                let permitted = Arc::new(move || !signal.load(Ordering::Acquire));
                 let output: SharedTaskResult =
-                    Arc::new(runtime.executor.execute(task_id.clone()).await);
+                    Arc::new(runtime.collect_task(&session_id, task, permitted).await);
 
                 let result_event = UiEvent::DiagnosticResult(DiagnosticTaskResult::new(
                     session_id.clone(),
@@ -389,7 +413,7 @@ impl DiagnosticRuntime {
 
         let cancelled = {
             let mut state = self.state.lock().await;
-            let cancelled = state.cancelled.remove(&session_id);
+            let cancelled = stopped.load(Ordering::Acquire);
             state.active_runners.remove(&session_id);
             active_guard.armed = false;
             if state
@@ -442,9 +466,9 @@ impl DiagnosticRuntime {
 
         // Only a live runner can consume a cancellation marker. A session
         // stopped before launch or after completion has no task to notify.
-        let runner_active = state.active_runners.contains(session_id);
-        if runner_active {
-            state.cancelled.insert(session_id.to_string());
+        let runner = state.active_runners.get(session_id);
+        if let Some(signal) = runner {
+            signal.store(true, Ordering::Release);
         }
         let incomplete = state.current.as_ref().is_some_and(|session| {
             session
@@ -452,7 +476,7 @@ impl DiagnosticRuntime {
                 .iter()
                 .any(|task_id| !session.results.contains_key(task_id))
         });
-        if runner_active || incomplete {
+        if runner.is_some() || incomplete {
             state.current = state.previous.take();
         }
         Ok(())
@@ -492,6 +516,50 @@ impl DiagnosticRuntime {
     #[must_use]
     pub async fn current_session(&self) -> Option<DiagnosticSession> {
         self.state.lock().await.current.clone()
+    }
+
+    /// Deliver only numeric progress on the existing session-bound event
+    /// stream. A watch channel coalesces updates if the UI is busy.
+    async fn collect_task(
+        &self,
+        session: &str,
+        task: &DiagnosticTask,
+        permitted: crate::network_path::ProbePermit,
+    ) -> DiagnosticOutput {
+        use futures::future::{Either, select};
+        if task.id != wfdiag_native_issues::windows_image::DEEP {
+            return self
+                .executor
+                .execute_scoped(task.id.clone(), permitted, None)
+                .await;
+        }
+        let (tx, mut rx) = tokio::sync::watch::channel(0);
+        let mut work = self
+            .executor
+            .execute_scoped(task.id.clone(), permitted, Some(tx));
+        let mut displayed = 0;
+        loop {
+            work = match select(work, Box::pin(rx.changed())).await {
+                Either::Left((result, _)) => return result,
+                Either::Right((Err(_), work)) => return work.await,
+                Either::Right((Ok(()), work)) => work,
+            };
+            let value = *rx.borrow_and_update();
+            if value <= displayed || value > 1000 {
+                continue;
+            }
+            displayed = value;
+            let name = format!("{} · {}.{}%", task.name, value / 10, value % 10);
+            let _ = self
+                .publish_progress(
+                    session,
+                    &task.id,
+                    TaskProgressStatus::Running,
+                    Some(name),
+                    None,
+                )
+                .await;
+        }
     }
 
     async fn publish_progress(
@@ -571,6 +639,32 @@ mod tests {
             self.tasks.clone()
         }
 
+        fn execute_scoped(
+            &self,
+            task_id: String,
+            permitted: crate::network_path::ProbePermit,
+            progress: Option<tokio::sync::watch::Sender<u16>>,
+        ) -> DiagnosticFuture<'_> {
+            let Some(tx) = progress else {
+                return self.execute(task_id);
+            };
+            Box::pin(async move {
+                assert_eq!(task_id, wfdiag_native_issues::windows_image::DEEP);
+                assert!(permitted());
+                tx.send(417).unwrap();
+                self.slow_started.add_permits(1);
+                while permitted() {
+                    tokio::task::yield_now().await;
+                }
+                DiagnosticOutput {
+                    success: false,
+                    error: Some("Image scan cancelled.".into()),
+                    output: String::new(),
+                    duration_ms: 12,
+                }
+            })
+        }
+
         fn execute(&self, task_id: String) -> DiagnosticFuture<'_> {
             Box::pin(async move {
                 self.executed
@@ -612,7 +706,7 @@ mod tests {
                 runtime.run_session(id.clone(), 1).await.unwrap();
             }
             runtime.cancel_session(&id).await.unwrap();
-            assert_eq!(runtime.state.lock().await.cancelled.len(), 0);
+            assert_eq!(runtime.state.lock().await.active_runners.len(), 0);
         }
     }
 
@@ -732,6 +826,43 @@ mod tests {
                 .as_slice(),
             ["base", "slow"]
         );
+    }
+
+    #[tokio::test]
+    async fn an_active_image_scan_reports_progress_and_observes_stop_without_a_timeout() {
+        use std::time::Duration;
+        use wfdiag_native_issues::windows_image::DEEP;
+        let mut executor = FakeExecutor::new();
+        executor.tasks.push(DiagnosticTask {
+            id: DEEP.into(),
+            name: "Image".into(),
+            ..executor.tasks[0].clone()
+        });
+        let executed = Arc::clone(&executor.executed);
+        let (runtime, receiver) = DiagnosticRuntime::with_event_bus(Arc::new(executor), capacity());
+        let id = runtime
+            .start_session(vec![DEEP.into(), "queued".into()], ScanKind::Full)
+            .await
+            .unwrap();
+        let worker = {
+            let runtime = runtime.clone();
+            let id = id.clone();
+            tokio::spawn(async move { runtime.run_session(id, 1).await })
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if receiver.drain().iter().any(|e| matches!(e, UiEvent::TaskProgress(p)
+                    if p.session_id == id && p.task_id == DEEP && p.status == TaskProgressStatus::Running
+                    && p.task_name.as_deref() == Some("Image · 41.7%"))) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            runtime.cancel_session(&id).await.unwrap();
+            assert!(worker.await.unwrap().unwrap().cancelled);
+        }).await.expect("no external release or five-minute timeout needed to stop");
+        assert!(runtime.current_session().await.is_none());
+        assert_eq!(executed.lock().unwrap().len(), 0);
     }
 
     #[tokio::test]

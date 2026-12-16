@@ -805,11 +805,14 @@ impl ScanState {
                     .find(|task| task.id == progress.task_id)
                     .map_or_else(|| progress.task_id.clone(), |task| task.name.clone())
             });
-            if !self
+            if let Some(check) = self
                 .running
-                .iter()
-                .any(|check| check.id == progress.task_id)
+                .iter_mut()
+                .find(|check| check.id == progress.task_id)
             {
+                // DISM can update its percentage without restarting the clock.
+                check.name = name;
+            } else {
                 self.running.push(RunningCheck {
                     id: progress.task_id.clone(),
                     name,
@@ -929,7 +932,9 @@ impl ScanState {
             return RunOutcome::Stale;
         }
         self.update_counts();
-        if cancelled {
+        // Stop may reach the UI before the last result, but reach the
+        // worker after it. The visible transaction must still roll back.
+        if cancelled || self.cancel_requested {
             self.restore_previous();
             self.reset();
             return RunOutcome::Cancelled;
@@ -1004,11 +1009,10 @@ impl ScanState {
         self.snapshot.results = authoritative_rows(session_id, &evidence, catalog);
         self.update_counts();
         self.previous = None;
-        let committed_after_stop = self.cancel_requested || self.phase == ScanPhase::Cancelling;
         let auto_save = self
             .policy
             .as_ref()
-            .is_some_and(|policy| policy.auto_save && !policy.private && !committed_after_stop);
+            .is_some_and(|policy| policy.auto_save && !policy.private);
         self.phase = ScanPhase::Finalizing;
         self.cancel_requested = false;
         self.current_task = None;
@@ -1413,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_that_completes_after_stop_commits_without_auto_saving() {
+    fn a_natural_completion_that_races_stop_restores_the_original_without_saving() {
         let mut state = committed_quick_scan();
         state.begin(ScanKind::Full, vec!["os_info".to_string()], policy());
         assert!(state.session_started("scan_5".to_string(), ScanKind::Full, 1));
@@ -1424,11 +1428,24 @@ mod tests {
             Ok(evidence("scan_5", &[("os_info", true)])),
             &catalog(),
         );
-        let RunOutcome::Committed { auto_save, .. } = outcome else {
-            panic!("a natural completion that raced Stop still commits")
-        };
-        assert!(!auto_save, "a scan stopped by the user is not auto-saved");
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        assert_eq!(state.snapshot().session_id.as_deref(), Some("scan_1"));
         assert_eq!(state.phase(), ScanPhase::Idle);
+    }
+
+    #[test]
+    fn stopping_a_targeted_retry_discards_even_an_already_queued_result() {
+        let mut state = committed_quick_scan();
+        let before = state.snapshot().clone();
+        assert!(!state.begin(ScanKind::Targeted, vec!["processor".into()], policy()));
+        assert!(state.session_started("late".into(), ScanKind::Targeted, 1));
+        assert!(state.request_cancel());
+        let completed = evidence("late", &[("processor", false)]);
+        assert_eq!(
+            state.finish_run("late", false, Ok(completed), &catalog()),
+            RunOutcome::Cancelled
+        );
+        assert_eq!(state.snapshot(), &before);
     }
 
     #[test]

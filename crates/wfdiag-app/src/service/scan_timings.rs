@@ -32,6 +32,10 @@ pub(super) fn report(
             }
             let queue_ms = run.queue_wait_ms.get(id);
             match run.evidence.get(id) {
+                Some(result) if run.cancelled && id == wfdiag_native_issues::windows_image::DEEP &&
+                    result.error.as_deref().is_some_and(|e| e.ends_with("Image scan cancelled.")) => json!({
+                    "id":id, "queuedMs":queue_ms, "durationMs":result.duration_ms, "outcome":"cancelled",
+                }),
                 Some(result) => json!({
                     "id":id, "queuedMs":queue_ms, "durationMs":result.duration_ms,
                     "outcome":result.status_for(id),

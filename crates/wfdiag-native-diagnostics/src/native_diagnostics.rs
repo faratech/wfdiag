@@ -1105,19 +1105,31 @@ impl NativeDiagnostics {
         // installations. The routine check stays intentionally lightweight;
         // /ScanHealth is a separate, explicit deep diagnostic because it can
         // take several minutes.
-        Self::run_dism_check("/checkhealth", "CheckHealth")
+        Self::image_result(
+            &Self::execute_secure_command(
+                "dism",
+                &["/online", "/cleanup-image", "/checkhealth", "/english"],
+            )?,
+            "CheckHealth",
+        )
     }
 
     /// Explicit deep component-store scan. Kept separate from the routine
     /// health check because DISM documents `ScanHealth` as potentially slow.
     pub fn run_dism_scan_health(&self) -> Result<Value> {
-        Self::run_dism_check("/scanhealth", "ScanHealth")
+        Self::scan_image(&|| true, &mut |_| {})
     }
 
-    fn run_dism_check(mode: &str, label: &str) -> Result<Value> {
-        let output =
-            Self::execute_secure_command("dism", &["/online", "/cleanup-image", mode, "/english"])?;
+    pub(crate) fn scan_image(
+        permitted: &dyn Fn() -> bool,
+        report: &mut dyn FnMut(u16),
+    ) -> Result<Value> {
+        let output = wfdiag_native_core::security::SecureCommandExecutor::new()
+            .scan_image(permitted, report)?;
+        Self::image_result(&output, "ScanHealth")
+    }
 
+    fn image_result(output: &std::process::Output, label: &str) -> Result<Value> {
         if output.status.success() {
             let output_str = wfdiag_native_core::security::decode_windows_output(&output.stdout);
 

@@ -1218,7 +1218,7 @@ impl AppService {
     }
 
     fn cancel_scan(&mut self) -> DispatchOutcome {
-        if !self.scan.is_busy() {
+        if !self.scan.is_busy() || self.scan.phase() == crate::domain::scan::ScanPhase::Finalizing {
             return DispatchOutcome::Ignored {
                 detail: "no scan is running",
             };
@@ -4239,13 +4239,18 @@ mod pending_death_tests {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
-            assert_eq!(service.scan.snapshot().session_id.as_deref(), Some(id));
-            assert!(
+            assert_eq!(
+                service.scan.snapshot().session_id.as_deref(),
+                (!stop).then_some(id)
+            );
+            assert_eq!(
                 service
                     .snapshot
                     .issues
                     .iter()
-                    .any(|r| r.detected && r.id == "defender_definitions_stale")
+                    .any(|r| r.detected && r.id == "defender_definitions_stale"),
+                !stop,
+                "stopped evidence must not become a current finding",
             );
             assert_eq!(service.after_scan_pending.is_some(), !stop);
             let _ = service.shutdown(Duration::from_secs(2));

@@ -14,10 +14,14 @@ use std::time::Duration;
 pub const DEFAULT_TASK_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Tasks that legitimately take longer: external tools with their own
-/// 300 s command timeout, and collectors that walk large stores.
+/// command budgets, and collectors that walk large stores.
 const DEADLINES: &[(&str, u64)] = &[
-    // External tools (each command is capped at 300 s by the executor).
-    ("dism_scan_health", 330),
+    // Only a progressing read-only image scan gets extra time. Leave 30 s
+    // for the executor to stop, collect its output and release handles.
+    (
+        "dism_scan_health",
+        wfdiag_native_core::security::IMAGE_SCAN_LIMIT.as_secs() + 30,
+    ),
     ("dism_health", 200),
     ("chkdsk", 200),
     ("disk_fragmentation", 240),
@@ -74,7 +78,11 @@ mod tests {
     fn every_deadline_is_bounded_and_the_default_is_a_minute() {
         assert_eq!(DEFAULT_TASK_DEADLINE, Duration::from_secs(60));
         for (id, secs) in DEADLINES {
-            assert!((15..=330).contains(secs), "{id}: {secs}");
+            if *id == "dism_scan_health" {
+                assert_eq!(*secs, 930);
+            } else {
+                assert!((15..=330).contains(secs), "{id}: {secs}");
+            }
         }
         let mut ids: Vec<&str> = DEADLINES.iter().map(|(id, _)| *id).collect();
         ids.sort_unstable();
