@@ -85,6 +85,8 @@ class ValidationHarnessContractTest(unittest.TestCase):
         source = _source("test-reactor-roadmap.ps1")
         for required in [
             'WFDIAG_REACTOR_LIVE_TEST_FIXTURE = "access-review"',
+            'Invoke-RoadmapButton "Inspect $dot DISM Deep Health Scan"',
+            'Find-RoadmapButton "Retry diagnostic DISM Deep Health Scan"',
             'Assert-RoadmapButtonFocus "Cancel"', 'Set-RoadmapButtonFocus "Cancel report"',
             'Set-RoadmapButtonFocus "Stay offline"', 'Set-RoadmapButtonFocus "Stop scan"',
             'Set-RoadmapButtonFocus "Cancel AI request"', 'Invoke-RoadmapButton "Verify saved scans"',

@@ -215,6 +215,13 @@ function Test-AccessibleReview {
         $incomplete = "Tasks collected $dot 1   Failed $dot 0   Timed out $dot 1   Skipped $dot 1   Inconclusive $dot 0"
         $null = Wait-RoadmapText $incomplete
         $null = Wait-RoadmapText "Timed out $dot DISM Deep Health Scan"
+        Invoke-RoadmapButton "Advanced"
+        Set-RoadmapButtonFocus "Inspect $dot DISM Deep Health Scan"
+        Invoke-RoadmapButton "Inspect $dot DISM Deep Health Scan"
+        $null = Find-RoadmapButton "Retry diagnostic DISM Deep Health Scan"
+        $null = Wait-RoadmapText "Image scan timed out after 300 seconds"
+        Invoke-RoadmapButton "PC health"
+        Invoke-RoadmapButton "Simplified"
         Set-RoadmapButtonFocus "Retry incomplete check"
         Invoke-RoadmapButton "Retry incomplete check"
         $null = Wait-RoadmapText "Stop prevents queued checks"
