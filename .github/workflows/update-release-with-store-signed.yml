@@ -56,7 +56,7 @@ jobs:
           fi
 
           echo "✅ Release $TAG exists"
-          gh release download "$TAG" --pattern inspection.json --dir .
+          gh release download "$TAG" --pattern "WindowsForum_Diagnostics_${VERSION}.msixbundle" --dir candidate
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
@@ -132,7 +132,7 @@ jobs:
           else
             echo "⚠️ Store submission not yet published for this version."
             echo "  - Current Store version: ${{ steps.submission.outputs.store_version }}"
-            echo "  - Expected the exact bundle recorded in inspection.json"
+            echo "  - Expected the exact bundle from the GitHub release"
             echo ""
             echo "Wait for Store certification to complete, then run this workflow again."
           fi

@@ -4,20 +4,42 @@ from __future__ import annotations
 
 import argparse
 import copy
-import json
 import os
 from pathlib import Path
 import re
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 
 if __package__:
     from . import migrate_store_draft as store
-    from .store_candidate import PRODUCT, bundle_time, require
+    from .store_candidate import BUNDLE_MANIFEST, PRODUCT, bundle_time, probe, require
     from .store_promotion import matches_package, pointer
 else:
     import migrate_store_draft as store
-    from store_candidate import PRODUCT, bundle_time, require
+    from store_candidate import BUNDLE_MANIFEST, PRODUCT, bundle_time, probe, require
     from store_promotion import matches_package, pointer
+
+
+def release_bundle_version(directory: Path, version: str) -> str:
+    """Read the actual public bundle. Inspection records stay out of release downloads."""
+    require(re.fullmatch(r"\d+\.\d+\.\d+", version), "Invalid release version")
+    with zipfile.ZipFile(directory / f"{PRODUCT}_{version}.msixbundle") as archive:
+        require(archive.namelist().count(BUNDLE_MANIFEST) == 1, "Missing or ambiguous bundle manifest")
+        root = ET.fromstring(archive.read(BUNDLE_MANIFEST))
+        identity = root.find("./{*}Identity")
+        require(identity is not None and identity.get("Name") == probe.STORE_IDENTITY_NAME
+                and identity.get("Publisher") == probe.STORE_PUBLISHER, "Unexpected release identity")
+        rows = root.findall("./{*}Packages/{*}Package")
+        require(len(rows) == len(probe.TARGETS)
+                and {row.get("Architecture") for row in rows} == set(probe.TARGETS)
+                and all(row.get("Type") == "application" and row.get("Version") == version + ".0"
+                        and row.get("FileName") == f"{PRODUCT}_{version}_{row.get('Architecture')}.msix"
+                        and archive.namelist().count(row.get("FileName")) == 1 for row in rows),
+                "Unexpected packaged application versions or architectures")
+        outer = identity.get("Version", "")
+        bundle_time(outer)
+        return outer
 
 
 def published(api, version: str, bundle_version: str) -> bool:
@@ -68,15 +90,12 @@ def main():
     api = store.StoreApi(tenant_id=tenant, client_id=client, client_secret=secret,
                          app_id=store.DEFAULT_PORTAL_PRODUCT)
     if args.check_version:
-        inspected = json.loads(Path("inspection.json").read_text(encoding="utf-8"))
-        require(inspected["version"] == args.check_version
-                and inspected["bundle"] == f"{PRODUCT}_{args.check_version}.msixbundle",
-                "Release inspection does not match the requested application")
-        verified = published(api, args.check_version, inspected["bundle_version"])
+        outer = release_bundle_version(Path("candidate"), args.check_version)
+        verified = published(api, args.check_version, outer)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
             out.write(f"published={str(verified).lower()}\n")
             if verified:
-                out.write(f"store_version={inspected['bundle_version']}\n")
+                out.write(f"store_version={outer}\n")
         if not verified:
             print("The current publication does not match the release. No change made.")
     else:
@@ -86,5 +105,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, store.MigrationError, KeyError) as error:
+    except (OSError, ValueError, store.MigrationError, KeyError, zipfile.BadZipFile, ET.ParseError) as error:
         sys.exit(str(error))

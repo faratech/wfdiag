@@ -56,5 +56,15 @@
     "observedAtUTC": "2026-12-16T02:16:53.2178510Z",
     "receiptArtifactId": 16954771487,
     "receiptArchiveSha256": "6a40eb136a9137bf42e0b94593265dc0c9b702366146ecccc951824bef2bf7df"
+  },
+  "githubRelease": {
+    "id": 484168052,
+    "tag": "v2.6.3",
+    "url": "https://github.com/faratech/wfdiag/releases/tag/v2.6.3",
+    "assets": {
+      "WindowsForum_Diagnostics_2.6.3.msixbundle": "sha256:36da7c1e752eb31500da33ad239508cbac8974312b7fe4694f324e284a85a4c9",
+      "WindowsForum_Diagnostics_2.6.3_arm64.zip": "sha256:e0e4699e2bd96fc5474383267d5375c53a499bf46f5e7a0f028d8b6ef554973d",
+      "WindowsForum_Diagnostics_2.6.3_x64.zip": "sha256:1b41cdc3ec32946e6332de801ac764cf4ccbbecd1ab4998545daf2512a118a8b"
+    }
   }
 }
