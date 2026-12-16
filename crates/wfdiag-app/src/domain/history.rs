@@ -79,6 +79,54 @@ pub const fn auto_save_allowed(auto_save_setting: bool, targeted_rerun: bool) ->
     auto_save_setting && !targeted_rerun
 }
 
+/// How many recorded files the user can review and how many are unavailable.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryCounts {
+    /// Entries which were successfully read.
+    pub available: usize,
+    /// Entries that are still on disk but could not be opened.
+    pub unreadable: usize,
+}
+
+impl HistoryCounts {
+    /// Whether Clear history has any records to remove.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.available != 0 || self.unreadable != 0
+    }
+
+    /// No filenames or account details are needed to explain the condition.
+    #[must_use]
+    pub fn warning(self) -> Option<String> {
+        if self.unreadable == 0 {
+            return None;
+        }
+        let available = match self.available {
+            0 => "No scans available".into(),
+            1 => "1 scan available".into(),
+            n => format!("{n} scans available"),
+        };
+        let files = if self.unreadable == 1 {
+            "saved scan"
+        } else {
+            "saved scans"
+        };
+        Some(format!(
+            "{available}. {} {files} could not be opened. The files are still on this PC. Try the Windows account that saved them.",
+            self.unreadable
+        ))
+    }
+
+    /// The confirmation covers unreadable records as well as visible ones.
+    #[must_use]
+    pub fn clear_warning(self) -> String {
+        format!(
+            "Clear all saved scans, including records that could not be opened? Available · {}   Unreadable · {}. All saved scans, tags, notes and comparison references will be permanently deleted. This cannot be undone.",
+            self.available, self.unreadable
+        )
+    }
+}
+
 /// The retention policy the history worker reads before each save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetentionPolicy {

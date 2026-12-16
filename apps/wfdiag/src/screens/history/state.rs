@@ -8,6 +8,7 @@ use wfdiag_native_history::{ComparisonSummary, ScanSummary, TaskTrend};
 /// Everything the History page renders.
 #[derive(Default)]
 pub(crate) struct HistoryScreen {
+    pub(crate) unreadable: usize,
     pub(crate) summaries: Vec<ScanSummary>,
     pub(crate) filter: String,
     pub(crate) selected_id: Option<String>,

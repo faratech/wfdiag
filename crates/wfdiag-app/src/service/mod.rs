@@ -74,7 +74,7 @@ use wfdiag_native_ai_provider::parse_provider_preference;
 use wfdiag_native_diagnostics::{DiagnosticRuntime, ScanKind};
 use wfdiag_native_export::{ExportRequest, ExportRequestKind};
 use wfdiag_native_history::{
-    ComparisonResult, ComparisonSummary, ScanRecord, ScanSummary, TaskDiffDetail, TaskTrend,
+    ComparisonResult, ComparisonSummary, HistoryInventory, ScanRecord, TaskDiffDetail, TaskTrend,
 };
 use wfdiag_native_issues::SharedScanEvidence;
 use wfdiag_native_issues::projection::newly_critical;
@@ -154,7 +154,7 @@ fn history_busy() -> DispatchOutcome {
 /// What one history reply carries.
 enum HistoryPayload {
     Unit(Result<(), String>),
-    Summaries(Result<Vec<ScanSummary>, String>),
+    Summaries(Result<HistoryInventory, String>),
     Record(Result<Box<ScanRecord>, String>),
     Comparison(Result<Box<ComparisonResult>, String>),
     ComparisonSummary(Result<Box<ComparisonSummary>, String>),
@@ -1520,7 +1520,7 @@ impl AppService {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let reply = match kind {
-            HistoryRequest::List => history.request_list(),
+            HistoryRequest::List => history.request_inventory(),
             _ => {
                 return DispatchOutcome::Rejected(RejectReason::Invalid {
                     detail: "unsupported history request".to_string(),
@@ -3198,7 +3198,11 @@ impl AppService {
         }
         self.sync_history_loading();
         let event = match payload {
-            HistoryPayload::Summaries(Ok(scans)) => {
+            HistoryPayload::Summaries(Ok(HistoryInventory {
+                summaries: scans,
+                unreadable,
+            })) => {
+                self.snapshot.history.unreadable = unreadable;
                 if self.snapshot.history.summaries.first().map(|scan| &scan.id)
                     != scans.first().map(|scan| &scan.id)
                 {
@@ -3262,6 +3266,7 @@ impl AppService {
                     self.retire_history_views();
                     self.forget_cases();
                     self.snapshot.history.summaries.clear();
+                    self.snapshot.history.unreadable = 0;
                     HistoryEvent::Cleared
                 }
                 _ => return,

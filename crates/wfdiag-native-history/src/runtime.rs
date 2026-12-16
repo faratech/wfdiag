@@ -80,6 +80,7 @@ enum HistoryCommand {
         scan: ScanRecord,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    Inventory(oneshot::Sender<Result<crate::HistoryInventory, String>>),
     List {
         reply: oneshot::Sender<Result<Vec<ScanSummary>, String>>,
     },
@@ -227,6 +228,9 @@ impl NativeHistoryRuntime {
                             HistoryCommand::Save { scan, reply } => {
                                 let _ = reply.send(storage.save_scan(&scan));
                             }
+                            HistoryCommand::Inventory(reply) => {
+                                let _ = reply.send(storage.inventory());
+                            }
                             HistoryCommand::List { reply } => {
                                 let _ = reply.send(storage.list_scans());
                             }
@@ -365,6 +369,16 @@ impl NativeHistoryRuntime {
     pub fn request_save(&self, scan: ScanRecord) -> Result<HistoryReply<()>, HistoryRuntimeError> {
         let (reply, receiver) = oneshot::channel();
         self.send(HistoryCommand::Save { scan, reply })?;
+        Ok(receiver)
+    }
+
+    /// # Errors
+    /// Returns [`HistoryRuntimeError::WorkerStopped`] if the worker exited.
+    pub fn request_inventory(
+        &self,
+    ) -> Result<HistoryReply<crate::HistoryInventory>, HistoryRuntimeError> {
+        let (reply, receiver) = oneshot::channel();
+        self.send(HistoryCommand::Inventory(reply))?;
         Ok(receiver)
     }
 

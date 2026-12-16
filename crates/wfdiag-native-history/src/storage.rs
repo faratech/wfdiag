@@ -102,6 +102,14 @@ struct UnreadableScan {
     stamp: Option<FileStamp>,
 }
 
+/// A snapshot of the History directory. A record that cannot be opened
+/// has no displayable identity. Only its presence contributes to the count.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryInventory {
+    pub summaries: Vec<ScanSummary>,
+    pub unreadable: usize,
+}
+
 // Simplified comparison result
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComparisonResult {
@@ -637,11 +645,16 @@ impl ScanStorage {
     }
 
     pub fn list_scans(&self) -> Result<Vec<ScanSummary>, String> {
-        Ok(self
-            .indexed_scans()?
-            .into_iter()
-            .map(|row| row.summary)
-            .collect())
+        self.inventory().map(|view| view.summaries)
+    }
+
+    /// List accessible scans and count unavailable scans from the same read.
+    pub fn inventory(&self) -> Result<HistoryInventory, String> {
+        let (rows, unreadable) = self.indexed_scans()?;
+        Ok(HistoryInventory {
+            summaries: rows.into_iter().map(|row| row.summary).collect(),
+            unreadable,
+        })
     }
 
     // Called only for an enumerated file or a successfully stored scan ID.
@@ -657,7 +670,7 @@ impl ScanStorage {
         })
     }
 
-    fn indexed_scans(&self) -> Result<Vec<IndexedScan>, String> {
+    fn indexed_scans(&self) -> Result<(Vec<IndexedScan>, usize), String> {
         let mut stored: std::collections::BTreeSet<String> = self
             .encrypted_storage
             .list_files()
@@ -716,7 +729,7 @@ impl ScanStorage {
                 .store_internal(UNREADABLE_INDEX_ID, &unreadable)
                 .map_err(|e| DiagError::storage("write_unreadable_index", e.to_string()))?;
         }
-        Ok(rows)
+        Ok((rows, unreadable.len()))
     }
 
     fn index_one(
@@ -1267,7 +1280,7 @@ impl ScanStorage {
     }
 
     fn cleanup_old_scans(&self) -> Result<(), String> {
-        let summaries = self.indexed_scans()?;
+        let (summaries, _) = self.indexed_scans()?;
         let (_, configured_limit) = (self.retention_provider)();
         let max_scans = configured_limit.clamp(1, 500) as usize;
 
@@ -1325,7 +1338,7 @@ impl ScanStorage {
         if original.timestamp != at {
             return Err("This session changed. Refresh History and review it again.".into());
         }
-        let mut rows = self.indexed_scans()?;
+        let (mut rows, _) = self.indexed_scans()?;
         let Some(index) = rows
             .iter()
             .position(|row| row.summary.id == id && row.summary.timestamp == at)

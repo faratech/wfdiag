@@ -909,3 +909,53 @@ fn previous_262_data_survives_startup_and_a_damaged_neighbor_without_enabling_wo
     assert_eq!(std::fs::read(damaged).unwrap(), b"unreadable");
     next.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn the_history_list_distinguishes_empty_unreadable_and_mixed_stores() {
+    use wfdiag_app::domain::history::HistoryCounts;
+    let mut h = boot("unreadable_history");
+    let refresh = |h: &mut support::Harness| {
+        assert!(h.service.dispatch(AppCommand::ListHistory).is_accepted());
+        h.pump_for("inventory", |ev| {
+            matches!(ev, AppEvent::History(HistoryEvent::Listed { .. }))
+        });
+        let view = &h.service.snapshot().history;
+        HistoryCounts {
+            available: view.summaries.len(),
+            unreadable: view.unreadable,
+        }
+    };
+    let clean = refresh(&mut h);
+    assert!(!clean.any() && clean.warning().is_none());
+    let path = h.directory.path().join("scan_PRIVATE.enc");
+    std::fs::write(&path, b"invalid").unwrap();
+    let unavailable = refresh(&mut h);
+    assert_eq!(
+        unavailable,
+        HistoryCounts {
+            available: 0,
+            unreadable: 1
+        }
+    );
+    assert!(unavailable.any());
+    assert!(!unavailable.warning().unwrap().contains("PRIVATE"));
+    assert!(unavailable.clear_warning().contains("Unreadable · 1"));
+    let _ = run_scan(&mut h);
+    let mixed = refresh(&mut h);
+    assert_eq!(
+        mixed,
+        HistoryCounts {
+            available: 1,
+            unreadable: 1
+        }
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+    assert!(h.service.dispatch(AppCommand::ClearHistory).is_accepted());
+    h.pump_for("cleared", |ev| {
+        matches!(ev, AppEvent::History(HistoryEvent::Cleared))
+    });
+    assert_eq!(h.service.snapshot().history.unreadable, 0);
+    assert!(!path.exists());
+    assert!(!refresh(&mut h).any());
+    h.shutdown(Duration::from_secs(2));
+}

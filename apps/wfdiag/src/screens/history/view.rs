@@ -200,6 +200,7 @@ impl HistoryScreen {
             env.deterministic_visual,
             env.visual_state == VisualState::HistoryEmpty,
             &self.summaries,
+            self.unreadable,
             &self.filter,
             self.selected_id.as_deref(),
             self.label_draft.as_str(),
@@ -246,6 +247,7 @@ pub(crate) fn history_page(
     deterministic_visual: bool,
     fixture_empty: bool,
     summaries: &[ScanSummary],
+    unreadable: usize,
     filter: &str,
     selected_id: Option<&str>,
     selected_label: &str,
@@ -294,6 +296,7 @@ pub(crate) fn history_page(
         fill_height,
         narrow,
         summaries,
+        unreadable,
         filter,
         selected_id,
         selected_label,
@@ -473,6 +476,7 @@ pub(crate) fn history_live_page(
     fill_height: f64,
     narrow: bool,
     summaries: &[ScanSummary],
+    unreadable: usize,
     filter: &str,
     selected_id: Option<&str>,
     selected_label: &str,
@@ -548,12 +552,18 @@ pub(crate) fn history_live_page(
         })
         .collect::<Vec<_>>();
 
+    let counts = wfdiag_app::domain::history::HistoryCounts {
+        available: summaries.len(),
+        unreadable,
+    };
     let list_body: View = if loading && summaries.is_empty() {
         history_list_message(palette, "Loading saved scans…")
     } else if let Some(error) = error
         && summaries.is_empty()
     {
         history_list_message(palette, &format!("Could not load saved scans: {error}"))
+    } else if summaries.is_empty() && unreadable > 0 {
+        history_list_message(palette, "Saved scans unavailable")
     } else if summaries.is_empty() {
         history_empty_state(palette)
     } else if session_rows.is_empty() {
@@ -612,7 +622,9 @@ pub(crate) fn history_live_page(
     ));
     let pane = history_pane(pane_sections);
 
-    let count = if needle.is_empty() {
+    let count = if unreadable > 0 && needle.is_empty() {
+        format!("{} available · {unreadable} unreadable", summaries.len())
+    } else if needle.is_empty() {
         format!(
             "{} scan{} · select one to compare with the latest",
             summaries.len(),
@@ -646,10 +658,13 @@ pub(crate) fn history_live_page(
             Some(refresh),
             !loading,
             Some(clear_request),
-            !loading && !ack_busy && !summaries.is_empty(),
+            !loading && !ack_busy && counts.any(),
         ),
     )];
-    let mut flush_top = true;
+    if let Some(warning) = counts.warning() {
+        page_children.push(history_notice(palette, warning));
+    }
+    let mut flush_top = unreadable == 0;
     if narrow {
         // Narrow: the filter takes the full row (as the Store shell's
         // `flex-basis: 100%` toolbar does).
@@ -702,7 +717,7 @@ pub(crate) fn history_live_page(
                 .content(
                     Border::new().width(412.0).content(
                         TextBlock::new()
-                            .text("Every stored scan, tag, and comparison baseline will be permanently deleted. This cannot be undone.")
+                            .text(counts.clear_warning())
                             .font_size(BODY)
                             .foreground(palette.secondary)
                             .text_wrapping(TextWrapping::Wrap),
