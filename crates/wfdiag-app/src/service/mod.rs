@@ -41,7 +41,8 @@ use crate::domain::automation::Automation;
 use crate::domain::catalog::RefreshThrottle;
 use crate::domain::consent::{ChatAttempt, PendingConsent, PendingPolicyWrite};
 use crate::domain::history::{
-    RetentionPolicy, auto_save_allowed, build_scan_record, scan_concurrency, scan_kind_history_tag,
+    RetentionPolicy, VerificationState, auto_save_allowed, build_scan_record, scan_concurrency,
+    scan_kind_history_tag,
 };
 use crate::domain::invalidation::Invalidation;
 use crate::domain::issues::{IssueTracker, preserve_unchecked_verdicts};
@@ -154,7 +155,7 @@ fn history_busy() -> DispatchOutcome {
 /// What one history reply carries.
 enum HistoryPayload {
     Unit(Result<(), String>),
-    Summaries(Result<HistoryInventory, String>),
+    Summaries(Result<Option<HistoryInventory>, String>),
     Record(Result<Box<ScanRecord>, String>),
     Comparison(Result<Box<ComparisonResult>, String>),
     ComparisonSummary(Result<Box<ComparisonSummary>, String>),
@@ -310,6 +311,7 @@ pub struct AppService {
     architecture_request: Option<RequestId>,
     settings_requests: HashMap<u64, SettingsRequestKind>,
     export_requests: Vec<u64>,
+    history_verification: Option<wfdiag_native_history::Verification>,
     history_latest: HashMap<HistoryRequest, RequestId>,
     cases: cases::CaseState,
     // A passive status refresh supersedes older observations only. It must
@@ -405,13 +407,7 @@ impl AppService {
             Arc::clone(&ports.settings_validator),
         );
         let mut snapshot = Self::initial_snapshot(&settings_service);
-        let executor = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(config.executor_threads.max(1))
-            .thread_name("wfdiag-diagnostic")
-            .enable_all()
-            .build()
-            .map_err(|error| AppStartError::Executor(error.to_string()))?;
-
+        let executor = Self::diagnostic_executor(config.executor_threads)?;
         let retention = RetentionPolicy::from(&snapshot.settings);
         let (workers, failures) =
             AppWorkers::start(&config, &ports, &settings_service, retention, &queue);
@@ -450,6 +446,7 @@ impl AppService {
             architecture_request: None,
             settings_requests: HashMap::new(),
             export_requests: Vec::new(),
+            history_verification: None,
             history_latest: HashMap::new(),
             cases: cases::CaseState::default(),
             provider_preference_request: None,
@@ -581,6 +578,8 @@ impl AppService {
             | AppCommand::ReviewHistoryDeletion(_)
             | AppCommand::DeleteHistoryScan(_)
             | AppCommand::ListHistory
+            | AppCommand::VerifyHistory
+            | AppCommand::CancelHistoryVerification
             | AppCommand::LoadHistoryScan { .. }
             | AppCommand::CompareHistory { .. }
             | AppCommand::CompareCurrentToLatest
@@ -673,7 +672,9 @@ impl AppService {
                 self.answer_follow_up(&session_id, choice)
             }
             AppCommand::SetKnownGood { session_id } => self.set_known_good(session_id),
-            AppCommand::ListHistory => self.history_request(HistoryRequest::List),
+            AppCommand::ListHistory => self.list_history(false),
+            AppCommand::VerifyHistory => self.list_history(true),
+            AppCommand::CancelHistoryVerification => self.cancel_history_verification(),
             AppCommand::LoadHistoryScan { scan_id } => self.history_load(scan_id),
             AppCommand::CompareHistory {
                 current_id,
@@ -886,6 +887,7 @@ impl AppService {
     /// Stop every worker in dependency order within `budget` per worker.
     #[must_use]
     pub fn shutdown(mut self, budget: Duration) -> ShutdownReport {
+        let _ = self.cancel_history_verification();
         let started = Instant::now();
         if let Some((_, cancel)) = &self.chatgpt_pending {
             cancel.cancel();
@@ -916,6 +918,15 @@ impl AppService {
     }
 
     // ---- lifecycle -----------------------------------------------------
+
+    fn diagnostic_executor(threads: usize) -> Result<tokio::runtime::Runtime, AppStartError> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads.max(1))
+            .thread_name("wfdiag-diagnostic")
+            .enable_all()
+            .build()
+            .map_err(|error| AppStartError::Executor(error.to_string()))
+    }
 
     fn initial_snapshot(settings_service: &SettingsService) -> AppSnapshot {
         let mut snapshot = AppSnapshot::default();
@@ -1511,7 +1522,30 @@ impl AppService {
             || self.history_latest.contains_key(&HistoryRequest::Compare);
     }
 
-    fn history_request(&mut self, kind: HistoryRequest) -> DispatchOutcome {
+    fn cancel_history_verification(&mut self) -> DispatchOutcome {
+        if self
+            .history_verification
+            .as_ref()
+            .is_some_and(wfdiag_native_history::Verification::cancel)
+        {
+            self.snapshot.history.verification = VerificationState::Stopping;
+            return DispatchOutcome::accepted();
+        }
+        DispatchOutcome::Ignored {
+            detail: "History verification has already stopped or finished.",
+        }
+    }
+
+    fn list_history(&mut self, verify: bool) -> DispatchOutcome {
+        if self.history_verification.is_some()
+            || (verify
+                && (self.snapshot.history.loading
+                    || self.snapshot.history.deleting.is_some()
+                    || self.history_latest.contains_key(&HistoryRequest::Clear)))
+        {
+            return history_busy();
+        }
+        let kind = HistoryRequest::List;
         let history = match self.history() {
             Ok(history) => history,
             Err(reason) => return DispatchOutcome::Rejected(reason),
@@ -1519,16 +1553,16 @@ impl AppService {
         let Some(request) = self.requests.issue() else {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
-        let reply = match kind {
-            HistoryRequest::List => history.request_inventory(),
-            _ => {
-                return DispatchOutcome::Rejected(RejectReason::Invalid {
-                    detail: "unsupported history request".to_string(),
-                });
-            }
-        };
-        match reply {
+        let token = verify.then(wfdiag_native_history::Verification::default);
+        match history.request_inventory(token.clone()) {
             Ok(reply) => {
+                self.history_verification = token;
+                self.snapshot.history.verification = if verify {
+                    VerificationState::Reading
+                } else {
+                    VerificationState::Idle
+                };
+                self.snapshot.history.delete_review = None;
                 self.record_history_request(kind, request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
@@ -1838,6 +1872,7 @@ impl AppService {
             return DispatchOutcome::accepted();
         };
         if self.history_latest.contains_key(&HistoryRequest::Clear)
+            || self.history_verification.is_some()
             || self.snapshot.history.deleting.is_some()
         {
             return history_busy();
@@ -1864,7 +1899,10 @@ impl AppService {
         answer: &crate::domain::history::DeleteReview,
     ) -> DispatchOutcome {
         let view = &self.snapshot.history;
-        if view.deleting.is_some() || self.history_latest.contains_key(&HistoryRequest::Clear) {
+        if view.deleting.is_some()
+            || self.history_verification.is_some()
+            || self.history_latest.contains_key(&HistoryRequest::Clear)
+        {
             return history_busy();
         }
         if !view.delete_review.as_ref().is_some_and(|review| {
@@ -1917,6 +1955,7 @@ impl AppService {
         // though operations on the worker itself are strictly serialized.
         self.history_latest
             .retain(|kind, _| matches!(kind, HistoryRequest::Tags | HistoryRequest::Label));
+        self.snapshot.history.verification = VerificationState::Idle;
         self.snapshot.history.delete_review = None;
         self.snapshot.history.error = None;
         self.clear_history_comparison();
@@ -1925,7 +1964,7 @@ impl AppService {
     }
 
     fn history_clear(&mut self) -> DispatchOutcome {
-        if self.snapshot.history.deleting.is_some() {
+        if self.snapshot.history.deleting.is_some() || self.history_verification.is_some() {
             return history_busy();
         }
         self.snapshot.history.delete_review = None;
@@ -3180,6 +3219,49 @@ impl AppService {
         }));
     }
 
+    fn apply_history_listing(&mut self, listing: HistoryInventory, verified: bool) -> HistoryEvent {
+        let HistoryInventory {
+            summaries: scans,
+            unreadable,
+        } = listing;
+        if verified {
+            self.snapshot.history.verification = VerificationState::Complete;
+            self.clear_history_comparison();
+            self.snapshot.history.trends.clear();
+        }
+        self.snapshot.history.unreadable = unreadable;
+        if self.snapshot.history.summaries.first().map(|scan| &scan.id)
+            != scans.first().map(|scan| &scan.id)
+        {
+            self.clear_history_comparison();
+        }
+        self.reconcile_retained_cases(&scans);
+        if self
+            .snapshot
+            .history
+            .delete_review
+            .as_ref()
+            .is_some_and(|pending| {
+                !scans
+                    .iter()
+                    .any(|r| r.id == pending.id && r.timestamp == pending.at)
+            })
+        {
+            self.snapshot.history.delete_review = None;
+        }
+        if verified && self.snapshot.settings.retain_history {
+            // Re-read retained assessments and the existing reference
+            // using their original identity. Never replace the live case.
+            self.snapshot.guidance.recent.clear();
+            self.snapshot.guidance.resumed = None;
+            self.snapshot.guidance.project();
+            self.restore_cases();
+        }
+        self.snapshot.history.summaries.clone_from(&scans);
+        self.snapshot.history.error = None;
+        HistoryEvent::Listed { scans }
+    }
+
     fn apply_history_reply(
         &mut self,
         request: RequestId,
@@ -3197,34 +3279,18 @@ impl AppService {
             self.snapshot.history.deleting = None;
         }
         self.sync_history_loading();
+        let token = if kind == HistoryRequest::List {
+            self.history_verification.take()
+        } else {
+            None
+        };
         let event = match payload {
-            HistoryPayload::Summaries(Ok(HistoryInventory {
-                summaries: scans,
-                unreadable,
-            })) => {
-                self.snapshot.history.unreadable = unreadable;
-                if self.snapshot.history.summaries.first().map(|scan| &scan.id)
-                    != scans.first().map(|scan| &scan.id)
-                {
-                    self.clear_history_comparison();
-                }
-                self.reconcile_retained_cases(&scans);
-                if self
-                    .snapshot
-                    .history
-                    .delete_review
-                    .as_ref()
-                    .is_some_and(|pending| {
-                        !scans
-                            .iter()
-                            .any(|r| r.id == pending.id && r.timestamp == pending.at)
-                    })
-                {
-                    self.snapshot.history.delete_review = None;
-                }
-                self.snapshot.history.summaries.clone_from(&scans);
-                self.snapshot.history.error = None;
-                HistoryEvent::Listed { scans }
+            HistoryPayload::Summaries(Ok(None)) => {
+                self.snapshot.history.verification = VerificationState::Cancelled;
+                HistoryEvent::VerificationCancelled
+            }
+            HistoryPayload::Summaries(Ok(Some(listing))) => {
+                self.apply_history_listing(listing, token.is_some())
             }
             HistoryPayload::Record(Ok(scan)) => HistoryEvent::Loaded { scan },
             HistoryPayload::Comparison(Ok(comparison)) => {
@@ -3279,6 +3345,10 @@ impl AppService {
             | HistoryPayload::TaskDiff(Err(error))
             | HistoryPayload::Trends(Err(error))
             | HistoryPayload::Unit(Err(error)) => {
+                if let Some(token) = token {
+                    let _ = token.cancel();
+                    self.snapshot.history.verification = VerificationState::Idle;
+                }
                 self.snapshot.history.error = Some(error.clone());
                 HistoryEvent::Failed {
                     request: kind,

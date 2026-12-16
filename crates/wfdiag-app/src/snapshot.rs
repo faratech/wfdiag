@@ -82,6 +82,8 @@ pub struct HistorySnapshot {
     pub delete_review: Option<crate::domain::history::DeleteReview>,
     /// A deletion is in flight on the serialized history worker.
     pub deleting: Option<String>,
+    /// Status of the optional full History index refresh.
+    pub verification: crate::domain::history::VerificationState,
     /// Unreadable saved records. No path, label or raw error is exposed.
     pub unreadable: usize,
     /// Stored scans, newest first.

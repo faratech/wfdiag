@@ -79,6 +79,46 @@ pub const fn auto_save_allowed(auto_save_setting: bool, targeted_rerun: bool) ->
     auto_save_setting && !targeted_rerun
 }
 
+/// Only one verification can occupy the serialized History worker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerificationState {
+    /// No explicit verification is active.
+    #[default]
+    Idle,
+    /// Reading original saved files, not cached summaries.
+    Reading,
+    /// The worker is finishing its current file.
+    Stopping,
+    /// The current listing was rebuilt from the saved files.
+    Complete,
+    /// The previous listing and its indexes are still valid.
+    Cancelled,
+}
+
+impl VerificationState {
+    /// Keep unrelated writes and a second verification out of the review.
+    #[must_use]
+    pub const fn active(self) -> bool {
+        matches!(self, Self::Reading | Self::Stopping)
+    }
+
+    /// Announce only changes of state, never filenames.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Idle => {
+                "If the list looks out of date, recheck the saved files. Your scans and notes stay unchanged."
+            }
+            Self::Reading => "Checking saved scans on this PC…",
+            Self::Stopping => "Stopping after the current file…",
+            Self::Complete => {
+                "Verification complete. The list was refreshed without changing any saved scan."
+            }
+            Self::Cancelled => "Verification cancelled. The previous list was kept.",
+        }
+    }
+}
+
 /// How many recorded files the user can review and how many are unavailable.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryCounts {

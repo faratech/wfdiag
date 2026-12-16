@@ -194,6 +194,8 @@ pub enum HistoryRequest {
 /// Scan-history facts.
 #[derive(Clone, Debug)]
 pub enum HistoryEvent {
+    /// A cancelled verification left the previous list intact.
+    VerificationCancelled,
     /// The stored scans, newest first.
     Listed {
         /// The summaries.

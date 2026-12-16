@@ -179,6 +179,58 @@ impl HistoryScreen {
         Some(StackPanel::new().spacing(8.0).children(items).into())
     }
 
+    fn verification_controls(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> Option<View> {
+        use wfdiag_app::domain::history::VerificationState;
+        if env.deterministic_visual {
+            return None;
+        }
+        let state = self.verification;
+        let (label, action, enabled) = if state.active() {
+            (
+                "Cancel verification",
+                HistoryMsg::CancelVerification,
+                state == VerificationState::Reading,
+            )
+        } else {
+            (
+                "Verify saved scans",
+                HistoryMsg::Verify,
+                !self.loading && !self.ack_busy && !self.deleting && !self.label_editing,
+            )
+        };
+        let status = TextBlock::new()
+            .grid_column(0)
+            .text(state.message())
+            .font_size(CAPTION)
+            .foreground(env.palette.secondary)
+            .text_wrapping(TextWrapping::Wrap)
+            .automation_live_setting(AutomationLiveSetting::Polite);
+        let act = Button::new()
+            .grid_column(1)
+            .tone(env.palette, Tone::Secondary)
+            .content(label)
+            .automation_name(label)
+            .automation_help_text(if state.active() {
+                "Stop after the current file. Keep the previous list."
+            } else {
+                "Reread saved files using your Windows account. Scan files and notes stay unchanged."
+            })
+            .is_enabled(enabled)
+            .on_click(vc.message(Message::History(action)));
+        Some(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(12.0)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                .children((status, act))
+                .into(),
+        )
+    }
+
     /// Paint the page from the screen's own state plus the chrome's env.
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
         history_page(
@@ -201,6 +253,7 @@ impl HistoryScreen {
             env.visual_state == VisualState::HistoryEmpty,
             &self.summaries,
             self.unreadable,
+            self.verification_controls(env, vc),
             &self.filter,
             self.selected_id.as_deref(),
             self.label_draft.as_str(),
@@ -248,6 +301,7 @@ pub(crate) fn history_page(
     fixture_empty: bool,
     summaries: &[ScanSummary],
     unreadable: usize,
+    verification: Option<View>,
     filter: &str,
     selected_id: Option<&str>,
     selected_label: &str,
@@ -297,6 +351,7 @@ pub(crate) fn history_page(
         narrow,
         summaries,
         unreadable,
+        verification,
         filter,
         selected_id,
         selected_label,
@@ -477,6 +532,7 @@ pub(crate) fn history_live_page(
     narrow: bool,
     summaries: &[ScanSummary],
     unreadable: usize,
+    verification: Option<View>,
     filter: &str,
     selected_id: Option<&str>,
     selected_label: &str,
@@ -665,6 +721,10 @@ pub(crate) fn history_live_page(
         page_children.push(history_notice(palette, warning));
     }
     let mut flush_top = unreadable == 0;
+    if let Some(verification) = verification {
+        page_children.push(verification);
+        flush_top = false;
+    }
     if narrow {
         // Narrow: the filter takes the full row (as the Store shell's
         // `flex-basis: 100%` toolbar does).

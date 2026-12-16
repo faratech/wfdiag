@@ -959,3 +959,47 @@ fn the_history_list_distinguishes_empty_unreadable_and_mixed_stores() {
     assert!(!refresh(&mut h).any());
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn verification_runs_on_the_history_worker_and_cannot_be_superseded_by_refresh_or_clear() {
+    use wfdiag_app::domain::history::VerificationState;
+    let mut h = boot("history_verify");
+    let (id, _) = run_scan(&mut h);
+    h.pump_until(
+        |h, _| {
+            h.service.snapshot().guidance.current.is_some() && !h.service.snapshot().guidance.saving
+        },
+        "case saved",
+    );
+    let path = h.directory.path().join(format!("{id}.enc"));
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(h.directory.path().join("bad.enc"), b"broken").unwrap();
+    assert!(h.service.dispatch(AppCommand::VerifyHistory).is_accepted());
+    assert_eq!(
+        h.service.snapshot().history.verification,
+        VerificationState::Reading
+    );
+    for cmd in [
+        AppCommand::VerifyHistory,
+        AppCommand::ListHistory,
+        AppCommand::ClearHistory,
+        AppCommand::ReviewHistoryDeletion(Some(id.clone())),
+    ] {
+        assert!(!h.service.dispatch(cmd).is_accepted());
+    }
+    h.pump_for("verified", |ev| {
+        matches!(ev, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    let view = &h.service.snapshot().history;
+    assert!(!view.loading);
+    assert_eq!(view.verification, VerificationState::Complete);
+    assert_eq!(view.unreadable, 1);
+    assert_eq!(view.summaries.len(), 1);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(
+        !h.service
+            .dispatch(AppCommand::CancelHistoryVerification)
+            .is_accepted()
+    );
+    h.shutdown(Duration::from_secs(2));
+}

@@ -80,7 +80,10 @@ enum HistoryCommand {
         scan: ScanRecord,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    Inventory(oneshot::Sender<Result<crate::HistoryInventory, String>>),
+    Inventory {
+        verification: Option<crate::Verification>,
+        reply: oneshot::Sender<Result<Option<crate::HistoryInventory>, String>>,
+    },
     List {
         reply: oneshot::Sender<Result<Vec<ScanSummary>, String>>,
     },
@@ -228,8 +231,17 @@ impl NativeHistoryRuntime {
                             HistoryCommand::Save { scan, reply } => {
                                 let _ = reply.send(storage.save_scan(&scan));
                             }
-                            HistoryCommand::Inventory(reply) => {
-                                let _ = reply.send(storage.inventory());
+                            HistoryCommand::Inventory {
+                                verification,
+                                reply,
+                            } => {
+                                if !reply.is_closed() {
+                                    let listing = match verification {
+                                        Some(token) => storage.verify(&token),
+                                        None => storage.inventory().map(Some),
+                                    };
+                                    let _ = reply.send(listing);
+                                }
                             }
                             HistoryCommand::List { reply } => {
                                 let _ = reply.send(storage.list_scans());
@@ -376,9 +388,13 @@ impl NativeHistoryRuntime {
     /// Returns [`HistoryRuntimeError::WorkerStopped`] if the worker exited.
     pub fn request_inventory(
         &self,
-    ) -> Result<HistoryReply<crate::HistoryInventory>, HistoryRuntimeError> {
+        verification: Option<crate::Verification>,
+    ) -> Result<HistoryReply<Option<crate::HistoryInventory>>, HistoryRuntimeError> {
         let (reply, receiver) = oneshot::channel();
-        self.send(HistoryCommand::Inventory(reply))?;
+        self.send(HistoryCommand::Inventory {
+            verification,
+            reply,
+        })?;
         Ok(receiver)
     }
 

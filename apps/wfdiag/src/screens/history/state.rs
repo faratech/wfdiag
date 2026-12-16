@@ -8,6 +8,7 @@ use wfdiag_native_history::{ComparisonSummary, ScanSummary, TaskTrend};
 /// Everything the History page renders.
 #[derive(Default)]
 pub(crate) struct HistoryScreen {
+    pub(crate) verification: wfdiag_app::domain::history::VerificationState,
     pub(crate) unreadable: usize,
     pub(crate) summaries: Vec<ScanSummary>,
     pub(crate) filter: String,
@@ -40,6 +41,8 @@ pub(crate) struct HistoryScreen {
 /// Everything the History page can ask for.
 #[derive(Clone)]
 pub(crate) enum HistoryMsg {
+    Verify,
+    CancelVerification,
     Refresh,
     FilterChanged(String),
     Select(String),

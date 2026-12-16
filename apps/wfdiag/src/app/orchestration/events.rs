@@ -191,6 +191,7 @@ impl WfdiagShell {
                     .delete_review
                     .clone_from(&snapshot.history.delete_review);
                 self.history.deleting = snapshot.history.deleting.is_some();
+                self.history.verification = snapshot.history.verification;
                 self.history.unreadable = snapshot.history.unreadable;
                 self.history.loading = snapshot.history.loading;
                 self.history.known_good = snapshot

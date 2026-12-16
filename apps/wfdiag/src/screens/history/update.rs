@@ -19,6 +19,24 @@ impl HistoryScreen {
                     cx.report_rejection(&result);
                 }
             }
+            HistoryMsg::Verify => {
+                if !cx.shell.deterministic_visual && !self.ack_busy && !self.label_editing {
+                    let outcome = cx.dispatch(AppCommand::VerifyHistory);
+                    if outcome.is_accepted() {
+                        self.clear_confirm = false;
+                        self.error = None;
+                        cx.status("Checking the saved scan files…".to_string());
+                    } else {
+                        cx.report_rejection(&outcome);
+                    }
+                }
+            }
+            HistoryMsg::CancelVerification => {
+                let outcome = cx.dispatch(AppCommand::CancelHistoryVerification);
+                if outcome.is_accepted() {
+                    cx.status("Stopping after the current file…".to_string());
+                }
+            }
             HistoryMsg::Refresh => self.request_list(cx),
             HistoryMsg::FilterChanged(value) => {
                 self.dismiss_delete(cx);
@@ -277,13 +295,23 @@ impl HistoryScreen {
             return;
         };
         match event.clone() {
+            HistoryEvent::VerificationCancelled => {
+                cx.status(self.verification.message().to_string());
+            }
             HistoryEvent::Listed { scans } => {
                 self.error = None;
                 let latest_id = scans.first().map(|scan| scan.id.clone());
-                let baseline_changed = crate::app::policy::history_trends_baseline_changed(
-                    self.trends_baseline_id.as_deref(),
-                    latest_id.as_deref(),
-                );
+                let verified =
+                    self.verification == wfdiag_app::domain::history::VerificationState::Complete;
+                if verified {
+                    self.clear_task_diff();
+                    self.comparison_error = None;
+                }
+                let baseline_changed = verified
+                    || crate::app::policy::history_trends_baseline_changed(
+                        self.trends_baseline_id.as_deref(),
+                        latest_id.as_deref(),
+                    );
                 // A newer scan at the top changes what "compare with latest"
                 // means, so the open comparison is re-requested.
                 let comparison_refresh_target =
@@ -309,7 +337,15 @@ impl HistoryScreen {
                     self.label_editing = false;
                     self.tag_draft.clear();
                 }
-                cx.status(format!("History loaded · {} scans", scans.len()));
+                cx.status(if verified {
+                    format!(
+                        "History verified · {} available · {} unreadable",
+                        scans.len(),
+                        self.unreadable
+                    )
+                } else {
+                    format!("History loaded · {} scans", scans.len())
+                });
                 if baseline_changed {
                     self.invalidate_trends();
                     if latest_id.is_some() {

@@ -102,6 +102,37 @@ struct UnreadableScan {
     stamp: Option<FileStamp>,
 }
 
+/// A single verification pass. Cancellation can win up to the commit
+/// boundary. Once the worker starts replacing the small indexes, it must
+/// finish and report the real outcome instead of promising a cancellation.
+#[derive(Clone, Debug, Default)]
+pub struct Verification {
+    phase: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl Verification {
+    const READING: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const COMMITTING: u8 = 2;
+
+    fn claim(&self, next: u8) -> bool {
+        use std::sync::atomic::Ordering;
+        self.phase
+            .compare_exchange(Self::READING, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Stop at the next file boundary, without changing either index.
+    #[must_use]
+    pub fn cancel(&self) -> bool {
+        self.claim(Self::CANCELLED)
+    }
+
+    fn stopped(&self) -> bool {
+        self.phase.load(std::sync::atomic::Ordering::Acquire) != Self::READING
+    }
+}
+
 /// A snapshot of the History directory. A record that cannot be opened
 /// has no displayable identity. Only its presence contributes to the count.
 #[derive(Clone, Debug, Default)]
@@ -590,13 +621,11 @@ impl ScanStorage {
                 .load_internal::<String>(KNOWN_GOOD_ID)
                 .map_err(|e| e.to_string())?
         };
-        if !store.exists(&id)
-            || !self
-                .list_scans()?
-                .iter()
-                .take(limit as usize)
-                .any(|scan| scan.id == id)
-        {
+        let listed = self.list_scans()?;
+        if store.exists(&id) && !listed.iter().any(|row| row.id == id) {
+            return Err("The reference could not be opened. Verify saved scans with the Windows account that saved it.".into());
+        }
+        if !store.exists(&id) || !listed.iter().take(limit as usize).any(|scan| scan.id == id) {
             if choosing {
                 return Err("Choose a scan that is still in your history.".into());
             }
@@ -670,7 +699,30 @@ impl ScanStorage {
         })
     }
 
+    /// Bypass the per-file cache once, preserving all scan envelopes.
+    /// Returning None means cancellation won before the index replacement.
+    pub fn verify(&self, verification: &Verification) -> Result<Option<HistoryInventory>, String> {
+        Ok(self
+            .read_index(Some(verification))?
+            .map(|(rows, unreadable)| HistoryInventory {
+                summaries: rows.into_iter().map(|row| row.summary).collect(),
+                unreadable,
+            }))
+    }
+
     fn indexed_scans(&self) -> Result<(Vec<IndexedScan>, usize), String> {
+        self.read_index(None)?
+            .ok_or_else(|| "History reading was interrupted.".into())
+    }
+
+    fn read_index(
+        &self,
+        verify: Option<&Verification>,
+    ) -> Result<Option<(Vec<IndexedScan>, usize)>, String> {
+        let cancelled = || verify.is_some_and(Verification::stopped);
+        if cancelled() {
+            return Ok(None);
+        }
         let mut stored: std::collections::BTreeSet<String> = self
             .encrypted_storage
             .list_files()
@@ -684,19 +736,22 @@ impl ScanStorage {
         let unavailable = self
             .encrypted_storage
             .load_internal::<Vec<UnreadableScan>>(UNREADABLE_INDEX_ID);
-        let mut changed = cached.is_err() || unavailable.is_err();
+        let mut changed = verify.is_some() || cached.is_err() || unavailable.is_err();
         let mut rows = Vec::new();
         let mut unreadable = Vec::new();
         // Consume each ID once. Keep the previous order for same-second
         // scans even if another entry is damaged, replaced or restored.
         for row in cached.unwrap_or_default() {
+            if cancelled() {
+                return Ok(None);
+            }
             let id = &row.summary.id;
             if !stored.remove(id) {
                 changed = true;
                 continue;
             }
             let stamp = self.file_stamp(id);
-            if stamp.is_some() && stamp == row.stamp {
+            if verify.is_none() && stamp.is_some() && stamp == row.stamp {
                 rows.push(row);
             } else {
                 changed = true;
@@ -704,12 +759,15 @@ impl ScanStorage {
             }
         }
         for item in unavailable.unwrap_or_default() {
+            if cancelled() {
+                return Ok(None);
+            }
             if !stored.remove(&item.id) {
                 changed = true;
                 continue;
             }
             let stamp = self.file_stamp(&item.id);
-            if stamp.is_some() && stamp == item.stamp {
+            if verify.is_none() && stamp.is_some() && stamp == item.stamp {
                 unreadable.push(item);
             } else {
                 changed = true;
@@ -717,10 +775,16 @@ impl ScanStorage {
             }
         }
         for id in stored {
+            if cancelled() {
+                return Ok(None);
+            }
             changed = true;
             self.index_one(&id, self.file_stamp(&id), &mut rows, &mut unreadable);
         }
         rows.sort_by_key(|row| std::cmp::Reverse(row.summary.timestamp));
+        if verify.is_some_and(|token| !token.claim(Verification::COMMITTING)) {
+            return Ok(None);
+        }
         if changed {
             self.encrypted_storage
                 .store_internal(SUMMARY_INDEX_ID, &rows)
@@ -729,7 +793,7 @@ impl ScanStorage {
                 .store_internal(UNREADABLE_INDEX_ID, &unreadable)
                 .map_err(|e| DiagError::storage("write_unreadable_index", e.to_string()))?;
         }
-        Ok((rows, unreadable.len()))
+        Ok(Some((rows, unreadable.len())))
     }
 
     fn index_one(
@@ -1315,6 +1379,7 @@ impl ScanStorage {
                     .encrypted_storage
                     .load_internal::<String>(KNOWN_GOOD_ID)
                 && !retained.iter().any(|row| row.summary.id == id)
+                && !self.encrypted_storage.exists(&id)
             {
                 self.encrypted_storage
                     .delete_internal(KNOWN_GOOD_ID)
@@ -1882,6 +1947,80 @@ mod tests {
         );
         assert_eq!(recent[0].note, "same note");
         assert_eq!(fs::read(dir.join("earlier.enc")).unwrap(), raw);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn verification_bypasses_identical_stamps_and_never_rewrites_a_scan() {
+        let (dir, storage) = index_fixture("force_verify", 30);
+        let mut value = scan(
+            "current",
+            vec![(
+                "logical_disk",
+                result(true, r#"[{"Name":"C:","Size":500,"FreeSpace":260}]"#),
+            )],
+        );
+        value.label = Some("Before".into());
+        value.tags = vec!["home".into()];
+        let mut case = ScanStorage::original_case(value.clone());
+        case.note = "Preserve my note".into();
+        value.case = Some(Box::new(case));
+        storage.save_scan(&value).unwrap();
+        storage
+            .known_good(KnownGood::Choose("current".into()))
+            .unwrap();
+        let path = dir.join("current.enc");
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        value.label = Some("After!".into());
+        storage.encrypted_storage.store(&value.id, &value).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let restored = fs::read(&path).unwrap();
+        // Guarantee a cache collision even on systems whose encryption envelope
+        // length varies between saves.
+        let mut index: Vec<IndexedScan> = storage
+            .encrypted_storage
+            .load_internal(SUMMARY_INDEX_ID)
+            .unwrap();
+        index[0].stamp = storage.file_stamp(&value.id);
+        storage
+            .encrypted_storage
+            .store_internal(SUMMARY_INDEX_ID, &index)
+            .unwrap();
+        assert_eq!(
+            storage.list_scans().unwrap()[0].label.as_deref(),
+            Some("Before")
+        );
+        let cached = fs::read(dir.join(format!("{SUMMARY_INDEX_ID}.enc"))).unwrap();
+        let stopped = Verification::default();
+        assert!(stopped.cancel());
+        assert!(storage.verify(&stopped).unwrap().is_none());
+        assert_eq!(
+            fs::read(dir.join(format!("{SUMMARY_INDEX_ID}.enc"))).unwrap(),
+            cached
+        );
+        let check = Verification::default();
+        let report = storage.verify(&check).unwrap().unwrap();
+        assert!(!check.cancel());
+        assert_eq!(report.unreadable, 0);
+        assert_eq!(report.summaries[0].label.as_deref(), Some("After!"));
+        assert_eq!(report.summaries[0].tags, ["home"]);
+        assert_eq!(fs::read(&path).unwrap(), restored);
+        assert_eq!(storage.recent_cases().unwrap()[0].note, "Preserve my note");
+        assert!(storage.known_good(KnownGood::Read).unwrap().is_some());
+
+        fs::write(&path, b"not readable").unwrap();
+        let damage = storage.verify(&Verification::default()).unwrap().unwrap();
+        assert_eq!(damage.unreadable, 1);
+        assert!(storage.known_good(KnownGood::Read).is_err());
+        assert!(storage.encrypted_storage.exists_internal(KNOWN_GOOD_ID));
+        fs::write(&path, &restored).unwrap();
+        storage.verify(&Verification::default()).unwrap().unwrap();
+        assert!(storage.known_good(KnownGood::Read).unwrap().is_some());
         let _ = fs::remove_dir_all(dir);
     }
 

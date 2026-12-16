@@ -189,6 +189,10 @@ pub enum AppCommand {
     },
     /// List stored scans, newest first.
     ListHistory,
+    /// Re-read saved records and rebuild only their summary indexes.
+    VerifyHistory,
+    /// Stop a pending verification before it commits.
+    CancelHistoryVerification,
     /// Load one stored scan in full.
     LoadHistoryScan {
         /// The scan to load.
