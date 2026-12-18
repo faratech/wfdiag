@@ -64,7 +64,7 @@ reads outside `knobs.rs` are path lookups plus `WFDIAG_AI_LOG`; no `#[ignore]` w
 | D8 | Low | Legacy / unidentified failures were labelled "later installed" | Fixed | `guidance::tests::only_a_matching_success_is_called_a_later_install_of_that_update` | #672 |
 | X2 | Low | Legacy forum/email payloads contained literal `\n` | Fixed | `renderer` tests (assertion that pinned the bug corrected) | #673 |
 | H6 | Med | **New.** A Store app left open made "Windows Update Keeps Failing" appear on a healthy PC | Fixed (HW⁵) | `issue_detector::a_store_app_left_open_is_not_a_failing_windows_update`, `update_events::a_real_store_package_left_open_is_postponed_and_a_real_failure_is_not`, `guidance::tests::a_postponed_store_package_is_shown_as_postponed_and_never_as_a_failure` | #652 |
-| P1 | Med | A clock set forward while the app was closed was offered as a restart | Fixed (HW⁶) | `headless_guidance::a_clock_change_while_the_app_is_closed_is_not_offered_as_a_restart`, `guidance::tests::a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged`, `event_record::supplement_tests::the_boot_record_carries_its_own_start_time` | #659 |
+| P1 | Med | A clock set forward while the app was closed was offered as a restart | Fixed (HW⁶) | `headless_guidance::a_clock_change_while_the_app_is_closed_is_not_offered_as_a_restart`, `guidance::tests::a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged`, `event_record::supplement_tests::the_boot_record_carries_its_own_start_time`, `ports::boot_observation_tests::the_running_boot_is_never_a_restart_even_after_a_clock_step` (Windows) | #659 |
 | P2 | Low | A scan saved just after Clear History was treated as unsaved | Fixed | `pending_death_tests::a_clear_answered_after_commit_keeps_the_scan_saved_behind_it` | #674 |
 | P3 | Low | A saved scan whose file was busy once stayed hidden until the next Verify | Fixed (HW⁷) | `storage::a_scan_whose_file_was_busy_during_a_check_returns_without_another_check` | #675 |
 | H7 | Low | **New.** A History change made just before exit could be lost | Fixed | `headless_performance::a_discard_made_just_before_exit_is_saved_before_shutdown_returns`, `runtime::tests::stopping_waits_for_the_writes_already_queued` | #676 |
@@ -86,8 +86,9 @@ report fields. A record a user posted publicly from Windows 8 shows them as an u
 list instead. Which later builds still write that layout is not known (the manifest allows
 10.0.17763). The unnamed layout is tested from that record, and the query path was run on
 this PC against a real source that writes unnamed fields: matching by value returned its 19
-records, an impossible value returned none, and the field was read by position. **No PC
-that writes unnamed reports ran the collector.** **No Display 4101 record was observed**:
+records, an impossible value returned none, and the field was read by position. Microsoft's
+own event-forwarding guidance selects crash reports the same way, with
+`EventData[Data='APPCRASH']`. **No PC that writes unnamed reports ran the collector.** **No Display 4101 record was observed**:
 this PC had none, so
 `display_recovery_4101.xml` is synthetic. Two public Event Viewer quotes confirm its level
 is Warning, and the query matches by provider and event ID whatever the level.
@@ -98,7 +99,8 @@ the overflow.
 30-day window were Microsoft Store packages with `0x80073D02` (`ERROR_PACKAGES_IN_USE`).
 ⁶ Mechanism confirmed without changing the clock: the boot's own start record said
 01:25:50 UTC, WMI reported 01:25:38, and the clock corrections logged since boot summed to
-−12.041 s. A real clock step of hours was not performed.
+−12.041 s. A real clock step of hours was not performed. A Windows test reads both values
+through the real port on every Windows CI run and checks the rule against them.
 ⁷ The held-file half of the test needs a way to block reads without touching the file. It
 runs on Windows (exclusive handle) and as a non-root Unix user (mode 000), and is skipped
 for a Unix superuser, where only the directory-in-place half runs.
@@ -241,15 +243,25 @@ in `docs/validation/clean-machine-protocol.md`, next to the other release sign-o
 - **D1 on a real failing disk** — none available.
 - **P1 with a clock set hours ahead**, which needs elevation.
 
-## Unverified candidate (not changed)
+## Fast Startup (P4): checked, no defect found
 
-- **P4 — a Fast Startup shutdown may be offered as a restart.** Microsoft documents that
-  Fast Startup hibernates the kernel session and completes pending work only on Restart, so
-  such a boot is not the restart a repair asked for. Whether the app offers a restart check
-  after one depends on whether Windows then reports a new boot time and writes a new start
-  record. Neither was observed: all five boots in this PC's log were cold boots. The P1
-  change can only withhold an offer, so it cannot have introduced this. The protocol row for
-  #659 asks the tester to record what happens.
+A Fast Startup shutdown is not the restart a repair asks for: Microsoft documents that it
+hibernates the kernel session and that pending work completes only on Restart. The app
+offers a restart check only when Windows reports a boot time later than the repair, so the
+question was whether such a power-on moves the reported boot time.
+
+- **Measured on this PC:** the `System Up Time` performance counter equals the current time
+  minus the reported boot time to within 10 ms. The Win32 tick count is the same value plus
+  a constant 0.23 s. Both held after 117 hours of uptime and 12 s of clock corrections.
+- **Documented by Microsoft:** the tick count and the System Up Time counter account for
+  time spent in sleep or hibernation, and Windows adds that time back when it wakes.
+
+So across a hibernation the current time and the counter advance together, and the reported
+boot time stays where it was. After a Fast Startup power-on it still precedes the repair and
+no offer appears, whether or not Windows writes a new start record
+(`a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged` covers a new
+record with an unchanged boot time). This is derived, not observed: this PC's log holds no
+such boot. The protocol row for #659 carries the device check.
 
 ## Final battery (Linux, working tree, all fixes applied)
 
@@ -276,6 +288,9 @@ Dispatched on branch `audit-2026-12-18`.
 | `df05abe` | `reactor-validation.yml` | ❌ on both architectures: chat and report only (see below) |
 | `10452b1` | `ci.yml` | ✅ `store-identity`, `rust-portable`, `rust` (Windows x64), `rust-arm64`, `cargo-audit` |
 | `10452b1` | `reactor-validation.yml`, live providers off | ✅ `validate-x64` and `validate-arm64`, every requested suite |
+| `aba97ec` | `ci.yml` | ✅ all five jobs |
+| `aba97ec` | `reactor-validation.yml`, live providers off | ✅ `validate-x64` and `validate-arm64`, every requested suite |
+| `8b76d95` | `ci.yml` | ✅ all five jobs |
 
 - **The failed test** was `discarding_during_a_private_scan_still_removes_the_saved_recording`.
   It read History before the discard had been written: the private scan's commit clears the
@@ -294,5 +309,6 @@ Dispatched on branch `audit-2026-12-18`.
 - **ARM64** — `validate-arm64` runs the real app on a Windows 11 ARM64 runner: the scan
   review, the mock-provider AI flows, live system details, the remediation review with a
   live Quick Scan, and guided troubleshooting in both layouts.
-- **The follow-up commit** (H7, the protocol rows and this section) is dispatched on both
-  workflows as well. Its results are recorded on issue #676.
+- **`aba97ec`** adds H7 and the protocol rows. The validation suites close the real app
+  after each scenario, so they exercise the new wait at exit on both architectures.
+- **`8b76d95` and later** change documents only, apart from one reworded test comment.

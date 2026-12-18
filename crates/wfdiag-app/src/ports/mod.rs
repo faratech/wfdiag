@@ -208,3 +208,56 @@ impl AppPorts {
         mock::MockPorts::new().into_ports()
     }
 }
+
+/// The real Windows observations behind a restart check. Nothing here depends
+/// on how long the machine has been running.
+#[cfg(all(test, windows))]
+mod boot_observation_tests {
+    use super::{EnvironmentPort, SystemEnvironment};
+    use wfdiag_native_issues::Timestamp;
+    use wfdiag_native_issues::guidance::{Attempt, Boot, Outcome};
+
+    #[test]
+    fn the_running_boot_is_never_a_restart_even_after_a_clock_step() {
+        let environment = SystemEnvironment;
+        let now = environment.now();
+        let reported = environment
+            .boot_time()
+            .expect("Windows reports a boot time");
+        assert!(reported.secs > 0 && reported <= now, "{reported:?}");
+        // The System log normally still holds this boot's start record. Once
+        // it has rolled over there is no marker and the earlier rule stands.
+        let started = environment.boot_started();
+        if let Some(started) = started {
+            assert!(started.secs > 0 && started <= now, "{started:?}");
+        }
+        let attempt = Attempt {
+            at: now,
+            boot: Some(reported),
+            boot_started: started,
+            action_id: "restart_system".into(),
+            issue_id: Some("pending_reboot".into()),
+            outcome: Outcome::RestartNeeded,
+        };
+        assert!(!attempt.restarted(Boot {
+            reported: Some(reported),
+            started,
+        }));
+        // A clock set ahead moves the reported boot time past the repair.
+        // The start record is what it was, so this is still the same boot.
+        let stepped = Timestamp::from_secs(now.secs + 3600);
+        assert_eq!(
+            attempt.restarted(Boot {
+                reported: Some(stepped),
+                started,
+            }),
+            started.is_none(),
+            "only a machine without the record falls back to the reported time"
+        );
+        // A restart writes a new record.
+        assert!(attempt.restarted(Boot {
+            reported: Some(stepped),
+            started: Some(stepped),
+        }));
+    }
+}
