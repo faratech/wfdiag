@@ -227,10 +227,13 @@ mod boot_observation_tests {
         assert!(reported.secs > 0 && reported <= now, "{reported:?}");
         // The System log normally still holds this boot's start record. Once
         // it has rolled over there is no marker and the earlier rule stands.
+        // The record keeps the clock reading of that moment, so it can even
+        // be later than now on a PC whose clock was corrected since.
         let started = environment.boot_started();
-        if let Some(started) = started {
-            assert!(started.secs > 0 && started <= now, "{started:?}");
-        }
+        assert!(
+            started.is_none_or(|started| started.secs > 0),
+            "{started:?}"
+        );
         let attempt = Attempt {
             at: now,
             boot: Some(reported),

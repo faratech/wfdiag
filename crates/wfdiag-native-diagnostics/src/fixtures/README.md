@@ -27,7 +27,8 @@ Each `.xml` file is one record as `EvtRender` returns it.
   so no captured value other than Windows component names and versions remains.
 - **Public post** — the two records a user pasted in WindowsForum thread 110273 (Windows 8,
   build 9200). They show the older shape: no provider GUID and an unnamed `Data` list. The
-  computer and account names were replaced.
+  computer and account names, the record numbers, the report and bucket identifiers and the
+  temporary file names were replaced.
 - **Synthetic** — `display_recovery_4101.xml` is written from the documented shape of the
   classic `Display` source (message file `dxgwdi.dll`). The capture PC had no such record.
   Its Warning level matches how users quote the event from Event Viewer (WindowsForum

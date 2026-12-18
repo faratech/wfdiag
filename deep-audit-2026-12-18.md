@@ -243,25 +243,26 @@ in `docs/validation/clean-machine-protocol.md`, next to the other release sign-o
 - **D1 on a real failing disk** — none available.
 - **P1 with a clock set hours ahead**, which needs elevation.
 
-## Fast Startup (P4): checked, no defect found
+## Fast Startup (P4): derived from documentation, not observed
 
 A Fast Startup shutdown is not the restart a repair asks for: Microsoft documents that it
 hibernates the kernel session and that pending work completes only on Restart. The app
 offers a restart check only when Windows reports a boot time later than the repair, so the
-question was whether such a power-on moves the reported boot time.
+question is whether such a power-on moves the reported boot time.
 
-- **Measured on this PC:** the `System Up Time` performance counter equals the current time
-  minus the reported boot time to within 10 ms. The Win32 tick count is the same value plus
-  a constant 0.23 s. Both held after 117 hours of uptime and 12 s of clock corrections.
-- **Documented by Microsoft:** the tick count and the System Up Time counter account for
-  time spent in sleep or hibernation, and Windows adds that time back when it wakes.
-
-So across a hibernation the current time and the counter advance together, and the reported
-boot time stays where it was. After a Fast Startup power-on it still precedes the repair and
-no offer appears, whether or not Windows writes a new start record
+Microsoft's documentation says it does not. Uptime is the current time minus the reported
+boot time, and the tick count and the System Up Time counter account for time spent in
+sleep or hibernation: Windows adds that time back when it wakes. Across a hibernation the
+current time and the uptime then advance together, and the reported boot time stays where
+it was. After a Fast Startup power-on it still precedes the repair and no offer appears,
+whether or not Windows writes a new start record
 (`a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged` covers a new
-record with an unchanged boot time). This is derived, not observed: this PC's log holds no
-such boot. The protocol row for #659 carries the device check.
+record with an unchanged boot time).
+
+No measurement here confirms this. On this PC the System Up Time counter equals the current
+time minus the reported boot time to within 10 ms, but the PC has not slept or hibernated
+since it booted, so the numbers would look the same either way. The protocol row for #659
+carries the device check, and no code was changed for it.
 
 ## Final battery (Linux, working tree, all fixes applied)
 
@@ -311,4 +312,6 @@ Dispatched on branch `audit-2026-12-18`.
   live Quick Scan, and guided troubleshooting in both layouts.
 - **`aba97ec`** adds H7 and the protocol rows. The validation suites close the real app
   after each scenario, so they exercise the new wait at exit on both architectures.
-- **`8b76d95` and later** change documents only, apart from one reworded test comment.
+- **`8b76d95`** changes documents and rewords one test comment. **Later commits** add a
+  Windows test and corrections to fixtures and to this report. They change no product
+  code, and `ci.yml` is run for each.
