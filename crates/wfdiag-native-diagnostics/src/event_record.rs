@@ -359,8 +359,8 @@ mod supplement_tests {
         assert!(!text.contains("fixture") && !text.contains("ReportArchive"));
     }
 
-    /// Windows 8 to early Windows 11 write the same report as an unnamed
-    /// list. A user posted this one publicly (see `fixtures/README.md`).
+    /// Older builds write the same report as an unnamed list. A user posted
+    /// this Windows 8 record publicly (see `fixtures/README.md`).
     #[test]
     fn an_older_unnamed_crash_report_yields_the_same_three_fields() {
         let report = record(include_str!("fixtures/wer_appcrash_1001_classic.xml"));

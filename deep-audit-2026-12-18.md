@@ -82,11 +82,13 @@ unproven**: on a Copilot+ PC, start a Windows AI report, send a chat, and confir
 waits instead of moving to another provider.
 ³ WER 1001 half confirmed on hardware: the records are Level 4, and the real collector
 returned this PC's eight application reports. That PC runs build 26300, which names the
-report fields. Older builds (the manifest allows 10.0.17763) write them as an unnamed list.
-That shape is tested from a record a user posted publicly, and the query path was run on
+report fields. A record a user posted publicly from Windows 8 shows them as an unnamed
+list instead. Which later builds still write that layout is not known (the manifest allows
+10.0.17763). The unnamed layout is tested from that record, and the query path was run on
 this PC against a real source that writes unnamed fields: matching by value returned its 19
-records, an impossible value returned none, and the field was read by position. **No
-pre-24H2 PC ran it.** **No Display 4101 record was observed**: this PC had none, so
+records, an impossible value returned none, and the field was read by position. **No PC
+that writes unnamed reports ran the collector.** **No Display 4101 record was observed**:
+this PC had none, so
 `display_recovery_4101.xml` is synthetic. Two public Event Viewer quotes confirm its level
 is Warning, and the query matches by provider and event ID whatever the level.
 ⁴ Run against a real source: `Service Control Manager` had 268 records in seven days. Asking
@@ -145,7 +147,7 @@ rule clears only on the operational status the fallback does not have.
   rows, at most 20 display recoveries (`Type: "Warning"`) and at most 20 application crash
   reports (`Type: "Information"`), filtered in the query to the report types that name an
   executable. The filter matches the type by value and each kept field is read by name or
-  by position, because builds before 24H2 write an unnamed list. A report keeps only
+  by position, because older builds write an unnamed list. A report keeps only
   `EventName`, `P1` and `P2`; its attached-file and archive paths never leave the collector. `evidence::is_error_log_row` is the one definition of an
   error row: `detect_event_log_errors` counts only those, and `measure_log_coverage` keeps a
   separate capped page for each of the two new kinds. A full supplementary page raises the
@@ -233,14 +235,21 @@ Not provable on this PC. Each is now a row under "Device checks from the 2026-12
 in `docs/validation/clean-machine-protocol.md`, next to the other release sign-off checks:
 
 - **A1 end to end** — needs a Copilot+ PC with the Windows AI model installed.
-- **A real Display 4101 record**, and **D4 on a build before 24H2** — this PC had no such
-  record and names its report fields. The older layout's query path ran here against
-  unnamed fields (footnote 3).
+- **A real Display 4101 record**, and **D4 on a PC that writes unnamed crash reports** —
+  this PC had no such record and names its report fields. The older layout's query path ran
+  here against unnamed fields (footnote 3).
 - **D1 on a real failing disk** — none available.
-- **P1 with a clock set hours ahead**, which needs elevation, and **P1 after a Fast Startup
-  shutdown** — all five boots in this PC's log were cold boots. Microsoft documents that
+- **P1 with a clock set hours ahead**, which needs elevation.
+
+## Unverified candidate (not changed)
+
+- **P4 — a Fast Startup shutdown may be offered as a restart.** Microsoft documents that
   Fast Startup hibernates the kernel session and completes pending work only on Restart, so
-  such a boot must not count as a restart. The new check can only withhold an offer.
+  such a boot is not the restart a repair asked for. Whether the app offers a restart check
+  after one depends on whether Windows then reports a new boot time and writes a new start
+  record. Neither was observed: all five boots in this PC's log were cold boots. The P1
+  change can only withhold an offer, so it cannot have introduced this. The protocol row for
+  #659 asks the tester to record what happens.
 
 ## Final battery (Linux, working tree, all fixes applied)
 
@@ -276,8 +285,12 @@ Dispatched on branch `audit-2026-12-18`.
   whole `wfdiag-app` suite passed after the correction.
 - **`df05abe` was replaced by `10452b1`** with a force-push to keep the fixes in one commit.
   The two differ only in that test.
-- **Chat and report** need a configured AI provider, which the runners do not have. They are
-  skipped in the runs on `main` as well. The first dispatch here left them on by default.
+- **Chat and report** need a configured AI provider. The workflow gives those steps none,
+  and the chat suite records a run without one as a failure by design. None of the last 60
+  runs on `main` ran them. The first dispatch here left them on by default. The audit did
+  not touch the AI screen or those two scripts, and the mock-provider suite, which drives
+  the same chat, cancel, tool and report paths, passed on both architectures. No run with
+  a real provider was made, before or after the changes.
 - **ARM64** — `validate-arm64` runs the real app on a Windows 11 ARM64 runner: the scan
   review, the mock-provider AI flows, live system details, the remediation review with a
   live Quick Scan, and guided troubleshooting in both layouts.
