@@ -14,6 +14,10 @@ A second pass on 2026-12-18 used a Windows 11 x64 PC (see "Hardware verification
 confirm the Windows premises, run the whole workspace natively, fix D4, and reproduce and
 fix the three candidates P1–P3. It also found one new false positive, H6.
 
+The fixes are commit `10452b1` on branch `audit-2026-12-18`, except H7. H7 was found while
+tracing a test failure on GitHub's Windows lane and is fixed by the follow-up commit that
+also records these results (see "GitHub runs").
+
 ## Baseline battery at `69e2f97`
 
 | Check | Result |
@@ -63,6 +67,7 @@ reads outside `knobs.rs` are path lookups plus `WFDIAG_AI_LOG`; no `#[ignore]` w
 | P1 | Med | A clock set forward while the app was closed was offered as a restart | Fixed (HW⁶) | `headless_guidance::a_clock_change_while_the_app_is_closed_is_not_offered_as_a_restart`, `guidance::tests::a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged`, `event_record::supplement_tests::the_boot_record_carries_its_own_start_time` | #659 |
 | P2 | Low | A scan saved just after Clear History was treated as unsaved | Fixed | `pending_death_tests::a_clear_answered_after_commit_keeps_the_scan_saved_behind_it` | #674 |
 | P3 | Low | A saved scan whose file was busy once stayed hidden until the next Verify | Fixed (HW⁷) | `storage::a_scan_whose_file_was_busy_during_a_check_returns_without_another_check` | #675 |
+| H7 | Low | **New.** A History change made just before exit could be lost | Fixed | `headless_performance::a_discard_made_just_before_exit_is_saved_before_shutdown_returns`, `runtime::tests::stopping_waits_for_the_writes_already_queued` | #676 |
 | Doc | — | CLAUDE.md listed a deleted `frontend` CI job; key-field serde wording | Fixed | — | — |
 
 ¹ Premise confirmed on hardware. A real event 25 (Operational channel, Level 2) carries only
@@ -170,6 +175,13 @@ rule clears only on the operational status the fallback does not have.
   stamp, so the next listing tries it again. Damaged or foreign contents keep their stamp
   and stay cached until the file changes or Verify runs. A file that stays unreadable costs
   one read per listing and no index rewrite.
+- **H7** — shutdown only asked the History worker to stop, while the Settings, Export,
+  Issues and System workers were joined within the budget. The process can end as soon as
+  shutdown returns, so a scan save, session update, recording discard or deletion still
+  queued behind other History work was lost. `NativeHistoryRuntime::stop_and_join` now waits
+  up to the same budget: the worker is first in, first out, so everything already requested
+  finishes first. Exit can take up to that budget (two seconds in the shell) longer when
+  History is busy. Past the budget the worker is reaped on a detached thread as before.
 
 ## Hardware verification (2026-12-18)
 
@@ -217,16 +229,18 @@ Real collectors on this PC, through a scratch test kept out of the repository:
 Event fixtures captured here are under `crates/wfdiag-native-diagnostics/src/fixtures/`,
 scrubbed of the computer name, account, application names and paths (see its README).
 
-Not provable on this PC, and still open:
+Not provable on this PC. Each is now a row under "Device checks from the 2026-12-18 audit"
+in `docs/validation/clean-machine-protocol.md`, next to the other release sign-off checks:
 
 - **A1 end to end** — needs a Copilot+ PC with the Windows AI model installed.
-- **A real Display 4101 record** — none in this PC's log; the fixture is synthetic.
+- **A real Display 4101 record**, and **D4 on a build before 24H2** — this PC had no such
+  record and names its report fields. The older layout's query path ran here against
+  unnamed fields (footnote 3).
 - **D1 on a real failing disk** — none available.
-- **ARM64** — lint only (`cargo xwin clippy`); nothing was executed on ARM64.
-- **P1 with a real clock step**, which needs elevation, and **P1 across Fast Startup**: all
-  five boots in this PC's log were cold boots.
-- **D4 on a pre-24H2 PC** — its query path ran here against unnamed fields (footnote 3),
-  but no such PC ran the collector.
+- **P1 with a clock set hours ahead**, which needs elevation, and **P1 after a Fast Startup
+  shutdown** — all five boots in this PC's log were cold boots. Microsoft documents that
+  Fast Startup hibernates the kernel session and completes pending work only on Restart, so
+  such a boot must not count as a restart. The new check can only withhold an offer.
 
 ## Final battery (Linux, working tree, all fixes applied)
 
@@ -234,14 +248,38 @@ Not provable on this PC, and still open:
 | --- | --- |
 | `cargo fmt --all --check` | ✅ |
 | `cargo clippy --locked --workspace --all-targets --exclude wfdiag -- -D warnings` | ✅ |
-| `cargo test --locked --workspace --exclude wfdiag --no-fail-fast` | ✅ 1245 passed, 0 failed, 0 ignored |
+| `cargo test --locked --workspace --exclude wfdiag --no-fail-fast` | ✅ 1247 passed, 0 failed, 0 ignored |
 | `cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -D warnings` | ✅ |
 | same, `--features wfdiag/validation`, x86_64 and aarch64 | ✅ / ✅ |
 | `check-version-sync.py` / `check-store-identity.py` / `release_content.py check` / `check-variants.py` / `check-aion-bindings.py` / script unit tests (148) | ✅ |
 | `check-reactor-readiness.py` | unchanged: the same 9 hardware-evidence blockers |
 
 Nothing from these runs was written to `reactor-baselines/` or used as gate evidence: they
-were local runs on one PC, not the x64 and ARM64 device evidence the gates ask for. Every
-finding is fixed by the one commit that adds this file, on branch `audit-2026-12-18`. The
-GitHub `ci` and `reactor-validation` workflows are dispatched on that branch afterwards;
-their results are recorded on the issues, not here.
+were local runs on one PC, not the x64 and ARM64 device evidence the gates ask for.
+
+## GitHub runs
+
+Dispatched on branch `audit-2026-12-18`.
+
+| Commit | Workflow | Result |
+| --- | --- | --- |
+| `df05abe` | `ci.yml` | ❌ `rust` (Windows): one new test failed; the other four jobs passed |
+| `df05abe` | `reactor-validation.yml` | ❌ on both architectures: chat and report only (see below) |
+| `10452b1` | `ci.yml` | ✅ `store-identity`, `rust-portable`, `rust` (Windows x64), `rust-arm64`, `cargo-audit` |
+| `10452b1` | `reactor-validation.yml`, live providers off | ✅ `validate-x64` and `validate-arm64`, every requested suite |
+
+- **The failed test** was `discarding_during_a_private_scan_still_removes_the_saved_recording`.
+  It read History before the discard had been written: the private scan's commit clears the
+  "saving" flag the test waited on, and shutdown did not wait for the History worker. The
+  slower runner exposed it. The test now waits for that write, and the underlying gap is H7.
+  Slowing the write by 300 ms reproduces the failure locally; with that delay in place the
+  whole `wfdiag-app` suite passed after the correction.
+- **`df05abe` was replaced by `10452b1`** with a force-push to keep the fixes in one commit.
+  The two differ only in that test.
+- **Chat and report** need a configured AI provider, which the runners do not have. They are
+  skipped in the runs on `main` as well. The first dispatch here left them on by default.
+- **ARM64** — `validate-arm64` runs the real app on a Windows 11 ARM64 runner: the scan
+  review, the mock-provider AI flows, live system details, the remediation review with a
+  live Quick Scan, and guided troubleshooting in both layouts.
+- **The follow-up commit** (H7, the protocol rows and this section) is dispatched on both
+  workflows as well. Its results are recorded on issue #676.

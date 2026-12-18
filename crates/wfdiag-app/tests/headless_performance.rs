@@ -795,6 +795,56 @@ fn discarding_during_a_private_scan_still_removes_the_saved_recording() {
 }
 
 #[test]
+fn a_discard_made_just_before_exit_is_saved_before_shutdown_returns() {
+    let mut h = boot("discard_then_exit");
+    h.commit_scan();
+    let saved = h.service.snapshot().scan.session_id.clone().unwrap();
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    publish(&mut h, 60.);
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.monitor.performance.attached && !s.guidance.saving
+        },
+        "attached recording",
+    );
+    let directory = h.directory.path().to_owned();
+    let open = || {
+        wfdiag_native_history::ScanStorage::new_in(directory.clone(), || (true, 30), Vec::new)
+            .unwrap()
+    };
+    assert!(
+        open()
+            .load_scan(&saved)
+            .unwrap()
+            .case
+            .unwrap()
+            .recording
+            .is_some()
+    );
+    // The user discards the recording and closes the app at once. Nothing
+    // pumps the service again, so only shutdown can let the write finish.
+    assert!(
+        h.service
+            .dispatch(AppCommand::DiscardRecording)
+            .is_accepted()
+    );
+    let report = h.service.shutdown(Duration::from_secs(10));
+    assert!(report.is_clean(), "{report:?}");
+    assert!(
+        open()
+            .load_scan(&saved)
+            .unwrap()
+            .case
+            .unwrap()
+            .recording
+            .is_none(),
+        "the process may end when shutdown returns, so the discard must already be saved"
+    );
+}
+
+#[test]
 fn a_different_recording_stays_detached_when_an_older_case_resumes() {
     let mut h = boot("resume_detached");
     h.commit_scan();

@@ -241,8 +241,9 @@ impl NativeDiagnostics {
 
     /// High-signal System-log event codes for issue detection, aggregated by
     /// (source, code) over the last 7 days. Deliberately separate from the
-    /// `event_logs` task (Error-type-only, 50-row cap): Kernel-Power 41 is a
-    /// Critical-level record, so no Type filter is used here. Time filtering
+    /// `event_logs` task (the newest 50 Critical and Error rows of each log,
+    /// then a few capped supplementary rows): every record of these sources
+    /// counts here, whatever its level, up to a higher cap. Time filtering
     /// happens in the Event Log query, which avoids the slow unbounded WMI
     /// `Win32_NTLogEvent` sweep.
     pub fn get_critical_event_codes(&self) -> Result<Value> {

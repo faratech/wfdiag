@@ -569,8 +569,14 @@ impl AppWorkers {
         }
         self.system_replies = None;
 
-        if self.history.take().is_some() {
-            records.push(WorkerStopRecord::stopped(WorkerKind::History));
+        // Wait for the saves, session updates and deletions already queued:
+        // the process may end as soon as this returns. Other holders of the
+        // handle only read.
+        if let Some(history) = self.history.take() {
+            records.push(WorkerStopRecord::joined(
+                WorkerKind::History,
+                history.stop_and_join(budget),
+            ));
         }
         if self.provider.take().is_some() {
             records.push(WorkerStopRecord::stopped(WorkerKind::Provider));
