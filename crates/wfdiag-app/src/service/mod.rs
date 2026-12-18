@@ -204,7 +204,7 @@ enum Internal {
         request: RequestId,
         events: Option<performance::Correlation>,
     },
-    BootObserved(Option<wfdiag_native_issues::Timestamp>),
+    BootObserved(wfdiag_native_issues::guidance::Boot),
     KnownGood {
         request: RequestId,
         reading: bool,
@@ -1121,6 +1121,7 @@ impl AppService {
         };
         self.retire_scan_reviews();
         self.snapshot.checklist.review = None;
+        self.cases.checklist_continuation = None;
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
         self.scan.record_skipped(&skipped);
         self.cases.skipped = skipped;
@@ -2769,7 +2770,10 @@ impl AppService {
             Internal::BootObserved(boot) => {
                 let now = self.ports.environment.now();
                 let view = &mut self.snapshot.guidance;
-                view.boot = boot.filter(|time| time.secs > 0 && *time <= now);
+                view.boot = wfdiag_native_issues::guidance::Boot {
+                    reported: boot.reported.filter(|time| time.secs > 0 && *time <= now),
+                    started: boot.started.filter(|time| time.secs > 0),
+                };
                 view.project();
                 self.queue.mark_changes(crate::SnapshotChanges::HISTORY);
             }
@@ -2841,9 +2845,16 @@ impl AppService {
                         self.project_subscription_accounts(&status, preference);
                     }
                     Err(error) => {
-                        self.finish_deferred_work(Some(
-                            "Could not check the AI provider. Check your setup and retry.".into(),
-                        ));
+                        // End work that was waiting on this check. A request
+                        // parked only behind its prerequisite scan, with a
+                        // usable status already known, keeps waiting: the
+                        // scan's completion resumes it.
+                        if !self.pending_intent_waits_for_scan() {
+                            self.finish_deferred_work(Some(
+                                "Could not check the AI provider. Check your setup and retry."
+                                    .into(),
+                            ));
+                        }
                         self.queue.push(AppEvent::Provider(ProviderEvent::Failed {
                             source: crate::event::ProviderFailureSource::Status,
                             error,
@@ -3191,9 +3202,11 @@ impl AppService {
         if let Some(mut pending) = self.verification.take() {
             pending.evidence_ready = false;
             self.publish_verification(&pending);
-            if self.automation.await_projection {
-                self.finish_automation();
-            }
+        }
+        // Whatever the session was waiting for (a verification or a plain
+        // refresh after a maintenance action) can no longer arrive.
+        if self.automation.await_projection {
+            self.finish_automation();
         }
     }
 
@@ -3335,7 +3348,7 @@ impl AppService {
                 }
                 HistoryRequest::Clear => {
                     self.retire_history_views();
-                    self.forget_cases();
+                    self.forget_cleared_cases();
                     self.snapshot.history.summaries.clear();
                     self.snapshot.history.unreadable = 0;
                     HistoryEvent::Cleared
@@ -3361,7 +3374,27 @@ impl AppService {
                 }
             }
         };
+        let failed_clear = matches!(
+            event,
+            HistoryEvent::Failed {
+                request: HistoryRequest::Clear,
+                ..
+            }
+        );
         self.queue.push(AppEvent::History(event));
+        if failed_clear {
+            self.recover_from_failed_clear();
+        }
+    }
+
+    /// A failed Clear still deleted whatever it could, so nothing the views
+    /// hold can be trusted. Re-read what survived: the listing, the retained
+    /// sessions and the known-good reference (if its scan is still there).
+    fn recover_from_failed_clear(&mut self) {
+        self.retire_history_views();
+        self.forget_cleared_cases();
+        let _ = self.list_history(false);
+        self.restore_cases();
     }
 
     fn drain_diagnostic_events(&mut self) {
@@ -4197,6 +4230,93 @@ mod pending_death_tests {
     }
 
     #[test]
+    fn cancelling_an_analysis_that_already_finished_still_ends_it_for_the_host() {
+        let mut service = started_service();
+        let request = service.requests.issue().unwrap();
+        service.analysis_pending = Some(super::ai::PendingAnalysis {
+            request,
+            task_id: "logical_disk".into(),
+        });
+        service
+            .snapshot
+            .ai
+            .analyses
+            .entry("logical_disk".into())
+            .or_default()
+            .busy = true;
+        // No worker can cancel it: its result is already queued (or gone).
+        service.workers.analysis = None;
+        assert!(service.cancel_analysis().is_accepted());
+        assert!(!service.snapshot.ai.analyses["logical_disk"].busy);
+        let events = service.drain();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                AppEvent::Analysis(crate::event::AnalysisEvent::Cancelled { task_id })
+                    if task_id == "logical_disk"
+            )),
+            "the host needs a terminal event to stop its spinner: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_clear_answered_after_commit_keeps_the_scan_saved_behind_it() {
+        let mut service = started_service();
+        // The scan committed while Clear History was still running, so its
+        // save is queued behind the clear on the one History worker.
+        service.begin_case("scan_new", true);
+        let request = service.requests.issue().unwrap();
+        service
+            .history_latest
+            .insert(HistoryRequest::Clear, request);
+        service.apply_history_reply(
+            request,
+            HistoryRequest::Clear,
+            None,
+            HistoryPayload::Unit(Ok(())),
+        );
+        assert!(!service.snapshot.guidance.retained);
+        // The save then succeeds: that record exists and is this session's.
+        service.scan_saved_for_case("scan_new");
+        assert!(
+            service.snapshot.guidance.retained,
+            "a record written after the clear belongs to the open session"
+        );
+        // A save that was answered before the clear was deleted by it.
+        service.begin_case("scan_old", true);
+        service.scan_saved_for_case("scan_old");
+        let request = service.requests.issue().unwrap();
+        service
+            .history_latest
+            .insert(HistoryRequest::Clear, request);
+        service.apply_history_reply(
+            request,
+            HistoryRequest::Clear,
+            None,
+            HistoryPayload::Unit(Ok(())),
+        );
+        assert!(!service.snapshot.guidance.retained);
+    }
+
+    #[test]
+    fn losing_the_issue_worker_ends_automation_waiting_on_a_plain_refresh() {
+        let mut service = started_service();
+        // An assistant maintenance action that fixes no issue waits for a
+        // plain projection refresh, with no verification pending.
+        service.automation.start(
+            crate::event::SafeFixOrigin::Assistant,
+            crate::domain::automation::AutomationMode::Replan,
+        );
+        service.automation.await_projection = true;
+        assert!(service.verification.is_none());
+        service.abandon_scan_dependents(false);
+        assert!(
+            !service.automation.active(),
+            "a refresh that can never land must not leave safe fixes busy"
+        );
+    }
+
+    #[test]
     fn natural_completion_racing_stop_must_not_schedule_automatic_repairs() {
         use wfdiag_native_issues::TaskResult;
         for stop in [false, true] {
@@ -4255,6 +4375,113 @@ mod pending_death_tests {
             assert_eq!(service.after_scan_pending.is_some(), !stop);
             let _ = service.shutdown(Duration::from_secs(2));
         }
+    }
+
+    /// A usable provider status from an earlier read.
+    fn ready_status() -> wfdiag_native_ai_provider::AIProviderStatus {
+        use wfdiag_native_ai_provider::{AIProvider, AIProviderStatus};
+        AIProviderStatus {
+            preferred_provider: AIProvider::None,
+            openai_available: false,
+            openai_api_key_set: false,
+            phi_silica_available: false,
+            phi_silica_ready: false,
+            phi_silica_message: None,
+            aion_available: false,
+            aion_ready: false,
+            aion_message: None,
+            foundry_local_available: false,
+            foundry_local_endpoint: None,
+            active_provider: AIProvider::Ollama,
+            providers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_message_parked_on_a_failed_status_check_fails_instead_of_using_the_old_status() {
+        let mut service = started_service();
+        service.snapshot.provider_status = Some(ready_status());
+        // A refresh is in flight, so a general question parks on it.
+        let refresh = service.requests.issue().unwrap();
+        service.provider_status_request = Some(refresh);
+        service.snapshot.provider_loading = true;
+        assert!(
+            service
+                .dispatch(AppCommand::ChatSend {
+                    prompt: "What is a driver?".into(),
+                })
+                .is_accepted()
+        );
+        assert!(service.snapshot.ai.pending_intent.is_some());
+        let _ = service.queue.take();
+        service.apply_internal(Internal::ProviderStatus {
+            request: refresh,
+            status: Err("test timeout".into()),
+        });
+        assert!(service.snapshot.ai.pending_intent.is_none());
+        assert!(service.chat_pending.is_none(), "no turn on a stale status");
+        let events = service.queue.take();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AppEvent::Chat(crate::ChatEvent::Failed { .. }))),
+            "{events:?}"
+        );
+        let _ = service.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_failed_status_refresh_keeps_a_request_that_only_waits_for_its_scan() {
+        let mut service = started_service();
+        service.snapshot.provider_status = Some(ready_status());
+        // A scan is collecting and there is no evidence yet: the report
+        // parks behind that scan.
+        let policy = ScanPolicy {
+            private: false,
+            after_scan_fixes: false,
+            auto_save: false,
+            max_concurrent_tasks: 1,
+            history_tag: "test".into(),
+        };
+        assert!(
+            service
+                .scan
+                .begin(ScanKind::Quick, vec!["os_info".into()], policy)
+        );
+        assert!(
+            service
+                .scan
+                .session_started("parked".into(), ScanKind::Quick, 1)
+        );
+        assert!(
+            service
+                .dispatch(AppCommand::GenerateReport {
+                    force_refresh: false,
+                })
+                .is_accepted()
+        );
+        assert!(service.snapshot.ai.pending_intent.is_some());
+        let _ = service.queue.take();
+        // An unrelated status refresh (screen open, settings) then fails.
+        let refresh = service.requests.issue().unwrap();
+        service.provider_status_request = Some(refresh);
+        service.snapshot.provider_loading = true;
+        service.apply_internal(Internal::ProviderStatus {
+            request: refresh,
+            status: Err("test timeout".into()),
+        });
+        assert!(
+            service.snapshot.ai.pending_intent.is_some(),
+            "the provider was already known; only the scan is outstanding"
+        );
+        let events = service.queue.take();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AppEvent::Report(crate::ReportEvent::Failed { .. }))),
+            "{events:?}"
+        );
+        let _ = service.shutdown(Duration::from_secs(2));
     }
 
     #[test]

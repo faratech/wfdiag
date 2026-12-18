@@ -644,6 +644,148 @@ fn a_failing_safe_fix_stops_the_session_and_is_not_retried() {
     harness.shutdown(Duration::from_secs(2));
 }
 
+/// Stale definitions (batch: `update_defender_signatures`) and an overdue scan
+/// (single: `defender_quick_scan`), so a session has two groups.
+const STALE_AND_UNSCANNED: &str = r#"{"defender": {"AMRunningMode": "Normal", "RealTimeProtectionEnabled": true, "AntivirusSignatureAge": 12, "QuickScanAge": 45, "FullScanAge": 60}}"#;
+
+#[test]
+fn stopping_a_safe_fix_ends_the_session_before_the_next_group() {
+    let mut harness = boot_with_findings("automation_cancel", STALE_AND_UNSCANNED, HEALTHY_DISK);
+    harness
+        .mocks
+        .ai
+        .actions
+        .executor
+        .cancel_on("update_defender_signatures");
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::RunSafeFixes)
+            .is_accepted()
+    );
+    let events = harness.pump_for("the stopped session to finish", |event| {
+        matches!(
+            event,
+            AppEvent::Action(ActionEvent::SafeFixesFinished { .. })
+        )
+    });
+    let (actions, _) = planned(&events).expect("a plan was announced");
+    assert_eq!(
+        actions,
+        ["update_defender_signatures", "defender_quick_scan"]
+    );
+    assert_eq!(
+        harness.mocks.ai.actions.executed(),
+        ["update_defender_signatures"],
+        "a stopped run must not be followed by the next safe fix"
+    );
+    let (_, runs, succeeded) = finished(&events).unwrap();
+    assert_eq!((runs, succeeded), (1, 0));
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_stop_after_the_run_finished_still_ends_the_session() {
+    let mut harness = boot_with_findings("automation_late_stop", STALE_AND_UNSCANNED, HEALTHY_DISK);
+    // Hold the verification recheck of the first group, so Stop arrives
+    // after that run succeeded but before the next group is planned.
+    let started = harness.mocks.executor.hold("defender_health");
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::RunSafeFixes)
+            .is_accepted()
+    );
+    let mut events = harness.pump_until(
+        |_, _| started.try_recv().is_ok(),
+        "the verification recheck to start",
+    );
+    let run_id = harness.service.snapshot().actions.history[0].run_id.clone();
+    let stop = harness
+        .service
+        .dispatch(AppCommand::CancelAction { run_id });
+    harness.mocks.executor.release();
+    events.extend(harness.pump_for("the stopped session", |event| {
+        matches!(
+            event,
+            AppEvent::Action(ActionEvent::SafeFixesFinished { .. })
+        )
+    }));
+    events.extend(harness.pump_briefly());
+    assert!(stop.is_accepted(), "{stop:?}");
+    assert_eq!(
+        harness.mocks.ai.actions.executed(),
+        ["update_defender_signatures"],
+        "Stop ends the session even when its run had already finished"
+    );
+    // The first group's verification is still recorded under the session.
+    let verified = harness
+        .mocks
+        .audit
+        .entries()
+        .into_iter()
+        .find(|entry| entry.kind == AuditKind::Verified)
+        .expect("the finished fix was still verified");
+    assert_eq!(verified.origin, Some(SafeFixOrigin::User));
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn switching_after_scan_fixes_off_ends_the_running_session() {
+    let mut harness =
+        boot_with_findings("automation_switch_off", STALE_AND_UNSCANNED, HEALTHY_DISK);
+    enable(&mut harness, SettingsUpdate::AutoFixSafeIssues(true));
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Quick,
+            })
+            .is_accepted()
+    );
+    let mut events = harness.pump_for("the new scan to finalize", |event| {
+        matches!(event, AppEvent::Scan(ScanEvent::Finalized { .. }))
+    });
+    // Hold the verification recheck of the first fix, so the second group
+    // is planned only after the user has switched the setting off.
+    let started = harness.mocks.executor.hold("defender_health");
+    events.extend(harness.pump_until(
+        |_, _| started.try_recv().is_ok(),
+        "the verification recheck to start",
+    ));
+    assert_eq!(
+        harness.mocks.ai.actions.executed(),
+        ["update_defender_signatures"]
+    );
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::UpdateSetting(
+                SettingsUpdate::AutoFixSafeIssues(false)
+            ))
+            .is_accepted()
+    );
+    events.extend(harness.pump_for("the setting", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Updated { .. }))
+    }));
+    harness.mocks.executor.release();
+    events.extend(harness.pump_for("the recheck", |event| {
+        matches!(event, AppEvent::Action(ActionEvent::Verified { .. }))
+    }));
+    // Let any follow-on planning run before checking what executed.
+    events.extend(harness.pump_briefly());
+    assert_eq!(
+        harness.mocks.ai.actions.executed(),
+        ["update_defender_signatures"],
+        "no automatic fix may start after its setting was switched off"
+    );
+    assert_eq!(
+        finished(&events).map(|(origin, ..)| origin),
+        Some(SafeFixOrigin::AfterScan)
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
 fn assert_verified_case(harness: &support::Harness) {
     let case = harness
         .service

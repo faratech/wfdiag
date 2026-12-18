@@ -178,7 +178,7 @@ impl Case {
             });
         }
         for (id, gap) in &overview.gaps {
-            if *gap == CheckGap::NotRun || !self.relevant(id) {
+            if *gap == CheckGap::NotRun || !self.in_scope(id) {
                 continue;
             }
             if let Some(spec) = catalog().iter().find(|s| s.id == id) {

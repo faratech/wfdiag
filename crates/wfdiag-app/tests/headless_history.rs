@@ -280,6 +280,155 @@ fn trends_and_clearing_operate_on_the_stored_scans() {
     harness.shutdown(Duration::from_secs(2));
 }
 
+/// A real scan survives: another program has its file open for reading, so
+/// Windows refuses to delete it while everything else is removed.
+#[cfg(windows)]
+#[test]
+fn a_scan_open_in_another_program_survives_a_failed_clear_and_stays_visible() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let saved = |harness: &mut support::Harness| {
+        let (session_id, events) = run_scan(harness);
+        if !events
+            .iter()
+            .any(|event| matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. })))
+        {
+            harness.pump_for("the save", |event| {
+                matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. }))
+            });
+        }
+        session_id
+    };
+    let mut harness = boot("history_clear_survivor");
+    let kept = saved(&mut harness);
+    let removed = saved(&mut harness);
+    harness.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "session details written",
+    );
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(harness.directory.path().join(format!("{kept}.enc")))
+        .unwrap();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ClearHistory)
+            .is_accepted()
+    );
+    harness.pump_for("the failed clear", |event| {
+        matches!(
+            event,
+            AppEvent::History(HistoryEvent::Failed {
+                request: wfdiag_app::HistoryRequest::Clear,
+                ..
+            })
+        )
+    });
+    harness.pump_until(
+        |h, _| {
+            let snapshot = h.service.snapshot();
+            !snapshot.history.loading
+                && snapshot
+                    .guidance
+                    .recent
+                    .iter()
+                    .any(|case| case.session_id == kept)
+        },
+        "the surviving scan listed and its session restored",
+    );
+    let snapshot = harness.service.snapshot();
+    assert_eq!(
+        snapshot
+            .history
+            .summaries
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        [kept.as_str()],
+        "only the scan Windows could not delete remains"
+    );
+    assert!(
+        snapshot
+            .guidance
+            .recent
+            .iter()
+            .all(|case| case.session_id != removed),
+        "a deleted session must not stay in Sessions"
+    );
+    drop(reader);
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_partly_failed_clear_shows_what_actually_remains() {
+    let mut harness = boot("history_partial_clear");
+    let (session_id, events) = run_scan(&mut harness);
+    if !events
+        .iter()
+        .any(|event| matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. })))
+    {
+        harness.pump_for("the save", |event| {
+            matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. }))
+        });
+    }
+    harness.service.dispatch(AppCommand::ListHistory);
+    harness.pump_for("the listing", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert!(
+        harness
+            .service
+            .snapshot()
+            .history
+            .summaries
+            .iter()
+            .any(|row| row.id == session_id)
+    );
+    // Something in the store cannot be deleted, so Clear reports failure
+    // after removing everything else.
+    std::fs::create_dir(harness.directory.path().join("stuck.enc")).unwrap();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ClearHistory)
+            .is_accepted()
+    );
+    harness.pump_for("the failed clear", |event| {
+        matches!(
+            event,
+            AppEvent::History(HistoryEvent::Failed {
+                request: wfdiag_app::HistoryRequest::Clear,
+                ..
+            })
+        )
+    });
+    harness.pump_until(
+        |h, _| !h.service.snapshot().history.loading,
+        "the refreshed listing",
+    );
+    let snapshot = harness.service.snapshot();
+    assert!(
+        snapshot
+            .history
+            .summaries
+            .iter()
+            .all(|row| row.id != session_id),
+        "a deleted scan must not stay listed: {:?}",
+        snapshot.history.summaries
+    );
+    assert!(
+        snapshot
+            .guidance
+            .recent
+            .iter()
+            .all(|c| c.session_id != session_id),
+        "a deleted session must not stay in Sessions"
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
 #[test]
 fn a_missing_scan_reports_a_typed_history_failure() {
     let mut harness = boot("history_missing");

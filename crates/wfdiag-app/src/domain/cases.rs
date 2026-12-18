@@ -1,6 +1,5 @@
 //! Local troubleshooting read model. None of these records authorize actions.
 use std::sync::Arc;
-use wfdiag_native_issues::Timestamp;
 use wfdiag_native_issues::guidance::{
     AreaStatus, Case, Change, TimelineItem, comparison, health, timeline_entries,
 };
@@ -11,7 +10,7 @@ pub struct CaseSnapshot {
     /// Frozen process observation or a selector into still-retained events.
     pub(crate) application: Option<super::applications::Focus>,
     /// A local boot observation, deliberately absent from shared summaries.
-    pub(crate) boot: Option<Timestamp>,
+    pub(crate) boot: wfdiag_native_issues::guidance::Boot,
     pub(crate) dismissed_restarts: std::collections::HashSet<String>,
     /// Most recent retained session that can now be checked after a restart.
     pub restart_offer: Option<Arc<Case>>,

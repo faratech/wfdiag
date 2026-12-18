@@ -61,7 +61,7 @@ pub use runtime::{HistoryReply, HistoryRuntimeConfig, HistoryRuntimeError, Nativ
 pub use storage::{
     ComparisonResult, ComparisonSummary, HistoryInventory, KnownGood, SaveOutcome, ScanRecord,
     ScanStorage, ScanSummary, TaskChange, TaskChangeSummary, TaskDiffDetail, TaskTrend,
-    Verification,
+    Verification, effective_history_limit,
 };
 pub use wfdiag_native_core::timestamp::Timestamp;
 pub use wfdiag_native_issues::{

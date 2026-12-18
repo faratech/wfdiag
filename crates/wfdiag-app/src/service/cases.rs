@@ -18,6 +18,10 @@ pub(super) struct CaseState {
     write: Option<RequestId>,
     awaiting_save: Option<String>,
     pub(super) continuing: Option<Arc<Case>>,
+    /// A checklist case whose restart or follow-up recheck was routed to its
+    /// own review, keyed by that review's code. Running exactly that review
+    /// continues the case, so its restart verdict can be recorded.
+    pub(super) checklist_continuation: Option<(String, Arc<Case>)>,
     pub(super) rechecked: Vec<String>,
     pub(super) skipped: Vec<String>,
     declined: Option<String>,
@@ -31,10 +35,12 @@ impl AppService {
         let sender = self.internal_tx.clone();
         let queue = Arc::clone(&self.queue);
         self.spawn(async move {
-            let boot = tokio::task::spawn_blocking(move || env.boot_time())
-                .await
-                .ok()
-                .flatten();
+            let boot = tokio::task::spawn_blocking(move || wfdiag_native_issues::guidance::Boot {
+                reported: env.boot_time(),
+                started: env.boot_started(),
+            })
+            .await
+            .unwrap_or_default();
             let _ = sender.send(Internal::BootObserved(boot));
             queue.wake();
         });
@@ -50,7 +56,24 @@ impl AppService {
 
     /// A continuation is a read-only check. Record that decision in the
     /// scan itself because the user can forget the parent while it runs.
-    fn continue_case(&mut self, previous: Arc<Case>) {
+    /// Offer a checklist case's saved checks for review, and continue that
+    /// case if the user runs exactly this review.
+    fn review_checklist_continuation(&mut self, old: Arc<Case>) -> DispatchOutcome {
+        let outcome = self.review_saved_checklist(&old.checklist);
+        if outcome.is_accepted()
+            && let Some(code) = self
+                .snapshot
+                .checklist
+                .review
+                .as_ref()
+                .map(|r| r.code().to_owned())
+        {
+            self.cases.checklist_continuation = Some((code, old));
+        }
+        outcome
+    }
+
+    pub(super) fn continue_case(&mut self, previous: Arc<Case>) {
         self.scan.disarm_fixes();
         self.cases.continuing = Some(previous);
     }
@@ -69,6 +92,11 @@ impl AppService {
         let tasks = old.restart_tasks(view.boot);
         if self.memory_only_session(id) {
             return self.start_scan(ScanKind::Targeted, Some(tasks));
+        }
+        // A reviewed checklist is rescanned only through its own review:
+        // never as a Quick scan under the general probe settings.
+        if !old.checklist.is_empty() {
+            return self.review_checklist_continuation(old);
         }
         let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
         let result = self.start_scan(kind, Some(tasks));
@@ -180,8 +208,9 @@ impl AppService {
 
     pub(super) fn recheck_retention(&mut self) {
         let view = &mut self.snapshot.guidance;
-        let remaining = (self.snapshot.settings.history_limit as usize)
-            .saturating_sub(usize::from(view.retained));
+        let remaining =
+            wfdiag_native_history::effective_history_limit(self.snapshot.settings.history_limit)
+                .saturating_sub(usize::from(view.retained));
         view.recent.truncate(remaining);
         if remaining < 12
             && view
@@ -243,8 +272,10 @@ impl AppService {
                         view.recent.push(Arc::new(record));
                     }
                 }
-                let remaining = (self.snapshot.settings.history_limit as usize)
-                    .saturating_sub(usize::from(view.retained));
+                let remaining = wfdiag_native_history::effective_history_limit(
+                    self.snapshot.settings.history_limit,
+                )
+                .saturating_sub(usize::from(view.retained));
                 view.recent.truncate(remaining.min(12));
                 view.project();
             }
@@ -313,6 +344,15 @@ impl AppService {
         self.queue.mark_changes(SnapshotChanges::HISTORY);
     }
 
+    /// Forget saved sessions after Clear History ran. The one History worker
+    /// answers in request order, so a save still pending here was queued
+    /// behind the clear and its record is written after it.
+    pub(super) fn forget_cleared_cases(&mut self) {
+        let pending_save = self.cases.awaiting_save.take();
+        self.forget_cases();
+        self.cases.awaiting_save = pending_save;
+    }
+
     pub(super) fn forget_cases(&mut self) {
         // A current scan may still be waiting for its issue projection. Its
         // collector scope belongs to the active scan, not saved history.
@@ -353,7 +393,8 @@ impl AppService {
         }
         let will_save = save && self.snapshot.settings.retain_history;
         let remaining =
-            (self.snapshot.settings.history_limit as usize).saturating_sub(usize::from(will_save));
+            wfdiag_native_history::effective_history_limit(self.snapshot.settings.history_limit)
+                .saturating_sub(usize::from(will_save));
         view.resumed = self
             .cases
             .continuing
@@ -506,7 +547,7 @@ impl AppService {
         let view = &mut self.snapshot.guidance;
         if !view.retained
             || !self.snapshot.settings.retain_history
-            || self.scan.snapshot().private
+            || self.scan.committed_private()
             || self
                 .snapshot
                 .history
@@ -715,7 +756,14 @@ impl AppService {
             };
             Arc::make_mut(case).log(Attempt {
                 at: now,
-                boot: view.boot.filter(|_| outcome == Outcome::RestartNeeded),
+                boot: view
+                    .boot
+                    .reported
+                    .filter(|_| outcome == Outcome::RestartNeeded),
+                boot_started: view
+                    .boot
+                    .started
+                    .filter(|_| outcome == Outcome::RestartNeeded),
                 action_id: item.remediation.id.clone(),
                 issue_id: item.issue_id.clone(),
                 outcome,
@@ -870,21 +918,26 @@ impl AppService {
                     .restart_offer
                     .clone()
                     .filter(|case| !self.memory_only_session(&case.session_id));
-                let kind = restart.as_ref().map_or(ScanKind::Targeted, |old| {
-                    old.symptom.map_or(ScanKind::Quick, ScanKind::Guided)
-                });
-                let outcome = self.start_scoped_scan(
-                    kind,
-                    Some(vec!["network_path".into()]),
-                    true,
-                    Vec::new(),
-                );
-                if outcome.is_accepted()
-                    && let Some(old) = restart
-                {
-                    self.continue_case(old);
+                if let Some(old) = restart.clone().filter(|old| !old.checklist.is_empty()) {
+                    // The checklist review asks for its own connection choice.
+                    self.review_checklist_continuation(old)
+                } else {
+                    let kind = restart.as_ref().map_or(ScanKind::Targeted, |old| {
+                        old.symptom.map_or(ScanKind::Quick, ScanKind::Guided)
+                    });
+                    let outcome = self.start_scoped_scan(
+                        kind,
+                        Some(vec!["network_path".into()]),
+                        true,
+                        Vec::new(),
+                    );
+                    if outcome.is_accepted()
+                        && let Some(old) = restart
+                    {
+                        self.continue_case(old);
+                    }
+                    outcome
                 }
-                outcome
             }
             CheckChoice::Measure => {
                 if let Some(old) = self
@@ -895,12 +948,16 @@ impl AppService {
                     .filter(|c| c.session_id == id)
                     .cloned()
                 {
-                    let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
-                    let outcome = self.start_scan(kind, Some(vec![offer.task]));
-                    if outcome.is_accepted() {
-                        self.continue_case(old);
+                    if old.checklist.is_empty() {
+                        let kind = old.symptom.map_or(ScanKind::Quick, ScanKind::Guided);
+                        let outcome = self.start_scan(kind, Some(vec![offer.task]));
+                        if outcome.is_accepted() {
+                            self.continue_case(old);
+                        }
+                        outcome
+                    } else {
+                        self.review_checklist_continuation(old)
                     }
-                    outcome
                 } else {
                     self.start_scan(ScanKind::Targeted, Some(vec![offer.task]))
                 }

@@ -39,6 +39,12 @@ pub trait EnvironmentPort: Send + Sync {
     fn boot_time(&self) -> Option<Timestamp> {
         None
     }
+    /// The start time Windows recorded for this boot. Unlike `boot_time` it
+    /// does not move when the clock is changed. Missing data only removes a
+    /// safeguard. It never authorizes a restart verdict.
+    fn boot_started(&self) -> Option<Timestamp> {
+        None
+    }
     /// The current UTC time used for issue detection and history records.
     fn now(&self) -> Timestamp;
     /// Milliseconds since the Unix epoch, for the update throttle.
@@ -68,6 +74,11 @@ impl EnvironmentPort for SystemEnvironment {
             return None;
         }
         wfdiag_native_issues::timestamp::parse_wmi_datetime(raw)
+    }
+
+    #[cfg(windows)]
+    fn boot_started(&self) -> Option<Timestamp> {
+        wfdiag_native_diagnostics::native_diagnostics::NativeDiagnostics::boot_started()
     }
 
     fn now(&self) -> Timestamp {

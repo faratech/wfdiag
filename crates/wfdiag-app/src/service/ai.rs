@@ -78,7 +78,9 @@ use wfdiag_native_remediation::broker::{
     ActionApproval, ActionPrepareInput, ActionRequest, ActionSnapshot,
 };
 use wfdiag_native_remediation::broker::{ActionProposal, MAX_BATCH_ACTIONS};
-use wfdiag_native_remediation::runtime::{ActionExecution, ActionRunEvent, ActionWorkerEvent};
+use wfdiag_native_remediation::runtime::{
+    ActionExecution, ActionItemStatus, ActionRunEvent, ActionRunStatus, ActionWorkerEvent,
+};
 use wfdiag_native_settings::SettingsUpdate;
 use wfdiag_native_system::SystemInfo;
 
@@ -368,6 +370,31 @@ impl AppService {
         });
     }
 
+    /// Whether the parked request is waiting for scan evidence that a running
+    /// scan will supply, with a usable provider status already in hand.
+    pub(super) fn pending_intent_waits_for_scan(&self) -> bool {
+        let Some(intent) = self.pending_intent.as_ref() else {
+            return false;
+        };
+        let needs_scan = self.scan.snapshot().results.is_empty()
+            && match intent {
+                PendingAiIntent::Chat { prompt } => {
+                    !self.snapshot.ai.summary_only && requires_scan_data(prompt)
+                }
+                PendingAiIntent::Report { .. } => true,
+            };
+        needs_scan
+            && (self.scan.is_busy() || self.issues.pending().is_some())
+            && matches!(
+                PendingAiProviderGate::evaluate(
+                    self.snapshot.settings.ai_enabled,
+                    self.snapshot.provider_loading,
+                    self.snapshot.provider_status.as_ref(),
+                ),
+                PendingAiProviderGate::Ready
+            )
+    }
+
     /// Launch or wait for a prerequisite Quick Scan when a parked AI intent
     /// still lacks scan evidence. Returns `true` if the intent remains parked
     /// (or failed) and should not run yet.
@@ -483,6 +510,18 @@ impl AppService {
     }
 
     fn park_intent(&mut self, intent: &PendingAiIntent, reason: &str) -> DispatchOutcome {
+        // A message already waiting would otherwise be replaced without an
+        // answer or a terminal event. Ask the user to wait or cancel it.
+        if intent.is_chat()
+            && self
+                .pending_intent
+                .as_ref()
+                .is_some_and(PendingAiIntent::is_chat)
+        {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "a message is already waiting to be sent".to_string(),
+            });
+        }
         if let Some(previous) = self.pending_intent.replace(intent.clone())
             && std::mem::discriminant(&previous) != std::mem::discriminant(intent)
         {
@@ -1406,6 +1445,15 @@ impl AppService {
                 detail: "another one-shot AI analysis is already running".to_string(),
             });
         }
+        // A running scan streams rows it may still discard (Stop, failure,
+        // an incomplete run). Interpret only committed evidence; the scan's
+        // start already retired every earlier interpretation.
+        if self.scan.is_busy() {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Wait for the scan to finish before asking for an interpretation"
+                    .to_string(),
+            });
+        }
         let scan = self.scan.snapshot();
         let Some(result) = scan
             .results
@@ -1484,11 +1532,16 @@ impl AppService {
                 .analysis
                 .as_ref()
                 .is_some_and(|runtime| runtime.cancel(request.get()));
-            if !cancelled
-                && let Some(pending) = self.analysis_pending.take()
-                && let Some(entry) = self.snapshot.ai.analyses.get_mut(&pending.task_id)
-            {
-                entry.busy = false;
+            // The result is already queued (or the worker is gone): the
+            // request guard will drop it, so end the request here.
+            if !cancelled && let Some(pending) = self.analysis_pending.take() {
+                if let Some(entry) = self.snapshot.ai.analyses.get_mut(&pending.task_id) {
+                    entry.busy = false;
+                }
+                self.queue
+                    .push(AppEvent::Analysis(AnalysisEvent::Cancelled {
+                        task_id: pending.task_id,
+                    }));
             }
             return DispatchOutcome::accepted();
         }
@@ -2009,9 +2062,28 @@ impl AppService {
         self.prepare_remediation(request.remediation_id, request.issue_id)
     }
 
+    /// Whether the setting that started the active session still allows it.
+    /// The user can switch it off at any time; the next step then ends the
+    /// session instead of running another fix.
+    fn automation_permitted(&self) -> bool {
+        let settings = &self.snapshot.settings;
+        match self.automation.origin {
+            Some(SafeFixOrigin::User) => true,
+            Some(SafeFixOrigin::AfterScan) => settings.auto_fix_safe_issues,
+            Some(SafeFixOrigin::Assistant | SafeFixOrigin::FixPlan) => {
+                settings.ai_enabled && settings.assistant_may_run_safe_fixes
+            }
+            None => false,
+        }
+    }
+
     /// Stage the next group of the active automation session, or finish it.
     pub(super) fn continue_automation(&mut self) {
         if !self.automation.active() || self.automation.pending {
+            return;
+        }
+        if self.automation.stop_requested || !self.automation_permitted() {
+            self.finish_automation();
             return;
         }
         let plan = safe_fix_plan(
@@ -2116,6 +2188,18 @@ impl AppService {
                 fixed_issue_ids.extend(item.issue_id.iter().cloned());
             }
         }
+        // A run the user stopped ends the session: Stop is the only control
+        // the user has over automatic fixes, so the next group never starts.
+        if automated
+            && (execution.summary.status == ActionRunStatus::Cancelled
+                || execution
+                    .summary
+                    .actions
+                    .iter()
+                    .any(|item| item.status == ActionItemStatus::Cancelled))
+        {
+            self.automation.stop_requested = true;
+        }
         if automated {
             self.automation.pending = false;
             self.automation.record_run(&execution.summary);
@@ -2140,9 +2224,11 @@ impl AppService {
         if automated {
             if refreshing {
                 // The next group is planned against the refreshed
-                // projection, so a cleared issue is not fixed twice.
+                // projection, so a cleared issue is not fixed twice. A stop
+                // takes effect there, after the verification is recorded
+                // under this session.
                 self.automation.await_projection = true;
-            } else if changed {
+            } else if changed || self.automation.stop_requested {
                 self.finish_automation();
             } else {
                 self.continue_automation();
@@ -2226,6 +2312,13 @@ impl AppService {
     /// the user's confirmation surface, never run.
     fn approve_automation_proposal(&mut self, proposal: ActionProposal) {
         self.automation.pending = false;
+        if self.automation.stop_requested || !self.automation_permitted() {
+            if let Some(runtime) = self.workers.actions.as_ref() {
+                let _ = runtime.discard(proposal.proposal_id);
+            }
+            self.finish_automation();
+            return;
+        }
         if !proposal_matches(&proposal, &self.action_snapshot()) {
             if let Some(runtime) = self.workers.actions.as_ref() {
                 let _ = runtime.discard(proposal.proposal_id);
@@ -2320,6 +2413,11 @@ impl AppService {
     }
 
     pub(super) fn cancel_action(&mut self, run_id: &str) -> DispatchOutcome {
+        // Stop also ends an automatic session, even when the run itself has
+        // already finished or its current step cannot be interrupted.
+        if self.automation.active() {
+            self.automation.stop_requested = true;
+        }
         let Some(runtime) = self.workers.actions.as_ref() else {
             return DispatchOutcome::Rejected(unavailable(
                 "remediation",

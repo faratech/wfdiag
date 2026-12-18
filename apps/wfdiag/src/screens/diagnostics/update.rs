@@ -103,9 +103,14 @@ impl DiagnosticsScreen {
                 if cx.shell.deterministic_visual {
                     return;
                 }
+                let reviewing = cx.checklist_review_open();
                 let result = cx.dispatch(AppCommand::AnswerFollowUp { session_id, choice });
                 if !result.is_accepted() {
                     cx.report_rejection(&result);
+                } else if !reviewing && cx.checklist_review_open() {
+                    // A checklist session returns to its own review.
+                    self.tab = GuideTab::Checklist;
+                    cx.status("Review the saved checks before running them.");
                 }
             }
             DiagnosticsMsg::Recheck => {
@@ -117,12 +122,17 @@ impl DiagnosticsScreen {
                 }
             }
             DiagnosticsMsg::RestartCheck(id) => {
+                let reviewing = cx.checklist_review_open();
                 let action = id.map_or(AppCommand::DismissRestartCheck, |session_id| {
                     AppCommand::CheckAfterRestart { session_id }
                 });
                 let result = cx.dispatch(action);
                 if !result.is_accepted() {
                     cx.report_rejection(&result);
+                } else if !reviewing && cx.checklist_review_open() {
+                    // A checklist session returns to its own review instead of scanning.
+                    self.tab = GuideTab::Checklist;
+                    cx.status("Review the saved checks before running them.");
                 }
             }
             DiagnosticsMsg::Resume(session_id) => {

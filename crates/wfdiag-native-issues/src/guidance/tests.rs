@@ -84,6 +84,7 @@ fn rechecks_need_coverage_and_keep_the_previous_attempt() {
     let mut case = example();
     let step = Attempt {
         boot: None,
+        boot_started: None,
         at: case.at,
         issue_id: Some("low_disk_space".into()),
         action_id: "clear_temp_files".into(),
@@ -136,6 +137,114 @@ fn update_matching_requires_same_identity_and_later_time() {
     let result = evidence(&[("windows_update_events", report)]);
     assert!(crate::issue_detector::detect_windows_update_failing(&ctx(&result)).is_none());
     assert_eq!(Insights::collect(&ctx(&result)).codes.len(), 0);
+}
+
+#[test]
+fn a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged() {
+    let stamp = Timestamp::from_secs;
+    let attempt = |boot_started| Attempt {
+        at: stamp(1_000),
+        boot: Some(stamp(900)),
+        boot_started,
+        action_id: "restart_system".into(),
+        issue_id: Some("pending_reboot".into()),
+        outcome: Outcome::RestartNeeded,
+    };
+    let seen = |reported: i64, started: Option<i64>| Boot {
+        reported: Some(stamp(reported)),
+        started: started.map(stamp),
+    };
+    // The clock jumped two hours. Windows now reports the same boot as
+    // starting at 8100, which is after the attempt.
+    let marked = attempt(Some(stamp(901)));
+    assert!(!marked.restarted(seen(8_100, Some(901))));
+    // A real restart writes a new record.
+    assert!(marked.restarted(seen(8_100, Some(8_101))));
+    // Without both records the earlier rule stands, in either direction.
+    assert!(marked.restarted(seen(8_100, None)));
+    assert!(attempt(None).restarted(seen(8_100, Some(901))));
+    assert!(attempt(None).restarted(Some(stamp(8_100))));
+    // The record alone never proves a restart.
+    assert!(!marked.restarted(seen(950, Some(8_101))));
+    assert!(!marked.restarted(Boot::default()));
+}
+
+#[test]
+fn a_postponed_store_package_is_shown_as_postponed_and_never_as_a_failure() {
+    let report = json!({"window_days":30,"successes":[],"failures":[
+        {"event_id":20,"time_secs":100,"error_code":"0x80073d02","update_title":"9NBLGGH4NNS1-Microsoft.DesktopAppInstaller","update_guid":"{B}"}
+    ]});
+    let results = evidence(&[("windows_update_events", report)]);
+    let insights = Insights::collect(&ctx(&results));
+    let updates: Vec<_> = insights
+        .events
+        .iter()
+        .filter(|e| e.source == TimelineSource::Update)
+        .map(|e| e.title.as_str())
+        .collect();
+    assert_eq!(updates, ["App update postponed"]);
+    assert!(insights.codes.is_empty(), "not a code worth searching for");
+    assert!(insights.details.iter().any(|d| {
+        d.title == "Installation events" && d.detail.starts_with("0 successful · 0 failed")
+    }));
+    assert!(
+        !insights
+            .details
+            .iter()
+            .any(|d| d.detail.contains("without a matching later success"))
+    );
+}
+
+#[test]
+fn only_a_matching_success_is_called_a_later_install_of_that_update() {
+    let titles = |report: Value| -> Vec<String> {
+        let results = evidence(&[("windows_update_events", report)]);
+        Insights::collect(&ctx(&results))
+            .events
+            .iter()
+            .filter(|e| e.source == TimelineSource::Update && e.title.starts_with("Update failed"))
+            .map(|e| e.title.clone())
+            .collect()
+    };
+    // An older scan: only the aggregate count survives.
+    let legacy = titles(
+        json!({"window_days":30,"successes_after_last_failure":2,"failures":[
+            {"time_secs":100,"update_title":"KB1","error_code":"0x80070002"}
+        ]}),
+    );
+    assert_eq!(legacy, ["Update failed, a later update succeeded"]);
+    let matched = titles(json!({"window_days":30,"successes":[
+        {"time_secs":200,"update_guid":"{A}","update_title":"KB1"}
+    ],"failures":[
+        {"time_secs":100,"update_guid":"{A}","update_title":"KB1","error_code":"0x80070002"}
+    ]}));
+    assert_eq!(matched, ["Update failed, later installed"]);
+}
+
+#[test]
+fn an_install_dated_today_east_of_utc_stays_on_the_timeline() {
+    // 12:00 UTC is already the next calendar day at UTC+12 and beyond.
+    let results = evidence(&[(
+        "installed_programs",
+        json!([
+            {"DisplayName":"Installed today","InstallDate":"20260613"},
+            {"DisplayName":"Impossible date","InstallDate":"20260615"}
+        ]),
+    )]);
+    let names: Vec<_> = Insights::collect(&ctx(&results))
+        .events
+        .iter()
+        .filter(|e| e.source == TimelineSource::InstallDate)
+        .map(|e| e.detail.clone())
+        .collect();
+    assert!(
+        names.iter().any(|d| d.starts_with("Installed today")),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|d| d.starts_with("Impossible date")),
+        "{names:?}"
+    );
 }
 
 #[test]
@@ -279,6 +388,7 @@ fn recommendations_do_not_repeat_an_unresolved_attempt_or_confuse_network_and_de
     assert_eq!(step.issue_id, "low_disk_space");
     case.log(Attempt {
         boot: None,
+        boot_started: None,
         at: case.at,
         issue_id: Some(step.issue_id),
         action_id: step.remediation.unwrap().id,
@@ -686,6 +796,104 @@ fn capped_error_logs_cover_only_the_confirmed_portion_of_the_week() {
     assert_eq!(edge.suggestion, IncidentNext::CollectLogs);
 }
 
+/// Rows the collector appends after the error pages: display recoveries
+/// (Warning) and application crash reports (Information).
+fn supplement(kind: usize, at: i64) -> Value {
+    if kind == 0 {
+        json!({"LogFile":"System","TimeGenerated":at,"Type":"Warning","SourceName":"Display",
+            "EventCode":4101,"Message":"Display event 4101","EventData":{}})
+    } else {
+        json!({"LogFile":"Application","TimeGenerated":at,"Type":"Information",
+            "SourceName":"Windows Error Reporting","EventCode":1001,
+            "Message":"EventName=APPCRASH; P1=Editor.exe; P2=3.4.0.0",
+            "EventData":{"EventName":"APPCRASH","P1":"Editor.exe","P2":"3.4.0.0"}})
+    }
+}
+
+#[test]
+fn rows_below_error_level_change_neither_the_error_count_nor_log_coverage() {
+    let at = Timestamp::from_secs(2_000_000);
+    let errors = |name: &'static str, offset: i64| {
+        (0..50).map(move |i| json!({"LogFile":name,"TimeGenerated":at.secs-offset-i,"Type":"Error","SourceName":"Other","EventCode":10}))
+    };
+    let full: Vec<_> = errors("Application", 10_000)
+        .chain(errors("System", 4_000))
+        .collect();
+    let read = |rows: &[Value]| {
+        let data = evidence(&[("event_logs", json!(rows))]);
+        let mut context = ctx(&data);
+        context.now = at;
+        let found = crate::issue_detector::detect_event_log_errors(&context).map(|d| d.description);
+        (found, Insights::collect(&context))
+    };
+    let (count, plain) = read(&full);
+    assert_eq!(
+        count.as_deref(),
+        Some("Found 100 error(s) in system event logs.")
+    );
+    assert!(plain.error_log_checked);
+    assert_eq!(
+        plain.error_log_floor,
+        Some(Timestamp::from_secs(at.secs - 4_048))
+    );
+
+    // A few newer rows of each kind follow both full error pages.
+    let mut with_extra = full.clone();
+    with_extra.extend((0..19).map(|i| supplement(0, at.secs - 100 - i)));
+    with_extra.extend((0..19).map(|i| supplement(1, at.secs - 200 - i)));
+    let (count, extra) = read(&with_extra);
+    assert_eq!(
+        count.as_deref(),
+        Some("Found 100 error(s) in system event logs.")
+    );
+    assert!(extra.error_log_checked);
+    assert_eq!(extra.error_log_floor, plain.error_log_floor);
+    assert_eq!(
+        extra
+            .events
+            .iter()
+            .filter(|e| e.source == TimelineSource::Display)
+            .count(),
+        19,
+        "every recovery keeps its own timeline row"
+    );
+    let gaming: Vec<_> = extra
+        .details
+        .iter()
+        .filter(|d| d.title == "Display timeout")
+        .collect();
+    assert_eq!(gaming.len(), 1, "one guide line, not one per recovery");
+    assert!(
+        gaming[0]
+            .detail
+            .starts_with("19 driver recoveries recorded, the latest at")
+    );
+    assert_eq!(
+        extra.applications.iter().filter(|f| f.code == 1001).count(),
+        19
+    );
+
+    // A full page of reports is itself capped: older ones may be missing.
+    with_extra.push(supplement(1, at.secs - 300));
+    let (_, capped) = read(&with_extra);
+    assert!(capped.error_log_checked);
+    assert_eq!(
+        capped.error_log_floor,
+        Some(Timestamp::from_secs(at.secs - 299))
+    );
+    // More rows than the collector ever returns are not a measured page.
+    with_extra.push(supplement(1, at.secs - 301));
+    assert!(!read(&with_extra).1.error_log_checked);
+
+    // Context alone is not an error, and an unknown low-level row is not trusted.
+    let (count, only) = read(&[supplement(0, at.secs - 5), supplement(1, at.secs - 6)]);
+    assert_eq!(count, None);
+    assert!(only.error_log_checked && only.error_log_floor.is_none());
+    let mut odd = supplement(0, at.secs - 5);
+    odd["EventCode"] = json!(7);
+    assert!(!read(&[odd]).1.error_log_checked);
+}
+
 #[test]
 fn rolling_off_older_rechecks_keeps_the_actual_log_collection_time() {
     let data = evidence(&[("event_logs", json!([]))]);
@@ -853,6 +1061,7 @@ fn resumed_actions_keep_the_newest_verdict_and_preserve_real_same_second_repeats
     let step = Attempt {
         at: parent.at,
         boot: None,
+        boot_started: None,
         action_id: "clear_temp_files".into(),
         issue_id: Some("low_disk_space".into()),
         outcome: Outcome::AwaitingRecheck,
@@ -966,6 +1175,7 @@ fn a_new_gap_in_the_source_invalidates_current_advice_but_not_the_action_log() {
     let step = Attempt {
         at: case.at,
         boot: None,
+        boot_started: None,
         issue_id: Some("low_disk_space".into()),
         action_id: "open_disk_cleanup".into(),
         outcome: Outcome::Cleared,

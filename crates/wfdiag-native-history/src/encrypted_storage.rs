@@ -42,6 +42,19 @@ pub struct EncryptedStorage {
     storage_path: PathBuf,
 }
 
+/// The file could not be opened or read. Unlike damaged or foreign contents,
+/// this can pass by itself: another program may hold the file for a moment.
+#[derive(Debug)]
+pub(crate) struct ReadInterrupted(std::io::Error);
+
+impl std::fmt::Display for ReadInterrupted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Failed to read encrypted file: {}", self.0)
+    }
+}
+
+impl std::error::Error for ReadInterrupted {}
+
 impl EncryptedStorage {
     /// Construct a store rooted at `storage_path`.
     ///
@@ -236,8 +249,8 @@ impl EncryptedStorage {
 
     fn load_inner<T: for<'de> Deserialize<'de>>(&self, filename: &str) -> Result<T> {
         let file_path = self.storage_path.join(format!("{filename}.enc"));
-        let file_data = fs::read(file_path)
-            .map_err(|error| anyhow!("Failed to read encrypted file: {error}"))?;
+        let file_data =
+            fs::read(file_path).map_err(|error| anyhow::Error::new(ReadInterrupted(error)))?;
         if file_data.len() < 4 {
             return Err(anyhow!("Invalid encrypted file format"));
         }
@@ -296,6 +309,63 @@ impl EncryptedStorage {
     pub(crate) fn delete_internal(&self, filename: &str) -> Result<()> {
         Self::validate_filename_internal(filename)?;
         self.delete_inner(filename)
+    }
+
+    /// Remove staging copies (`<name>.enc.<pid>.<n>.tmp`, see
+    /// `wfdiag_native_core::fs_atomic`) that an interrupted write left in the
+    /// store. They hold encrypted scan data that no listing can see.
+    /// Returns how many could not be removed.
+    pub(crate) fn remove_staging_files(&self) -> usize {
+        let Ok(entries) = fs::read_dir(&self.storage_path) else {
+            return 0;
+        };
+        let mut failed = 0;
+        for entry in entries.filter_map(std::result::Result::ok) {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let staging = name.strip_suffix(".tmp").is_some_and(|rest| {
+                // <stem>.enc.<pid>.<attempt>
+                let mut parts = rest.rsplitn(3, '.');
+                let attempt = parts.next();
+                let pid = parts.next();
+                let stem = parts.next();
+                attempt.is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
+                    && pid.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    && stem.is_some_and(|s| {
+                        let path = std::path::Path::new(s);
+                        path.extension().is_some_and(|ext| ext == "enc")
+                            && path.file_stem().is_some_and(|stem| !stem.is_empty())
+                    })
+            });
+            if staging
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+                && fs::remove_file(entry.path()).is_err()
+            {
+                failed += 1;
+            }
+        }
+        failed
+    }
+
+    /// Clear History removes every `*.enc` file in the store, including a
+    /// name the id grammar rejects (an Explorer copy such as `x - Copy.enc`).
+    /// `stem` must be a plain file name from [`Self::list_files`]: no
+    /// separators and no parent reference, so this never leaves the store.
+    pub(crate) fn delete_listed(&self, stem: &str) -> Result<()> {
+        if Self::validate_filename_internal(stem).is_ok() {
+            return self.delete_inner(stem);
+        }
+        let plain = !stem.is_empty()
+            && stem != "."
+            && stem != ".."
+            && !stem.contains(['/', '\\', ':'])
+            && !stem.chars().any(char::is_control);
+        if !plain {
+            return Err(anyhow!("Refusing to delete a non-plain storage name"));
+        }
+        self.delete_inner(stem)
     }
 
     fn delete_inner(&self, filename: &str) -> Result<()> {

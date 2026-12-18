@@ -767,6 +767,7 @@ impl MonitorPort for ScriptedMonitor {
 #[derive(Clone, Debug)]
 pub struct MockEnvironment {
     boot: Arc<Mutex<Option<Timestamp>>>,
+    boot_started: Arc<Mutex<Option<Timestamp>>>,
     now_millis: Arc<AtomicU64>,
     temp_file_count: Arc<Mutex<Option<usize>>>,
 }
@@ -776,6 +777,7 @@ impl Default for MockEnvironment {
         Self {
             now_millis: Arc::new(AtomicU64::new(1_750_000_000_000)),
             boot: Arc::default(),
+            boot_started: Arc::default(),
             temp_file_count: Arc::new(Mutex::new(Some(0))),
         }
     }
@@ -785,6 +787,11 @@ impl MockEnvironment {
     /// Set a host boot observation before starting the service.
     pub fn set_boot_time(&self, time: Option<Timestamp>) {
         *lock(&self.boot) = time;
+    }
+
+    /// Set the start time Windows recorded for the current boot.
+    pub fn set_boot_started(&self, time: Option<Timestamp>) {
+        *lock(&self.boot_started) = time;
     }
 
     /// Move the clock forward.
@@ -801,6 +808,10 @@ impl MockEnvironment {
 impl EnvironmentPort for MockEnvironment {
     fn boot_time(&self) -> Option<Timestamp> {
         *lock(&self.boot)
+    }
+
+    fn boot_started(&self) -> Option<Timestamp> {
+        *lock(&self.boot_started)
     }
 
     fn now(&self) -> Timestamp {

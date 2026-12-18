@@ -197,13 +197,17 @@ pub fn detect_unsigned_drivers(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_event_log_errors(ctx: &DetectCtx) -> Option<Detection> {
-    let events = task_array(ctx, "event_logs")?;
-    if events.is_empty() {
+    // Rows below Error level follow the error rows as context for the
+    // guides. They are never counted as errors.
+    let errors = task_array(ctx, "event_logs")?
+        .iter()
+        .filter(|row| crate::evidence::is_error_log_row(row))
+        .count();
+    if errors == 0 {
         return None;
     }
     Some(Detection::new(format!(
-        "Found {} error(s) in system event logs.",
-        events.len()
+        "Found {errors} error(s) in system event logs."
     )))
 }
 
@@ -264,15 +268,28 @@ impl CoreServices {
 
 pub fn detect_stopped_services(ctx: &DetectCtx) -> Option<Detection> {
     let services = task_array(ctx, "services")?;
-    let stopped = CoreServices::inspect(services.iter().map(service_row)).eligible;
+    let inventory = CoreServices::inspect(services.iter().map(service_row));
+    let complete = inventory.complete;
+    let stopped = inventory.eligible;
     if stopped.is_empty() {
         return None;
     }
-    Some(Detection::new(format!(
-        "{} stopped automatic core service(s) · {}.",
+    let detection = Detection::new(format!(
+        "{} stopped automatic core service(s) · {}.{}",
         stopped.len(),
-        stopped.join(", ")
-    )))
+        stopped.join(", "),
+        if complete {
+            ""
+        } else {
+            " Other core services could not be confirmed, so nothing is started automatically."
+        }
+    ));
+    // Only a complete, stable inventory may arm the automatic start.
+    Some(if complete {
+        detection
+    } else {
+        detection.withhold_remediation()
+    })
 }
 
 /// A single scan and each live observation use the same CPU and RAM threshold.
@@ -346,6 +363,8 @@ pub fn detect_pending_windows_updates(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 /// Only a later success for the same update resolves an identified failure.
+/// A failure that names no update (event 25, "failed to check for updates")
+/// can never be matched per update, so any later success resolves it.
 pub(crate) fn update_recovered(events: &Value, failure: &Value) -> bool {
     let Some(successes) = events.get("successes") else {
         // Earlier collectors reported only this aggregate. Keep their contract
@@ -362,10 +381,15 @@ pub(crate) fn update_recovered(events: &Value, failure: &Value) -> bool {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
+    let identified =
+        field(failure, "update_guid").is_some() || field(failure, "update_title").is_some();
     successes.as_array().is_some_and(|rows| {
         rows.iter().any(|row| {
             if !json_u64(&row["time_secs"]).is_some_and(|s| s > failed_at) {
                 return false;
+            }
+            if !identified {
+                return true;
             }
             match (field(failure, "update_guid"), field(row, "update_guid")) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
@@ -377,10 +401,17 @@ pub(crate) fn update_recovered(events: &Value, failure: &Value) -> bool {
 }
 
 pub fn detect_windows_update_failing(ctx: &DetectCtx) -> Option<Detection> {
-    use crate::evidence::windows_update::{decode_hresult, format_code, parse_error_code};
+    use crate::evidence::windows_update::{
+        decode_hresult, format_code, parse_error_code, postponed,
+    };
 
     let events = task_object(ctx, "windows_update_events")?;
-    let failures = events["failures"].as_array()?;
+    // A package postponed because its app was open is not a failed update.
+    let failures: Vec<&Value> = events["failures"]
+        .as_array()?
+        .iter()
+        .filter(|failure| !postponed(failure))
+        .collect();
     let newest = failures
         .iter()
         .filter(|failure| !update_recovered(&events, failure))
@@ -576,13 +607,17 @@ pub fn detect_dns_resolution_failing(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub(crate) fn operational_status_known(disk: &Value) -> bool {
-    let known = |v: &Value| matches!(json_u64(v), Some(2..=6));
+    let known = |v: &Value| matches!(json_u64(v), Some(2..=7));
     match &disk["OperationalStatus"] {
         Value::Array(states) => !states.is_empty() && states.iter().all(known),
         Value::Null => disk["OperationalStatusText"].as_str().is_some_and(|text| {
             matches!(
                 text.trim().to_ascii_lowercase().as_str(),
-                "ok" | "degraded" | "stressed" | "predictive failure" | "error"
+                "ok" | "degraded"
+                    | "stressed"
+                    | "predictive failure"
+                    | "error"
+                    | "non-recoverable error"
             )
         }),
         other => known(other),
@@ -611,7 +646,12 @@ pub fn detect_smart_failure_predicted(ctx: &DetectCtx) -> Option<Detection> {
             other => json_u64(other) == Some(5),
         } || disk["OperationalStatusText"]
             .as_str()
-            .is_some_and(|status| status.trim().eq_ignore_ascii_case("predictive failure"));
+            .is_some_and(|status| status.trim().eq_ignore_ascii_case("predictive failure"))
+            // The Win32_DiskDrive fallback reports SMART prediction as its
+            // `Status` text, carried here as `HealthStatusText`.
+            || disk["HealthStatusText"]
+                .as_str()
+                .is_some_and(|status| status.trim().eq_ignore_ascii_case("pred fail"));
         if predictive {
             return Some(Detection::new(format!(
                 "Disk '{}' is predicting imminent failure (SMART). Back up your data NOW.",
@@ -656,6 +696,23 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
                 IssueSeverity::Critical,
             ));
         }
+        // Win32_DiskDrive fallback vocabulary (CIM_ManagedSystemElement.Status).
+        // `Win32_DiskDrive.Status`: the disk failed, or Windows can no longer
+        // reach a disk it lists.
+        if matches!(
+            health_text.as_str(),
+            "error" | "nonrecover" | "lost comm" | "no contact"
+        ) {
+            return Some(Detection::with_severity(
+                format!("Disk '{model}' reports an error status. Back up your data immediately."),
+                IssueSeverity::Critical,
+            ));
+        }
+        if matches!(health_text.as_str(), "degraded" | "stressed" | "pred fail") {
+            warning.get_or_insert_with(|| {
+                Detection::new(format!("Disk '{model}' reports degraded health."))
+            });
+        }
         if health_text == "warning" {
             warning.get_or_insert_with(|| {
                 Detection::new(format!("Disk '{model}' reports degraded health."))
@@ -666,7 +723,8 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
             Value::Array(states) => states.iter().filter_map(json_u64).collect(),
             other => json_u64(other).into_iter().collect(),
         };
-        if operational_codes.contains(&6) {
+        // 6 Error, 7 Non-Recoverable Error.
+        if operational_codes.iter().any(|code| matches!(*code, 6 | 7)) {
             return Some(Detection::with_severity(
                 format!(
                     "Disk '{model}' reports an operational error. Back up your data immediately."
@@ -687,7 +745,7 @@ pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if operational_text == "error" {
+        if matches!(operational_text.as_str(), "error" | "non-recoverable error") {
             return Some(Detection::with_severity(
                 format!(
                     "Disk '{model}' reports an operational error. Back up your data immediately."
@@ -845,6 +903,7 @@ pub fn detect_disk_io_errors(ctx: &DetectCtx) -> Option<Detection> {
             count
         ),
         remediation_id: None,
+        remediation_withheld: false,
     })
 }
 
@@ -862,6 +921,7 @@ pub fn detect_whea_errors(ctx: &DetectCtx) -> Option<Detection> {
             count
         ),
         remediation_id: None,
+        remediation_withheld: false,
     })
 }
 
@@ -1105,7 +1165,8 @@ pub fn detect_page_file_pressure(ctx: &DetectCtx) -> Option<Detection> {
 pub(crate) fn battery_capacity_percent(summary: &Value) -> Option<f64> {
     summary["battery_health_percentage"]
         .as_f64()
-        .filter(|v| (0.0..=150.0).contains(v))
+        // Zero means the report had no full-charge reading, not a dead cell.
+        .filter(|v| *v > 0.0 && *v <= 150.0)
 }
 
 pub(crate) fn no_battery(ctx: &DetectCtx, summary: &Value) -> bool {
@@ -1323,6 +1384,70 @@ mod tests {
             r#"{"window_days": 30, "successes_after_last_failure": 0, "failures": []}"#,
         );
         assert!(detect_windows_update_failing(&ctx(&none)).is_none());
+    }
+
+    #[test]
+    fn an_unidentified_update_failure_clears_after_any_later_success() {
+        // Event 25 ("failed to check for updates") names no update, so no
+        // per-update success can ever match it.
+        let later = results_with(
+            "windows_update_events",
+            r#"{"window_days": 30, "successes": [
+                {"time_secs": 300, "update_guid": "{A}", "update_title": "Defender update"}
+            ], "failures": [
+                {"event_id": 25, "time_secs": 100, "error_code": "0x8024402C", "update_title": "", "update_guid": ""}
+            ]}"#,
+        );
+        assert!(detect_windows_update_failing(&ctx(&later)).is_none());
+        let earlier = results_with(
+            "windows_update_events",
+            r#"{"window_days": 30, "successes": [
+                {"time_secs": 50, "update_guid": "{A}", "update_title": "Defender update"}
+            ], "failures": [
+                {"event_id": 25, "time_secs": 100, "error_code": "0x8024402C", "update_title": "", "update_guid": ""}
+            ]}"#,
+        );
+        assert!(detect_windows_update_failing(&ctx(&earlier)).is_some());
+        // An identified failure still needs a success for that same update.
+        let other = results_with(
+            "windows_update_events",
+            r#"{"window_days": 30, "successes": [
+                {"time_secs": 300, "update_guid": "{A}", "update_title": "Defender update"}
+            ], "failures": [
+                {"event_id": 20, "time_secs": 100, "error_code": "0x80070002", "update_title": "2026-12 Cumulative Update", "update_guid": "{B}"}
+            ]}"#,
+        );
+        assert!(detect_windows_update_failing(&ctx(&other)).is_some());
+    }
+
+    #[test]
+    fn a_store_app_left_open_is_not_a_failing_windows_update() {
+        // The Store logs event 20 with ERROR_PACKAGES_IN_USE each time it
+        // finds the app running, and may never log a success for that update.
+        let open_app = r#"{"event_id": 20, "time_secs": 200, "error_code": "0x80073d02",
+            "update_title": "9NBLGGH4NNS1-Microsoft.DesktopAppInstaller", "update_guid": "{B}"}"#;
+        let success =
+            r#"{"time_secs": 300, "update_guid": "{A}", "update_title": "Defender update"}"#;
+        let report = |failures: &str| {
+            results_with(
+                "windows_update_events",
+                &format!(
+                    r#"{{"window_days": 30, "successes": [{success}], "failures": [{failures}]}}"#
+                ),
+            )
+        };
+        assert!(detect_windows_update_failing(&ctx(&report(open_app))).is_none());
+        // A real failure beside it is still reported, and only it is counted.
+        let broken = r#"{"event_id": 20, "time_secs": 100, "error_code": "0x800F081F",
+            "update_title": "2026-12 Cumulative Update", "update_guid": "{C}"}"#;
+        let found = detect_windows_update_failing(&ctx(&report(&format!("{open_app}, {broken}"))))
+            .expect("the cumulative update failed");
+        assert!(found.description.contains("2026-12 Cumulative Update"));
+        assert!(
+            found.description.contains("1 failure(s)"),
+            "{}",
+            found.description
+        );
     }
 
     #[test]

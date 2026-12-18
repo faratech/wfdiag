@@ -60,6 +60,26 @@ impl Outcome {
     }
 }
 
+/// What one process saw of the boot it runs in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Boot {
+    /// When Windows says it started, in today's clock. Windows moves this
+    /// value by the same amount every time the clock is changed.
+    pub reported: Option<Timestamp>,
+    /// The start time Windows recorded while booting. It never changes
+    /// during that boot. It can be unavailable once the log has rolled over.
+    pub started: Option<Timestamp>,
+}
+
+impl From<Option<Timestamp>> for Boot {
+    fn from(reported: Option<Timestamp>) -> Self {
+        Self {
+            reported,
+            started: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub at: Timestamp,
@@ -67,6 +87,9 @@ pub struct Attempt {
     /// Older history has no marker and cannot prove a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<Timestamp>,
+    /// The start time Windows recorded for that boot, when it was readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_started: Option<Timestamp>,
     pub action_id: String,
     pub issue_id: Option<String>,
     pub outcome: Outcome,
@@ -76,14 +99,21 @@ impl Attempt {
     /// A changed clock, stale result or missing observation must never be
     /// enough to verify a restart. Only a later boot after this attempt counts.
     #[must_use]
-    pub fn restarted(&self, boot: Option<Timestamp>) -> bool {
+    pub fn restarted(&self, boot: impl Into<Boot>) -> bool {
+        let boot = boot.into();
         matches!(
             self.outcome,
             Outcome::RestartNeeded | Outcome::RestartUnverified
         ) && self
             .boot
             .is_some_and(|start| start.secs > 0 && start <= self.at)
-            && boot.is_some_and(|start| start > self.at)
+            && boot.reported.is_some_and(|start| start > self.at)
+            // A clock set forward moves the reported boot time past the
+            // attempt. The recorded start does not move, so the same record
+            // means the same boot.
+            && self
+                .boot_started
+                .is_none_or(|then| boot.started != Some(then))
     }
 
     #[must_use]
@@ -500,6 +530,7 @@ impl Case {
             let step = &current.attempts[index];
             if old.at != step.at
                 || old.boot != step.boot
+                || old.boot_started != step.boot_started
                 || old.action_id != step.action_id
                 || old.issue_id != step.issue_id
             {
@@ -553,17 +584,17 @@ impl Case {
 
     #[must_use]
     pub fn pending_tasks(&self) -> Vec<String> {
-        self.tasks_for(None, false)
+        self.tasks_for(Boot::default(), false)
     }
 
     /// Only check pending restart actions on the next verified boot. A
     /// handoff with no linked issue cannot be verified by a diagnostic.
     #[must_use]
-    pub fn restart_tasks(&self, boot: Option<Timestamp>) -> Vec<String> {
-        self.tasks_for(boot, true)
+    pub fn restart_tasks(&self, boot: impl Into<Boot>) -> Vec<String> {
+        self.tasks_for(boot.into(), true)
     }
 
-    fn tasks_for(&self, boot: Option<Timestamp>, restarts_only: bool) -> Vec<String> {
+    fn tasks_for(&self, boot: Boot, restarts_only: bool) -> Vec<String> {
         let mut out = vec![];
         let mut seen = std::collections::HashSet::new();
         for attempt in self.attempts.iter().rev() {
@@ -594,12 +625,13 @@ impl Case {
 
     /// Reconcile only attempts for checks that were actually requested.
     pub fn reconcile(&mut self, requested: &[String]) {
-        self.reconcile_on_boot(requested, None);
+        self.reconcile_on_boot(requested, Boot::default());
     }
 
     /// Only newly collected evidence from a confirmed later boot can
     /// supersede a pending restart. The finding itself may change sooner.
-    pub fn reconcile_on_boot(&mut self, requested: &[String], boot: Option<Timestamp>) {
+    pub fn reconcile_on_boot(&mut self, requested: &[String], boot: impl Into<Boot>) {
+        let boot = boot.into();
         let mut seen = std::collections::HashSet::new();
         for attempt in self.attempts.iter_mut().rev() {
             let Some(id) = &attempt.issue_id else {
@@ -656,7 +688,7 @@ impl Case {
                 Outcome::RestartNeeded | Outcome::RestartUnverified
             ) && !attempt.restarted(boot)
             {
-                attempt.outcome = if attempt.boot.is_none() || boot.is_none() {
+                attempt.outcome = if attempt.boot.is_none() || boot.reported.is_none() {
                     Outcome::RestartUnverified
                 } else {
                     Outcome::RestartNeeded

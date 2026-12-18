@@ -1,0 +1,2 @@
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Display'/><EventID Qualifiers='0'>4101</EventID><Version>0</Version><Level>3</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-12-16T20:14:03.0000000Z'/><EventRecordID>1008</EventRecordID><Correlation/><Execution ProcessID='1000' ThreadID='1000'/><Channel>System</Channel><Computer>DESKTOP-FIXTURE</Computer><Security/></System><EventData><Data>nvlddmkm</Data><Data>
+</Data></EventData></Event>

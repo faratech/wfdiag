@@ -550,6 +550,51 @@ fn successful_but_incomplete_log_lookups_cannot_claim_a_quiet_recording() {
 }
 
 #[test]
+fn an_event_logged_after_stop_does_not_make_the_lookup_incomplete() {
+    let mut mocks = MockPorts::new();
+    mocks.executor = ScriptedExecutor::with_tasks(&["event_logs", "event_codes_critical"]);
+    mocks
+        .executor
+        .script("event_codes_critical", TaskScript::ok(r#"{"events":[]}"#));
+    let mut h = boot_with("event_after_stop", mocks);
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    publish(&mut h, 15.0);
+    // An application error logged 3 s after the recording stops, before
+    // the log lookup reads it.
+    let stop = h.mocks.environment.now();
+    let late = wfdiag_native_issues::Timestamp::from_secs(stop.secs + 3).to_iso_string();
+    h.mocks.executor.script(
+        "event_logs",
+        TaskScript::ok(
+            serde_json::json!([{
+                "LogFile": "Application", "TimeGenerated": late, "Type": "Error",
+                "SourceName": "Application Error", "EventCode": 1000
+            }])
+            .to_string(),
+        ),
+    );
+    let started = h.mocks.executor.hold("event_logs");
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_until(|_, _| started.try_recv().is_ok(), "the log lookup");
+    h.mocks.environment.advance(10_000);
+    h.mocks.executor.release();
+    h.pump_for("the lookup", |e| {
+        matches!(e, AppEvent::Monitor(MonitorEvent::RecordingFinished))
+    });
+    let text = &h
+        .service
+        .snapshot()
+        .monitor
+        .performance
+        .report
+        .as_ref()
+        .unwrap()
+        .summary;
+    assert!(!text.contains("incomplete"), "{text}");
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn a_late_burst_cannot_push_events_away_from_their_own_slowdown_mark() {
     let mut mocks = MockPorts::new();
     mocks.executor = ScriptedExecutor::with_tasks(&["event_logs"]);
@@ -678,6 +723,74 @@ fn discard_after_resuming_removes_the_matching_recording_from_the_active_session
             .unwrap()
             .recording
             .is_some()
+    );
+}
+
+#[test]
+fn discarding_during_a_private_scan_still_removes_the_saved_recording() {
+    let mut h = boot("private_discard");
+    h.commit_scan();
+    let saved = h.service.snapshot().scan.session_id.clone().unwrap();
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    publish(&mut h, 60.);
+    assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.monitor.performance.attached && !s.guidance.saving
+        },
+        "attached recording",
+    );
+    // The next scan is private; the saved case is still the current one
+    // while that scan collects.
+    assert!(
+        h.service
+            .dispatch(AppCommand::KeepNextScanPrivate(true))
+            .is_accepted()
+    );
+    let started = h.mocks.executor.hold("os_info");
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: wfdiag_native_diagnostics::ScanKind::Quick,
+            })
+            .is_accepted()
+    );
+    h.pump_until(|_, _| started.try_recv().is_ok(), "the private scan");
+    assert!(
+        h.service
+            .dispatch(AppCommand::DiscardRecording)
+            .is_accepted()
+    );
+    // The private scan's commit resets the saving flag, and shutdown does not
+    // wait for the History worker. Let the discard reach the saved session
+    // before the scan may finish, so the read below sees it.
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "the discard to be saved",
+    );
+    assert_eq!(h.service.snapshot().guidance.error, None);
+    h.mocks.executor.release();
+    h.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.scan_overview.is_some() && !s.scan_busy() && !s.guidance.saving
+        },
+        "the private scan to finish",
+    );
+    let directory = h.directory.path().to_owned();
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    let storage =
+        wfdiag_native_history::ScanStorage::new_in(directory, || (true, 30), Vec::new).unwrap();
+    assert!(
+        storage
+            .load_scan(&saved)
+            .unwrap()
+            .case
+            .unwrap()
+            .recording
+            .is_none(),
+        "a discarded recording must not come back from History"
     );
 }
 

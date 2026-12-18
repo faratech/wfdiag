@@ -622,6 +622,17 @@ impl ScanState {
         &self.snapshot
     }
 
+    /// Whether the committed evidence (the session a retained case belongs
+    /// to) is private. A replacement scan sets `snapshot.private` from its
+    /// own policy the moment it begins; that must not reach the case it is
+    /// about to replace.
+    #[must_use]
+    pub fn committed_private(&self) -> bool {
+        self.previous
+            .as_ref()
+            .map_or(self.snapshot.private, |previous| previous.private)
+    }
+
     pub(crate) fn mark_captured(&mut self, at: wfdiag_native_issues::Timestamp) {
         self.snapshot.captured_at = Some(at);
     }

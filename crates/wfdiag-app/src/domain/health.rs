@@ -136,8 +136,12 @@ impl CaseSnapshot {
             .as_ref()
             .filter(|s| s.session_id == case.session_id);
         let mut relevant = self.conclusions.iter().filter(|c| {
-            case.relevant(&c.issue_id)
-                && (c.confidence != Confidence::Missing || in_scope(case, &c.issue_id))
+            if c.confidence == Confidence::Missing {
+                // An unverified check belongs here when it could answer it.
+                case.in_scope(&c.issue_id) && in_scope(case, &c.issue_id)
+            } else {
+                case.relevant(&c.issue_id)
+            }
         });
         let first = relevant
             .clone()
@@ -172,7 +176,7 @@ impl CaseSnapshot {
             let observed = case
                 .rules
                 .iter()
-                .any(|rule| rule.status == IssueStatus::Ok && case.relevant(&rule.id));
+                .any(|rule| rule.status == IssueStatus::Ok && case.in_scope(&rule.id));
             let title = if observed {
                 "No matching finding in completed checks"
             } else {

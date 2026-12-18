@@ -291,6 +291,7 @@ impl AppService {
             return DispatchOutcome::accepted();
         }
         let diagnostics = Arc::clone(&self.ports.diagnostics);
+        let environment = Arc::clone(&self.ports.environment);
         let tx = self.internal_tx.clone();
         let queue = Arc::clone(&self.queue);
         self.spawn(async move {
@@ -305,9 +306,13 @@ impl AppService {
                 if results.is_empty() {
                     return None;
                 }
+                // The logs were read after the recording stopped: rows
+                // written in between are current, not from the future. The
+                // nearby window below is still bounded by `end`.
+                let collected = environment.now();
                 let ctx = DetectCtx {
                     results: &results,
-                    now: end,
+                    now: if collected > end { collected } else { end },
                     temp_file_count: None,
                     parsed_cache: std::cell::RefCell::default(),
                 };
