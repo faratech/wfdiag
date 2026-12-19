@@ -199,6 +199,18 @@ The fixes are covered by automated tests and by the x64 and ARM64 validation wor
 | [#653](https://github.com/faratech/wfdiag/issues/653) | Use a PC with a disk that Windows reports as failing or predicting failure. Run the disk health check. Repeat where the Storage management namespace is unavailable, if such a PC exists. | A predicted failure is Critical and says to back up. An error, lost or unreachable disk is Critical. A healthy disk produces no finding. |
 | [#659](https://github.com/faratech/wfdiag/issues/659) | Run a repair that needs a restart and close the app. As an administrator, set the clock several hours ahead and reopen the app. Restore the clock, then restart Windows. Separately, repeat the repair, shut down with Fast Startup on and power on again. | No restart offer after the clock change, and a restart check cannot be forced. The offer appears after the real restart and its recheck records a result. After the Fast Startup shutdown no restart offer appears. Record the boot type Event Viewer shows for that start. |
 
+### Device checks from the 2026-12-19 audit
+
+The fixes and speed-ups are covered by automated tests, by the x64 and ARM64 validation workflow and by runs on one standard-user Windows 11 PC with an SSD. Each row below needs hardware, an account or a Windows state that those runs do not have. Report outcomes, counts and times only, without program names, paths or identifiers.
+
+| Open evidence | Required exercise | Acceptance |
+| --- | --- | --- |
+| [#698](https://github.com/faratech/wfdiag/issues/698) | On a PC where Group Policy turns one Windows Firewall profile off and no other firewall is registered, run a Quick scan. Repeat with a third-party firewall enabled. | With policy alone, the firewall issue is detected and names that profile, and the safe fix's follow-up check reports it as still detected. With a third-party firewall enabled, no finding. |
+| [#678](https://github.com/faratech/wfdiag/issues/678) | Save a History label, then at once (a) sign out of Windows, (b) choose Exit in the notification area, (c) choose **Restart as administrator** and approve the prompt as a standard user. Reopen the app after each. | The label is present every time. After (c) one elevated copy is running, no copy is left without a window, and no duplicate window appears. |
+| [#714](https://github.com/faratech/wfdiag/issues/714) | As an administrator, run a Full scan on a laptop with a battery and on a desktop without one. | On the laptop the battery report runs and its capacity is shown. On the desktop the battery check returns at once and the battery rule reads OK. |
+| [#711](https://github.com/faratech/wfdiag/issues/711) | Run a Quick scan three times on a PC whose system drive is a hard disk, and on one with a previous Windows installation (`Windows.old`) present. | Quick scans take no longer than before the change. The breakdown lists the Windows Update cache and the user's temporary files, and marks only what the 4 s limit left unmeasured as incomplete. |
+| [#711](https://github.com/faratech/wfdiag/issues/711) | On an idle PC with four logical processors, run `performance` on its own three times, then a Quick scan three times. | Record the processor load each reports. The High CPU usage issue does not appear on an idle PC during a Quick scan. If it does, file it: the rule samples the processor while the scan runs. |
+
 ## 4. Visual and service evidence
 
 ### Signed reference capture
