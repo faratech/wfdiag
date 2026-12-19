@@ -308,6 +308,103 @@ the code that merges.
 The Windows runs on this PC are checks, not gate evidence: nothing was written to
 `reactor-baselines/`, and the readiness gates stay as they were.
 
-## Waves 2 and 3
+## Wave 2: speed-ups
 
-To be added by their own pull requests.
+Measured on the same Windows 11 PC with the real collectors through the scan
+coordinator, release build, standard user, three runs each. "Before" is `main` after
+wave 1 (`e657b37`).
+
+| Scan | Before | After |
+| --- | --- | --- |
+| Quick, 20 checks | 4.12 to 4.18 s, set by the disk breakdown, which ran out of time every run | 2.06 to 2.59 s, and the breakdown is complete every run |
+| Full as a standard user, 43 checks | 4.12 to 13.04 s | 3.98 to 4.52 s, one run 8.05 s |
+
+The Full scan now ends with the Windows Update history query (about 4 s here, and up to
+12 s in some runs before and after). Its slow runs come from that provider, and in one
+run each from `system_driver`, before and after; neither is something this wave changes.
+
+| Id | Change | Measured | Issue |
+| --- | --- | --- | --- |
+| S2 | The disk breakdown walks each folder tree with up to eight threads, never more than half the logical processors, under the same 4-second limit. It walks the folders the advice for a full disk acts on first: the Windows Update download cache and Windows' temporary folder, then the user's temporary files, which the app can clean. The previous Windows installation, often the largest tree, follows, and the user's own folders come last. The entry cap that only mattered for one thread is raised; the time limit still bounds the walk. | Whole breakdown here (250,000 files and folders): 12.2 s on one thread, 3.7 s on four, 2.3 s on eight. Before, the 4-second limit was spent inside the temporary files, and the cleanable folders after them were never measured. | #711 |
+| S1 | `processor` no longer asks for `LoadPercentage`, which samples the processor for a second. The property list is read from the class, so no property is named by hand. The processor load at scan time is still in `performance`, which the high-CPU rule reads. | `processor` 1.09 to 1.16 s before, out of the slowest six after | #712 |
+| S3 | A scan starts its slowest collectors first (the disk breakdown, Windows Update history, the driver list and four others). The external tools with long command budgets keep their place, so they never hold every slot. | Before this wave, in runs where no provider stalled: 4.74 s in catalog order (one run), 4.12 and 4.13 s with the slow ones first (two runs). Each order had a run where Windows Update or `system_driver` stalled | #713 |
+| S7 | `battery_report` does not run `powercfg /batteryreport` when Windows lists no battery. It returns what the battery rule already reads as "no battery". | `powercfg` took 6 to 56 s inside a scan on a desktop. Only an elevated scan runs this check, so it was not run here | #714 |
+| S4 | The hosts rule matches the watched domains without allocating. | 100,000-entry block list: 70 ms per detection pass before, 1.75 ms after | #715 |
+| U1 | A scan's progress and per-check results redraw only the scan. Before, each of them redrew every screen's data. | Not measured: the mock scan ends in four host passes, each also carrying a start or end event. On a real scan the passes between two checks carry only progress | #716 |
+| U2 | The assistant's typewriter runs only while its page is on screen. Elsewhere, or with the window hidden, the answer goes in at once and no 60 Hz timer redraws the shell. | Not measured: no render counter on this PC. A stream on another page no longer schedules redraws | #717 |
+| U6 | A transcript scroll reaches the screen only when it starts or stops auto-scroll. | Not measured, as U2 | #718 |
+| H1 | A case is written to History only when it changed since its last write, and again after a write that failed. Each write decrypts and re-encrypts the whole scan record. | Unit test | #719 |
+| H2 | The History worker skips a read whose requester stopped waiting: a listing, a scan, a comparison, a task detail, trends, recent cases or a plain read of the reference. A load, comparison, task detail or trend read replaced by a newer one is dropped, so the worker skips it. At shutdown every pending reply is dropped before the worker is joined, so the join does not wait for reads. | Unit tests | #720 |
+| H3 | After a save, the known-good scan is read again only if the save can have pushed it out of the scans History keeps. Each read loads and decrypts its whole record. | Unit test | #721 |
+| D1 | Every workflow installs the toolchain `rust-toolchain.toml` pins, and `check-version-sync.py` now fails when one does not. The workflows installed 1.99.0 with the requested components and targets, then built with 1.100.1 from the runner image. | No time saved: the old step spent about 12 s installing 1.99.0, the new one about 10 s installing 1.100.1 with its components. What changes is that clippy, rustfmt and the ARM64 target are on the toolchain cargo uses, whatever the image holds | #722 |
+| B21 | #709 is fixed here: the History worker reports when it begins each request, and each request is timed from then. Each thread learns its own request's place in the queue, so another thread's request cannot shift it. A queued request fails after four timeouts (2 minutes) in which the worker began nothing, so a stuck worker cannot hold the requests behind it, while a slow queue that keeps moving fails nothing. | Unit tests | #709 |
+
+### Not adopted
+
+- **D2, a build cache for the validation workflow.** The repository's Actions caches
+  already hold 10.48 GiB against GitHub's 10 GiB limit. A validation cache would evict
+  the caches pull-request CI relies on.
+- **`performance` without `LoadPercentage`.** It costs a second, but it is the figure
+  the high-CPU rule reads, and replacing it would change that rule's sampling. After S2
+  it no longer sets the length of a Quick or Full scan here.
+- **A cap on the hosts file's entries.** The collector also keeps the file's full text,
+  so a cap would not bound the size, and the rule needs every watched entry.
+- **U3 to U5 (History rows, Details parsing, report body).** They change how the shell
+  renders and are worth keeping only with a measured gain; this PC has no render-cost
+  harness. They move to Wave 3 with U8.
+
+### Independent review
+
+A reviewer who took no part in the work read the whole wave. It found no deadlock and
+nothing unsound in the new Windows calls. A second reviewer then read only the fixes.
+
+| Finding | Done |
+| --- | --- |
+| The exit flush was counted as begun but never as sent, so later History requests were timed from the wrong request (#709 again) | Fixed: every command, the flush and the shutdown included, goes through one counted path |
+| A request's place could be shifted by a request another thread sent at the same moment | Fixed: each thread learns its own request's place, and a place is taken and sent under one lock |
+| The stuck-worker limit counted from queuing, so a slow queue that kept moving failed a request | Fixed: it counts from the worker's last progress |
+| A hung History request could take up to four timeouts to fail, because the host was not woken when the worker began it | Fixed: the worker wakes the host as it begins each request |
+| A replaced comparison was never dropped, and reads of the reference were never skipped | Fixed |
+| The disk walker marked an empty or unreadable folder as cut off once the budget was spent | Fixed: the old meaning is back |
+| A thread Windows would not start aborted the app, and a panic in a walker could leave the others waiting | Fixed: fewer walkers; a guard ends each folder's listing |
+| The previous Windows installation, often the largest tree, was walked before the user's temporary files | Moved after them |
+| The walk could inflate the CPU reading on a small PC | Walkers capped at half the logical processors; see below |
+| A test of skipped reads could pass or fail by timing | Rewritten: the worker is held while the reads are abandoned |
+
+### Costs and open questions
+
+- **Quick checks wait in a Full scan.** With the slowest collectors started first, the
+  five slots are all busy at the start of a Full scan, and the quick checks waited
+  about 3 s for one in the guided-troubleshooting run. The scan ends sooner; its first
+  results come later.
+- **The CPU reading during a scan.** A reviewer asked whether eight walking threads
+  inflate the load `performance` reports, which the high-CPU rule compares with 90 %.
+  On this PC a Quick scan reported 72 to 100 % before this wave and 87 to 99 % after,
+  while `performance` run on its own read 23 to 96 %: this PC's background load swings
+  too much to tell. The walkers are capped at half the logical processors, so a small
+  PC keeps half its processors for everything else. The question behind it is older
+  than this wave: the rule samples the processor while the scan itself is running.
+  Confirming that needs a quiet PC; it is a protocol row, not a fix here.
+- **The guided-troubleshooting suite failed once** with a refused UI-automation click
+  while the Linux tests ran on the same processor, and passed when run alone. Every
+  check in this wave was run with nothing else running.
+
+### Verification
+
+On the committed tree (`8f21395`): on Linux, format, clippy and 1,330 tests clean, the
+shell cross-linted for x64 (with and without `validation`) and ARM64, and the script
+checks with 151 tests. On the Windows PC, the five commands of the `rust` CI lane with
+1,647 tests and the seven real-app suites, the exit gate among them. On GitHub,
+[CI run 50468125496](https://github.com/faratech/wfdiag/actions/runs/50468125496) passed
+all five jobs and [validation run 50468127070](https://github.com/faratech/wfdiag/actions/runs/50468127070)
+passed on x64 and ARM64. The commit that adds this section changes no code.
+
+### Found along the way
+
+- The test mock's held check blocked the whole scan, so a test that held "the last
+  task" depended on catalog order. A held check now waits without blocking the others,
+  as a real slow collector does on its own thread.
+
+## Wave 3
+
+To be added by its own pull request.
