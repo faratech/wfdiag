@@ -18,6 +18,8 @@ pub enum AuditKind {
     /// A remediation run reached a terminal state (`detail.run` is the
     /// run summary, per action).
     RunFinished,
+    /// The engine exited before the worker could confirm the final outcome.
+    RunUnconfirmed,
     /// The automation layer decided what to run and what to defer.
     SafeFixesPlanned,
     /// The automation layer finished a session.
@@ -32,6 +34,7 @@ impl AuditKind {
     pub const fn id(self) -> &'static str {
         match self {
             Self::RunFinished => "run_finished",
+            Self::RunUnconfirmed => "run_unconfirmed",
             Self::SafeFixesPlanned => "safe_fixes_planned",
             Self::SafeFixesFinished => "safe_fixes_finished",
             Self::Verified => "verified",

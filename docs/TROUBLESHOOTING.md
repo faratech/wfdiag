@@ -128,7 +128,7 @@ Open **History** and check the available and unreadable counts. **Verify saved s
 
 If a scan still cannot be opened, try the Windows account that saved it. Verification cannot repair corrupted data or decrypt another account's scans. **Clear history** permanently removes both available and unreadable records. Check both counts before confirming. **Cancel** is the default.
 
-If Windows cannot delete every scan, let History refresh before editing your session. WFDiag reloads the saved details of an open session that survived. If the list still shows an error, close any program using the saved files and select **Refresh**.
+If Windows cannot delete every scan, let History refresh before editing the open session. If a file is still in use, close the program using it and select **Retry session recovery** in Diagnostics or **Refresh** in History. WFDiag checks the scan ID and capture time before restoring notes, attempts and any attached recording. You can still stop a live recording. To discard a saved recording, wait for the session to reopen and choose **Discard recording** again.
 
 ## Compare with a working PC state
 
@@ -137,6 +137,8 @@ When the PC is working well, save a scan. In **Sessions**, choose **Use original
 New assessments use the known-good reference or the most recent comparable scan. Resuming a specific session compares with that session, even when a different scan ran more recently. The comparison identifies both readings and reports missing coverage. A change in free space or a driver version is only an observation.
 
 To inspect a change, select an older scan in **History** and expand the changed check. The comparison shows the first 12 differences and counts any others. Long values have a shortened preview. Use **Back** and **Next** under **Previous** or **Current** to read the original output. Each side has its own page controls.
+
+**Newly collected** means the check returned a usable reading. An inconclusive result remains a gap even when the Windows command completed. For hosts files, WFDiag matches each address and hostname before comparing changes, including names with both IPv4 and IPv6 addresses. A changed address shows the hostname and its position in each scan.
 
 **Timeline** shows typical startup times when there are six distinct measured boots. Battery trends compare daily readings with the same design capacity. Recurring pressure compares separate recordings for each measured resource. A recording carried across resumed sessions counts once. Select the symptom again if there is too little evidence.
 
@@ -184,7 +186,7 @@ Choose **Edit forum post** to enter a short title, optionally select when the pr
 
 The preview shows the content prepared for the destination. For a package or email use **Next document** to inspect each part. Longer files have additional pages. The forum action copies the reviewed post and opens the new-thread page. Email opens a draft and copies the report for pasting. You still decide whether to post or send. Cancelling the review writes nothing.
 
-A support package creates JSON, TXT and HTML files. If any of those files already exist, the preview lists them. Choose **Replace listed files and save** only if you want to overwrite them. Otherwise, cancel and choose a different name. If a destination changes during review, check the folder and start the export again.
+For an existing report, check the path in the preview before choosing **Replace this file**. A support package creates JSON, TXT and HTML files. The preview lists any existing files and offers **Replace listed files and save**. To keep the originals, cancel and choose a different name. If a file appears or changes during review, check the folder and start the export again.
 
 ## Optional assistant
 
@@ -193,6 +195,8 @@ A support package creates JSON, TXT and HTML files. If any of those files alread
 For a second opinion, choose **Review AI question** from the explanation or **Investigate** from PC health. The review shows the destination, provider, model when available and the proposed question. A local endpoint can use a cloud model. Cancel to keep your current conversation. **Send once** starts a new conversation with the reviewed summary and built-in instructions. Previous messages, local notes, process names, raw diagnostics and recordings stay out of the summary. Tools and web searches stay off for follow-ups. **New conversation** returns to ordinary chat.
 
 Ordinary chat can use read-only tools to retrieve diagnostic data, including local identifiers. Remote chat, reports, issue ranking, fix plans and individual interpretations have a review step that describes the provider and the data categories involved. Provider usage can incur charges. Auto retries still follow the separate saved cloud fallback policy. A user-configured server can forward data elsewhere.
+
+While a scan or its assessment is in progress, the assistant can answer general questions without mixing readings from different scans. For a question about this PC, wait for the assessment to finish. The live-stats tool reports when monitoring is paused or its last sample is more than five seconds old. It never resumes monitoring on its own.
 
 ### Test the installed Windows AI model
 

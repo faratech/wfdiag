@@ -1316,3 +1316,243 @@ fn verification_runs_on_the_history_worker_and_cannot_be_superseded_by_refresh_o
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+#[cfg(windows)]
+mod recovery {
+    use super::{AppCommand, AppEvent, HistoryEvent, HistoryRequest, boot, reload, support};
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+    use support::Harness;
+    use wfdiag_app::{
+        DispatchOutcome, EnvironmentPort, RejectReason, domain::cases::SessionRecovery,
+    };
+    use wfdiag_native_history::ScanStorage;
+
+    fn edit(id: &str, note: &str) -> AppCommand {
+        AppCommand::UpdateCase {
+            session_id: id.into(),
+            note: note.into(),
+            resolved: false,
+        }
+    }
+
+    fn saved(h: &mut Harness) {
+        h.pump_until(
+            |h, _| !h.service.snapshot().guidance.saving,
+            "saved the session",
+        );
+        assert!(h.service.snapshot().guidance.error.is_none());
+    }
+
+    fn open_session() -> (Harness, String) {
+        let mut h = boot("locked_history");
+        h.commit_scan();
+        let id = h.service.snapshot().scan.session_id.clone().unwrap();
+        assert!(h.service.dispatch(edit(&id, "original")).is_accepted());
+        saved(&mut h);
+        assert!(h.service.snapshot().guidance.retained);
+        (h, id)
+    }
+
+    fn lock(h: &Harness, id: &str, share: u32) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(h.directory.path().join(format!("{id}.enc")))
+            .unwrap()
+    }
+
+    fn fail_clear(h: &mut Harness) {
+        assert!(h.service.dispatch(AppCommand::ClearHistory).is_accepted());
+        h.pump_for("locked file blocked clearing", |ev| {
+            matches!(
+                ev,
+                AppEvent::History(HistoryEvent::Failed {
+                    request: HistoryRequest::Clear,
+                    ..
+                })
+            )
+        });
+        assert_eq!(
+            h.service.snapshot().guidance.recovery,
+            SessionRecovery::Reading
+        );
+    }
+
+    fn reopen(h: Harness, id: &str) -> wfdiag_native_issues::guidance::Case {
+        let _ = h.service.shutdown(Duration::from_secs(2));
+        *ScanStorage::new_in(h.directory.path().to_owned(), || (true, 30), Vec::new)
+            .unwrap()
+            .load_scan(id)
+            .unwrap()
+            .case
+            .unwrap()
+    }
+
+    #[test]
+    fn unlocking_an_unreadable_survivor_and_refreshing_restores_editing() {
+        let (mut h, id) = open_session();
+        let reader = lock(&h, &id, 0);
+        fail_clear(&mut h);
+        h.pump_until(
+            |h, _| !h.service.snapshot().history.loading,
+            "first listing",
+        );
+        assert_eq!(h.service.snapshot().history.unreadable, 1);
+        assert_eq!(
+            h.service.snapshot().guidance.recovery,
+            SessionRecovery::NeedsRetry
+        );
+        assert!(!h.service.dispatch(edit(&id, "too early")).is_accepted());
+        assert!(
+            !h.service
+                .dispatch(AppCommand::StartTargetedScan {
+                    task_ids: vec!["os_info".into()]
+                })
+                .is_accepted()
+        );
+        drop(reader);
+        reload(&mut h);
+        let view = &h.service.snapshot().guidance;
+        assert!(view.retained);
+        assert_eq!(view.current.as_ref().unwrap().note, "original");
+        assert!(h.service.dispatch(edit(&id, "after unlock")).is_accepted());
+        saved(&mut h);
+        assert_eq!(reopen(h, &id).note, "after unlock");
+    }
+
+    fn record(h: &mut Harness, capture_id: u64) {
+        assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+        assert!(h.mocks.monitor.publish(wfdiag_ui_core::SystemStats {
+            capture_id,
+            timestamp: h.mocks.environment.now().secs,
+            cpu_utilization: 82.0,
+            memory_total_gb: 16.0,
+            memory_utilization: 40.0,
+            ..Default::default()
+        }));
+        h.service.drain();
+        assert!(h.service.dispatch(AppCommand::StopRecording).is_accepted());
+        h.pump_until(
+            |h, _| !h.service.snapshot().monitor.performance.checking_events,
+            "recorded",
+        );
+        assert!(h.service.snapshot().monitor.performance.report.is_some());
+        saved(h);
+    }
+
+    #[test]
+    fn an_independent_recording_with_the_same_summary_cannot_replace_the_survivor() {
+        let (mut h, id) = open_session();
+        record(&mut h, 1);
+        let original = h.service.snapshot().monitor.performance.report.clone();
+        let reader = lock(&h, &id, 0);
+        fail_clear(&mut h);
+        h.pump_until(
+            |h, _| !h.service.snapshot().history.loading,
+            "unreadable record",
+        );
+        record(&mut h, 2);
+        assert_eq!(original, h.service.snapshot().monitor.performance.report);
+        assert!(!h.service.snapshot().monitor.performance.attached);
+        drop(reader);
+        reload(&mut h);
+        assert!(!h.service.snapshot().monitor.performance.attached);
+        assert!(
+            h.service
+                .dispatch(AppCommand::DiscardRecording)
+                .is_accepted()
+        );
+        assert!(
+            h.service
+                .snapshot()
+                .guidance
+                .current
+                .as_ref()
+                .unwrap()
+                .recording
+                .is_some()
+        );
+        assert!(reopen(h, &id).recording.is_some());
+    }
+
+    #[test]
+    fn discard_during_recovery_is_retryable_and_removes_the_attached_recording() {
+        let (mut h, id) = open_session();
+        record(&mut h, 1);
+        assert!(h.service.snapshot().monitor.performance.attached);
+        let reader = lock(&h, &id, 1);
+        fail_clear(&mut h);
+        assert!(
+            !h.service
+                .dispatch(AppCommand::DiscardRecording)
+                .is_accepted()
+        );
+        assert!(h.service.snapshot().monitor.performance.report.is_some());
+        h.pump_until(|h, _| !h.service.snapshot().history.loading, "survivor");
+        drop(reader);
+        assert!(h.service.snapshot().monitor.performance.attached);
+        assert!(
+            h.service
+                .dispatch(AppCommand::DiscardRecording)
+                .is_accepted()
+        );
+        saved(&mut h);
+        let case = reopen(h, &id);
+        assert_eq!(case.note, "original");
+        assert!(case.recording.is_none());
+    }
+
+    #[test]
+    fn a_failed_index_reload_requests_a_retry_instead_of_waiting_forever() {
+        let (mut h, id) = open_session();
+        let reader = lock(&h, &id, 1);
+        let index = lock(&h, "_scan_summary_index", 0);
+        fail_clear(&mut h);
+        for attempt in 0..2 {
+            // Keep the index locked through a second listing so any
+            // parallel request for recent sessions also meets the lock.
+            if attempt != 0 {
+                assert!(h.service.dispatch(AppCommand::ListHistory).is_accepted());
+            }
+            h.pump_for("failed listing", |ev| {
+                matches!(
+                    ev,
+                    AppEvent::History(HistoryEvent::Failed {
+                        request: HistoryRequest::List,
+                        ..
+                    })
+                )
+            });
+            assert_eq!(
+                h.service.snapshot().guidance.recovery,
+                SessionRecovery::NeedsRetry
+            );
+        }
+        drop((reader, index));
+        assert!(matches!(h.service.dispatch(AppCommand::RecheckCase),
+            DispatchOutcome::Rejected(RejectReason::NotReady { detail }) if detail.contains("refresh History")));
+        // A separate live recording must never be trapped by recovery of a saved one.
+        assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+        assert!(
+            h.service
+                .dispatch(AppCommand::DiscardRecording)
+                .is_accepted()
+        );
+        reload(&mut h);
+        assert_eq!(
+            h.service.snapshot().guidance.recovery,
+            SessionRecovery::Idle
+        );
+        assert_eq!(
+            h.service.snapshot().guidance.current.as_ref().unwrap().note,
+            "original"
+        );
+        let view = &h.service.snapshot().guidance;
+        assert!(view.retained && view.error.is_none(), "{:?}", view.error);
+        assert!(h.service.dispatch(edit(&id, "after retry")).is_accepted());
+        saved(&mut h);
+        assert_eq!(reopen(h, &id).note, "after retry");
+    }
+}

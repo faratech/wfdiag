@@ -177,22 +177,17 @@ pub(crate) fn spawn_export_file_write(
     epoch: u64,
     path: ValidatedExportPath,
     content: String,
+    replacements: Option<wfdiag_native_export::path_policy::ExportReplacements>,
 ) -> ComponentTask {
     context.spawn_background(move |cancellation| {
-        let result = if cancellation.is_cancelled() {
-            Err("The export was cancelled".to_string())
-        } else {
-            // Match Tauri's `save_results_to_file`: the picker preflights
-            // the destination, then the write path is policy-validated
-            // again immediately before filesystem mutation.
-            save_picker::revalidate_export_path(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|path| {
-                    std::fs::write(path.as_path(), content)
-                        .map(|()| path.into_path())
-                        .map_err(|error| error.to_string())
-                })
-        };
+        let result = path
+            .write_report(
+                &save_picker::current_user_export_policy(),
+                replacements.as_ref(),
+                &content,
+                || cancellation.is_cancelled(),
+            )
+            .map(|()| path.into_path());
         Message::Export(ExportMsg::FileSaved {
             epoch,
             result: Box::new(result),
@@ -205,7 +200,7 @@ pub(crate) fn spawn_support_package_write(
     epoch: u64,
     paths: ValidatedSupportPackagePaths,
     payload: SupportPackagePayload,
-    replacements: Option<wfdiag_native_export::path_policy::PackageReplacements>,
+    replacements: Option<wfdiag_native_export::path_policy::ExportReplacements>,
 ) -> ComponentTask {
     context.spawn_background(move |cancellation| {
         let result = paths

@@ -30,6 +30,13 @@ pub enum JsonDifferenceKind {
     TypeChanged,
 }
 
+/// The name and prior location of a row compared by identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchedRow {
+    pub name: String,
+    pub previous_path: String,
+}
+
 /// One addressable JSON change.
 ///
 /// Added values have no `old_value`; removed values have no `new_value`.
@@ -37,6 +44,8 @@ pub enum JsonDifferenceKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsonDifference {
     pub path: String,
+    /// Present for a keyed comparison whose source rows need distinct labels.
+    pub matched_row: Option<Box<MatchedRow>>,
     pub kind: JsonDifferenceKind,
     pub old_value: Option<Value>,
     pub new_value: Option<Value>,
@@ -71,15 +80,32 @@ fn preview_value(value: &Value) -> String {
 impl JsonDifference {
     #[must_use]
     pub fn history_row(mut self) -> HistoryDifference {
-        if self.path.len() > 256 {
-            self.path.truncate(self.path.floor_char_boundary(256));
-            self.path.push('…');
+        fn bound(label: &mut String) {
+            if label.len() > 256 {
+                label.truncate(label.floor_char_boundary(256));
+                label.push('…');
+            }
         }
-        let line = |value: &Value| format!("{}: {}", self.path, preview_value(value));
+        bound(&mut self.path);
+        if let Some(row) = &mut self.matched_row {
+            bound(&mut row.previous_path);
+            bound(&mut row.name);
+        }
+        let line = |path: &str, value: &Value| {
+            let prefix = self
+                .matched_row
+                .as_ref()
+                .map_or_else(String::new, |row| format!("{} · ", row.name));
+            format!("{prefix}{path}: {}", preview_value(value))
+        };
+        let previous = self
+            .matched_row
+            .as_ref()
+            .map_or(&self.path, |row| &row.previous_path);
         HistoryDifference {
             label: format_with(&self, preview_value),
-            previous: self.old_value.as_ref().map(line),
-            current: self.new_value.as_ref().map(line),
+            previous: self.old_value.as_ref().map(|v| line(previous, v)),
+            current: self.new_value.as_ref().map(|v| line(&self.path, v)),
         }
     }
 
@@ -234,6 +260,14 @@ fn format_with(difference: &JsonDifference, stringify: fn(&Value) -> String) -> 
             difference.path,
             stringify_optional(difference.old_value.as_ref())
         ),
+        JsonDifferenceKind::Modified if let Some(row) = &difference.matched_row => format!(
+            "Changed: {} from {} = {} to {} = {}",
+            row.name,
+            row.previous_path,
+            stringify_optional(difference.old_value.as_ref()),
+            difference.path,
+            stringify_optional(difference.new_value.as_ref())
+        ),
         JsonDifferenceKind::Modified => format!(
             "Changed: {} from {} to {}",
             difference.path,
@@ -274,6 +308,7 @@ fn compare_values(
             _ => return,
         };
         differences.record(|| JsonDifference {
+            matched_row: None,
             path: root_path(path),
             kind,
             old_value: previous.cloned(),
@@ -312,6 +347,7 @@ fn compare_values(
 
     if javascript_type(previous) != javascript_type(current) {
         differences.record(|| JsonDifference {
+            matched_row: None,
             path: root_path(path),
             kind: JsonDifferenceKind::TypeChanged,
             old_value: Some(previous.clone()),
@@ -362,6 +398,7 @@ fn compare_values(
 
 fn modified(path: &str, previous: &Value, current: &Value) -> JsonDifference {
     JsonDifference {
+        matched_row: None,
         path: root_path(path),
         kind: JsonDifferenceKind::Modified,
         old_value: Some(previous.clone()),
@@ -619,24 +656,28 @@ mod tests {
             differences,
             vec![
                 JsonDifference {
+                    matched_row: None,
                     path: "system.cpu.cores".to_string(),
                     kind: JsonDifferenceKind::Modified,
                     old_value: Some(Value::from(8)),
                     new_value: Some(Value::from(12)),
                 },
                 JsonDifference {
+                    matched_row: None,
                     path: "system.new".to_string(),
                     kind: JsonDifferenceKind::Added,
                     old_value: None,
                     new_value: Some(Value::Bool(true)),
                 },
                 JsonDifference {
+                    matched_row: None,
                     path: "removed".to_string(),
                     kind: JsonDifferenceKind::Removed,
                     old_value: Some(serde_json::json!({"x": 1})),
                     new_value: None,
                 },
                 JsonDifference {
+                    matched_row: None,
                     path: "added".to_string(),
                     kind: JsonDifferenceKind::Added,
                     old_value: None,

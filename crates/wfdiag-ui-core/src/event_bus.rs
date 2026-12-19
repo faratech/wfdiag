@@ -800,6 +800,7 @@ mod tests {
             npu_memory_used_mb: 0.0,
             npu_memory_total_mb: 0.0,
             top_processes: Vec::new(),
+            capture_id: 0,
             timestamp,
         })
     }

@@ -390,3 +390,67 @@ fn discarding_a_preview_removes_it_from_both_review_surfaces() {
     );
     harness.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn shutdown_records_completed_actions_once_with_or_without_a_final_drain() {
+    use wfdiag_app::ports::AuditKind;
+    for (drained, implicit_drop) in [(false, false), (true, false), (false, true)] {
+        let mut h = boot_actions("exit_action");
+        let id = h.service.snapshot().scan.session_id.clone().unwrap();
+        let proposal_id = stage(&mut h, AUTO_SAFE);
+        let scans = h.mocks.executor.executed();
+        assert!(
+            h.service
+                .dispatch(AppCommand::ApproveAction {
+                    proposal_id,
+                    confirm_repair: false
+                })
+                .is_accepted()
+        );
+        // The recorder queues the final run and execution synchronously.
+        assert_eq!(h.mocks.ai.actions.executed(), [AUTO_SAFE]);
+        if drained {
+            h.pump_for("completed action", |e| {
+                matches!(e, AppEvent::Action(ActionEvent::Summary { .. }))
+            });
+            let run_id = h.service.snapshot().actions.history[0].run_id.clone();
+            assert!(
+                !h.service
+                    .dispatch(AppCommand::CancelAction { run_id })
+                    .is_accepted()
+            );
+            assert!(
+                !h.service
+                    .drain()
+                    .iter()
+                    .any(|e| matches!(e, AppEvent::Action(ActionEvent::Summary { .. })))
+            );
+        }
+        if implicit_drop {
+            drop(h.service);
+        } else {
+            assert!(h.service.dispatch(AppCommand::Shutdown).is_accepted());
+            let status = h.service.shutdown(Duration::from_secs(2));
+            assert!(status.is_clean(), "{status:?}");
+        }
+        assert_eq!(
+            h.mocks
+                .audit
+                .entries()
+                .iter()
+                .filter(|e| e.kind == AuditKind::RunFinished)
+                .count(),
+            1
+        );
+        assert_eq!(h.mocks.executor.executed(), scans);
+        let store = wfdiag_native_history::ScanStorage::new_in(
+            h.directory.path().to_owned(),
+            || (true, 30),
+            Vec::new,
+        )
+        .unwrap();
+        let case = store.load_scan(&id).unwrap().case.unwrap();
+        assert_eq!(case.attempts.len(), 1);
+        assert_eq!(case.attempts[0].action_id, AUTO_SAFE);
+    }
+}

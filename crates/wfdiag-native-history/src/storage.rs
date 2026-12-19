@@ -95,6 +95,10 @@ struct FileStamp {
 struct IndexedScan {
     #[serde(flatten)]
     summary: ScanSummary,
+    // A legacy count only described command exit codes. Reclassify it
+    // once, without changing the stored evidence or the envelope version.
+    #[serde(default)]
+    classified: bool,
     #[serde(default)]
     stamp: Option<FileStamp>,
 }
@@ -104,6 +108,8 @@ struct UnreadableScan {
     id: String,
     stamp: Option<FileStamp>,
 }
+
+type ScanIndex = (Vec<IndexedScan>, Vec<UnreadableScan>);
 
 /// A single verification pass. Cancellation can win up to the commit
 /// boundary. Once the worker starts replacing the small indexes, it must
@@ -136,14 +142,23 @@ impl Verification {
     }
 }
 
+/// What the listing established about the exact open case after a failed clear.
+/// Unreadable IDs stay on the worker. Other unreadable files never hold up edits.
+#[derive(Clone, Debug, Default)]
+pub enum CaseRecovery {
+    #[default]
+    NoMatch,
+    Unavailable,
+    Recovered(Arc<Case>),
+}
+
 /// A snapshot of the History directory. A record that cannot be opened
 /// has no displayable identity. Only its presence contributes to the count.
 #[derive(Clone, Debug, Default)]
 pub struct HistoryInventory {
     pub summaries: Vec<ScanSummary>,
     pub unreadable: usize,
-    /// Populated only for a matching open session during failed-clear recovery.
-    pub survivor: Option<Arc<Case>>,
+    pub recovery: CaseRecovery,
 }
 
 // Simplified comparison result
@@ -202,6 +217,7 @@ pub struct TaskChangeSummary {
     pub task_id: String,
     pub task_name: String,
     pub category: String,
+    /// Whether each side produced usable evidence, independent of exit code.
     pub current_success: bool,
     pub previous_success: bool,
     pub output_changed: bool,
@@ -268,22 +284,32 @@ fn detail_text<'a>(output: &'a str, error: Option<&str>) -> std::borrow::Cow<'a,
     }
 }
 
-fn collection_error(result: &TaskResult) -> Option<&str> {
-    (!result.success).then(|| {
+fn collection_error<'a>(id: &str, result: &'a TaskResult) -> Option<&'a str> {
+    use wfdiag_native_issues::CollectionStatus;
+    let status = result.status_for(id);
+    if status == CollectionStatus::Succeeded {
+        return None;
+    }
+    Some(
         result
             .error
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("No details available.")
-    })
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or(if status == CollectionStatus::Inconclusive {
+                "Inconclusive result. This check did not return a usable reading."
+            } else {
+                "No details available."
+            }),
+    )
 }
 
 fn result_changed(task: &str, current: &TaskResult, previous: &TaskResult) -> bool {
-    if current.success && previous.success {
+    if current.collected_for(task) && previous.collected_for(task) {
         !ScanStorage::outputs_are_equivalent_for_task(task, &current.output, &previous.output)
     } else {
-        current.output != previous.output || collection_error(current) != collection_error(previous)
+        current.output != previous.output
+            || collection_error(task, current) != collection_error(task, previous)
     }
 }
 
@@ -294,7 +320,7 @@ fn summary_change(
     current: &TaskResult,
     previous: &TaskResult,
 ) -> (bool, Option<usize>) {
-    if !current.success || !previous.success {
+    if !current.collected_for(task) || !previous.collected_for(task) {
         return (result_changed(task, current, previous), None);
     }
     if current.output == previous.output || matches!(task, "processes" | "performance") {
@@ -425,6 +451,7 @@ fn match_rows(
             // leaf diff nothing to report here.
             old.push(row.clone());
             unmatched.record(|| JsonDifference {
+                matched_row: None,
                 path: format!("{list}[{index}]"),
                 kind: JsonDifferenceKind::Added,
                 old_value: None,
@@ -436,6 +463,7 @@ fn match_rows(
     removed.sort_unstable();
     for place in removed {
         unmatched.record(|| JsonDifference {
+            matched_row: None,
             path: format!("{list}[{place}]"),
             kind: JsonDifferenceKind::Removed,
             old_value: Some(previous[place].take()),
@@ -541,6 +569,7 @@ pub struct TaskChange {
     pub task_id: String,
     pub task_name: String,
     pub category: String,
+    /// Whether each side produced usable evidence, independent of exit code.
     pub current_success: bool,
     pub previous_success: bool,
     pub current_output: String,
@@ -569,13 +598,18 @@ pub struct ScanStorage {
 
 impl ScanStorage {
     fn summary_for(scan: &ScanRecord) -> ScanSummary {
+        let success_count = scan
+            .results
+            .iter()
+            .filter(|(id, result)| result.collected_for(id))
+            .count();
         ScanSummary {
             id: scan.id.clone(),
             timestamp: scan.timestamp,
             computer_name: scan.computer_name.clone(),
             task_count: scan.task_count,
-            success_count: scan.success_count,
-            failure_count: scan.failure_count,
+            success_count,
+            failure_count: scan.results.len().saturating_sub(success_count),
             duration_ms: scan.duration_ms,
             label: scan.label.clone(),
             tags: scan.tags.clone(),
@@ -737,10 +771,17 @@ impl ScanStorage {
             return Ok(());
         }
         let mut scan = self.load_scan(&case.session_id)?;
+        if scan.timestamp != case.at {
+            return Err("The saved session changed. Refresh History before editing it.".into());
+        }
         scan.case = Some(Box::new(case));
         self.encrypted_storage
             .store(&scan.id, &scan)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // As with labels and tags, the rewrite changes the stamp. Keeping
+        // the row current saves a second full decryption on the next list.
+        self.index_edit(&scan);
+        Ok(())
     }
 
     fn original_case(scan: ScanRecord) -> Case {
@@ -859,12 +900,48 @@ impl ScanStorage {
         }
     }
 
-    pub(crate) fn recover_case(&self, id: &str, at: Timestamp) -> Option<Arc<Case>> {
+    fn recover_case(
+        &self,
+        target: Option<&(String, Timestamp)>,
+        rows: &[IndexedScan],
+        unreadable: &[UnreadableScan],
+    ) -> CaseRecovery {
+        let Some((id, at)) = target else {
+            return CaseRecovery::NoMatch;
+        };
         if !(self.retention_provider)().0 {
-            return None;
+            return CaseRecovery::NoMatch;
         }
-        let scan = self.load_scan(id).ok()?;
-        (scan.timestamp == at).then(|| Arc::new(Self::stored_case(scan)))
+        if unreadable.iter().any(|entry| &entry.id == id) {
+            return CaseRecovery::Unavailable;
+        }
+        if !rows
+            .iter()
+            .any(|r| &r.summary.id == id && r.summary.timestamp == *at)
+        {
+            return CaseRecovery::NoMatch;
+        }
+        match self.load_scan(id) {
+            Ok(scan) if scan.timestamp == *at => {
+                CaseRecovery::Recovered(Arc::new(Self::stored_case(scan)))
+            }
+            Ok(_) => CaseRecovery::NoMatch,
+            Err(_) => CaseRecovery::Unavailable,
+        }
+    }
+
+    pub(crate) fn inventory_with_case(
+        &self,
+        verify: Option<&Verification>,
+        target: Option<&(String, Timestamp)>,
+    ) -> Result<Option<HistoryInventory>, String> {
+        Ok(self
+            .read_index(verify)?
+            .map(|(rows, unreadable)| HistoryInventory {
+                recovery: self.recover_case(target, &rows, &unreadable),
+                unreadable: unreadable.len(),
+                summaries: rows.into_iter().map(|row| row.summary).collect(),
+            }))
     }
 
     pub fn list_scans(&self) -> Result<Vec<ScanSummary>, String> {
@@ -873,12 +950,8 @@ impl ScanStorage {
 
     /// List accessible scans and count unavailable scans from the same read.
     pub fn inventory(&self) -> Result<HistoryInventory, String> {
-        let (rows, unreadable) = self.indexed_scans()?;
-        Ok(HistoryInventory {
-            summaries: rows.into_iter().map(|row| row.summary).collect(),
-            unreadable,
-            survivor: None,
-        })
+        self.inventory_with_case(None, None)?
+            .ok_or_else(|| "History reading was interrupted.".into())
     }
 
     // Called only for an enumerated file or a successfully stored scan ID.
@@ -897,24 +970,15 @@ impl ScanStorage {
     /// Bypass the per-file cache once, preserving all scan envelopes.
     /// Returning None means cancellation won before the index replacement.
     pub fn verify(&self, verification: &Verification) -> Result<Option<HistoryInventory>, String> {
-        Ok(self
-            .read_index(Some(verification))?
-            .map(|(rows, unreadable)| HistoryInventory {
-                summaries: rows.into_iter().map(|row| row.summary).collect(),
-                unreadable,
-                survivor: None,
-            }))
+        self.inventory_with_case(Some(verification), None)
     }
 
-    fn indexed_scans(&self) -> Result<(Vec<IndexedScan>, usize), String> {
+    fn indexed_scans(&self) -> Result<ScanIndex, String> {
         self.read_index(None)?
             .ok_or_else(|| "History reading was interrupted.".into())
     }
 
-    fn read_index(
-        &self,
-        verify: Option<&Verification>,
-    ) -> Result<Option<(Vec<IndexedScan>, usize)>, String> {
+    fn read_index(&self, verify: Option<&Verification>) -> Result<Option<ScanIndex>, String> {
         let cancelled = || verify.is_some_and(Verification::stopped);
         if cancelled() {
             return Ok(None);
@@ -947,7 +1011,7 @@ impl ScanStorage {
                 continue;
             }
             let stamp = self.file_stamp(id);
-            if verify.is_none() && stamp.is_some() && stamp == row.stamp {
+            if verify.is_none() && row.classified && stamp.is_some() && stamp == row.stamp {
                 rows.push(row);
             } else {
                 changed = true;
@@ -995,7 +1059,7 @@ impl ScanStorage {
                 .store_internal(UNREADABLE_INDEX_ID, &unreadable)
                 .map_err(|e| DiagError::storage("write_unreadable_index", e.to_string()))?;
         }
-        Ok(Some((rows, unreadable.len())))
+        Ok(Some((rows, unreadable)))
     }
 
     fn index_one(
@@ -1007,6 +1071,7 @@ impl ScanStorage {
     ) {
         match self.read_scan(id) {
             Ok(scan) => rows.push(IndexedScan {
+                classified: true,
                 summary: Self::summary_for(&scan),
                 stamp,
             }),
@@ -1033,6 +1098,7 @@ impl ScanStorage {
             Err(_) => Vec::new(),
         };
         let row = IndexedScan {
+            classified: true,
             stamp: self.file_stamp(&summary.id),
             summary,
         };
@@ -1158,8 +1224,8 @@ impl ScanStorage {
         let current = take(current_id, "current")?;
         let previous = take(previous_id, "previous")?;
         Ok(TaskDiffDetail {
-            current_error: collection_error(&current).map(str::to_owned),
-            previous_error: collection_error(&previous).map(str::to_owned),
+            current_error: collection_error(task_id, &current).map(str::to_owned),
+            previous_error: collection_error(task_id, &previous).map(str::to_owned),
             task_id: task_id.to_string(),
             current_output: Arc::unwrap_or_clone(current).output,
             previous_output: Arc::unwrap_or_clone(previous).output,
@@ -1206,16 +1272,16 @@ impl ScanStorage {
                 task_id: task_id.clone(),
                 task_name,
                 category,
-                current_success: current_result.success,
-                previous_success: previous_result.success,
+                current_success: current_result.collected_for(task_id),
+                previous_success: previous_result.collected_for(task_id),
                 current_output: current_result.output.clone(),
                 previous_output: previous_result.output.clone(),
                 output_changed,
             };
 
-            if current_result.success == previous_result.success {
+            if change.current_success == change.previous_success {
                 status_unchanged.push(change);
-            } else if current_result.success && !previous_result.success {
+            } else if change.current_success {
                 new_successes.push(change);
             } else {
                 new_failures.push(change);
@@ -1227,8 +1293,8 @@ impl ScanStorage {
             + status_unchanged.iter().filter(|c| c.output_changed).count();
 
         ComparisonResult {
-            current_scan: Self::record_summary(current),
-            previous_scan: Self::record_summary(previous),
+            current_scan: Self::summary_for(current),
+            previous_scan: Self::summary_for(previous),
             total_changes,
             new_failures,
             new_successes,
@@ -1265,14 +1331,14 @@ impl ScanStorage {
                 task_id: task_id.clone(),
                 task_name,
                 category,
-                current_success: current_result.success,
-                previous_success: previous_result.success,
+                current_success: current_result.collected_for(task_id),
+                previous_success: previous_result.collected_for(task_id),
                 output_changed,
             };
 
-            if current_result.success == previous_result.success {
+            if summary.current_success == summary.previous_success {
                 status_unchanged.push(summary);
-            } else if current_result.success && !previous_result.success {
+            } else if summary.current_success {
                 new_successes.push(summary);
             } else {
                 new_failures.push(summary);
@@ -1284,26 +1350,12 @@ impl ScanStorage {
             + status_unchanged.iter().filter(|c| c.output_changed).count();
 
         ComparisonSummary {
-            current_scan: Self::record_summary(current),
-            previous_scan: Self::record_summary(previous),
+            current_scan: Self::summary_for(current),
+            previous_scan: Self::summary_for(previous),
             total_changes,
             new_failures,
             new_successes,
             status_unchanged,
-        }
-    }
-
-    fn record_summary(record: &ScanRecord) -> ScanSummary {
-        ScanSummary {
-            id: record.id.clone(),
-            timestamp: record.timestamp,
-            computer_name: record.computer_name.clone(),
-            task_count: record.task_count,
-            success_count: record.success_count,
-            failure_count: record.failure_count,
-            duration_ms: record.duration_ms,
-            label: record.label.clone(),
-            tags: record.tags.clone(),
         }
     }
 
@@ -1543,7 +1595,7 @@ impl ScanStorage {
             scans_used += 1;
             for (task_id, result) in &scan.results {
                 *seen.entry(task_id.clone()).or_default() += 1;
-                if !result.success {
+                if !result.collected_for(task_id) {
                     *failed.entry(task_id.clone()).or_default() += 1;
                 }
             }
@@ -1727,6 +1779,67 @@ mod tests {
             tags: vec![],
             results,
         }
+    }
+
+    #[test]
+    fn only_usable_readings_count_as_recoveries_in_both_comparison_paths() {
+        let task = "dism_health";
+        let failed = scan("failed", vec![(task, result(false, "timeout"))]);
+        let unknown = scan(
+            "unknown",
+            vec![(task, result(true, r#"{"status":"Unknown"}"#))],
+        );
+        let healthy = scan(
+            "healthy",
+            vec![(task, result(true, r#"{"status":"Healthy"}"#))],
+        );
+        for (old, new, regressed, recovered) in [
+            (&failed, &unknown, 0, 0),
+            (&unknown, &failed, 0, 0),
+            (&healthy, &unknown, 1, 0),
+            (&unknown, &healthy, 0, 1),
+        ] {
+            let full = ScanStorage::compute_comparison_with_catalog(new, old, &[]);
+            let summary = ScanStorage::compute_comparison_summary_with_catalog(new, old, &[]);
+            assert_eq!(
+                (full.new_failures.len(), full.new_successes.len()),
+                (regressed, recovered)
+            );
+            assert_eq!(
+                (summary.new_failures.len(), summary.new_successes.len()),
+                (regressed, recovered)
+            );
+            assert_eq!((full.total_changes, summary.total_changes), (1, 1));
+            assert_eq!(
+                summary.current_scan.success_count,
+                usize::from(new.id == "healthy")
+            );
+        }
+        assert!(
+            unknown.results[task].success,
+            "keep the raw command outcome"
+        );
+        let (dir, storage) = index_fixture("classification", 30);
+        storage.save_scan(&unknown).unwrap();
+        let mut old = storage
+            .encrypted_storage
+            .load_internal::<Vec<IndexedScan>>(SUMMARY_INDEX_ID)
+            .unwrap();
+        old[0].classified = false;
+        old[0].summary.success_count = 1;
+        storage
+            .encrypted_storage
+            .store_internal(SUMMARY_INDEX_ID, &old)
+            .unwrap();
+        let refreshed = storage.list_scans().unwrap();
+        assert_eq!(refreshed[0].success_count, 0);
+        assert_eq!(refreshed[0].failure_count, 1);
+        assert_eq!(storage.task_failure_trends(1).unwrap()[0].failed, 1);
+        storage.save_scan(&healthy).unwrap();
+        let detail = storage.scan_task_diff("healthy", "unknown", task).unwrap();
+        assert!(detail.previous_text().contains("Inconclusive"));
+        assert_eq!(detail.current_text(), healthy.results[task].output);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2298,6 +2411,67 @@ mod tests {
         assert!(storage.update_case(case).is_err());
         assert_eq!(storage.list_scans().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_distinguishes_a_temporarily_unreadable_record_from_a_missing_one() {
+        let (dir, storage) = index_fixture("recover_identity", 5);
+        let original = scan("scan_target", vec![("os_info", result(true, "original"))]);
+        let target = (original.id.clone(), original.timestamp);
+        let recover = || {
+            storage
+                .inventory_with_case(None, Some(&target))
+                .unwrap()
+                .unwrap()
+                .recovery
+        };
+        storage.save_scan(&original).unwrap();
+        let file = dir.join("scan_target.enc");
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, b"unreadable").unwrap();
+        assert!(matches!(recover(), CaseRecovery::Unavailable));
+        fs::write(&file, bytes).unwrap();
+        assert!(matches!(recover(), CaseRecovery::Recovered(_)));
+        fs::write(dir.join("other.enc"), b"still unreadable").unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(recover(), CaseRecovery::NoMatch));
+        let mut replacement = original.clone();
+        replacement.timestamp = Timestamp::from_secs(original.timestamp.secs + 1);
+        storage.save_scan(&replacement).unwrap();
+        assert!(matches!(recover(), CaseRecovery::NoMatch));
+        assert!(
+            storage
+                .update_case(ScanStorage::original_case(original))
+                .is_err()
+        );
+        assert!(storage.load_scan(&target.0).unwrap().case.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_case_edit_refreshes_the_stamp_without_reordering_same_second_scans() {
+        let (dir, storage) = index_fixture("note_stamp", 5);
+        for id in ["scan_a", "scan_b"] {
+            storage
+                .save_scan(&scan(id, vec![("os_info", result(true, "original"))]))
+                .unwrap();
+        }
+        let mut case = ScanStorage::original_case(storage.load_scan("scan_a").unwrap());
+        case.note = "persisted".into();
+        storage.update_case(case).unwrap();
+        let index = storage
+            .encrypted_storage
+            .load_internal::<Vec<IndexedScan>>(SUMMARY_INDEX_ID)
+            .unwrap();
+        assert_eq!(index[1].summary.id, "scan_a");
+        assert!(index[1].stamp.is_some());
+        assert_eq!(index[1].stamp, storage.file_stamp("scan_a"));
+        let lock = hold_exclusively(&dir.join("scan_a.enc"));
+        let listed = storage.inventory().unwrap();
+        assert_eq!(listed.unreadable, 0);
+        assert_eq!(listed.summaries[1].id, "scan_a");
+        drop(lock);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn index_fixture(label: &str, limit: u32) -> (PathBuf, ScanStorage) {

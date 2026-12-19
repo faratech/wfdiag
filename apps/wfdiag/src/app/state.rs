@@ -257,6 +257,7 @@ pub(crate) const MONITOR_HISTORY_SAMPLES: usize = 60;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MonitorSample {
+    capture_id: u64,
     pub(crate) timestamp: i64,
     pub(crate) cpu: f64,
     pub(crate) memory: f64,
@@ -269,6 +270,7 @@ pub(crate) struct MonitorSample {
 impl MonitorSample {
     pub(crate) fn from_stats(stats: &SystemStats) -> Self {
         Self {
+            capture_id: stats.capture_id,
             timestamp: stats.timestamp,
             cpu: f64::from(stats.cpu_utilization),
             memory: f64::from(stats.memory_utilization),
@@ -304,7 +306,17 @@ impl MonitorHistory {
     }
 
     pub(crate) fn push_stats(&mut self, stats: &SystemStats) {
-        self.samples.push_back(MonitorSample::from_stats(stats));
+        let sample = MonitorSample::from_stats(stats);
+        if sample.capture_id != 0
+            && let Some(last) = self
+                .samples
+                .back_mut()
+                .filter(|s| s.capture_id == sample.capture_id)
+        {
+            *last = sample;
+            return;
+        }
+        self.samples.push_back(sample);
         while self.samples.len() > MONITOR_HISTORY_SAMPLES {
             self.samples.pop_front();
         }
@@ -334,6 +346,7 @@ impl MonitorHistory {
         let npu = [0.0; 5];
         let samples = (0..5)
             .map(|index| MonitorSample {
+                capture_id: 0,
                 timestamp: index as i64 * 15,
                 cpu: cpu[index],
                 memory: memory[index],
@@ -350,6 +363,23 @@ impl MonitorHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_disk_data_updates_one_point_and_two_captures_can_share_a_second() {
+        let mut history = MonitorHistory::default();
+        let mut stats = SystemStats {
+            capture_id: 12,
+            timestamp: 10,
+            ..SystemStats::default()
+        };
+        history.push_stats(&stats);
+        stats.storage_used_percent = 75.;
+        history.push_stats(&stats);
+        assert_eq!(history.series(MonitorMetric::Storage), vec![75.0]);
+        stats.capture_id += 1;
+        history.push_stats(&stats);
+        assert_eq!(history.samples.len(), 2);
+    }
 
     #[test]
     fn page_transition_classifies_every_process_exit_and_ignores_noops() {

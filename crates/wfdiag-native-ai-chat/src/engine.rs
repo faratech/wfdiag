@@ -89,6 +89,7 @@ pub trait ToolExecutor: Send + Sync {
 const SYSTEM_OVERHEAD_CHARS: usize = 96;
 const TOOL_OVERHEAD_CHARS: usize = 48;
 const MESSAGE_OVERHEAD_CHARS: usize = 64;
+pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 6_000;
 /// System share of a turn that carries no tool schema.
 const PLAIN_SYSTEM_CHARS: usize = 1_200;
 /// Another tool round costs a model request, so it is offered only while the
@@ -182,7 +183,9 @@ fn share_context(
 ) -> ContextPlan {
     let history = remaining * 2 / 5;
     let tool_data = remaining - history;
-    let tool_result = (tool_data / 3).clamp(800, 6_000).min(tool_data.max(1));
+    let tool_result = (tool_data / 3)
+        .clamp(800, MAX_TOOL_RESULT_CHARS)
+        .min(tool_data.max(1));
     ContextPlan {
         system_chars: system,
         schema_chars: schema,

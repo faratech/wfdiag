@@ -152,6 +152,17 @@ pub trait ChatTurnTools: Send + 'static {
         max_result_chars: usize,
     ) -> Box<dyn BoundedToolBackend>;
 
+    /// Hosts can use the question to prioritize readings inside a small tool
+    /// result. Backends without that capability keep their usual behavior.
+    fn backend_for_question(
+        &self,
+        evidence: &Self::Evidence,
+        _question: &str,
+        max_result_chars: usize,
+    ) -> Box<dyn BoundedToolBackend> {
+        self.backend(evidence, max_result_chars)
+    }
+
     /// Bounded evidence text for providers that cannot call tools.
     fn prompt_evidence(&self, evidence: &Self::Evidence) -> String;
 
@@ -818,13 +829,17 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         // cannot hold the fixed text; no tool runs in that case.
         let tool_result_chars =
             turn_plan(caps, &system, &specs).map_or(0, |plan| plan.tool_result_chars);
-        let bounded_executor =
-            BoundedToolExecutor::new(catalog, self.tools.backend(&evidence, tool_result_chars));
+        let bounded_executor = tools_enabled.then(|| {
+            BoundedToolExecutor::new(
+                catalog,
+                self.tools
+                    .backend_for_question(&evidence, &prompt, tool_result_chars),
+            )
+        });
         let no_tools = NoTools;
-        let tool_executor: &dyn ToolExecutor = if tools_enabled {
-            &bounded_executor
-        } else {
-            &no_tools
+        let tool_executor: &dyn ToolExecutor = match &bounded_executor {
+            Some(executor) => executor,
+            None => &no_tools,
         };
         let turn_message_start = self.messages.len();
         self.messages.push(ChatMessage::user(prompt));

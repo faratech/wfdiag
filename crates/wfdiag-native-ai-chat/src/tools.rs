@@ -116,45 +116,154 @@ pub fn scan_coverage(scan: Option<&ScanText<'_>>) -> ScanCoverage {
     }
 }
 
-/// Deterministic scan evidence: a machine-readable scope line followed by one
-/// line per task, ordered by task id so repeated turns are byte-identical.
+/// Default for hosts without a per-turn allowance. The tool backend supplies
+/// the actual (often smaller) result budget to the bounded formatter.
 #[must_use]
 pub fn scan_summary_text(overview: Option<&str>, scan: Option<&ScanText<'_>>) -> String {
-    let overview = overview.map_or_else(String::new, |overview| {
-        format!("SYSTEM OVERVIEW\n{overview}\n")
-    });
-    let Some(scan) = scan else {
-        return format!(
-            "{overview}SCAN_SCOPE kind=none state=empty selected=0 completed=0. No scan data is available yet."
+    bounded_scan_summary_text(overview, scan, crate::engine::MAX_TOOL_RESULT_CHARS, &[])
+}
+
+fn detail<'a>(row: &TaskResultText<'a>) -> &'a str {
+    if row.success {
+        row.output
+    } else {
+        row.error.unwrap_or("unknown error")
+    }
+}
+
+/// Keep a complete small summary byte-for-byte. For large scans, reserve
+/// coverage and task names first. Only read the visible prefix of a value,
+/// never build or count the entire inventory to keep a few thousand chars.
+#[must_use]
+pub fn bounded_scan_summary_text(
+    overview: Option<&str>,
+    scan: Option<&ScanText<'_>>,
+    limit: usize,
+    preferred: &[String],
+) -> String {
+    let mut text = if let Some(scan) = scan {
+        let kind = scan.kind.as_str();
+        let state = if scan.running { "running" } else { "complete" };
+        let collected = scan.results.iter().filter(|result| result.success).count();
+        let failures = scan.results.len().saturating_sub(collected);
+        let age = scan.age_minutes.map_or_else(
+            || "Scan age unavailable".into(),
+            |n| format!("Scan from {n} minute(s) ago"),
         );
+        format!(
+            "SCAN_SCOPE kind={kind} state={state} selected={} completed={}. {age} · {collected} collected, {failures} collection failures.",
+            scan.selected_tasks,
+            scan.results.len()
+        )
+    } else {
+        "SCAN_SCOPE kind=none state=empty selected=0 completed=0. No scan data is available yet."
+            .into()
     };
-    let kind = scan.kind.as_str();
-    let state = if scan.running { "running" } else { "complete" };
-    let collected = scan.results.iter().filter(|result| result.success).count();
-    let failures = scan.results.len().saturating_sub(collected);
-    let age = scan.age_minutes.map_or_else(
-        || "Scan age unavailable".into(),
-        |n| format!("Scan from {n} minute(s) ago"),
-    );
-    let mut lines = vec![format!(
-        "{overview}SCAN_SCOPE kind={kind} state={state} selected={} completed={}. {age} · {collected} collected, {failures} collection failures.",
-        scan.selected_tasks,
-        scan.results.len(),
-    )];
-    let mut results = scan.results.clone();
-    results.sort_by(|left, right| left.task_id.cmp(right.task_id));
-    lines.extend(results.into_iter().map(|result| {
-        if result.success {
-            format!("{}: COLLECTED — {}", result.task_id, result.output)
-        } else {
-            format!(
-                "{}: COLLECTION ERROR ({})",
-                result.task_id,
-                result.error.unwrap_or("unknown error")
-            )
+    let scope = text.chars().count();
+    if limit <= scope {
+        return text.chars().take(limit).collect();
+    }
+    let mut left = limit - scope;
+    if let Some(overview) = overview {
+        let prefix = "SYSTEM OVERVIEW\n";
+        let cost = prefix.len() + overview.len() + 1;
+        if cost <= left / 2 {
+            text = format!("{prefix}{overview}\n{text}");
+            left -= cost;
         }
-    }));
-    lines.join("\n")
+    }
+    let Some(scan) = scan else { return text };
+    let mut rows = scan.results.clone();
+    // This byte bound is conservative with multibyte values. It only decides
+    // whether the full, task-ordered rendering is cheap enough to try.
+    let fits = rows.iter().try_fold(left, |remaining, row| {
+        remaining.checked_sub(row.task_id.len() + detail(row).len() + 24)
+    });
+    if fits.is_some() {
+        use std::fmt::Write as _;
+        rows.sort_unstable_by_key(|r| r.task_id);
+        for row in &rows {
+            if row.success {
+                let _ = write!(text, "\n{}: COLLECTED — {}", row.task_id, row.output);
+            } else {
+                let _ = write!(
+                    text,
+                    "\n{}: COLLECTION ERROR ({})",
+                    row.task_id,
+                    detail(row)
+                );
+            }
+        }
+        return text;
+    }
+    append_summary_rows(&mut text, &mut rows, left, preferred);
+    text
+}
+
+fn append_summary_rows(
+    text: &mut String,
+    rows: &mut [TaskResultText<'_>],
+    left: usize,
+    preferred: &[String],
+) {
+    use std::fmt::Write as _;
+    rows.sort_unstable_by_key(|row| {
+        (
+            !preferred.iter().any(|id| id == row.task_id),
+            row.success,
+            detail(row).len(),
+            row.task_id,
+        )
+    });
+    let reserve = "\nOMITTED details=".len() + rows.len().to_string().len();
+    if left < reserve {
+        return;
+    }
+    let mut left = left - reserve;
+    let mut omitted = rows.len();
+    // Even at the smallest tool allowance a full catalog must leave
+    // room for the requested reading and the most useful error details.
+    let mut name_budget = left - (left / 3).min(512);
+    // Keep names and collection status visible even when an inventory would
+    // take the whole response. The compact list precedes all excerpts.
+    for (success, label) in [(false, "\nCOLLECTION ERROR"), (true, "\nCOLLECTED")] {
+        let mut prefix = label;
+        for row in rows.iter().filter(|r| r.success == success) {
+            let cost = prefix.len() + 1 + row.task_id.len();
+            if cost > name_budget {
+                continue;
+            }
+            let _ = write!(text, "{prefix} {}", row.task_id);
+            name_budget -= cost;
+            left -= cost;
+            prefix = ",";
+        }
+    }
+    for row in rows {
+        let prefix = row.task_id.len() + 3;
+        if left <= prefix {
+            continue;
+        }
+        let allowance = (left - prefix).min(512);
+        let raw = detail(row);
+        let mut chars = raw.chars();
+        let count = chars.by_ref().take(allowance).count();
+        let value = &raw[..raw.len() - chars.as_str().len()];
+        let truncated = value.len() < raw.len();
+        if truncated && count < 16 {
+            continue;
+        }
+        let _ = write!(text, "\n{}: ", row.task_id);
+        if truncated {
+            text.push_str(&value[..value.floor_char_boundary(value.len() - 1)]);
+            text.push('…');
+        } else {
+            text.push_str(value);
+            omitted -= 1;
+        }
+        left -= prefix + count;
+    }
+    let _ = write!(text, "\nOMITTED details={omitted}");
 }
 
 /// Severity as rendered into issue evidence.
@@ -508,6 +617,62 @@ mod tests {
             scan_summary_text(None, None),
             "SCAN_SCOPE kind=none state=empty selected=0 completed=0. No scan data is available yet."
         );
+    }
+
+    #[test]
+    fn oversized_summary_keeps_later_tasks_and_obeys_the_character_limit() {
+        let mut evidence = scan(ScanTextKind::Full, false);
+        let huge = "🪟".repeat(1_000_000);
+        evidence.results.extend([
+            TaskResultText {
+                task_id: "drivers_list",
+                success: true,
+                output: &huge,
+                error: None,
+            },
+            TaskResultText {
+                task_id: "logical_disk",
+                success: true,
+                output: "2.5% free",
+                error: None,
+            },
+            TaskResultText {
+                task_id: "net",
+                success: false,
+                output: "",
+                error: Some("offline"),
+            },
+        ]);
+        let preferred = ["logical_disk".to_owned()];
+        for limit in [0, 1, 64, 138, 180, 249, 256, 300, 500, 600, 2152, 6000] {
+            let text = bounded_scan_summary_text(None, Some(&evidence), limit, &preferred);
+            assert!(text.chars().count() <= limit);
+            if limit >= 300 {
+                assert!(text.contains("logical_disk: 2.5% free"));
+                assert!(text.contains("os_info") && text.contains("drivers_list"));
+                assert!(
+                    text.contains("offline") && text.contains("OMITTED details=1"),
+                    "{text}"
+                );
+            }
+        }
+        assert!(scan_summary_text(None, Some(&evidence)).len() < 6000);
+    }
+
+    #[test]
+    fn a_full_catalog_cannot_consume_the_allowance_for_the_requested_reading() {
+        let mut evidence = scan(ScanTextKind::Full, false);
+        let ids: Vec<_> = (0..52).map(|n| format!("collector_{n:02}")).collect();
+        evidence.results.extend(ids.iter().map(|id| TaskResultText {
+            task_id: id,
+            success: false,
+            output: "",
+            error: Some("Not available"),
+        }));
+        evidence.selected_tasks = evidence.results.len();
+        let summary = bounded_scan_summary_text(None, Some(&evidence), 800, &["os_info".into()]);
+        assert!(summary.contains("os_info: Windows 11"), "{summary}");
+        assert!(summary.contains("OMITTED") && summary.chars().count() <= 800);
     }
 
     #[test]

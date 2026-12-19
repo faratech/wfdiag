@@ -23,7 +23,7 @@ pub(crate) enum ExportMsg {
     EditForum,
     ForumField(wfdiag_native_export::sharing::forum::ForumEdit),
     PreviewForum,
-    Confirm(Option<wfdiag_native_export::path_policy::PackageReplacements>),
+    Confirm(Option<wfdiag_native_export::path_policy::ExportReplacements>),
     Dismiss,
     /// The off-UI-thread save picker answered (#140, #196). The epoch rejects
     /// an answer from a request the user has already superseded.

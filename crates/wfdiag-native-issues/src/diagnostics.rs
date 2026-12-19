@@ -39,6 +39,13 @@ impl CollectionStatus {
 }
 
 impl TaskResult {
+    /// History, comparisons and AI evidence need a usable observation.
+    /// The original success bit still records how the command completed.
+    #[must_use]
+    pub fn collected_for(&self, task_id: &str) -> bool {
+        self.status_for(task_id) == CollectionStatus::Succeeded
+    }
+
     /// Identify incomplete results even when the command itself succeeded.
     /// Successful empty lists can legitimately mean there are no entries.
     #[must_use]

@@ -118,6 +118,7 @@ impl From<&NativeSystemStats> for SystemStats {
             npu_memory_used_mb: value.npu_memory_used_mb,
             npu_memory_total_mb: value.npu_memory_total_mb,
             top_processes: value.top_processes.iter().map(Into::into).collect(),
+            capture_id: value.capture_id,
             timestamp: value.timestamp,
         }
     }

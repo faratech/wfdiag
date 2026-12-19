@@ -287,3 +287,46 @@ fn storage_never_runs_on_dispatch_or_drain_and_audits_flush_in_order() {
         ]
     );
 }
+
+#[test]
+fn manual_interest_upgrades_a_passive_decision_without_doubling_the_check() {
+    for recent in [false, true] {
+        let mocks = MockPorts::new();
+        mocks
+            .release_http
+            .set_release("v0.0.1", "https://example.invalid/test");
+        let mut h = boot_with("joined_update", mocks);
+        let now = wfdiag_app::EnvironmentPort::now_millis(&h.mocks.environment);
+        h.mocks
+            .update_throttle
+            .set_last_run(recent.then_some(now - 60_000));
+        let request = |reason| AppCommand::CheckForUpdates { reason };
+        assert!(
+            h.service
+                .dispatch(request(UpdateCheckReason::Startup))
+                .is_accepted()
+        );
+        assert!(
+            h.service
+                .dispatch(request(UpdateCheckReason::Manual))
+                .is_accepted()
+        );
+        assert!(
+            !h.service
+                .dispatch(request(UpdateCheckReason::Manual))
+                .is_accepted()
+        );
+        let events = h.pump_until(
+            |h, _| !h.service.snapshot().update.in_flight,
+            "manual update",
+        );
+        assert_eq!(h.mocks.release_http.requests().len(), 1);
+        assert_eq!(checked_outcome(&events), Some(UpdateOutcome::UpToDate));
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, AppEvent::Update(UpdateEvent::Throttled)))
+        );
+        h.shutdown(Duration::from_secs(2));
+    }
+}

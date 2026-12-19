@@ -296,6 +296,7 @@ impl AuthorizedRun {
 /// Proposal store, bounded run history, and live subscribers.
 #[derive(Default)]
 pub struct ActionRuntimeState {
+    closing: bool,
     broker: ActionBroker,
     runs: VecDeque<ActionRunRecord>,
     active_run_id: Option<String>,
@@ -359,6 +360,13 @@ impl ActionRuntimeState {
         approval: ActionApproval,
         approved_at_ms: u64,
     ) -> Result<AuthorizedRun, AuthorizationError> {
+        // The command thread can still have an approval queued when its
+        // owner closes. Never start a fresh run after teardown has begun.
+        if self.closing {
+            return Err(AuthorizationError::Rejected(
+                "The action worker is closing".into(),
+            ));
+        }
         // Reserve the one mutation slot before consuming the proposal. A
         // rejected concurrent approval therefore remains reviewable.
         if self.active_run_id.is_some() {
@@ -893,11 +901,15 @@ impl Drop for NativeActionRuntime {
         // which is what disconnects the execution worker's receive loop.
         // Without that disconnect the executor reaper would wait on a worker
         // that can never observe shutdown.
+        let active_run_id = {
+            let mut state = lock_state(&self.state);
+            state.closing = true;
+            state.active_run_id.clone()
+        };
         self.commands = None;
         // Best-effort cancellation of an in-flight run. A step already started
         // and flagged non-cancellable keeps running to completion, which is
         // exactly why the joins happen on a detached reaper rather than here.
-        let active_run_id = lock_state(&self.state).active_run_id.clone();
         if let Some(run_id) = active_run_id {
             // "Not found" and "cannot be stopped safely" are both fine here.
             let _ = lock_state(&self.state).cancel_run(&run_id);
@@ -1357,6 +1369,29 @@ mod tests {
         let after_cancel = lock_state(&state).cancel_run(&run_id).unwrap();
         assert_eq!(after_cancel.status, ActionRunStatus::Succeeded);
         assert_eq!(after_cancel.actions[0].status, ActionItemStatus::Succeeded);
+    }
+
+    #[test]
+    fn closing_the_command_worker_prevents_pending_approval_from_starting_a_run() {
+        let current = snapshot("scan-a", true);
+        let mut state = ActionRuntimeState::default();
+        let proposal = state
+            .broker
+            .prepare(request("flush_dns", None), &current, 1000)
+            .unwrap();
+        state.closing = true;
+        assert!(matches!(
+            state.authorize_run(
+                1,
+                &proposal.proposal_id,
+                &current,
+                ActionApproval::Reviewed,
+                1001
+            ),
+            Err(AuthorizationError::Rejected(_))
+        ));
+        assert!(state.active_run().is_none());
+        assert!(state.history().is_empty());
     }
 
     #[test]

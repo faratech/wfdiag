@@ -639,3 +639,66 @@ fn report_tracks_the_committed_temp_finding_and_refreshes_its_cache() {
     assert_eq!(h.mocks.ai.report.chat.requests().len(), 2);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn timeout_followed_by_an_inconclusive_image_result_never_claims_recovery() {
+    use wfdiag_app::ports::mock::{ScriptedExecutor, TaskScript};
+    use wfdiag_native_issues::{CollectionStatus, windows_image};
+    let mut mocks = support::ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&[windows_image::QUICK]);
+    let mut h = support::boot_ai_with("image_report", mocks);
+    let text = "Operation completed successfully.";
+    let (status, repairable, message) = windows_image::parse_health_output(text);
+    let unknown = serde_json::json!({
+        "check":"CheckHealth","raw_output":text,"status":status,"repairable":repairable,"message":message
+    });
+    script(&h, 2);
+    for result in [
+        TaskScript::failed("timeout"),
+        TaskScript::ok(unknown.to_string()),
+        TaskScript::ok(r#"{"status":"Healthy"}"#),
+    ] {
+        h.mocks.environment.advance(1000);
+        h.mocks.executor.script(windows_image::QUICK, result);
+        assert!(
+            h.service
+                .dispatch(AppCommand::StartScan {
+                    kind: wfdiag_native_diagnostics::ScanKind::Full
+                })
+                .is_accepted()
+        );
+        h.pump_until(
+            |h, _| {
+                h.service.snapshot().scan_overview.is_some()
+                    && !h.service.snapshot().scan_busy()
+                    && !h.service.snapshot().guidance.saving
+            },
+            "image scan",
+        );
+        let row = &h.service.snapshot().scan.results[0];
+        if !row.success {
+            continue;
+        }
+        let usable = row.status_for(windows_image::QUICK) == CollectionStatus::Succeeded;
+        assert!(
+            h.service
+                .dispatch(AppCommand::GenerateReport {
+                    force_refresh: true
+                })
+                .is_accepted()
+        );
+        h.pump_for("report", |e| {
+            matches!(e, AppEvent::Report(ReportEvent::Done { .. }))
+        });
+        let prompt = h.mocks.ai.report.chat.prompts().pop().unwrap();
+        assert_eq!(prompt.contains("change/recovered"), usable, "{prompt}");
+        if !usable {
+            assert!(
+                prompt.contains("1 inconclusive") && prompt.contains("change/unknown"),
+                "{prompt}"
+            );
+        }
+    }
+    assert_eq!(h.mocks.ai.report.chat.prompts().len(), 2);
+    h.shutdown(Duration::from_secs(2));
+}

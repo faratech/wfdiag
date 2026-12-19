@@ -928,7 +928,7 @@ pub(crate) fn history_header(palette: Palette, narrow: bool) -> View {
                 table_header("Timestamp", 0).foreground(palette.muted),
                 table_header("Label", 1).foreground(palette.muted),
                 right("Collected", 2),
-                right("Errors", 3),
+                right("Gaps", 3),
                 if narrow {
                     empty_view()
                 } else {
@@ -1084,7 +1084,7 @@ fn history_stats(palette: Palette, output_changed: usize, new_errors: usize, new
         .column_spacing(8.0)
         .children((
             history_stat(palette, "Output changed", output_changed, 0, palette.text),
-            history_stat(palette, "New errors", new_errors, 1, palette.err),
+            history_stat(palette, "New gaps", new_errors, 1, palette.err),
             history_stat(palette, "Newly collected", newly, 2, palette.ok),
         ))
         .into()
@@ -1316,10 +1316,10 @@ fn history_change_trailing(
     detail: Option<&HistoryTaskDiffProjection>,
 ) -> (String, Color) {
     match kind {
-        HistoryChangeKind::Regressed => ("now failing".to_string(), palette.err),
+        HistoryChangeKind::Regressed => ("not collected".to_string(), palette.err),
         HistoryChangeKind::Recovered => ("now collected".to_string(), palette.ok),
         HistoryChangeKind::Changed if !change.current_success => {
-            ("failure changed".into(), palette.warn)
+            ("still unverified".into(), palette.warn)
         }
         HistoryChangeKind::Changed => {
             let loaded = detail.and_then(|projection| projection.data.count);

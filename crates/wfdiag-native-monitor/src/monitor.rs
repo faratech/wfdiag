@@ -183,6 +183,11 @@ pub struct SystemStats {
     #[deprecated(note = "use SystemMonitor::list_processes for full process snapshots")]
     #[serde(skip)]
     pub all_processes: Vec<ProcessInfo>,
+    /// Process-local identity of the CPU/memory observation. Independent
+    /// caches can fill in more fields while this observation is still current.
+    /// Zero denotes a producer without capture IDs.
+    #[serde(skip)]
+    pub capture_id: u64,
     pub timestamp: i64,
 }
 
@@ -562,6 +567,7 @@ struct CachedNpuUtilization {
 struct FastStats {
     profile: MonitorProfile,
     captured_at: Instant,
+    capture_id: u64,
     // Report the time of the measurement, even when the next sampler is slow.
     timestamp: i64,
     cpu_utilization: f32,
@@ -588,6 +594,7 @@ struct FastStats {
 type NetworkBytes = HashMap<u64, (u64, u64)>;
 type ProcessCpuTimes = HashMap<u32, (u64, u64, Instant)>;
 
+static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
 const FAST_STATS_MIN_AGE: Duration = Duration::from_millis(750);
 pub const PROCESS_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -1182,6 +1189,7 @@ async fn collect_stats_optimized(
         npu_memory_total_mb: npu_memory_total as f64 / (1024.0 * 1024.0),
         top_processes: fast_stats.top_processes.clone(),
         all_processes: Vec::new(),
+        capture_id: fast_stats.capture_id,
         timestamp: fast_stats.timestamp,
     }
 }
@@ -1210,6 +1218,7 @@ fn compute_fast_stats(
     let (memory_total, memory_used, memory_available, swap_total, swap_used) = get_memory_info();
     // Record CPU/memory observation time before possibly slow adapter and
     // process enumeration. Re-emitting this cache entry cannot extend a spike.
+    let capture_id = NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed);
     let captured_at = Instant::now();
     let timestamp = unix_timestamp_secs();
 
@@ -1249,6 +1258,7 @@ fn compute_fast_stats(
     FastStats {
         profile,
         captured_at,
+        capture_id,
         timestamp,
         cpu_utilization,
         per_cpu_utilization,
@@ -1409,6 +1419,7 @@ impl FastStats {
         Self {
             profile,
             captured_at: Instant::now(),
+            capture_id: 0,
             timestamp: 0,
             cpu_utilization: 0.0,
             per_cpu_utilization: Vec::new(),
@@ -3256,6 +3267,7 @@ mod tests {
     #[test]
     fn stalled_refresh_reuses_the_capture_timestamp() {
         let mut frame = FastStats::placeholder(MonitorProfile::SystemOnly);
+        frame.capture_id = 25;
         frame.timestamp = 1_750_000_000;
         frame.captured_at = Instant::now()
             .checked_sub(Duration::from_secs(30))
@@ -3283,6 +3295,7 @@ mod tests {
                 &refreshing,
                 tick,
             ));
+            assert_eq!(sample.capture_id, 25);
             assert_eq!(sample.timestamp, 1_750_000_000);
         }
     }

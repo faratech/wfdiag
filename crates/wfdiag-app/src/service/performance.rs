@@ -149,12 +149,15 @@ impl AppService {
             queue.wake();
         });
         self.performance.context = None;
+        // A recording begun while the saved session is detached stays
+        // independent. The user can attach it after recovery.
         self.performance.session_id = self
             .snapshot
             .guidance
             .current
             .as_ref()
-            .map(|c| c.session_id.clone());
+            .filter(|_| self.case_edit_blocker().is_none())
+            .map(|case| case.session_id.clone());
         self.performance.active = Some(Active {
             request,
             recorder: Recorder::default(),
@@ -338,6 +341,7 @@ impl AppService {
             return;
         }
         self.performance.context = None;
+        let can_attach = self.case_edit_blocker().is_none();
         let view = &mut self.snapshot.monitor.performance;
         view.checking_events = false;
         let Some(report) = view.report.as_mut() else {
@@ -368,7 +372,8 @@ impl AppService {
         }
         // Finishing before the first usable sample must not overwrite the
         // last real recording stored in this session.
-        if view.samples > 0
+        if can_attach
+            && view.samples > 0
             && self
                 .snapshot
                 .guidance
@@ -418,6 +423,14 @@ impl AppService {
     }
 
     pub(super) fn discard_recording(&mut self) -> DispatchOutcome {
+        // Always allow a live recorder to stop. An attached report must
+        // remain available for retry until we can edit its saved session.
+        if self.performance.active.is_none()
+            && self.recording_may_be_attached()
+            && let Some(reason) = self.case_edit_blocker()
+        {
+            return DispatchOutcome::Rejected(reason);
+        }
         if self.performance.active.take().is_some() {
             self.release_recording();
         }

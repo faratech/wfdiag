@@ -182,7 +182,7 @@ impl WfdiagShell {
 
     pub(super) fn confirm_preview(
         &mut self,
-        replacements: Option<wfdiag_native_export::path_policy::PackageReplacements>,
+        replacements: Option<wfdiag_native_export::path_policy::ExportReplacements>,
         context: &ComponentContext<Self>,
     ) {
         if self.export.pending.is_some() {
@@ -222,10 +222,13 @@ impl ExportState {
         let target = review.target();
         let selection = &review.selection;
         let replacements = match &review.action {
+            PendingExportAction::SaveToFile { path } => path.replacements(),
             PendingExportAction::SupportPackage { paths } => paths.replacements(),
             _ => None,
         };
-        let confirm = if replacements.is_some() {
+        let confirm = if replacements.is_some() && matches!(target, Destination::File(_)) {
+            "Replace this file"
+        } else if replacements.is_some() {
             "Replace listed files and save"
         } else if review.reply() {
             "Copy forum update"
@@ -240,11 +243,20 @@ impl ExportState {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n");
-            rows.push(TextBlock::new()
-                .text(format!("Saving this package will replace the following files. Cancel to choose a different name.\n{paths}"))
-                .foreground(p.warn)
-                .text_wrapping(TextWrapping::Wrap)
-                .into());
+            let warning = if matches!(target, Destination::File(_)) {
+                "Saving will replace this file."
+            } else {
+                "Saving will replace the listed files."
+            };
+            rows.push(
+                TextBlock::new()
+                    .text(format!(
+                        "{warning} Cancel to choose a different name.\n{paths}"
+                    ))
+                    .foreground(p.warn)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
         }
         let profiles = [Privacy::Public, Privacy::Support, Privacy::Private]
             .into_iter()

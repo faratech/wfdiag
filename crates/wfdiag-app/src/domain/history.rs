@@ -221,7 +221,10 @@ pub fn build_scan_record(
             )
         })
         .collect();
-    let success_count = results.values().filter(|result| result.success).count();
+    let success_count = results
+        .iter()
+        .filter(|(id, result)| result.collected_for(id))
+        .count();
     let failure_count = results.len().saturating_sub(success_count);
     ScanRecord {
         case: None,

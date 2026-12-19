@@ -16,9 +16,9 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use wfdiag_native_ai_chat::tools::{
     FixText, FixTextTier, IssueText, IssueTextSeverity, IssueTextStatus, ScanText, ScanTextKind,
-    StageableIssue, StageableRemediation, TaskResultText, detected_issues_text,
-    request_full_scan_envelope, scan_coverage, scan_summary_text, stage_remediation_envelope,
-    tool_catalog,
+    StageableIssue, StageableRemediation, TaskResultText, bounded_scan_summary_text,
+    detected_issues_text, request_full_scan_envelope, scan_coverage, scan_summary_text,
+    stage_remediation_envelope, tool_catalog,
 };
 use wfdiag_native_ai_chat::{
     BoundedToolBackend, BoundedToolCatalog, BoundedToolOperation, ChatTurnTools, ScanCoverage,
@@ -69,7 +69,7 @@ pub struct ChatToolSnapshot {
     pub mode: EvidenceMode,
     /// Host identity, rendered for the model.
     pub system_overview: Option<String>,
-    /// The committed or in-flight scan.
+    /// A committed scan with a matching issue projection, when available.
     pub scan: Option<ChatScanSnapshot>,
     /// The current scan projected into history form, used only as the left
     /// side of a comparison. The history worker picks the right side.
@@ -78,7 +78,7 @@ pub struct ChatToolSnapshot {
     pub issues: Vec<Issue>,
     /// Stored scans, as a fallback when the history worker is unavailable.
     pub history: Vec<ScanSummary>,
-    /// The newest telemetry sample.
+    /// The newest sample when monitoring was active at turn capture.
     pub live_stats: Option<SystemStats>,
     /// The remediation catalog, for staging.
     pub remediations: Vec<RemediationSummary>,
@@ -97,6 +97,7 @@ pub struct ChatToolSnapshot {
 pub struct ChatToolPorts {
     diagnostics: Arc<dyn DiagnosticExecutor>,
     history: Option<Arc<NativeHistoryRuntime>>,
+    clock: Arc<dyn super::EnvironmentPort>,
 }
 
 impl std::fmt::Debug for ChatToolPorts {
@@ -119,7 +120,13 @@ impl ChatToolPorts {
         Self {
             diagnostics,
             history,
+            clock: Arc::new(super::SystemEnvironment),
         }
+    }
+
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn super::EnvironmentPort>) -> Self {
+        self.clock = clock;
+        self
     }
 }
 
@@ -133,6 +140,29 @@ impl AppChatTools {
     #[must_use]
     pub const fn new(ports: ChatToolPorts) -> Self {
         Self { ports }
+    }
+
+    fn relevant_sources(&self, evidence: &ChatToolSnapshot, question: &str) -> Vec<String> {
+        let Some(scan) = &evidence.scan else {
+            return Vec::new();
+        };
+        if let [only] = scan.results.as_slice() {
+            return vec![only.task_id.clone()];
+        }
+        let catalog = self.ports.diagnostics.available_tasks();
+        wfdiag_native_ai_report::evidence::relevant_diagnostics(
+            question,
+            catalog
+                .iter()
+                .filter(|task| scan.results.iter().any(|row| row.task_id == task.id))
+                .map(|task| {
+                    (
+                        task.id.as_str(),
+                        task.name.as_str(),
+                        task.description.as_str(),
+                    )
+                }),
+        )
     }
 }
 
@@ -162,7 +192,21 @@ impl ChatTurnTools for AppChatTools {
         evidence: &Self::Evidence,
         max_result_chars: usize,
     ) -> Box<dyn BoundedToolBackend> {
+        Box::new(AppChatToolBackend::new(
+            evidence.clone(),
+            self.ports.clone(),
+            max_result_chars,
+        ))
+    }
+
+    fn backend_for_question(
+        &self,
+        evidence: &Self::Evidence,
+        question: &str,
+        max_result_chars: usize,
+    ) -> Box<dyn BoundedToolBackend> {
         Box::new(AppChatToolBackend {
+            preferred: self.relevant_sources(evidence, question),
             snapshot: evidence.clone(),
             ports: self.ports.clone(),
             max_result_chars,
@@ -183,7 +227,12 @@ impl ChatTurnTools for AppChatTools {
         question: &str,
         max_chars: usize,
     ) -> String {
-        ondevice_evidence(evidence, question, max_chars)
+        ondevice_evidence(
+            evidence,
+            question,
+            max_chars,
+            &self.relevant_sources(evidence, question),
+        )
     }
 
     fn network_grounding_enabled(&self, evidence: &Self::Evidence) -> bool {
@@ -214,6 +263,7 @@ fn fits_tool_call(task_id: &str) -> bool {
 
 /// The read-only backend behind one turn's validated tool operations.
 pub struct AppChatToolBackend {
+    preferred: Vec<String>,
     snapshot: ChatToolSnapshot,
     ports: ChatToolPorts,
     max_result_chars: usize,
@@ -229,6 +279,7 @@ impl AppChatToolBackend {
         max_result_chars: usize,
     ) -> Self {
         Self {
+            preferred: Vec::new(),
             snapshot,
             ports,
             max_result_chars,
@@ -257,22 +308,26 @@ impl BoundedToolBackend for AppChatToolBackend {
                     // inside a blocking Windows call still finishes it.
                     let call = cancel.clone();
                     let permitted: ProbePermit = Arc::new(move || !call.is_cancelled());
-                    let execution = self
-                        .ports
-                        .diagnostics
-                        .execute_scoped(task_id.clone(), permitted, None);
+                    let execution =
+                        self.ports
+                            .diagnostics
+                            .execute_scoped(task_id.clone(), permitted, None);
                     let output = tokio::select! {
                         biased;
                         () = cancel.cancelled() => return Err("Diagnostic cancelled".to_string()),
                         output = execution => output,
                     };
-                    if output.success {
+                    if output.collected_for(&task_id) {
                         Ok(bounded_readable_text(&output.output, self.max_result_chars))
                     } else {
                         Err(truncate_output(
                             &format!(
                                 "Task {task_id} COLLECTION ERROR: {}",
-                                output.error.unwrap_or_else(|| "unknown error".to_string())
+                                output.error.as_deref().unwrap_or(if output.success {
+                                    "Inconclusive reading"
+                                } else {
+                                    "unknown error"
+                                })
                             ),
                             self.max_result_chars,
                         ))
@@ -285,10 +340,15 @@ impl BoundedToolBackend for AppChatToolBackend {
                         Err("Network grounding is disabled in Settings".to_string())
                     }
                 }
-                BoundedToolOperation::GetScanSummary => Ok(truncate_output(
-                    &snapshot_scan_summary_text(&self.snapshot),
-                    self.max_result_chars,
-                )),
+                BoundedToolOperation::GetScanSummary => {
+                    let scan = self.snapshot.scan.as_ref().map(scan_text);
+                    Ok(bounded_scan_summary_text(
+                        self.snapshot.system_overview.as_deref(),
+                        scan.as_ref(),
+                        self.max_result_chars,
+                        &self.preferred,
+                    ))
+                }
                 BoundedToolOperation::RequestFullScan { reason } => {
                     let scan = self.snapshot.scan.as_ref().map(scan_text);
                     request_full_scan_envelope(scan_coverage(scan.as_ref()), &reason)
@@ -300,19 +360,7 @@ impl BoundedToolBackend for AppChatToolBackend {
                 BoundedToolOperation::CompareWithPreviousScan => {
                     self.compare_with_previous_scan(&cancel).await
                 }
-                BoundedToolOperation::GetLiveStats => Ok(self
-                    .snapshot
-                    .live_stats
-                    .as_ref()
-                    .map_or_else(
-                        || "Monitoring is not running — live values unavailable. Suggest the user open the Monitor tab to start it.".to_string(),
-                        |stats| {
-                            truncate_output(
-                                &serde_json::to_string_pretty(stats).unwrap_or_default(),
-                                self.max_result_chars,
-                            )
-                        },
-                    )),
+                BoundedToolOperation::GetLiveStats => self.live_stats(),
                 BoundedToolOperation::ListRemediations => Ok(truncate_output(
                     &remediation_list_text(&self.snapshot.remediations),
                     self.max_result_chars,
@@ -334,6 +382,36 @@ impl BoundedToolBackend for AppChatToolBackend {
 }
 
 impl AppChatToolBackend {
+    fn live_stats(&self) -> Result<String, String> {
+        // Samples arrive once a second. Allow for scheduling and the
+        // independently updated slow counters, but never present a stalled
+        // monitor or a long-delayed tool call as a live observation.
+        const MAX_SAMPLE_AGE_SECS: i64 = 5;
+        let sample = self.snapshot.live_stats.as_ref().ok_or_else(|| {
+            "Live monitoring is paused or unavailable. There is no current reading.".to_owned()
+        })?;
+        let age = self
+            .ports
+            .clock
+            .now()
+            .secs
+            .checked_sub(sample.timestamp)
+            .filter(|age| (0..=MAX_SAMPLE_AGE_SECS).contains(age))
+            .ok_or_else(|| {
+                "The last monitor sample is stale. Current readings are unavailable.".to_owned()
+            })?;
+        let Ok(serde_json::Value::Object(values)) = serde_json::to_value(sample) else {
+            return Err("The latest monitor reading is unavailable.".to_owned());
+        };
+        let mut document = serde_json::Map::new();
+        document.insert("sample_age_seconds".into(), age.into());
+        document.extend(values);
+        Ok(truncate_output(
+            &serde_json::Value::Object(document).to_string(),
+            self.max_result_chars,
+        ))
+    }
+
     async fn compare_with_previous_scan(
         &self,
         cancel: &CancellationToken,
@@ -422,11 +500,17 @@ fn scan_text(scan: &ChatScanSnapshot) -> ScanText<'_> {
         results: scan
             .results
             .iter()
-            .map(|result| TaskResultText {
-                task_id: &result.task_id,
-                success: result.success,
-                output: &result.output,
-                error: result.error.as_deref(),
+            .map(|result| {
+                let success = result.collected_for(&result.task_id);
+                TaskResultText {
+                    task_id: &result.task_id,
+                    success,
+                    output: &result.output,
+                    error: result
+                        .error
+                        .as_deref()
+                        .or((!success && result.success).then_some("Inconclusive reading")),
+                }
             })
             .collect(),
     }
@@ -435,7 +519,12 @@ fn scan_text(scan: &ChatScanSnapshot) -> ScanText<'_> {
 /// Use the same prioritization and complete evidence records as scan
 /// reports. The question is already in the chat history, so include it only
 /// in selection and omit its JSON copy from the system evidence.
-fn ondevice_evidence(snapshot: &ChatToolSnapshot, question: &str, limit: usize) -> String {
+fn ondevice_evidence(
+    snapshot: &ChatToolSnapshot,
+    question: &str,
+    limit: usize,
+    preferred: &[String],
+) -> String {
     use wfdiag_native_ai_report::evidence::{
         EvidencePolicy, EvidenceRequest, build_compact_evidence,
     };
@@ -483,6 +572,7 @@ fn ondevice_evidence(snapshot: &ChatToolSnapshot, question: &str, limit: usize) 
         .saturating_sub(scope.chars().count() + 1)
         .saturating_add(question_cost + "EVIDENCE v1\nQUESTION_JSON \n".len());
     let mut policy = EvidencePolicy::compact(budget);
+    policy.include_collected_tasks = true;
     policy.max_record_chars = (limit / 5).clamp(72, 360);
     let packet = build_compact_evidence(
         EvidenceRequest {
@@ -493,7 +583,7 @@ fn ondevice_evidence(snapshot: &ChatToolSnapshot, question: &str, limit: usize) 
             results: &results,
             issues: &snapshot.issues,
             comparison: None,
-            preferred_source_ids: &[],
+            preferred_source_ids: preferred,
         },
         policy,
     );
@@ -726,14 +816,14 @@ mod windows_evidence_tests {
             ..Default::default()
         };
         for budget in [405, 4_680] {
-            let packet = ondevice_evidence(&snapshot, "Which disk is full?", budget);
+            let packet = ondevice_evidence(&snapshot, "Which disk is full?", budget, &[]);
             assert!(packet.starts_with("SCAN_SCOPE kind=quick"));
             assert!(packet.contains("Disk space critical 🪟"), "{packet}");
             assert!(packet.contains("finding-29"));
             assert!(packet.chars().count() <= budget);
             assert!(!packet.contains("QUESTION_JSON"));
         }
-        assert_eq!(ondevice_evidence(&snapshot, "question", 0), "");
+        assert_eq!(ondevice_evidence(&snapshot, "question", 0, &[]), "");
     }
 }
 

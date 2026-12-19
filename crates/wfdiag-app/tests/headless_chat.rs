@@ -934,3 +934,289 @@ fn a_failed_collector_is_a_failed_tool_for_the_model_and_the_display() {
     assert!(activity.model_output.is_none());
     h.shutdown(Duration::from_secs(2));
 }
+
+fn ask_without_tools(h: &mut support::Harness, prompt: &str) -> String {
+    h.mocks
+        .ai
+        .chat
+        .script(AIProvider::Ollama, vec![ScriptedTurn::text("Done")]);
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: prompt.into()
+            })
+            .is_accepted()
+    );
+    h.pump_for("answer", |ev| {
+        matches!(ev, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    let request = h.mocks.ai.chat.requests().pop().unwrap();
+    assert!(request.tools.is_empty());
+    request.system.unwrap()
+}
+
+#[test]
+fn the_only_targeted_reading_survives_without_a_keyword_match() {
+    use wfdiag_app::ports::mock::{ScriptedExecutor, TaskScript};
+    for (id, output, question, answer) in [
+        (
+            "power_status",
+            r#"[{"BatteryStatus":1,"EstimatedChargeRemaining":87}]"#,
+            "What is my battery percentage?",
+            "EstimatedChargeRemaining=87",
+        ),
+        (
+            "baseboard",
+            r#"[{"Manufacturer":"Example","Product":"Z500"}]"#,
+            "Which motherboard do I have?",
+            "Z500",
+        ),
+        (
+            "dxdiag",
+            r#"{"video_controllers":[{"Name":"Example GPU-X91"}]}"#,
+            "What graphics card do I have?",
+            "GPU-X91",
+        ),
+        (
+            "bios",
+            r#"[{"SMBIOSBIOSVersion":"BX17"}]"#,
+            "Tell me what this result means",
+            "BX17",
+        ),
+    ] {
+        let mut mocks = ai_mocks();
+        mocks.executor = ScriptedExecutor::with_tasks(&[id]);
+        mocks.executor.script(id, TaskScript::ok(output));
+        let mut h = boot_ai_with("only_reading", mocks);
+        assert!(
+            h.service
+                .dispatch(AppCommand::StartTargetedScan {
+                    task_ids: vec![id.into()]
+                })
+                .is_accepted()
+        );
+        h.pump_until(
+            |h, _| h.service.snapshot().scan_overview.is_some(),
+            "targeted scan",
+        );
+        let system = ask_without_tools(&mut h, question);
+        assert!(
+            system.contains(answer) && system.contains("OMITTED"),
+            "{system}"
+        );
+        h.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn general_chat_during_a_replacement_never_combines_two_scans() {
+    use wfdiag_app::ports::mock::{ScriptedExecutor, TaskScript};
+    use wfdiag_native_diagnostics::ScanKind;
+    let mut mocks = ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "os_info"]);
+    mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"2500"}]"#),
+    );
+    let mut h = boot_ai_with("mixed_scans", mocks);
+    h.commit_scan();
+    assert!(
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .any(|i| i.id == "low_disk_space" && i.detected)
+    );
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"85000"}]"#),
+    );
+    let _held = h.mocks.executor.hold("os_info");
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: ScanKind::Full
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| {
+            h.service
+                .snapshot()
+                .scan
+                .results
+                .iter()
+                .any(|r| r.output.contains("85000"))
+        },
+        "new disk reading",
+    );
+    let prompt = ask_without_tools(&mut h, "In general, how much free space does Windows need?");
+    h.mocks.executor.release();
+    assert!(prompt.contains("SCAN_SCOPE kind=none"));
+    assert!(!prompt.contains("85000") && !prompt.contains("2.50%"));
+    h.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some(),
+        "second scan",
+    );
+    let next = ask_without_tools(&mut h, "How full is my disk?");
+    assert!(next.contains("85000") && !next.contains("2.50%"));
+    h.shutdown(Duration::from_secs(2));
+}
+
+fn ask_tool(
+    h: &mut support::Harness,
+    tool: &str,
+    prompt: &str,
+) -> wfdiag_native_ai_chat::ChatMessage {
+    h.mocks.ai.chat.script(
+        AIProvider::CustomOpenAI,
+        vec![
+            ScriptedTurn::tool("source", tool, serde_json::json!({})),
+            ScriptedTurn::text("Done"),
+        ],
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: prompt.into()
+            })
+            .is_accepted()
+    );
+    h.pump_for("answer", |ev| {
+        matches!(ev, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    h.mocks
+        .ai
+        .chat
+        .requests()
+        .pop()
+        .unwrap()
+        .messages
+        .into_iter()
+        .rev()
+        .find(|m| m.tool_call_id.as_deref() == Some("source"))
+        .unwrap()
+}
+
+#[test]
+fn live_stats_require_active_sampling_and_a_recent_capture() {
+    use wfdiag_app::EnvironmentPort;
+    let mut h = boot_ai_with("live_freshness", support::tool_ai_mocks());
+    h.commit_scan();
+    let sample = wfdiag_ui_core::SystemStats {
+        timestamp: h.mocks.environment.now().secs,
+        cpu_utilization: 99.,
+        memory_total_gb: 16.,
+        memory_utilization: 40.,
+        ..Default::default()
+    };
+    assert!(h.mocks.monitor.publish(sample));
+    h.service.drain();
+    let ask = |h: &mut support::Harness| ask_tool(h, "get_live_stats", "How busy is my CPU now?");
+    let current = ask(&mut h);
+    assert!(!current.tool_result_is_error);
+    let json: serde_json::Value = serde_json::from_str(&current.content).unwrap();
+    assert_eq!(json["sample_age_seconds"], 0);
+    assert_eq!(json["cpu_utilization"], 99.);
+    h.service
+        .dispatch(AppCommand::SetMonitorDemand { active: false });
+    let paused = ask(&mut h);
+    assert!(paused.tool_result_is_error && paused.content.contains("paused"));
+    assert!(!paused.content.contains("99.0"));
+    assert!(h.mocks.monitor.control().is_paused());
+    h.mocks.environment.advance(3_600_000);
+    h.service
+        .dispatch(AppCommand::SetMonitorDemand { active: true });
+    let stale = ask(&mut h);
+    assert!(stale.tool_result_is_error && stale.content.contains("stale"));
+    assert!(!stale.content.contains("99.0"));
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn the_summary_tool_keeps_late_readings_beside_an_oversized_inventory() {
+    use wfdiag_app::ports::mock::{ScriptedExecutor, TaskScript};
+    let mut mocks = support::tool_ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["drivers_list", "logical_disk", "os_info"]);
+    mocks
+        .executor
+        .script("drivers_list", TaskScript::ok("🪟".repeat(50_000)));
+    mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"2500"}]"#),
+    );
+    mocks
+        .executor
+        .script("os_info", TaskScript::ok(r#"{"Caption":"Windows 11"}"#));
+    let mut h = boot_ai_with("summary_rows", mocks);
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartScan {
+                kind: wfdiag_native_diagnostics::ScanKind::Full
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some(),
+        "full scan",
+    );
+    let result = ask_tool(&mut h, "get_scan_summary", "How full is my C drive?");
+    assert!(!result.tool_result_is_error);
+    for part in [
+        "SCAN_SCOPE",
+        "drivers_list",
+        "logical_disk",
+        "2500",
+        "os_info",
+        "Windows 11",
+        "OMITTED details=1",
+    ] {
+        assert!(
+            result.content.contains(part),
+            "missing {part} in {}",
+            result.content
+        );
+    }
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn general_chat_waits_to_use_evidence_until_projection_and_recognizes_rollback() {
+    use wfdiag_app::ports::mock::TaskScript;
+    let mocks = ai_mocks();
+    mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"2500"}]"#),
+    );
+    let mut h = boot_ai_with("pending_chat_scan", mocks);
+    h.commit_scan();
+    assert!(h.service.dispatch(AppCommand::RefreshIssues).is_accepted());
+    let general = ask_without_tools(&mut h, "What does a low disk space warning mean?");
+    assert!(general.contains("SCAN_SCOPE kind=none"));
+    assert!(!general.contains("2.50%"));
+    h.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some(),
+        "refresh done",
+    );
+    let hold = h.mocks.executor.hold("logical_disk");
+    assert!(
+        h.service
+            .dispatch(AppCommand::StartTargetedScan {
+                task_ids: vec!["logical_disk".into()]
+            })
+            .is_accepted()
+    );
+    h.pump_until(|_, _| hold.try_recv().is_ok(), "rerun in progress");
+    assert!(h.service.dispatch(AppCommand::CancelScan).is_accepted());
+    h.pump_for("cancelled", |ev| {
+        matches!(ev, AppEvent::Scan(ScanEvent::CancelAcknowledged))
+    });
+    h.mocks.executor.release();
+    h.pump_until(
+        |h, _| h.service.snapshot().scan_overview.is_some() && !h.service.snapshot().scan_busy(),
+        "scan restored",
+    );
+    let restored = ask_without_tools(&mut h, "How full is my drive?");
+    assert!(restored.contains("2.50%") && restored.contains("low_disk_space"));
+    h.shutdown(Duration::from_secs(2));
+}

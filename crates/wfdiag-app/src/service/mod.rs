@@ -126,7 +126,7 @@ pub struct ShutdownReport {
     /// reapers, so they carry no `WorkerKind` record — exited inside their
     /// stop budget. `true` when no AI runtime was running.
     pub ai_stopped_within_budget: bool,
-    /// All queued audit entries reached the sink inside the executor budget.
+    /// Action outcomes were accounted for and all queued audit entries reached the sink.
     pub audit_drained: bool,
     /// How long teardown took.
     pub elapsed: Duration,
@@ -169,7 +169,8 @@ const UNREADABLE_SETTINGS_HISTORY_LIMIT: u32 = 500;
 
 /// The longest [`AppService::shutdown`] can take with `budget` per worker:
 /// five joined workers (issues, export, system, History, settings), the
-/// reply watcher and the scan executor each get `budget`, and the chat and
+/// reply watcher and the scan executor (including final action delivery)
+/// each get `budget`, and the chat and
 /// report runtimes get the fixed AI stop budget. A host that must finish
 /// inside a deadline (an elevated copy waiting to take over) checks this.
 #[must_use]
@@ -405,7 +406,9 @@ pub struct AppService {
     /// The last sign-in requirement announced, so a refresh that changes
     /// nothing does not re-raise a dismissed banner.
     last_sign_in_requirement: Option<SignInRequirement>,
-    update_request: Option<RequestId>,
+    // An explicit request can join a pending startup check. If the worker
+    // suppressed it, the explicit request is still owed one real check.
+    update_request: Option<(RequestId, UpdateCheckReason)>,
     process_page_request: Option<RequestId>,
     network_request_id: Option<RequestId>,
     process_detail_request: Option<RequestId>,
@@ -622,20 +625,16 @@ impl AppService {
         }
         // Don't acknowledge an edit to the temporary, annotation-free
         // view of a case while its previous contents are being recovered.
-        if (self.cases.recover.is_some()
-            || self.history_latest.contains_key(&HistoryRequest::Clear))
-            && matches!(
-                command,
-                AppCommand::UpdateCase { .. }
-                    | AppCommand::ChooseCaseDevice { .. }
-                    | AppCommand::RateRecheck { .. }
-                    | AppCommand::RecheckCase
-                    | AppCommand::AttachRecording
-            )
+        if matches!(
+            command,
+            AppCommand::UpdateCase { .. }
+                | AppCommand::ChooseCaseDevice { .. }
+                | AppCommand::RateRecheck { .. }
+                | AppCommand::RecheckCase
+                | AppCommand::AttachRecording
+        ) && let Some(reason) = self.case_edit_blocker()
         {
-            return DispatchOutcome::Rejected(RejectReason::Busy {
-                detail: "Wait for History to refresh before editing this session.".into(),
-            });
+            return DispatchOutcome::Rejected(reason);
         }
         if matches!(
             command,
@@ -1038,6 +1037,12 @@ impl AppService {
         self.ondevice_setup.cancel();
         self.ports.ai.chatgpt.cancel_generations();
         self.terminating = true;
+        // Finish the action inbox before closing either persistence worker.
+        // Charge the wait against the executor step, reserving at least
+        // half of that step for the resulting audit writes and teardown.
+        let actions_start = Instant::now();
+        let accounted = self.finish_actions_for_exit(budget / 2);
+        let executor_budget = budget.saturating_sub(actions_start.elapsed());
         let ai_stopped_within_budget = self.workers.stop_ai();
         for message in self.replies.drain_as_stopped() {
             self.apply_internal(message);
@@ -1045,9 +1050,9 @@ impl AppService {
         let workers = self.workers.stop(budget);
         let watcher_stopped = self.watcher.stop(budget);
         let executor_stop = Instant::now();
-        let audit_drained = self.audit_queue.flush(budget);
+        let audit_drained = self.audit_queue.flush(executor_budget) && accounted;
         if let Some(executor) = self.executor.take() {
-            executor.shutdown_timeout(budget.saturating_sub(executor_stop.elapsed()));
+            executor.shutdown_timeout(executor_budget.saturating_sub(executor_stop.elapsed()));
         }
         self.queue.push(AppEvent::Terminated);
         self.queue.wake();
@@ -1214,6 +1219,14 @@ impl AppService {
         connectivity_once: bool,
         omitted: Vec<String>,
     ) -> DispatchOutcome {
+        // A direct retry also updates the current case in place. Do not
+        // acknowledge a checkpoint that recovery would immediately replace.
+        if kind == ScanKind::Targeted
+            && self.snapshot.guidance.current.is_some()
+            && let Some(reason) = self.case_edit_blocker()
+        {
+            return DispatchOutcome::Rejected(reason);
+        }
         if self.action_pending.is_some() || self.verification.is_some() {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "Wait for the current action and its recheck to finish".to_string(),
@@ -1725,8 +1738,9 @@ impl AppService {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let token = verify.then(wfdiag_native_history::Verification::default);
-        match history.request_inventory_with_case(token.clone(), self.cases.recover.clone()) {
+        match history.request_inventory_with_case(token.clone(), self.recovery_target().cloned()) {
             Ok(reply) => {
+                self.set_case_recovery(crate::domain::cases::SessionRecovery::Reading);
                 self.history_verification = token;
                 self.snapshot.history.verification = if verify {
                     VerificationState::Reading
@@ -2126,6 +2140,7 @@ impl AppService {
 
     fn retire_history_views(&mut self) {
         self.retire_scan_reviews();
+        self.set_case_recovery(crate::domain::cases::SessionRecovery::NeedsRetry);
         // A read started before a destructive write may arrive after it, even
         // though operations on the worker itself are strictly serialized.
         // Its answer will be ignored, so the worker may skip it.
@@ -2754,7 +2769,11 @@ impl AppService {
     }
 
     fn check_for_updates(&mut self, reason: UpdateCheckReason) -> DispatchOutcome {
-        if self.snapshot.update.in_flight {
+        if let Some((_, interest)) = &mut self.update_request {
+            if reason == UpdateCheckReason::Manual && *interest == UpdateCheckReason::Startup {
+                *interest = UpdateCheckReason::Manual;
+                return DispatchOutcome::accepted();
+            }
             return DispatchOutcome::Ignored {
                 detail: "an update check is already running",
             };
@@ -2789,7 +2808,7 @@ impl AppService {
         match queued {
             Ok(reply) => {
                 self.snapshot.update.in_flight = true;
-                self.update_request = Some(request);
+                self.update_request = Some((request, reason));
                 self.replies
                     .register(WorkerKind::Update, request, reply, move |result| {
                         Internal::Update {
@@ -2984,13 +3003,22 @@ impl AppService {
                 self.finish_scan(session_id, Some(result));
             }
             Internal::Update { request, outcome } => {
-                if self.update_request != Some(request) {
+                let Some((_, interest)) = self.update_request.take_if(|(id, _)| *id == request)
+                else {
                     // A superseded or already-expired check.
                     return;
-                }
-                self.update_request = None;
+                };
                 self.snapshot.update.in_flight = false;
                 match outcome {
+                    Ok(None) if interest == UpdateCheckReason::Manual && !self.terminating => {
+                        if let DispatchOutcome::Rejected(reason) =
+                            self.check_for_updates(UpdateCheckReason::Manual)
+                        {
+                            self.queue.push(AppEvent::Update(UpdateEvent::Failed {
+                                error: reason.to_string(),
+                            }));
+                        }
+                    }
                     Ok(None) => self.queue.push(AppEvent::Update(UpdateEvent::Throttled)),
                     Ok(Some(outcome)) => {
                         self.snapshot.update.available = outcome.available().cloned();
@@ -3421,10 +3449,10 @@ impl AppService {
         let HistoryInventory {
             summaries: scans,
             unreadable,
-            survivor,
+            recovery,
         } = listing;
         self.cases.unlisted_saves = 0;
-        self.adopt_clear_survivor(survivor);
+        self.adopt_clear_survivor(recovery);
         if verified {
             self.snapshot.history.verification = VerificationState::Complete;
             self.clear_history_comparison();
@@ -3481,6 +3509,9 @@ impl AppService {
         }
         self.sync_history_loading();
         let token = if kind == HistoryRequest::List {
+            // Cancelling or failing a read leaves a retryable identity. A
+            // successful listing resolves it below, in this same drain.
+            self.set_case_recovery(crate::domain::cases::SessionRecovery::NeedsRetry);
             self.history_verification.take()
         } else {
             None
@@ -3587,14 +3618,7 @@ impl AppService {
         }
         let failure = self.snapshot.history.error.clone();
         self.retire_history_views();
-        let view = &self.snapshot.guidance;
-        let recover = view
-            .current
-            .as_ref()
-            .filter(|_| view.retained)
-            .map(|case| (case.session_id.clone(), case.at));
-        self.forget_cleared_cases();
-        self.cases.recover = recover;
+        self.start_case_recovery();
         // A listing the user asks for before this one answers replaces it,
         // and if this one is refused or fails, theirs is the first to be
         // applied. Either way that listing is the one that shows what
@@ -3602,7 +3626,6 @@ impl AppService {
         let _ = self.list_history(false);
         self.history_recovering.clone_from(&failure);
         self.snapshot.history.error = failure;
-        self.restore_cases();
     }
 
     /// One applied listing. The first one after a failed Clear shows what
@@ -3613,6 +3636,12 @@ impl AppService {
         let event = self.apply_history_listing(listing, verified);
         if failed_clear.is_some() {
             self.snapshot.history.error.clone_from(&failed_clear);
+            // Recent sessions read the same index. Wait for a successful
+            // listing so a locked index cannot leave a stale save error
+            // after the user retries. Verification already reloads them.
+            if !verified {
+                self.restore_cases();
+            }
         }
         // Its own field, so a later failure of another kind cannot be read
         // as the reason these scans remain. The next listing replaces it.
@@ -3676,19 +3705,21 @@ impl AppService {
         let terminated = receiver.is_terminated();
         for event in events {
             if let UiEvent::SystemStats(stats) = event {
-                // A refresh can return the previously captured frame. Never
-                // append that to a graph or a newly started recording twice.
-                if self
-                    .snapshot
-                    .monitor
-                    .latest
-                    .as_ref()
-                    .is_some_and(|last| last.timestamp == stats.timestamp)
-                {
+                // A cached CPU frame can acquire fresh drive and NPU data.
+                // Publish that improvement without counting another reading.
+                // For legacy producers only an identical frame is a duplicate.
+                let previous = self.snapshot.monitor.latest.as_ref();
+                if previous.is_some_and(|last| {
+                    last == &stats || (stats.capture_id != 0 && last.capture_id > stats.capture_id)
+                }) {
                     continue;
                 }
+                let cached = stats.capture_id != 0
+                    && previous.is_some_and(|last| last.capture_id == stats.capture_id);
                 self.snapshot.monitor.error = None;
-                self.accept_performance_sample(&stats);
+                if !cached {
+                    self.accept_performance_sample(&stats);
+                }
                 self.snapshot.monitor.latest = Some(stats.clone());
                 self.queue
                     .push(AppEvent::Monitor(MonitorEvent::Stats(Box::new(stats))));
@@ -4221,7 +4252,7 @@ impl AppService {
         if expired(&self.ollama_models_request) {
             self.ollama_models_request = None;
         }
-        if expired(&self.update_request) {
+        if expired(&self.update_request.map(|(request, _)| request)) {
             self.update_request = None;
             self.snapshot.update.in_flight = false;
         }
@@ -4418,7 +4449,7 @@ mod reply_timeout_tests {
         let accounts = service.requests.issue().unwrap();
         service.subscription_accounts_request = Some(accounts);
         let update = service.requests.issue().unwrap();
-        service.update_request = Some(update);
+        service.update_request = Some((update, UpdateCheckReason::Startup));
         service.snapshot.update.in_flight = true;
         let mut single_slot_ids = Vec::new();
         for held in [
@@ -4487,6 +4518,48 @@ mod pending_death_tests {
     fn started_service() -> AppService {
         let (service, _) = AppService::start(AppConfig::default(), AppPorts::mock()).unwrap();
         service
+    }
+
+    #[test]
+    fn an_unconfirmed_action_cannot_be_reported_as_a_clean_exit() {
+        use crate::ports::{AuditKind, mock::MockPorts};
+        let mocks = MockPorts::new();
+        let (mut app, _) = AppService::start(AppConfig::default(), mocks.to_ports()).unwrap();
+        assert!(
+            app.dispatch(AppCommand::PrepareRemediation {
+                remediation_id: "flush_dns".into(),
+                issue_id: None,
+            })
+            .is_accepted()
+        );
+        app.drain();
+        let proposal_id = app
+            .snapshot()
+            .actions
+            .review
+            .as_ref()
+            .unwrap()
+            .proposal_id
+            .clone();
+        assert!(
+            app.dispatch(AppCommand::ApproveAction {
+                proposal_id,
+                confirm_repair: false
+            })
+            .is_accepted()
+        );
+        // Simulate a disconnected execution worker with no terminal reply.
+        app.workers.action_events = None;
+        app.workers.action_runs = None;
+        let shutdown = app.shutdown(Duration::from_secs(2));
+        assert!(!shutdown.audit_drained && !shutdown.is_clean());
+        assert!(
+            mocks
+                .audit
+                .entries()
+                .iter()
+                .any(|entry| entry.kind == AuditKind::RunUnconfirmed)
+        );
     }
 
     #[test]

@@ -12,14 +12,14 @@
 //! the resolved folders to [`ExportPathPolicy::for_user_folders`] and every
 //! rule below is shared.
 //!
-//! Package delivery also checks that the files found at review time are
+//! File and package delivery also check that the files found at review time are
 //! still the ones the user chose to replace.
 
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -270,7 +270,7 @@ impl fmt::Display for ExportPathErrorKind {
                 formatter.write_str("a support package must be based on a JSON destination")
             }
             Self::PackageChanged => formatter.write_str(
-                "A support package destination changed or is unavailable. Review the files again.",
+                "The export destination changed or is unavailable. Review the files again.",
             ),
         }
     }
@@ -313,11 +313,12 @@ impl fmt::Display for ExportPathError {
 
 impl Error for ExportPathError {}
 
-/// Canonical, policy-validated destination selected by the user.
+/// The canonical destination and the version shown for replacement, if any.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedExportPath {
     path: PathBuf,
     format: ReportFormat,
+    replacements: Option<ExportReplacements>,
 }
 
 impl ValidatedExportPath {
@@ -336,19 +337,36 @@ impl ValidatedExportPath {
         self.path
     }
 
-    /// Re-check the destination against a freshly resolved policy immediately
-    /// before a write.
-    ///
-    /// The save picker performs the first check before report generation.
-    /// Revalidation narrows the same directory-junction/symlink replacement
-    /// window as Tauri's `save_results_to_file`, which validates again inside
-    /// every write command.
+    #[must_use]
+    pub const fn replacements(&self) -> Option<&ExportReplacements> {
+        self.replacements.as_ref()
+    }
+
+    /// # Errors
+    /// Refuse a changed file, a late collision, or a destination outside the policy.
+    pub fn revalidate_with(&self, policy: &ExportPathPolicy) -> Result<Self, ExportPathError> {
+        verify_destination(&self.path, self.format, policy, self.replacements())?;
+        Ok(self.clone())
+    }
+
+    /// Deliver the exact preview bytes on the file worker.
     ///
     /// # Errors
-    /// Returns [`ExportPathError`] when the destination no longer satisfies
-    /// the policy.
-    pub fn revalidate_with(&self, policy: &ExportPathPolicy) -> Result<Self, ExportPathError> {
-        validate_export_path_with_policy(&self.path, self.format, policy)
+    /// Refuse stale approvals, cancellation and any failed file operation.
+    pub fn write_report(
+        &self,
+        policy: &ExportPathPolicy,
+        approved: Option<&ExportReplacements>,
+        content: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        write_reviewed(
+            policy,
+            self.replacements(),
+            approved,
+            [(&self.path, self.format, content)],
+            cancelled,
+        )
     }
 }
 
@@ -359,24 +377,80 @@ pub struct ValidatedSupportPackagePaths {
     pub json: PathBuf,
     pub text: PathBuf,
     pub html: PathBuf,
-    replacements: Option<PackageReplacements>,
+    replacements: Option<ExportReplacements>,
 }
 
 /// Only the preview that listed these files can approve their replacement.
 #[derive(Clone, Debug)]
-pub struct PackageReplacements(Arc<[(PathBuf, FileStamp)]>);
+pub struct ExportReplacements(Arc<[(PathBuf, ReviewedFile)]>);
 
-impl PartialEq for PackageReplacements {
+#[derive(Debug)]
+struct ReviewedFile {
+    stamp: FileStamp,
+    content: u64,
+}
+
+impl ReviewedFile {
+    fn matches(&self, file: &mut fs::File) -> bool {
+        file.metadata()
+            .and_then(|m| FileStamp::read(&m))
+            .is_ok_and(|stamp| stamp == self.stamp)
+            && content_version(file, self.stamp.bytes).is_ok_and(|version| version == self.content)
+    }
+}
+
+// Modification times on removable drives may be too coarse to tell two
+// equal-length edits apart. Read in bounded chunks on the picker/file worker.
+fn content_version(file: &mut fs::File, bytes: u64) -> io::Result<u64> {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut version = DefaultHasher::new();
+    let mut buffer = [0_u8; 8192];
+    let mut left = bytes;
+    while left > 0 {
+        let len = usize::try_from(left.min(buffer.len() as u64)).unwrap_or(buffer.len());
+        file.read_exact(&mut buffer[..len])?;
+        version.write(&buffer[..len]);
+        left -= len as u64;
+    }
+    file.rewind()?;
+    Ok(version.finish())
+}
+
+/// The original name for support-package callers.
+pub type PackageReplacements = ExportReplacements;
+
+impl PartialEq for ExportReplacements {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
-impl Eq for PackageReplacements {}
+impl Eq for ExportReplacements {}
 
-impl PackageReplacements {
+impl ExportReplacements {
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.0.iter().map(|(path, _)| path.as_path())
+    }
+
+    fn expected(&self, path: &Path) -> Option<&ReviewedFile> {
+        self.0
+            .iter()
+            .find_map(|(p, stamp)| (p == path).then_some(stamp))
+    }
+
+    fn review<'a>(
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<Option<Self>, ExportPathError> {
+        let mut existing = Vec::new();
+        for path in paths {
+            if let Some(stamp) = file_stamp(path)? {
+                let content = fs::File::open(path)
+                    .and_then(|mut f| content_version(&mut f, stamp.bytes))
+                    .map_err(|_| ExportPathError::new(path, ExportPathErrorKind::PackageChanged))?;
+                existing.push((path.to_owned(), ReviewedFile { stamp, content }));
+            }
+        }
+        Ok((!existing.is_empty()).then(|| Self(existing.into())))
     }
 }
 
@@ -400,7 +474,7 @@ impl FileStamp {
     }
 }
 
-fn package_stamp(path: &Path) -> Result<Option<FileStamp>, ExportPathError> {
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>, ExportPathError> {
     let changed = || ExportPathError::new(path, ExportPathErrorKind::PackageChanged);
     match fs::symlink_metadata(path) {
         Ok(metadata) => FileStamp::read(&metadata).map(Some).map_err(|_| changed()),
@@ -409,9 +483,138 @@ fn package_stamp(path: &Path) -> Result<Option<FileStamp>, ExportPathError> {
     }
 }
 
+fn check_destination<'a>(
+    path: &Path,
+    format: ReportFormat,
+    policy: &ExportPathPolicy,
+    reviewed: Option<&'a ExportReplacements>,
+) -> Result<Option<&'a ReviewedFile>, ExportPathError> {
+    let current =
+        validate_report_path_with_policy(path, ExportExtensionRule::Format(format), policy)?;
+    let expected = reviewed.and_then(|review| review.expected(path));
+    if current != path || file_stamp(path)?.as_ref() != expected.map(|file| &file.stamp) {
+        return Err(ExportPathError::new(
+            path,
+            ExportPathErrorKind::PackageChanged,
+        ));
+    }
+    Ok(expected)
+}
+
+// Public preflight checks contents as well as the path. Delivery performs
+// this check on the actual writable handle, which stays open until completion.
+fn verify_destination(
+    path: &Path,
+    format: ReportFormat,
+    policy: &ExportPathPolicy,
+    reviewed: Option<&ExportReplacements>,
+) -> Result<(), ExportPathError> {
+    if let Some(expected) = check_destination(path, format, policy, reviewed)?
+        && !fs::File::open(path).is_ok_and(|mut file| expected.matches(&mut file))
+    {
+        return Err(ExportPathError::new(
+            path,
+            ExportPathErrorKind::PackageChanged,
+        ));
+    }
+    Ok(())
+}
+
+// Keep only the prefix a failed write could damage. The rest of the old
+// file stays intact until all new bytes have been written successfully.
+fn replace_contents(
+    file: &mut fs::File,
+    stamp: &FileStamp,
+    content: &[u8],
+    write: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut original = vec![
+        0;
+        content
+            .len()
+            .min(usize::try_from(stamp.bytes).unwrap_or(usize::MAX))
+    ];
+    file.read_exact(&mut original)?;
+    file.rewind()?;
+    if FileStamp::read(&file.metadata()?)? != *stamp {
+        return Err(io::Error::other(
+            ExportPathErrorKind::PackageChanged.to_string(),
+        ));
+    }
+    if let Err(error) = write(file, content)
+        .and_then(|()| file.sync_data())
+        .and_then(|()| file.set_len(content.len() as u64))
+    {
+        file.rewind()
+            .and_then(|()| file.write_all(&original))
+            .and_then(|()| file.set_len(stamp.bytes))
+            .map_err(|restore| {
+                io::Error::other(format!(
+                    "{error}. Could not restore the original file. {restore}"
+                ))
+            })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_reviewed<const N: usize>(
+    policy: &ExportPathPolicy,
+    reviewed: Option<&ExportReplacements>,
+    approved: Option<&ExportReplacements>,
+    documents: [(&Path, ReportFormat, &str); N],
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    if reviewed != approved {
+        return Err("Review which files will be replaced before saving.".into());
+    }
+    // Open every replacement without truncation before creating any sibling.
+    // On Windows keep other writers and renames out until delivery finishes.
+    let mut opened = Vec::with_capacity(N);
+    for (path, format, body) in documents {
+        if cancelled() {
+            return Err("Export cancelled.".into());
+        }
+        let expected =
+            check_destination(path, format, policy, reviewed).map_err(|e| e.to_string())?;
+        let existing = if let Some(revision) = expected {
+            let mut options = fs::OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(1); // FILE_SHARE_READ
+            }
+            let mut file = options
+                .open(path)
+                .map_err(|e| format!("Could not open {}. {e}", path.display()))?;
+            if !revision.matches(&mut file) {
+                return Err(ExportPathErrorKind::PackageChanged.to_string());
+            }
+            Some((file, &revision.stamp))
+        } else {
+            None
+        };
+        opened.push((path, format, existing, body.as_bytes()));
+    }
+    opened.sort_by_key(|(_, _, file, _)| file.is_some());
+    for (path, format, existing, body) in opened {
+        if cancelled() {
+            return Err("Export cancelled.".into());
+        }
+        check_destination(path, format, policy, reviewed).map_err(|e| e.to_string())?;
+        match existing {
+            Some((mut file, stamp)) => replace_contents(&mut file, stamp, body, Write::write_all),
+            None => fs::File::create_new(path).and_then(|mut f| f.write_all(body)),
+        }
+        .map_err(|e| format!("Could not write {}. {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 impl ValidatedSupportPackagePaths {
     #[must_use]
-    pub const fn replacements(&self) -> Option<&PackageReplacements> {
+    pub const fn replacements(&self) -> Option<&ExportReplacements> {
         self.replacements.as_ref()
     }
 
@@ -423,102 +626,35 @@ impl ValidatedSupportPackagePaths {
         ]
     }
 
-    fn expected(&self, path: &Path) -> Option<&FileStamp> {
-        self.replacements
-            .as_ref()?
-            .0
-            .iter()
-            .find_map(|(p, stamp)| (p == path).then_some(stamp))
-    }
-
-    fn check(
-        &self,
-        path: &Path,
-        format: ReportFormat,
-        policy: &ExportPathPolicy,
-    ) -> Result<(), ExportPathError> {
-        let current = validate_export_path_with_policy(path, format, policy)?;
-        if current.as_path() != path || package_stamp(path)?.as_ref() != self.expected(path) {
-            return Err(ExportPathError::new(
-                path,
-                ExportPathErrorKind::PackageChanged,
-            ));
-        }
-        Ok(())
-    }
-
-    /// Re-check all three sibling destinations immediately before delivery.
-    /// Each file is subsequently checked again just before its own write.
-    ///
     /// # Errors
-    /// Returns [`ExportPathError`] for the first sibling that no longer
-    /// satisfies the policy.
+    /// Refuse changes to any of the three sibling destinations.
     pub fn revalidate_with(&self, policy: &ExportPathPolicy) -> Result<Self, ExportPathError> {
         for (path, format) in self.destinations() {
-            self.check(path, format, policy)?;
+            verify_destination(path, format, policy, self.replacements())?;
         }
         Ok(self.clone())
     }
 
-    /// Deliver the three previewed documents on the host's file worker.
-    ///
     /// # Errors
-    /// Reject unapproved replacements, changed destinations, cancellation
-    /// and file errors. A file created after the review is never truncated.
+    /// Refuse stale approvals, cancellation and any failed file operation.
     pub fn write_package(
         &self,
         policy: &ExportPathPolicy,
-        approved: Option<&PackageReplacements>,
+        approved: Option<&ExportReplacements>,
         payload: &crate::SupportPackagePayload,
         cancelled: impl Fn() -> bool,
     ) -> Result<(), String> {
-        if self.replacements() != approved {
-            return Err("Review which files will be replaced before saving.".into());
-        }
-        self.revalidate_with(policy).map_err(|e| e.to_string())?;
-        let documents = [&payload.json, &payload.text, &payload.html];
-        // Check every existing handle without truncating it. Create new
-        // names only at delivery, before replacing anything, so a late
-        // collision or cancellation cannot leave empty reservations behind.
-        let mut opened = Vec::new();
-        for ((path, format), body) in self.destinations().into_iter().zip(documents) {
-            let existing = if let Some(expected) = self.expected(path) {
-                let handle = fs::OpenOptions::new()
-                    .write(true)
-                    .open(path)
-                    .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
-                if handle
-                    .metadata()
-                    .and_then(|m| FileStamp::read(&m))
-                    .as_ref()
-                    .ok()
-                    != Some(expected)
-                {
-                    return Err(ExportPathErrorKind::PackageChanged.to_string());
-                }
-                Some(handle)
-            } else {
-                None
-            };
-            opened.push((path, format, existing, body));
-        }
-        opened.sort_by_key(|(_, _, file, _)| file.is_some());
-        for (path, format, existing, body) in opened {
-            if cancelled() {
-                return Err("Support package cancelled.".into());
-            }
-            self.check(path, format, policy)
-                .map_err(|e| e.to_string())?;
-            let mut file = match existing {
-                Some(file) => file,
-                None => fs::File::create_new(path)
-                    .map_err(|e| format!("Could not create {}: {e}", path.display()))?,
-            };
-            file.write_all(body.as_bytes())
-                .and_then(|()| file.set_len(body.len() as u64))
-                .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-        }
-        Ok(())
+        write_reviewed(
+            policy,
+            self.replacements(),
+            approved,
+            [
+                (&self.json, ReportFormat::Json, &payload.json),
+                (&self.text, ReportFormat::Text, &payload.text),
+                (&self.html, ReportFormat::Html, &payload.html),
+            ],
+            cancelled,
+        )
     }
 }
 
@@ -896,7 +1032,12 @@ pub fn validate_export_path_with_policy(
     policy: &ExportPathPolicy,
 ) -> Result<ValidatedExportPath, ExportPathError> {
     let path = validate_report_path_with_policy(path, ExportExtensionRule::Format(format), policy)?;
-    Ok(ValidatedExportPath { path, format })
+    let replacements = ExportReplacements::review([path.as_path()])?;
+    Ok(ValidatedExportPath {
+        path,
+        format,
+        replacements,
+    })
 }
 
 /// Derive and validate the three support-package siblings of a selected JSON
@@ -935,13 +1076,7 @@ pub fn validate_support_package_paths_with_policy(
         )?,
         replacements: None,
     };
-    let mut existing = Vec::new();
-    for (path, _) in paths.destinations() {
-        if let Some(stamp) = package_stamp(path)? {
-            existing.push((path.to_owned(), stamp));
-        }
-    }
-    paths.replacements = (!existing.is_empty()).then(|| PackageReplacements(existing.into()));
+    paths.replacements = ExportReplacements::review(paths.destinations().map(|(path, _)| path))?;
     Ok(paths)
 }
 
@@ -1199,6 +1334,98 @@ mod tests {
         assert!(safe_report_filename("../report.txt").is_err());
         assert!(safe_report_filename("nested/report.txt").is_err());
         assert!(safe_report_filename("report.exe").is_err());
+    }
+
+    #[test]
+    fn file_delivery_is_bound_to_the_exact_review_in_every_format() {
+        let root = scratch("single-review");
+        let policy = policy(&root, None);
+        for format in [ReportFormat::Text, ReportFormat::Html, ReportFormat::Json] {
+            let path = root.join(format!("report.{}", export_filter_spec(format).extension));
+            let select = || validate_export_path_with_policy(&path, format, &policy).unwrap();
+            let fresh = select();
+            assert!(fresh.replacements().is_none());
+            assert!(
+                fresh
+                    .write_report(&policy, None, "content", || true)
+                    .is_err()
+            );
+            assert!(!path.exists());
+            fs::write(&path, "late").unwrap();
+            assert!(
+                fresh
+                    .write_report(&policy, None, "content", || false)
+                    .is_err()
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), "late");
+
+            let existing = select();
+            let approved = existing.replacements();
+            assert!(
+                existing
+                    .write_report(&policy, None, "no", || false)
+                    .is_err()
+            );
+            assert!(
+                select()
+                    .write_report(&policy, approved, "no", || false)
+                    .is_err()
+            );
+            let previous = fs::metadata(&path).unwrap().modified().unwrap();
+            fs::write(&path, "edit").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(previous)
+                .unwrap();
+            assert!(existing.revalidate_with(&policy).is_err());
+            assert!(
+                existing
+                    .write_report(&policy, approved, "no", || false)
+                    .is_err()
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), "edit");
+            let next = select();
+            next.write_report(&policy, next.replacements(), "ok", || false)
+                .unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "ok");
+            let removed = select();
+            fs::remove_file(&path).unwrap();
+            assert!(
+                removed
+                    .write_report(&policy, removed.replacements(), "no", || false)
+                    .is_err()
+            );
+            assert!(!path.exists());
+            select()
+                .write_report(&policy, None, "new", || false)
+                .unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_partial_replacement_write_restores_the_old_contents_and_length() {
+        let root = scratch("restore-file");
+        let path = root.join("report.txt");
+        for original in ["short", "a longer original file with a tail"] {
+            fs::write(&path, original).unwrap();
+            let stamp = file_stamp(&path).unwrap().unwrap();
+            let mut file = fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let result = replace_contents(&mut file, &stamp, b"new report", |file, bytes| {
+                file.write_all(&bytes[..8])?;
+                Err(io::Error::other("write interrupted"))
+            });
+            assert!(result.is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

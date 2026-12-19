@@ -308,7 +308,8 @@ impl AppWorkers {
         let chat_tools = ChatToolPorts::new(
             Arc::clone(&ports.diagnostics),
             history.as_ref().map(Arc::clone),
-        );
+        )
+        .with_clock(Arc::clone(&ports.environment));
         let (chat, chat_events) = match NativeChatRuntime::start(
             SharedChatResolver(Arc::clone(&ports.ai.chat_resolver)),
             AppChatTools::new(chat_tools),

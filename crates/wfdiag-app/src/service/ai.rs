@@ -1100,41 +1100,41 @@ impl AppService {
             identity.os_version,
             if identity.is_admin { "yes" } else { "no" }
         ));
-        let scan = self.scan.snapshot();
-        let session_id = scan.effective_session_id();
-        let selected_tasks = if scan.task_ids.is_empty() {
-            scan.results
-                .iter()
-                .map(|result| result.task_id.clone())
-                .collect()
-        } else {
-            scan.task_ids.clone()
-        };
-        let running = self.snapshot.scan_busy();
-        let chat_scan = session_id.as_ref().map(|session_id| ChatScanSnapshot {
-            session_id: session_id.clone(),
-            age_minutes: scan.captured_at.and_then(|at| {
-                let seconds = self.ports.environment.now().secs.checked_sub(at.secs)?;
-                u64::try_from(seconds).ok().map(|elapsed| elapsed / 60)
-            }),
-            scan_kind: scan
-                .scan_kind
-                .unwrap_or(wfdiag_native_diagnostics::ScanKind::Targeted),
-            selected_tasks,
-            results: scan.results.clone(),
-            running,
+        // A general question can arrive while a replacement is streaming
+        // or its issues are still pending. Never pair those rows with the
+        // previous verdicts. A general turn needs no scan in that window.
+        let committed = self
+            .findings_current()
+            .then(|| self.scan.committed_snapshot());
+        let chat_scan = committed.and_then(|scan| {
+            Some(ChatScanSnapshot {
+                session_id: scan.effective_session_id()?,
+                age_minutes: scan.captured_at.and_then(|at| {
+                    let seconds = self.ports.environment.now().secs.checked_sub(at.secs)?;
+                    u64::try_from(seconds).ok().map(|elapsed| elapsed / 60)
+                }),
+                scan_kind: scan
+                    .scan_kind
+                    .unwrap_or(wfdiag_native_diagnostics::ScanKind::Targeted),
+                selected_tasks: if scan.task_ids.is_empty() {
+                    scan.results.iter().map(|row| row.task_id.clone()).collect()
+                } else {
+                    scan.task_ids.clone()
+                },
+                results: scan.results.clone(),
+                running: false,
+            })
         });
-        let current_history_scan = session_id.as_ref().and_then(|session_id| {
+        let current_history_scan = committed.and_then(|scan| {
             let captured_at = scan.captured_at?;
-            (!scan.results.is_empty() && !running).then(|| {
+            let session = chat_scan.as_ref()?;
+            (!scan.results.is_empty()).then(|| {
                 build_scan_record(
-                    session_id.clone(),
+                    session.session_id.clone(),
                     &identity,
                     &scan.results,
                     scan.duration_ms,
-                    scan.scan_kind
-                        .map_or("Diagnostic Scan", scan_kind_history_tag)
-                        .to_string(),
+                    scan_kind_history_tag(session.scan_kind).to_string(),
                     captured_at,
                 )
             })
@@ -1144,9 +1144,19 @@ impl AppService {
             system_overview,
             scan: chat_scan,
             current_history_scan,
-            issues: self.snapshot.issues.clone(),
+            issues: committed.map_or_else(Vec::new, |_| self.snapshot.issues.clone()),
             history: self.snapshot.history.summaries.clone(),
-            live_stats: self.snapshot.monitor.latest.clone(),
+            live_stats: self
+                .snapshot
+                .monitor
+                .latest
+                .as_ref()
+                .filter(|_| {
+                    self.workers.monitor.is_some()
+                        && !self.snapshot.monitor.paused
+                        && self.sampling_permitted()
+                })
+                .cloned(),
             remediations: self.snapshot.remediations.clone(),
             network_grounding_enabled: self.snapshot.settings.network_grounding_enabled,
             network_tests_enabled: self.snapshot.settings.network_tests_enabled,
@@ -2082,6 +2092,9 @@ impl AppService {
     /// The user can switch it off at any time; the next step then ends the
     /// session instead of running another fix.
     fn automation_permitted(&self) -> bool {
+        if self.terminating {
+            return false;
+        }
         let settings = &self.snapshot.settings;
         match self.automation.origin {
             Some(SafeFixOrigin::User) => true,
@@ -2220,15 +2233,15 @@ impl AppService {
             self.automation.pending = false;
             self.automation.record_run(&execution.summary);
         }
-        let already_final = self
-            .snapshot
-            .actions
-            .history
-            .iter()
-            .any(|run| run.run_id == execution.summary.run_id);
         let run_id = execution.summary.run_id.clone();
-        if !already_final {
-            self.apply_run_summary(execution.summary);
+        self.apply_run_summary(execution.summary);
+        if self.terminating {
+            // No new checks or grants while closing. An action completing
+            // during teardown is recorded but its result has not been verified.
+            if automated {
+                self.automation.totals.not_rechecked += fixed_issue_ids.len();
+            }
+            return;
         }
         let refreshing = if !changed {
             false
@@ -2434,10 +2447,86 @@ impl AppService {
         }
     }
 
+    /// Drop the command handle first, keeping both receivers alive until
+    /// the last dispatched approval answers. The native handle requests
+    /// cancellation at a safe boundary. A proposal alone must never start work.
+    pub(super) fn finish_actions_for_exit(&mut self, budget: std::time::Duration) -> bool {
+        let start = Instant::now();
+        drop(self.workers.actions.take());
+        let events = self.workers.action_events.take();
+        let pending = self
+            .action_pending
+            .filter(|_| self.action_pending_review.is_some());
+        let mut accounted = pending.is_none();
+        if let (Some(request), Some(events)) = (pending, events) {
+            while let Ok(event) = events.recv_timeout(budget.saturating_sub(start.elapsed())) {
+                if event.request_id() != request.get() {
+                    continue;
+                }
+                accounted = true;
+                if let ActionWorkerEvent::Done { execution, .. } = event {
+                    self.finish_action_run(
+                        execution,
+                        self.automation.active() && self.automation.pending,
+                    );
+                }
+                break;
+            }
+        }
+        // Some terminal failures have only a run summary. Done and the
+        // stream can arrive in either order, including across the last drain.
+        if let Some(runs) = self.workers.action_runs.take() {
+            for event in runs.try_iter() {
+                self.apply_action_run(event);
+            }
+        }
+        let active = self.snapshot.actions.active_run.as_ref();
+        accounted &= active.is_none();
+        if !accounted {
+            self.audit(AuditKind::RunUnconfirmed, serde_json::json!({
+                "runId": active.map(|run| &run.run_id),
+                "proposalId": self.action_pending_review.as_ref().map(|review| &review.proposal.proposal_id),
+                "reason": "Exit before the final action result was available",
+            }));
+        }
+        if let Some(mut verification) = self.verification.take() {
+            verification.evidence_ready = false;
+            self.publish_verification(&verification);
+        }
+        self.finish_automation();
+        accounted
+    }
+
     pub(super) fn cancel_action(&mut self, run_id: &str) -> DispatchOutcome {
-        // Stop also ends an automatic session, even when the run itself has
-        // already finished or its current step cannot be interrupted.
-        if self.automation.active() {
+        // A late Stop can still end the current automation while its last
+        // result is being verified. It must not stop a different session.
+        if self.run_finished(run_id) {
+            let current = self.automation.active()
+                && self.snapshot.actions.history.first().is_some_and(|run| {
+                    run.run_id == run_id
+                        && (self.automation.runs > 0
+                            || self.action_pending_review.as_ref().is_some_and(|review| {
+                                review.proposal.proposal_id == run.proposal_id
+                            }))
+                });
+            return if current {
+                self.automation.stop_requested = true;
+                DispatchOutcome::accepted()
+            } else {
+                DispatchOutcome::Ignored {
+                    detail: "the action has already finished",
+                }
+            };
+        }
+        // A non-interruptible step still honors Stop at the next boundary.
+        if self.automation.active()
+            && self
+                .snapshot
+                .actions
+                .active_run
+                .as_ref()
+                .is_some_and(|run| run.run_id == run_id)
+        {
             self.automation.stop_requested = true;
         }
         let Some(runtime) = self.workers.actions.as_ref() else {
@@ -2448,6 +2537,9 @@ impl AppService {
         };
         match runtime.cancel(run_id) {
             Ok(summary) => {
+                if self.automation.active() {
+                    self.automation.stop_requested = true;
+                }
                 self.apply_run_summary(summary);
                 DispatchOutcome::accepted()
             }
@@ -2455,9 +2547,21 @@ impl AppService {
         }
     }
 
+    fn run_finished(&self, run_id: &str) -> bool {
+        self.snapshot
+            .actions
+            .history
+            .iter()
+            .any(|run| run.run_id == run_id && run.status.terminal())
+    }
+
     fn apply_run_summary(&mut self, summary: wfdiag_native_remediation::runtime::ActionRunSummary) {
-        let terminal = summary.status.terminal();
-        if terminal {
+        // The execution reply, progress stream and a racing Stop can all
+        // return the same final result. Publish and audit it exactly once.
+        if self.run_finished(&summary.run_id) {
+            return;
+        }
+        if summary.status.terminal() {
             self.snapshot
                 .actions
                 .history
@@ -3788,25 +3892,13 @@ impl AppService {
     }
 
     fn apply_action_run(&mut self, event: ActionRunEvent) {
-        let finished = self
+        let first = self
             .snapshot
             .actions
-            .history
-            .iter()
-            .any(|run| run.run_id == event.summary.run_id);
-        if finished {
-            // The Done reply can arrive before this stream. Publish and
-            // audit the terminal summary exactly once in either order.
-            return;
-        }
-        let first = !finished
-            && self
-                .snapshot
-                .actions
-                .active_run
-                .as_ref()
-                .is_none_or(|run| run.run_id != event.summary.run_id);
-        if first && !event.summary.status.terminal() {
+            .active_run
+            .as_ref()
+            .is_none_or(|run| run.run_id != event.summary.run_id);
+        if first && !event.summary.status.terminal() && !self.run_finished(&event.summary.run_id) {
             self.queue.push(AppEvent::Action(ActionEvent::Approved {
                 run_id: event.summary.run_id.clone(),
                 summary: Box::new(event.summary.clone()),

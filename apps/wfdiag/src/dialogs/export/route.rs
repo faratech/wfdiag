@@ -49,13 +49,12 @@ impl WfdiagShell {
                         ));
                     }
                     Err(error) => {
-                        self.export.error = Some(error);
-                        self.shell.status =
-                            "Failed to save the file. Please try a different location.".to_string();
+                        self.shell.status.clone_from(&error);
+                        self.export.error = Some(error.clone());
                         self.show_notice(NoticeRequest::new(
                             NoticeKind::Error,
                             "Export failed",
-                            "Failed to save the file. Please try a different location.",
+                            error,
                         ));
                     }
                 }

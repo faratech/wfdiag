@@ -3,20 +3,28 @@
 use super::{
     AppService, DispatchOutcome, Internal, RejectReason, RequestId, ScanKind, WorkerKind, flatten,
 };
-use crate::SnapshotChanges;
-use std::sync::Arc;
-use wfdiag_native_history::{KnownGood, ScanSummary};
-use wfdiag_native_issues::guidance::{Attempt, Case, Coverage, Insights, Outcome, issue_states};
+use crate::{SnapshotChanges, domain::cases::SessionRecovery};
+use std::sync::{Arc, Weak};
+use wfdiag_native_history::{CaseRecovery, KnownGood, ScanSummary, Timestamp};
+use wfdiag_native_issues::guidance::{
+    Attempt, Case, Coverage, Insights, Outcome, RecordingNote, issue_states,
+};
 use wfdiag_native_remediation::{
     RemediationTier, remediation::FixCompletionStatus, runtime::ActionExecution,
 };
+
+struct RecoveryTarget {
+    identity: (String, Timestamp),
+    // Only the exact report visible at the time of Clear can reattach.
+    recording: Option<Weak<RecordingNote>>,
+}
 
 #[derive(Default)]
 pub(super) struct CaseState {
     restore: Option<RequestId>,
     /// A failed clear may have left the open scan on disk. Only its exact
     /// stored session can re-enable writes to that record.
-    pub(super) recover: Option<(String, wfdiag_native_history::Timestamp)>,
+    recover: Option<RecoveryTarget>,
     /// Saves since the last listing, including ones made off the History page.
     pub(super) unlisted_saves: usize,
     pub(super) reference: Option<RequestId>,
@@ -299,13 +307,8 @@ impl AppService {
     }
 
     pub(super) fn forget_one_case(&mut self, id: &str) {
-        if self
-            .cases
-            .recover
-            .as_ref()
-            .is_some_and(|(key, _)| key == id)
-        {
-            self.cases.recover = None;
+        if self.recovery_target().is_some_and(|(key, _)| key == id) {
+            self.end_case_recovery();
         }
         self.cases.restore = None;
         if self.cases.awaiting_save.as_deref() == Some(id) {
@@ -423,27 +426,110 @@ impl AppService {
         self.queue.mark_changes(SnapshotChanges::HISTORY);
     }
 
-    pub(super) fn adopt_clear_survivor(&mut self, survivor: Option<Arc<Case>>) {
-        let Some((id, at)) = self.cases.recover.take() else {
+    pub(super) fn start_case_recovery(&mut self) {
+        let view = &self.snapshot.guidance;
+        let recording = &self.snapshot.monitor.performance;
+        // If Clear is retried before a successful listing, the temporary
+        // detached view cannot tell us whether the file actually survived.
+        let target = self.cases.recover.take().or_else(|| {
+            view.current
+                .as_ref()
+                .filter(|_| view.retained)
+                .map(|case| RecoveryTarget {
+                    identity: (case.session_id.clone(), case.at),
+                    recording: recording
+                        .report
+                        .as_ref()
+                        .filter(|_| recording.attached)
+                        .map(Arc::downgrade),
+                })
+        });
+        self.forget_cleared_cases();
+        self.cases.recover = target;
+        self.set_case_recovery(SessionRecovery::NeedsRetry);
+    }
+
+    pub(super) fn recovery_target(&self) -> Option<&(String, Timestamp)> {
+        self.cases.recover.as_ref().map(|r| &r.identity)
+    }
+
+    pub(super) fn set_case_recovery(&mut self, state: SessionRecovery) {
+        if self.cases.recover.is_some() {
+            self.snapshot.guidance.recovery = state;
+            self.queue.mark_changes(SnapshotChanges::HISTORY);
+        }
+    }
+
+    fn end_case_recovery(&mut self) {
+        self.cases.recover = None;
+        self.snapshot.guidance.recovery = SessionRecovery::Idle;
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
+    pub(super) fn case_edit_blocker(&self) -> Option<RejectReason> {
+        if self
+            .history_latest
+            .contains_key(&super::HistoryRequest::Clear)
+        {
+            return Some(RejectReason::Busy {
+                detail: "Wait for History to finish clearing before editing this session.".into(),
+            });
+        }
+        let state = self.snapshot.guidance.recovery;
+        let detail = state.message()?.to_owned();
+        Some(if state == SessionRecovery::NeedsRetry {
+            RejectReason::NotReady { detail }
+        } else {
+            RejectReason::Busy { detail }
+        })
+    }
+
+    pub(super) fn recording_may_be_attached(&self) -> bool {
+        let view = &self.snapshot.monitor.performance;
+        view.attached
+            || self
+                .cases
+                .recover
+                .as_ref()
+                .and_then(|target| target.recording.as_ref()?.upgrade())
+                .zip(view.report.as_ref())
+                .is_some_and(|(old, current)| Arc::ptr_eq(&old, current))
+    }
+
+    pub(super) fn adopt_clear_survivor(&mut self, recovery: CaseRecovery) {
+        let Some((id, at)) = self.recovery_target() else {
             return;
         };
+        let case = match recovery {
+            CaseRecovery::Unavailable => {
+                self.set_case_recovery(SessionRecovery::NeedsRetry);
+                return;
+            }
+            CaseRecovery::Recovered(case) if case.session_id == *id && case.at == *at => case,
+            CaseRecovery::Recovered(_) | CaseRecovery::NoMatch => {
+                self.end_case_recovery();
+                return;
+            }
+        };
+        let reattach = self.recording_may_be_attached();
+        self.end_case_recovery();
         let view = &mut self.snapshot.guidance;
-        let Some(case) = survivor.filter(|c| c.session_id == id && c.at == at) else {
-            return;
-        };
         if view.retained
             || !self.snapshot.settings.retain_history
             || self.scan.committed_private()
             || !view
                 .current
                 .as_ref()
-                .is_some_and(|c| c.session_id == id && c.at == at)
+                .is_some_and(|c| c.session_id == case.session_id && c.at == case.at)
         {
             return;
         }
         view.recommendation = case.recommendation(&self.snapshot.issues);
         let recording = &mut self.snapshot.monitor.performance;
-        if case.recording.is_some() && case.recording.as_ref() == recording.report.as_deref() {
+        if reattach
+            && case.recording.is_some()
+            && case.recording.as_ref() == recording.report.as_deref()
+        {
             recording.attached = true;
             self.queue.mark_changes(SnapshotChanges::MONITOR);
         }
@@ -455,7 +541,7 @@ impl AppService {
     }
 
     pub(super) fn begin_case(&mut self, id: &str, save: bool) {
-        self.cases.recover = None;
+        self.end_case_recovery();
         self.cases.continuing = self.cases.next_continuation.take();
         self.cases.declined = None;
         self.clear_recording_link();

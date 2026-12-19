@@ -345,7 +345,8 @@ pub enum AppCommand {
 
     // ---- system and updates -------------------------------------------
     /// Queue a release check. The worker may answer a startup request with
-    /// `UpdateEvent::Throttled` after reading the daily timestamp.
+    /// `UpdateEvent::Throttled` after reading the daily timestamp. A manual
+    /// request during this decision shares the check or runs if it was skipped.
     CheckForUpdates {
         /// Whether this is the passive startup check or a user request.
         reason: UpdateCheckReason,

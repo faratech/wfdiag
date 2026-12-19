@@ -241,6 +241,11 @@ pub struct SystemStats {
     pub npu_memory_used_mb: f64,
     pub npu_memory_total_mb: f64,
     pub top_processes: Vec<ProcessStats>,
+    /// Process-local identity of the CPU/memory observation. Independent
+    /// caches can fill in more fields while this observation is still current.
+    /// Zero denotes a producer without capture IDs.
+    #[serde(skip)]
+    pub capture_id: u64,
     pub timestamp: i64,
 }
 

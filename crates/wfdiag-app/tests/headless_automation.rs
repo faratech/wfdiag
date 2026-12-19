@@ -854,3 +854,61 @@ fn forgetting_history_during_a_resumed_check_cannot_enable_after_scan_fixes() {
     assert!(!h.service.snapshot().guidance.retained);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn closing_does_not_approve_a_waiting_proposal_or_start_a_verification() {
+    for approved in [false, true] {
+        let mut h = boot_with_findings("automation_exit", STALE_DEFENDER, HEALTHY_DISK);
+        let before = h.mocks.executor.executed();
+        assert!(h.service.dispatch(AppCommand::RunSafeFixes).is_accepted());
+        if approved {
+            // One drain handles Prepared and puts Done in the reply queue.
+            h.service.drain();
+        }
+        assert_eq!(h.mocks.ai.actions.executed().len(), usize::from(approved));
+        h.service.dispatch(AppCommand::Shutdown);
+        let result = h.service.shutdown(Duration::from_secs(2));
+        assert!(result.is_clean(), "{result:?}");
+        assert_eq!(h.mocks.ai.actions.executed().len(), usize::from(approved));
+        assert_eq!(h.mocks.executor.executed(), before);
+        let entries = h.mocks.audit.entries();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.kind == AuditKind::RunFinished)
+                .count(),
+            usize::from(approved)
+        );
+        assert_eq!(entries.last().unwrap().kind, AuditKind::SafeFixesFinished);
+    }
+}
+
+#[test]
+fn an_old_stop_does_not_cancel_a_new_session_or_audit_the_old_run_again() {
+    let mut h = boot_with_findings("stale_stop", STALE_DEFENDER, HEALTHY_DISK);
+    assert!(h.service.dispatch(AppCommand::RunSafeFixes).is_accepted());
+    h.pump_until(|_, events| finished(events).is_some(), "first session");
+    let run_id = h.service.snapshot().actions.history[0].run_id.clone();
+    h.mocks
+        .executor
+        .script("defender_health", TaskScript::ok(FRESH_DEFENDER));
+    assert!(h.service.dispatch(AppCommand::RunSafeFixes).is_accepted());
+    assert!(
+        !h.service
+            .dispatch(AppCommand::CancelAction { run_id })
+            .is_accepted()
+    );
+    h.pump_until(|_, events| finished(events).is_some(), "second session");
+    assert_eq!(h.mocks.ai.actions.executed().len(), 2);
+    assert!(h.service.exit_flush().run(Duration::from_secs(2)));
+    assert_eq!(
+        h.mocks
+            .audit
+            .entries()
+            .iter()
+            .filter(|e| e.kind == AuditKind::RunFinished)
+            .count(),
+        2
+    );
+    h.shutdown(Duration::from_secs(2));
+}

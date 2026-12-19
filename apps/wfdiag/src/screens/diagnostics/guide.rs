@@ -314,6 +314,19 @@ impl DiagnosticsScreen {
         {
             views.push(panel(p, follow_up_rows(p, offer, vc)));
         }
+        if let Some(message) = self.guidance.recovery.message() {
+            let mut rows = vec![text(p, message).foreground(p.warn).into()];
+            if self.guidance.recovery == wfdiag_app::domain::cases::SessionRecovery::NeedsRetry {
+                rows.push(button(
+                    p,
+                    "Retry session recovery",
+                    vc.message(Message::History(
+                        crate::screens::history::state::HistoryMsg::Refresh,
+                    )),
+                ));
+            }
+            views.push(panel(p, rows));
+        }
         if let Some(error) = &self.guidance.error {
             views.push(
                 text(p, format!("Session history unavailable · {error}"))
@@ -1394,7 +1407,9 @@ impl DiagnosticsScreen {
                 8.0,
                 HorizontalAlignment::Left,
             ));
-            let status = if self.private_scan {
+            let status = if let Some(message) = self.guidance.recovery.message() {
+                message
+            } else if self.private_scan {
                 "This session is in memory only. You chose to keep this scan out of History."
             } else if !self.guidance.retained
                 && env.settings.retain_history

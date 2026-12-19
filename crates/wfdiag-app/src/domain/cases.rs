@@ -4,6 +4,34 @@ use wfdiag_native_issues::guidance::{
     AreaStatus, Case, Change, TimelineItem, comparison, health, timeline_entries,
 };
 
+/// Recovery of the open case, independent of unrelated History requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionRecovery {
+    /// No pending recovery for this scan.
+    #[default]
+    Idle,
+    /// History is checking whether this exact record survived.
+    Reading,
+    /// The read ended without establishing whether the record survived.
+    NeedsRetry,
+}
+
+impl SessionRecovery {
+    /// Explain why the temporary view cannot accept edits yet.
+    #[must_use]
+    pub const fn message(self) -> Option<&'static str> {
+        match self {
+            Self::Idle => None,
+            Self::Reading => Some(
+                "Recovering saved session details. Wait for History to refresh before editing this session.",
+            ),
+            Self::NeedsRetry => Some(
+                "The saved session could not be read. Close any program using the file, then refresh History before editing.",
+            ),
+        }
+    }
+}
+
 /// The current assessment and a bounded window of local scan history.
 #[derive(Clone, Debug, Default)]
 pub struct CaseSnapshot {
@@ -46,6 +74,8 @@ pub struct CaseSnapshot {
     pub timeline: Arc<Vec<TimelineItem>>,
     /// Whether the current scan was successfully saved to history.
     pub retained: bool,
+    /// Whether a failed clear still needs a matching record check.
+    pub recovery: SessionRecovery,
     /// Latest case update is still being saved.
     pub saving: bool,
     /// A read or write failure. The case is still available in memory.

@@ -297,14 +297,6 @@ pub(crate) fn current_user_export_policy() -> ExportPathPolicy {
     )
 }
 
-/// Re-check one destination against a freshly resolved policy immediately
-/// before a write.
-pub fn revalidate_export_path(
-    path: &ValidatedExportPath,
-) -> Result<ValidatedExportPath, SavePickerError> {
-    Ok(path.revalidate_with(&current_user_export_policy())?)
-}
-
 fn default_export_directory() -> Option<PathBuf> {
     // Exact shipping fallback order from `default_export_dir()`.
     [

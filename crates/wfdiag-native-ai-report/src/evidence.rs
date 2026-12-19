@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::fmt::Write as _;
-use wfdiag_native_issues::RemediationTier;
 use wfdiag_native_issues::correlation::likely_cause;
+use wfdiag_native_issues::{CollectionStatus, RemediationTier};
 
 pub const EVIDENCE_SCHEMA_VERSION: &str = "wfdiag-evidence-v1";
 
@@ -58,6 +58,7 @@ pub struct EvidenceRecord {
 pub struct CoverageSummary {
     pub collected_tasks: usize,
     pub failed_tasks: usize,
+    pub inconclusive_tasks: usize,
     pub detected_checks: usize,
     pub clear_checks: usize,
     pub unknown_checks: usize,
@@ -235,9 +236,24 @@ where
     }
 
     let mut selected_indices = Vec::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        if selected_indices.len() >= policy.max_records || !candidate.selectable {
+    for index in 0..candidates.len() {
+        if selected_indices.len() >= policy.max_records {
+            break;
+        }
+        let candidate = &mut candidates[index];
+        if !candidate.selectable {
             continue;
+        }
+        // Only materialize an inventory when its turn in the ranking
+        // arrives. A full packet never parses the lower-ranked bodies.
+        if candidate.status == EvidenceStatus::Collected
+            && let Some(result) = request.results.get(&candidate.source_id)
+        {
+            candidate.value = compact_diagnostic_output(
+                &result.borrow().output,
+                &question_terms,
+                policy.max_record_chars,
+            );
         }
         let mut trial = selected_indices.clone();
         trial.push(index);
@@ -273,22 +289,17 @@ fn coverage_summary<R>(results: &HashMap<String, R>, issues: &[Issue]) -> Covera
 where
     R: Borrow<TaskResult>,
 {
-    let (collected_tasks, failed_tasks) =
-        results
-            .values()
-            .fold((0, 0), |(collected, failed), result| {
-                if result.borrow().success {
-                    (collected + 1, failed)
-                } else {
-                    (collected, failed + 1)
-                }
-            });
     let mut coverage = CoverageSummary {
-        collected_tasks,
-        failed_tasks,
         total_checks: issues.len(),
         ..CoverageSummary::default()
     };
+    for (id, result) in results {
+        match result.borrow().status_for(id) {
+            CollectionStatus::Succeeded => coverage.collected_tasks += 1,
+            CollectionStatus::Inconclusive => coverage.inconclusive_tasks += 1,
+            CollectionStatus::Failed | CollectionStatus::TimedOut => coverage.failed_tasks += 1,
+        }
+    }
     for issue in issues {
         match issue.status {
             IssueStatus::Detected => coverage.detected_checks += 1,
@@ -369,7 +380,7 @@ where
         } else {
             EvidenceStatus::Unknown
         };
-        let priority = if explicitly_preferred {
+        let priority = if explicitly_preferred && status == EvidenceStatus::Detected {
             0
         } else {
             // Kept as an explicit priority table: arms that share a number
@@ -382,9 +393,9 @@ where
                 // Coverage and omissions already count the unknowns. Keep
                 // detected issues, relevant diagnostics and core readings
                 // ahead of individual checks that could not be run.
-                (EvidenceStatus::Unknown, IssueSeverity::Critical) => 7,
-                (EvidenceStatus::Unknown, IssueSeverity::Warning) => 8,
-                (EvidenceStatus::Unknown, _) => 9,
+                (EvidenceStatus::Unknown, IssueSeverity::Critical) => 8,
+                (EvidenceStatus::Unknown, IssueSeverity::Warning) => 9,
+                (EvidenceStatus::Unknown, _) => 10,
                 _ => 5,
             }
         };
@@ -426,32 +437,37 @@ where
             ),
         );
         let is_core = core_tasks.contains(&task_id.as_str());
-        let status = if result.success {
-            EvidenceStatus::Collected
-        } else {
-            EvidenceStatus::Failed
+        let status = match result.status_for(task_id) {
+            CollectionStatus::Succeeded => EvidenceStatus::Collected,
+            CollectionStatus::Inconclusive => EvidenceStatus::Unknown,
+            CollectionStatus::Failed | CollectionStatus::TimedOut => EvidenceStatus::Failed,
         };
+        let collected = status == EvidenceStatus::Collected;
         let priority = if explicitly_preferred {
             0
-        } else if !result.success {
+        } else if !collected {
             1
         } else if relevance > 0 {
             5
         } else if is_core {
             6
+        } else if result.output.len() <= 4096 || request.results.len() == 1 {
+            7
         } else {
-            10
+            11
         };
-        let selectable = !result.success
+        let selectable = !collected
             || policy.include_collected_tasks
             || explicitly_preferred
             || relevance > 0
             || is_core;
-        let value = if !selectable {
-            // The omission summary needs the category, never the body.
+        let value = if collected {
             String::new()
-        } else if result.success {
-            compact_diagnostic_output(&result.output, question_terms, policy.max_record_chars)
+        } else if status == EvidenceStatus::Unknown {
+            compact_plain_text(
+                "Inconclusive result. This check did not return a usable reading.",
+                policy.max_record_chars,
+            )
         } else {
             compact_plain_text(
                 result
@@ -477,36 +493,33 @@ where
     }
 
     if let Some(comparison) = request.comparison {
-        for change in &comparison.new_failures {
-            candidates.push(change_candidate(
-                change,
-                EvidenceStatus::Failed,
-                preferred,
-                question_terms,
-                policy.max_record_chars,
-            ));
-        }
-        for change in &comparison.new_successes {
-            candidates.push(change_candidate(
-                change,
-                EvidenceStatus::Recovered,
-                preferred,
-                question_terms,
-                policy.max_record_chars,
-            ));
-        }
-        for change in comparison
-            .status_unchanged
-            .iter()
-            .filter(|change| change.output_changed)
-        {
-            candidates.push(change_candidate(
-                change,
-                EvidenceStatus::Changed,
-                preferred,
-                question_terms,
-                policy.max_record_chars,
-            ));
+        let groups = [
+            (&comparison.new_failures, EvidenceStatus::Failed),
+            (&comparison.new_successes, EvidenceStatus::Recovered),
+            (&comparison.status_unchanged, EvidenceStatus::Changed),
+        ];
+        for (changes, status) in groups {
+            for change in changes {
+                if status == EvidenceStatus::Changed && !change.output_changed {
+                    continue;
+                }
+                let current = request
+                    .results
+                    .get(&change.task_id)
+                    .map(|r| r.borrow().status_for(&change.task_id));
+                let status = if current == Some(CollectionStatus::Inconclusive) {
+                    EvidenceStatus::Unknown
+                } else {
+                    status
+                };
+                candidates.push(change_candidate(
+                    change,
+                    status,
+                    preferred,
+                    question_terms,
+                    policy.max_record_chars,
+                ));
+            }
         }
     }
 
@@ -538,7 +551,12 @@ fn change_candidate(
     } else {
         5
     };
-    let value = if !change.current_success && !change.previous_success {
+    let value = if status == EvidenceStatus::Unknown {
+        compact_plain_text(
+            "This check is unverified. The current reading was inconclusive.",
+            max_chars,
+        )
+    } else if !change.current_success && !change.previous_success {
         compact_plain_text(
             "Collection failed in both scans. The error or partial output changed.",
             max_chars,
@@ -630,11 +648,15 @@ fn render_packet(
     // newlines or delimiter characters from becoming fake evidence records.
     let question_json = serde_json::to_string(metadata.question)
         .unwrap_or_else(|_| "\"<question encoding error>\"".to_string());
+    let incomplete = match metadata.coverage.inconclusive_tasks {
+        0 => String::new(),
+        count => format!(",{count} inconclusive"),
+    };
     let mut lines = vec![
         "EVIDENCE v1".to_string(),
         format!("QUESTION_JSON {}", question_json),
         format!(
-            "COVERAGE tasks:{} collected,{} failed; checks:{} detected,{} clear,{} unknown,{} total",
+            "COVERAGE tasks:{} collected,{} failed{incomplete}; checks:{} detected,{} clear,{} unknown,{} total",
             metadata.coverage.collected_tasks,
             metadata.coverage.failed_tasks,
             metadata.coverage.detected_checks,
@@ -891,16 +913,51 @@ fn clean_field(text: &str) -> String {
         .replace('|', "/")
 }
 
+/// Match human descriptions as well as wire IDs. The caller only supplies
+/// metadata for tasks that actually ran.
+#[must_use]
+pub fn relevant_diagnostics<'a>(
+    question: &str,
+    catalog: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Vec<String> {
+    let terms = query_terms(question);
+    catalog
+        .into_iter()
+        .filter(|(id, name, description)| {
+            relevance_score(&terms, &format!("{id} {name} {description}")) > 0
+        })
+        .map(|(id, _, _)| id.to_owned())
+        .collect()
+}
+
 fn query_terms(text: &str) -> BTreeSet<String> {
     let mut terms = BTreeSet::new();
-    for token in text
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .map(str::to_ascii_lowercase)
-        .filter(|token| token.len() >= 3 && !is_stop_word(token))
-    {
-        terms.insert(token.clone());
+    let mut add = |word: &str| {
+        if word.len() < 3 {
+            return;
+        }
+        let token = word.to_ascii_lowercase();
+        if is_stop_word(&token) {
+            return;
+        }
         if let Some(synonyms) = synonyms_for(&token) {
             terms.extend(synonyms.iter().map(std::string::ToString::to_string));
+        }
+        terms.insert(token);
+    };
+    for token in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        add(token);
+        // Preserve the complete WMI field and also match its individual
+        // words, for example EstimatedChargeRemaining and BatteryStatus.
+        let mut start = 0;
+        for (index, pair) in token.as_bytes().windows(2).enumerate() {
+            if pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase() {
+                add(&token[start..=index]);
+                start = index + 1;
+            }
+        }
+        if start != 0 {
+            add(&token[start..]);
         }
     }
     terms
@@ -917,6 +974,9 @@ fn relevance_score(question_terms: &BTreeSet<String>, text: &str) -> usize {
 fn synonyms_for(term: &str) -> Option<&'static [&'static str]> {
     match term {
         "disk" | "drive" | "storage" | "space" => Some(&["disk", "drive", "storage", "space"]),
+        "battery" | "charge" => Some(&["battery", "charge"]),
+        "motherboard" | "baseboard" => Some(&["motherboard", "baseboard"]),
+        "gpu" | "graphics" | "video" | "dxdiag" => Some(&["gpu", "graphics", "video", "dxdiag"]),
         "memory" | "ram" => Some(&["memory", "ram"]),
         "cpu" | "processor" => Some(&["cpu", "processor"]),
         "network" | "wifi" | "internet" | "dns" => Some(&["network", "wifi", "internet", "dns"]),
@@ -1071,6 +1131,26 @@ mod tests {
             },
             EvidencePolicy::compact(max_chars),
         )
+    }
+
+    #[test]
+    fn task_descriptions_aliases_and_compound_fields_match_plain_questions() {
+        let catalog = [
+            ("baseboard", "System board", "Manufacturer and product"),
+            ("dxdiag", "DirectX", "Rendering adapter"),
+            ("power_status", "Battery and Power", "Current charge"),
+            ("sound", "Playback", "Speakers and microphone"),
+        ];
+        for (question, expected) in [
+            ("Which motherboard do I have?", "baseboard"),
+            ("What graphics card do I have?", "dxdiag"),
+            ("What is my battery percentage?", "power_status"),
+            ("Why is the microphone silent?", "sound"),
+        ] {
+            assert_eq!(relevant_diagnostics(question, catalog), [expected]);
+        }
+        assert!(relevance_score(&query_terms("charge"), "EstimatedChargeRemaining") > 0);
+        assert!(relevance_score(&query_terms("battery"), "BatteryStatus") > 0);
     }
 
     #[test]

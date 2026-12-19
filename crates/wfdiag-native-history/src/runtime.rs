@@ -417,19 +417,10 @@ impl NativeHistoryRuntime {
                                 reply,
                             } => {
                                 if !skipped(reply.is_closed(), &skips) {
-                                    let mut listing = match verification {
-                                        Some(token) => storage.verify(&token),
-                                        None => storage.inventory().map(Some),
-                                    };
-                                    if let (Ok(Some(view)), Some((id, at))) =
-                                        (&mut listing, recover)
-                                        && view
-                                            .summaries
-                                            .iter()
-                                            .any(|r| r.id == id && r.timestamp == at)
-                                    {
-                                        view.survivor = storage.recover_case(&id, at);
-                                    }
+                                    let listing = storage.inventory_with_case(
+                                        verification.as_ref(),
+                                        recover.as_ref(),
+                                    );
                                     let _ = reply.send(listing);
                                 }
                             }

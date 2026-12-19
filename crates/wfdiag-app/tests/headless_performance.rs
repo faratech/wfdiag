@@ -1022,3 +1022,57 @@ fn a_cached_sample_is_only_observed_once_even_after_recording_starts() {
     assert_eq!(h.service.snapshot().monitor.performance.samples, 1);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn independent_cache_updates_reach_the_monitor_without_recording_a_second_sample() {
+    let mut h = boot("capture_identity");
+    let mut sample = SystemStats {
+        timestamp: h.mocks.environment.now().secs,
+        capture_id: 20,
+        cpu_utilization: 9.0,
+        memory_total_gb: 16.0,
+        memory_utilization: 25.0,
+        ..Default::default()
+    };
+    assert!(h.mocks.monitor.publish(sample.clone()));
+    h.service.drain();
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    sample.storage_used_percent = 78.;
+    sample.npu_available = true;
+    assert!(h.mocks.monitor.publish(sample.clone()));
+    assert!(
+        h.service
+            .drain()
+            .iter()
+            .any(|e| matches!(e, AppEvent::Monitor(MonitorEvent::Stats(_))))
+    );
+    assert_eq!(h.service.snapshot().monitor.latest.as_ref(), Some(&sample));
+    assert_eq!(h.service.snapshot().monitor.performance.samples, 0);
+    let older = sample.clone();
+    sample.capture_id += 1;
+    sample.cpu_utilization = 84.;
+    assert!(h.mocks.monitor.publish(sample.clone()));
+    h.service.drain();
+    assert_eq!(h.service.snapshot().monitor.performance.samples, 1);
+    assert!(h.mocks.monitor.publish(older));
+    h.service.drain();
+    assert_eq!(h.service.snapshot().monitor.latest.as_ref(), Some(&sample));
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn different_legacy_frames_in_the_same_second_are_delivered() {
+    let mut h = boot("legacy_frames");
+    let mut sample = SystemStats {
+        timestamp: 123,
+        cpu_utilization: 5.,
+        ..Default::default()
+    };
+    for cpu in [5., 95.] {
+        sample.cpu_utilization = cpu;
+        assert!(h.mocks.monitor.publish(sample.clone()));
+        h.service.drain();
+        assert_eq!(h.service.snapshot().monitor.latest.as_ref(), Some(&sample));
+    }
+    h.shutdown(Duration::from_secs(2));
+}
