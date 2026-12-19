@@ -232,7 +232,9 @@ static LANGUAGE_MODEL_CACHE: std::sync::OnceLock<
     std::sync::Mutex<Option<crate::windows_ai_bindings::LanguageModel>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(windows)]
+/// A plain blocking lock, for tests that play the request holding the model.
+/// No request may wait this way: it could not be cancelled.
+#[cfg(all(windows, test))]
 fn cached_model_guard()
 -> std::sync::MutexGuard<'static, Option<crate::windows_ai_bindings::LanguageModel>> {
     LANGUAGE_MODEL_CACHE
@@ -253,6 +255,18 @@ fn cached_model_guard()
 #[cfg(windows)]
 fn try_cached_model_guard()
 -> Option<std::sync::MutexGuard<'static, Option<crate::windows_ai_bindings::LanguageModel>>> {
+    let guard = try_cached_model_guard_quietly();
+    if guard.is_none() {
+        log_phi_silica("LanguageModel cache is busy (generation or model load in flight)");
+    }
+    guard
+}
+
+/// The same attempt without the "busy" log line, for a request that polls
+/// while it waits its turn.
+#[cfg(windows)]
+fn try_cached_model_guard_quietly()
+-> Option<std::sync::MutexGuard<'static, Option<crate::windows_ai_bindings::LanguageModel>>> {
     use std::sync::TryLockError;
     let mutex = LANGUAGE_MODEL_CACHE.get_or_init(|| std::sync::Mutex::new(None));
     match mutex.try_lock() {
@@ -261,11 +275,28 @@ fn try_cached_model_guard()
             log_phi_silica("LanguageModel cache mutex was poisoned; using its inner value");
             Some(poisoned.into_inner())
         }
-        Err(TryLockError::WouldBlock) => {
-            log_phi_silica("LanguageModel cache is busy (generation or model load in flight)");
-            None
-        }
+        Err(TryLockError::WouldBlock) => None,
     }
+}
+
+/// Inference requests waiting for the model, in arrival order.
+#[cfg(windows)]
+static MODEL_TURNS: Turns = Turns::new();
+
+/// Wait for the model behind the requests that asked first. `None` means
+/// this request was cancelled while it waited. Every inference step uses
+/// this: a step that blocked on the mutex instead could not be cancelled
+/// and would sit inside its turn's time limit until the other request ended.
+#[cfg(windows)]
+fn wait_for_model(
+    cancel: &dyn Fn() -> bool,
+) -> Option<std::sync::MutexGuard<'static, Option<crate::windows_ai_bindings::LanguageModel>>> {
+    MODEL_TURNS.acquire(
+        try_cached_model_guard_quietly,
+        cancel,
+        MODEL_GUARD_POLL,
+        || log_phi_silica("Waiting for the Windows AI request that is already running"),
+    )
 }
 
 #[cfg(all(windows, feature = "validation"))]
@@ -1116,23 +1147,63 @@ fn log_phi_silica(msg: &str) {
 #[cfg(windows)]
 const MODEL_GUARD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Take a resource that another request may hold for a whole generation:
-/// wait for it, but stop as soon as `cancel` reports the request is gone.
-/// `None` means the request was cancelled while waiting.
+/// What a request that was cancelled while waiting for the model reports.
+#[cfg(windows)]
+const REQUEST_CANCELLED: &str = "Windows AI request cancelled.";
+
+/// First come, first served among requests waiting for one resource that
+/// another request may hold for a whole generation.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn acquire_or_cancel<T>(
-    mut try_take: impl FnMut() -> Option<T>,
-    cancel: &dyn Fn() -> bool,
-    poll: std::time::Duration,
-) -> Option<T> {
-    loop {
-        if let Some(taken) = try_take() {
-            return Some(taken);
+struct Turns {
+    waiting: std::sync::Mutex<std::collections::VecDeque<u64>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Turns {
+    const fn new() -> Self {
+        Self {
+            waiting: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            next: std::sync::atomic::AtomicU64::new(0),
         }
-        if cancel() {
-            return None;
-        }
-        std::thread::sleep(poll);
+    }
+
+    fn line(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<u64>> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Wait for the resource: only the request at the head of the line
+    /// tries to take it, so one that arrives later cannot slip in ahead.
+    /// Stops as soon as `cancel` reports the request is gone, and then
+    /// returns `None`. `waiting` runs once, the first time the resource is
+    /// found busy or the line is not empty.
+    fn acquire<T>(
+        &self,
+        mut try_take: impl FnMut() -> Option<T>,
+        cancel: &dyn Fn() -> bool,
+        poll: std::time::Duration,
+        waiting: impl FnOnce(),
+    ) -> Option<T> {
+        let ticket = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.line().push_back(ticket);
+        let mut waiting = Some(waiting);
+        let taken = loop {
+            let first = self.line().front() == Some(&ticket);
+            if first && let Some(taken) = try_take() {
+                break Some(taken);
+            }
+            if cancel() {
+                break None;
+            }
+            if let Some(announce) = waiting.take() {
+                announce();
+            }
+            std::thread::sleep(poll);
+        };
+        self.line().retain(|waiter| *waiter != ticket);
+        taken
     }
 }
 
@@ -1149,8 +1220,7 @@ pub(super) fn prepare_cached_phi(
         try_cached_model_guard()
             .ok_or("Windows AI is busy. Wait for the current request and try again.")?
     } else {
-        acquire_or_cancel(try_cached_model_guard, cancel, MODEL_GUARD_POLL)
-            .ok_or("Windows AI preparation cancelled.")?
+        wait_for_model(cancel).ok_or("Windows AI preparation cancelled.")?
     };
     let _apartment = prepare_phi_runtime(cancel, setup)?;
     if cancel() {
@@ -1179,12 +1249,16 @@ pub async fn ensure_phi_silica_ready() -> Result<(), String> {
 /// `ensure_cached_model_locked` reported success while this thread still holds
 /// the cache guard — an invariant violation rather than a runtime condition.
 #[cfg(windows)]
-pub async fn measure_prompt_fit(prompt: &str) -> Result<PhiPromptFit, String> {
+pub async fn measure_prompt_fit(
+    prompt: &str,
+    is_cancelled: impl Fn() -> bool + Send + 'static,
+) -> Result<PhiPromptFit, String> {
     let prompt = prompt.to_string();
     tokio::task::spawn_blocking(move || {
-        let mut cached = cached_model_guard();
-        let _apartment = prepare_phi_runtime(&|| false, None)?;
-        ensure_cached_model_locked(&mut cached, &|| false)?;
+        // Another request may hold the model for a whole generation.
+        let mut cached = wait_for_model(&is_cancelled).ok_or(REQUEST_CANCELLED)?;
+        let _apartment = prepare_phi_runtime(&is_cancelled, None)?;
+        ensure_cached_model_locked(&mut cached, &is_cancelled)?;
         let result =
             prompt_fit_for_model(cached.as_ref().expect("cached model initialized"), &prompt);
         if result.is_err() {
@@ -1197,7 +1271,10 @@ pub async fn measure_prompt_fit(prompt: &str) -> Result<PhiPromptFit, String> {
 }
 
 #[cfg(not(windows))]
-pub async fn measure_prompt_fit(_prompt: &str) -> Result<PhiPromptFit, String> {
+pub async fn measure_prompt_fit(
+    _prompt: &str,
+    _is_cancelled: impl Fn() -> bool + Send + 'static,
+) -> Result<PhiPromptFit, String> {
     Err(PhiError::PlatformNotSupported {
         operation: "Windows AI".to_string(),
     }
@@ -1447,7 +1524,10 @@ pub(crate) async fn generate_response_streaming(
 ) -> Result<String, GenerationFailure> {
     let prompt_owned = prompt.to_string();
     tokio::task::spawn_blocking(move || {
-        let mut cached = cached_model_guard();
+        // The wait for another request's generation is part of this turn
+        // too, so cancelling the turn ends it.
+        let mut cached = wait_for_model(&is_cancelled)
+            .ok_or_else(|| GenerationFailure::request(REQUEST_CANCELLED))?;
         // #205: model preparation and creation can take minutes on a cold
         // runtime, so the turn's cancellation reaches them too — not just the
         // generation call below.
@@ -1501,30 +1581,56 @@ pub async fn generate_response(
 /// engine build as well as on Windows.
 #[cfg(test)]
 mod acquire_tests {
-    use super::acquire_or_cancel;
+    use super::Turns;
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
     #[test]
     fn a_busy_resource_is_awaited_until_it_frees() {
+        let turns = Turns::new();
         let attempts = Cell::new(0);
-        let taken = acquire_or_cancel(
+        let announced = Cell::new(0);
+        let taken = turns.acquire(
             || {
                 attempts.set(attempts.get() + 1);
                 (attempts.get() == 3).then_some("model")
             },
             &|| false,
             Duration::ZERO,
+            || announced.set(announced.get() + 1),
         );
         assert_eq!(taken, Some("model"));
         assert_eq!(attempts.get(), 3, "busy is not a failure while waiting");
+        assert_eq!(
+            announced.get(),
+            1,
+            "the wait is announced once, not per poll"
+        );
+        assert!(turns.line().is_empty());
     }
 
     #[test]
-    fn cancelling_stops_the_wait() {
+    fn a_free_resource_is_taken_without_announcing_a_wait() {
+        let turns = Turns::new();
+        let announced = Cell::new(false);
+        let taken = turns.acquire(
+            || Some(7),
+            &|| false,
+            Duration::ZERO,
+            || announced.set(true),
+        );
+        assert_eq!(taken, Some(7));
+        assert!(!announced.get());
+    }
+
+    #[test]
+    fn cancelling_stops_the_wait_and_leaves_the_line() {
+        let turns = Turns::new();
         let attempts = Cell::new(0);
         let cancelled = Cell::new(false);
-        let taken = acquire_or_cancel(
+        let taken = turns.acquire(
             || {
                 attempts.set(attempts.get() + 1);
                 cancelled.set(attempts.get() == 2);
@@ -1532,9 +1638,61 @@ mod acquire_tests {
             },
             &|| cancelled.get(),
             Duration::ZERO,
+            || {},
         );
         assert_eq!(taken, None);
         assert_eq!(attempts.get(), 2);
+        assert!(
+            turns.line().is_empty(),
+            "a cancelled request must not hold up the ones behind it"
+        );
+    }
+
+    #[test]
+    fn the_request_that_asked_first_is_served_first() {
+        let turns = Arc::new(Turns::new());
+        let free = Arc::new(AtomicBool::new(false));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let queued = Arc::new(AtomicUsize::new(0));
+        let (done, finished) = mpsc::channel();
+        let mut waiters = Vec::new();
+        for name in ["first", "second", "third"] {
+            let (turns, free, order, in_line, done) = (
+                Arc::clone(&turns),
+                Arc::clone(&free),
+                Arc::clone(&order),
+                Arc::clone(&queued),
+                done.clone(),
+            );
+            waiters.push(std::thread::spawn(move || {
+                let taken = turns.acquire(
+                    // One holder at a time: taking it makes it busy again.
+                    || free.swap(false, Ordering::SeqCst).then_some(()),
+                    &|| false,
+                    Duration::from_millis(1),
+                    || {
+                        in_line.fetch_add(1, Ordering::SeqCst);
+                    },
+                );
+                assert!(taken.is_some());
+                order.lock().unwrap().push(name);
+                free.store(true, Ordering::SeqCst);
+                done.send(()).unwrap();
+            }));
+            // Let this request reach the line before the next one asks.
+            let expected = waiters.len();
+            while queued.load(Ordering::SeqCst) < expected {
+                std::thread::yield_now();
+            }
+        }
+        free.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            finished.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        for waiter in waiters {
+            waiter.join().unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), ["first", "second", "third"]);
     }
 }
 
@@ -1544,8 +1702,8 @@ mod acquire_tests {
 #[cfg(all(test, windows))]
 mod model_guard_tests {
     use super::{
-        MODEL_GUARD_POLL, acquire_or_cancel, cached_model_guard, prepare_cached_phi,
-        try_cached_model_guard,
+        MODEL_GUARD_POLL, REQUEST_CANCELLED, cached_model_guard, prepare_cached_phi,
+        try_cached_model_guard, wait_for_model,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -1591,10 +1749,47 @@ mod model_guard_tests {
         );
         request.join().unwrap();
 
+        // The later steps of a request wait the same way. Measuring a
+        // prompt and generating both stop when the request is cancelled,
+        // instead of blocking on the lock until the other request ends.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for step in ["measure", "generate"] {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&cancelled);
+            let stop = move || flag.load(Ordering::SeqCst);
+            let (answered, answer) = mpsc::channel();
+            let handle = runtime.handle().clone();
+            let request = std::thread::spawn(move || {
+                let outcome = if step == "measure" {
+                    handle
+                        .block_on(super::measure_prompt_fit("question", stop))
+                        .map(|_| ())
+                } else {
+                    handle
+                        .block_on(super::generate_response("question", stop))
+                        .map(|_| ())
+                };
+                answered.send(outcome).unwrap();
+            });
+            assert!(
+                answer.recv_timeout(MODEL_GUARD_POLL * 6).is_err(),
+                "{step} must still be waiting for the model"
+            );
+            cancelled.store(true, Ordering::SeqCst);
+            assert_eq!(
+                answer.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Err(REQUEST_CANCELLED.into()),
+                "{step}"
+            );
+            request.join().unwrap();
+        }
+
         // A request that keeps waiting gets the model when it is released.
         let (taken, was_taken) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
-            let model = acquire_or_cancel(try_cached_model_guard, &|| false, MODEL_GUARD_POLL);
+            let model = wait_for_model(&|| false);
             taken.send(model.is_some()).unwrap();
         });
         assert!(was_taken.recv_timeout(MODEL_GUARD_POLL * 3).is_err());

@@ -350,7 +350,7 @@ mod tests {
     fn worker_routes_one_atomic_support_package_payload() {
         let tasks = vec![ExportTask::new("os_info", "Operating System", "System")];
         let results = shared_results();
-        let expected = render_support_package(true, &results, &tasks).unwrap();
+        let expected = render_support_package(true, None, &results, &tasks).unwrap();
         let (runtime, replies) = ExportRuntime::start(tasks).unwrap();
         runtime
             .enqueue(ExportRequest {

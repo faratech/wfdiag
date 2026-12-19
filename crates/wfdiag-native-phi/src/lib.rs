@@ -136,9 +136,12 @@ impl ChatProvider for PhiChatProvider {
             if self.engine != OnDeviceModelEngine::PhiSilica {
                 return Ok(true);
             }
-            Ok(measure_prompt_fit(&flatten_chat_request(request))
-                .await?
-                .fits)
+            let is_cancelled = std::sync::Arc::clone(&self.is_cancelled);
+            Ok(
+                measure_prompt_fit(&flatten_chat_request(request), move || is_cancelled())
+                    .await?
+                    .fits,
+            )
         })
     }
 

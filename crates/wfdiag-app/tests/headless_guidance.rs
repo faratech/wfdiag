@@ -465,18 +465,28 @@ fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
     next.shutdown(Duration::from_secs(2));
 }
 
-#[test]
-fn a_checklist_case_after_restart_returns_to_its_own_review() {
+/// A saved checklist session with a pending restart verdict, reopened after
+/// a new boot with its own review on screen. The last item owns the History
+/// folder and must outlive the test.
+fn checklist_review_after_restart(
+    name: &str,
+) -> (
+    support::Harness,
+    String,
+    wfdiag_app::domain::checklist::Review,
+    support::TempDir,
+) {
     use wfdiag_native_issues::{
         Timestamp,
         guidance::{Attempt, Outcome},
     };
-    let mut h = boot_with("checklist_before_boot", setup());
+    let mut h = boot_with(&format!("{name}_before_boot"), setup());
     let id = scan(&mut h, start(Symptom::Update));
     let mut saved = (*h.service.snapshot().guidance.current.clone().unwrap()).clone();
     let _ = h.service.shutdown(Duration::from_secs(2));
     // Shape the saved session as a reviewed WindowsForum checklist.
     saved.symptom = None;
+    saved.note = "note from the saved session".into();
     saved.checklist = vec!["os_info".into(), "pending_reboot".into()];
     saved.log(Attempt {
         at: Timestamp::from_secs(1_749_998_000),
@@ -500,7 +510,9 @@ fn a_checklist_case_after_restart_returns_to_its_own_review() {
         "pending_reboot",
         TaskScript::ok(r#"{"pending":false,"reasons":[]}"#),
     );
-    let mut later = support::start_with("checklist_after_boot", ports, |c| c.with_history_dir(dir));
+    let mut later = support::start_with(&format!("{name}_after_boot"), ports, |c| {
+        c.with_history_dir(dir)
+    });
     later.service.dispatch(AppCommand::Start {
         startup_scan: false,
     });
@@ -511,9 +523,9 @@ fn a_checklist_case_after_restart_returns_to_its_own_review() {
         },
         "after-restart offer",
     );
-    let outcome = later
-        .service
-        .dispatch(AppCommand::CheckAfterRestart { session_id: id });
+    let outcome = later.service.dispatch(AppCommand::CheckAfterRestart {
+        session_id: id.clone(),
+    });
     assert!(outcome.is_accepted(), "{outcome:?}");
     later.pump_briefly();
     assert_eq!(
@@ -528,22 +540,29 @@ fn a_checklist_case_after_restart_returns_to_its_own_review() {
         .review
         .clone()
         .expect("the saved checks are offered for review");
-    // Running exactly that review records the restart verdict on the case.
-    assert!(
-        later
-            .service
-            .dispatch(AppCommand::Checklist(
-                review.run(wfdiag_app::domain::checklist::Permission::LocalOnly)
-            ))
-            .is_accepted()
-    );
-    later.pump_until(
+    (later, id, review, h.directory)
+}
+
+fn run_review(h: &mut support::Harness, review: &wfdiag_app::domain::checklist::Review) {
+    let outcome = h.service.dispatch(AppCommand::Checklist(
+        review.run(wfdiag_app::domain::checklist::Permission::LocalOnly),
+    ));
+    assert!(outcome.is_accepted(), "{outcome:?}");
+    h.pump_until(
         |h, _| {
             let s = h.service.snapshot();
             !s.scan_busy() && s.scan_overview.is_some() && !s.guidance.saving
         },
         "the reviewed checklist",
     );
+}
+
+#[test]
+fn a_checklist_case_after_restart_returns_to_its_own_review() {
+    use wfdiag_native_issues::guidance::Outcome;
+    let (mut later, _, review, _history) = checklist_review_after_restart("checklist");
+    // Running exactly that review records the restart verdict on the case.
+    run_review(&mut later, &review);
     let view = &later.service.snapshot().guidance;
     assert!(view.restart_offer.is_none(), "the offer cannot loop");
     let current = view.current.as_ref().unwrap();
@@ -554,6 +573,111 @@ fn a_checklist_case_after_restart_returns_to_its_own_review() {
         "{:?}",
         current.attempts
     );
+    assert_eq!(current.note, "note from the saved session");
+    later.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_refused_checklist_run_keeps_the_offer_to_continue() {
+    use wfdiag_app::domain::checklist::Permission;
+    use wfdiag_native_issues::guidance::Outcome;
+    let (mut later, _, review, _history) = checklist_review_after_restart("checklist_refused");
+    // This review has no connection test, so that answer is refused and the
+    // review stays open.
+    let refused = later.service.dispatch(AppCommand::Checklist(
+        review.run(Permission::IncludeOneConnectionTest),
+    ));
+    assert!(!refused.is_accepted(), "{refused:?}");
+    assert!(later.service.snapshot().checklist.review.is_some());
+    run_review(&mut later, &review);
+    let current = later.service.snapshot().guidance.current.clone().unwrap();
+    assert_eq!(
+        current.attempts.last().map(|a| a.outcome),
+        Some(Outcome::Cleared),
+        "the second answer still records the restart verdict: {:?}",
+        current.attempts
+    );
+    later.shutdown(Duration::from_secs(2));
+}
+
+fn assert_starts_fresh(later: &support::Harness, id: &str) {
+    let current = later
+        .service
+        .snapshot()
+        .guidance
+        .current
+        .clone()
+        .expect("a new session");
+    assert_ne!(current.session_id, id);
+    assert_eq!(current.note, "", "the removed note is not copied");
+    assert!(
+        current.attempts.is_empty(),
+        "the removed attempts are not copied: {:?}",
+        current.attempts
+    );
+}
+
+/// The record can also leave History without a delete command: retention,
+/// or a file removed behind the app. The next listing shows that.
+#[test]
+fn a_checklist_session_that_left_history_is_not_continued() {
+    let (mut later, id, review, history) = checklist_review_after_restart("checklist_gone");
+    std::fs::remove_file(history.path().join(format!("{id}.enc"))).unwrap();
+    assert!(
+        later
+            .service
+            .dispatch(AppCommand::ListHistory)
+            .is_accepted()
+    );
+    later.pump_for("saved sessions", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert!(later.service.snapshot().history.summaries.is_empty());
+    run_review(&mut later, &review);
+    assert_starts_fresh(&later, &id);
+    later.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn deleting_a_checklist_session_ends_the_offer_to_continue_it() {
+    let (mut later, id, review, _history) = checklist_review_after_restart("checklist_deleted");
+    assert!(
+        later
+            .service
+            .dispatch(AppCommand::ListHistory)
+            .is_accepted()
+    );
+    later.pump_for("saved sessions", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    let outcome = later
+        .service
+        .dispatch(AppCommand::ReviewHistoryDeletion(Some(id.clone())));
+    assert!(
+        outcome.is_accepted(),
+        "{outcome:?} {:?}",
+        later.service.snapshot().history.summaries
+    );
+    let confirmed = later
+        .service
+        .snapshot()
+        .history
+        .delete_review
+        .clone()
+        .unwrap();
+    assert!(
+        later
+            .service
+            .dispatch(AppCommand::DeleteHistoryScan(confirmed))
+            .is_accepted()
+    );
+    later.pump_for("deleted", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Deleted { .. }))
+    });
+    // The review is only a list of built-in checks, so it may still run.
+    // Nothing of the deleted session may follow it into the new one.
+    run_review(&mut later, &review);
+    assert_starts_fresh(&later, &id);
     later.shutdown(Duration::from_secs(2));
 }
 

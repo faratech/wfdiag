@@ -17,6 +17,7 @@
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
+use crate::app::orchestration::lifecycle::Successor;
 use crate::app::policy::{
     provider_from_wire, scan_complete_text, subscription_auth_state_index,
     subscription_provider_from_wire, worker_timeout_text,
@@ -405,12 +406,14 @@ impl WfdiagShell {
     /// Clear the pending flag a timed-out worker owned.
     fn clear_pending_for(&mut self, worker: WorkerKind) {
         match worker {
-            WorkerKind::History => {
-                self.history.comparing = false;
-                self.history.task_diff_loading = false;
-                self.history.trends_loading = false;
-                self.history.ack_busy = false;
-            }
+            // History requests wait their turn on one worker and are timed
+            // from it, so one timing out says nothing about those behind it.
+            // A timed-out request that is still the latest of its kind also
+            // arrives as its own failure, which ends exactly that wait. One
+            // that was replaced or retired has no wait left: it belongs to
+            // the request that replaced it, or ended with the deletion,
+            // Clear or listing that retired it.
+            WorkerKind::History => {}
             WorkerKind::Monitor => {
                 self.processes.loading = false;
                 self.monitor.network_loading = false;
@@ -510,10 +513,10 @@ impl WfdiagShell {
                     self.shell.status = "Relaunching with administrator rights…".to_string();
                     // The elevated child waits on the process-owned
                     // single-instance mutex. Close this copy for real (not to
-                    // tray) so that child can become the new primary.
-                    window::request_forced_close();
-                    if !context.close_window() {
-                        window::cancel_forced_close();
+                    // tray) so that child can become the new primary. The
+                    // engine stops first, so nothing queued for History is
+                    // lost in the hand-off.
+                    if !self.close_for_real(context, Successor::ElevatedCopy) {
                         self.shell.status = "The elevated copy launched, but this window could not close · exit the current copy and try again"
                             .to_string();
                     }

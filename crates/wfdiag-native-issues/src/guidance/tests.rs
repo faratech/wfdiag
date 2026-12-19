@@ -811,6 +811,58 @@ fn supplement(kind: usize, at: i64) -> Value {
 }
 
 #[test]
+fn an_unread_supplementary_page_keeps_the_error_rows_and_claims_no_coverage() {
+    let at = Timestamp::from_secs(2_000_000);
+    let errors = |name: &'static str, offset: i64| {
+        (0..50).map(move |i| json!({"LogFile":name,"TimeGenerated":at.secs-offset-i,"Type":"Error","SourceName":"Other","EventCode":10}))
+    };
+    let full: Vec<_> = errors("Application", 10_000)
+        .chain(errors("System", 4_000))
+        .collect();
+    let read = |rows: &[Value]| {
+        let data = evidence(&[("event_logs", json!(rows))]);
+        let mut context = ctx(&data);
+        context.now = at;
+        let found = crate::issue_detector::detect_event_log_errors(&context).map(|d| d.description);
+        (found, Insights::collect(&context))
+    };
+    assert!(read(&full).1.error_log_checked);
+    // A supplementary page the collector could not read arrives as one row
+    // with no time. The error rows still count, but nothing may be claimed
+    // about how far back the log was read.
+    let mut unread = full.clone();
+    unread.extend((0..3).map(|i| supplement(1, at.secs - 200 - i)));
+    unread.push(
+        json!({"LogFile":"System","Type":"Information","SourceName":"Display",
+        "EventCode":4101,"Incomplete":true,
+        "Message":"These events could not be read in time.","EventData":{}}),
+    );
+    let (count, missing) = read(&unread);
+    assert_eq!(
+        count.as_deref(),
+        Some("Found 100 error(s) in system event logs.")
+    );
+    assert!(!missing.error_log_checked);
+    assert!(!missing.covers_error_logs(at.secs - 60, at.secs, at.secs));
+    assert_eq!(
+        missing
+            .applications
+            .iter()
+            .filter(|f| f.code == 1001)
+            .count(),
+        3,
+        "the page that was read is still used"
+    );
+    assert!(
+        missing
+            .events
+            .iter()
+            .all(|e| e.source != TimelineSource::Display),
+        "the marker is not a display recovery"
+    );
+}
+
+#[test]
 fn rows_below_error_level_change_neither_the_error_count_nor_log_coverage() {
     let at = Timestamp::from_secs(2_000_000);
     let errors = |name: &'static str, offset: i64| {

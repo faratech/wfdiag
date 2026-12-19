@@ -206,7 +206,7 @@ fn client_for(provider: AIProvider, cfg: &ResolvedProviderConfig) -> Client<Open
 fn shared_one_shot_http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        wfdiag_native_ai_provider::http_client_builder()
             .timeout(std::time::Duration::from_secs(120))
             .build()
             .expect("static reqwest client configuration")

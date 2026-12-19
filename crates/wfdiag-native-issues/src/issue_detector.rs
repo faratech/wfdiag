@@ -196,6 +196,32 @@ pub fn detect_unsigned_drivers(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
+/// A row is settled when it can no longer turn out to be an unsigned driver:
+/// Windows reported its signature state, or reported none because the device
+/// has no driver installed. Such a row has no version, date or provider, so
+/// there is nothing to sign. A missing state on a row that does carry a
+/// driver stays open.
+fn signature_settled(driver: &Value) -> bool {
+    match driver.get("IsSigned") {
+        Some(Value::Bool(_)) => true,
+        Some(Value::Null) => ["DriverVersion", "DriverDate", "DriverProviderName"]
+            .iter()
+            .all(|field| match driver.get(*field) {
+                Some(Value::Null) => true,
+                Some(Value::String(text)) => text.trim().is_empty(),
+                _ => false,
+            }),
+        _ => false,
+    }
+}
+
+/// A clean signature verdict needs every row settled and at least one
+/// measured signature, so a list without driver details never reads clean.
+pub(crate) fn driver_signatures_measured(drivers: &[Value]) -> bool {
+    drivers.iter().any(|driver| driver["IsSigned"].is_boolean())
+        && drivers.iter().all(signature_settled)
+}
+
 pub fn detect_event_log_errors(ctx: &DetectCtx) -> Option<Detection> {
     // Rows below Error level follow the error rows as context for the
     // guides. They are never counted as errors.
@@ -466,35 +492,138 @@ pub fn detect_windows_update_service_disabled(ctx: &DetectCtx) -> Option<Detecti
     })
 }
 
-pub fn detect_firewall_disabled(ctx: &DetectCtx) -> Option<Detection> {
-    let mut disabled_products = Vec::new();
-    let mut enabled_seen = false;
-    for firewall in &task_array(ctx, "firewall_status")? {
+/// What the `firewall_status` evidence establishes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FirewallVerdict {
+    /// Something filters traffic: every Windows Firewall profile is on, or a
+    /// firewall registered with Security Center is enabled.
+    Protected,
+    /// Nothing is known to filter traffic. The text names what is off.
+    Off(String),
+    /// The evidence settles neither.
+    Unknown,
+}
+
+const FIREWALL_PROFILES: [&str; 3] = ["Domain", "Private", "Public"];
+
+/// The firewalls Security Center lists. Windows Firewall is not one of them.
+struct RegisteredFirewalls<'a> {
+    enabled: bool,
+    disabled: Vec<&'a str>,
+    /// Every row carried a state.
+    complete: bool,
+}
+
+fn registered_firewalls(products: &[Value]) -> RegisteredFirewalls<'_> {
+    let mut found = RegisteredFirewalls {
+        enabled: false,
+        disabled: Vec::new(),
+        complete: true,
+    };
+    for product in products {
         // Windows Security Center productState is a packed bitfield, NOT a
         // single enum value. The enabled/disabled state is the second byte
         // (bits 8-15): the 0x10 bit set => ON; 0x00/0x01 => OFF.
-        if let Some(product_state) = json_u64(&firewall["productState"]) {
-            let enabled_byte = (product_state >> 8) & 0xFF;
-            let firewall_on = (enabled_byte & 0x10) != 0;
-            if firewall_on {
-                enabled_seen = true;
-            } else {
-                disabled_products.push(
-                    firewall["displayName"]
-                        .as_str()
-                        .unwrap_or("Firewall")
-                        .to_string(),
-                );
-            }
+        match json_u64(&product["productState"]).map(|state| ((state >> 8) & 0x10) != 0) {
+            Some(true) => found.enabled = true,
+            Some(false) => found
+                .disabled
+                .push(product["displayName"].as_str().unwrap_or("Firewall")),
+            None => found.complete = false,
         }
     }
-    if !enabled_seen && !disabled_products.is_empty() {
-        return Some(Detection::new(format!(
-            "{} disabled.",
-            disabled_products.join(", ")
-        )));
+    found
+}
+
+/// One Windows Firewall profile: on, off, or `None` when Windows did not
+/// say. `Enabled` is 1 or 0; a policy store reports 2 for "not configured",
+/// which is no statement about the effective state.
+fn firewall_profile(profiles: &Value, profile: &str) -> Option<bool> {
+    let mut states = profiles
+        .as_array()?
+        .iter()
+        .filter(|row| {
+            row["Name"]
+                .as_str()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case(profile))
+        })
+        .map(|row| match json_u64(&row["Enabled"]) {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        });
+    let state = states.next()??;
+    states.all(|other| other == Some(state)).then_some(state)
+}
+
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
-    None
+}
+
+/// Decide from both firewall sources. Another enabled firewall legitimately
+/// turns Windows Firewall off, so a profile that is off counts only when the
+/// product list was read and holds no enabled firewall.
+pub(crate) fn firewall_verdict(report: &Value) -> FirewallVerdict {
+    let products = match report {
+        // Stored scans hold the bare Security Center rows and nothing about
+        // the Windows Firewall profiles. Their verdicts stay as they were.
+        Value::Array(products) => {
+            let found = registered_firewalls(products);
+            return if products.is_empty() || !found.complete {
+                FirewallVerdict::Unknown
+            } else if found.enabled {
+                FirewallVerdict::Protected
+            } else {
+                FirewallVerdict::Off(format!("{} disabled.", found.disabled.join(", ")))
+            };
+        }
+        Value::Object(_) => report["products"]
+            .as_array()
+            .map(|products| registered_firewalls(products)),
+        _ => return FirewallVerdict::Unknown,
+    };
+    if products.as_ref().is_some_and(|found| found.enabled) {
+        return FirewallVerdict::Protected;
+    }
+    let profiles = FIREWALL_PROFILES.map(|profile| firewall_profile(&report["profiles"], profile));
+    if profiles.iter().all(|state| *state == Some(true)) {
+        return FirewallVerdict::Protected;
+    }
+    let off: Vec<&str> = FIREWALL_PROFILES
+        .into_iter()
+        .zip(profiles)
+        .filter_map(|(profile, state)| (state == Some(false)).then_some(profile))
+        .collect();
+    match products {
+        Some(found) if found.complete && !off.is_empty() => {
+            let others = if found.disabled.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " {} also report(s) a disabled state.",
+                    listed(&found.disabled)
+                )
+            };
+            FirewallVerdict::Off(format!(
+                "Windows Firewall is off for the {} network profile{}.{others}",
+                listed(&off),
+                if off.len() == 1 { "" } else { "s" }
+            ))
+        }
+        _ => FirewallVerdict::Unknown,
+    }
+}
+
+pub fn detect_firewall_disabled(ctx: &DetectCtx) -> Option<Detection> {
+    let report = ctx.cached_task_json("firewall_status")?;
+    match firewall_verdict(&report) {
+        FirewallVerdict::Off(description) => Some(Detection::new(description)),
+        FirewallVerdict::Protected | FirewallVerdict::Unknown => None,
+    }
 }
 
 pub fn detect_temp_files(ctx: &DetectCtx) -> Option<Detection> {
@@ -1040,10 +1169,18 @@ pub(crate) fn definition_age(defender: &Value) -> Option<DefenderAge> {
 const SCAN_AGE_DAYS: u64 = 30;
 
 pub(crate) fn last_defender_scan(defender: &Value) -> Option<DefenderAge> {
-    let age = |field: &str| match json_u64(&defender[field])? {
-        n @ 0..=65_534 => Some(DefenderAge::Days(n)),
-        65_535 | 4_294_967_295 => Some(DefenderAge::Unrecorded),
-        _ => None,
+    let age = |field: &str| {
+        let value = &defender[field];
+        // The ages are CIM uint32 values and "never" is their maximum. Scans
+        // stored while the collector read them as signed hold -1 instead.
+        if value.as_i64() == Some(-1) {
+            return Some(DefenderAge::Unrecorded);
+        }
+        match json_u64(value)? {
+            n @ 0..=65_534 => Some(DefenderAge::Days(n)),
+            65_535 | 4_294_967_295 => Some(DefenderAge::Unrecorded),
+            _ => None,
+        }
     };
     let (quick, full) = (age("QuickScanAge"), age("FullScanAge"));
     // One recent scan is sufficient. With only one old reading the other
@@ -1187,8 +1324,11 @@ pub fn detect_battery_degraded(ctx: &DetectCtx) -> Option<Detection> {
     let summary = &report["battery_summary"];
     let health = battery_capacity_percent(summary);
     let status = summary["battery_health_status"].as_str();
-    // Earlier summaries may have a health label without a percentage.
-    let poor = health.is_none() && status.is_some_and(|s| s.eq_ignore_ascii_case("poor"));
+    // Earlier summaries may have a health label without a percentage. A
+    // label next to a percentage was derived from it, so an unusable
+    // percentage (0 means no full-charge reading) makes the label unusable too.
+    let poor = summary.get("battery_health_percentage").is_none()
+        && status.is_some_and(|s| s.eq_ignore_ascii_case("poor"));
     if poor || health.is_some_and(|h| h < 60.0) {
         return Some(Detection::new(format!(
             "Battery holds {}% of its design capacity.",
@@ -1211,25 +1351,85 @@ pub fn detect_startup_bloat(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
-pub(crate) fn driver_age_applies(class: &str) -> bool {
+fn driver_age_applies(class: &str) -> bool {
     class.eq_ignore_ascii_case("DISPLAY") || class.eq_ignore_ascii_case("NET")
+}
+
+/// Microsoft stamps every inbox driver with 2006-06-21 whatever its real
+/// age, so that date is no evidence of an old driver. The stamp is matched
+/// in the text Windows returned: parsing it first applies the UTC offset,
+/// which can move the date to another day.
+fn inbox_driver_stamp(driver: &Value) -> bool {
+    driver["DriverProviderName"]
+        .as_str()
+        .is_some_and(|provider| provider.trim().eq_ignore_ascii_case("Microsoft"))
+        && driver["DriverDate"]
+            .as_str()
+            .is_some_and(|date| date.trim_start().starts_with("20060621"))
+}
+
+/// How one `drivers_list` row bears on the driver-age rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriverAge {
+    /// Not a display or network driver, or recent enough.
+    Acceptable,
+    Outdated,
+    /// Could be an outdated display or network driver, but the row lacks the
+    /// class or the date that would show it.
+    Unmeasured,
+}
+
+pub(crate) fn driver_age(driver: &Value, now: crate::timestamp::Timestamp) -> DriverAge {
+    if inbox_driver_stamp(driver) {
+        return DriverAge::Acceptable;
+    }
+    let five_years_ago = now.secs.saturating_sub(5 * 365 * 24 * 3600);
+    let outdated = |date: &Value| {
+        date.as_str()
+            .and_then(crate::timestamp::parse_wmi_datetime)
+            .map(|ts| ts.secs < five_years_ago)
+    };
+    match driver.get("DeviceClass") {
+        Some(Value::String(class)) if !class.trim().is_empty() => {
+            if !driver_age_applies(class) {
+                return DriverAge::Acceptable;
+            }
+            match outdated(&driver["DriverDate"]) {
+                Some(true) => DriverAge::Outdated,
+                Some(false) => DriverAge::Acceptable,
+                None => DriverAge::Unmeasured,
+            }
+        }
+        // A row without a class is not known to be a display or network
+        // driver, but it could be one. It stays open when it would be
+        // reported if it were: its date is old or unreadable. A recent date
+        // is fine for any class, and no date at all leaves nothing to judge.
+        Some(Value::Null | Value::String(_)) => match driver.get("DriverDate") {
+            Some(Value::Null) => DriverAge::Acceptable,
+            Some(date) if outdated(date) == Some(false) => DriverAge::Acceptable,
+            _ => DriverAge::Unmeasured,
+        },
+        _ => DriverAge::Unmeasured,
+    }
+}
+
+/// A clean age verdict needs every row settled and at least one row with a
+/// class, so a list without driver details never reads clean.
+pub(crate) fn driver_ages_measured(drivers: &[Value], now: crate::timestamp::Timestamp) -> bool {
+    drivers.iter().any(|driver| {
+        driver["DeviceClass"]
+            .as_str()
+            .is_some_and(|class| !class.trim().is_empty())
+    }) && drivers
+        .iter()
+        .all(|driver| driver_age(driver, now) != DriverAge::Unmeasured)
 }
 
 pub fn detect_outdated_drivers(ctx: &DetectCtx) -> Option<Detection> {
     let drivers = task_array(ctx, "drivers_list")?;
-    let five_years_ago = ctx.now.secs.saturating_sub(5 * 365 * 24 * 3600);
     let mut outdated: Vec<String> = Vec::new();
     for driver in &drivers {
-        if !driver["DeviceClass"]
-            .as_str()
-            .is_some_and(driver_age_applies)
-        {
-            continue;
-        }
-        if let Some(date) = driver["DriverDate"].as_str()
-            && let Some(ts) = crate::timestamp::parse_wmi_datetime(date)
-            && ts.secs < five_years_ago
-        {
+        if driver_age(driver, ctx.now) == DriverAge::Outdated {
             outdated.push(
                 driver["DeviceName"]
                     .as_str()
@@ -1308,6 +1508,57 @@ pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
         }
     }
     loopback_warning
+}
+
+// The Windows collectors shape the two outputs below through these functions,
+// so what a failed reading turns into is decided, and tested, in portable code
+// next to the detectors that read it.
+
+/// The `firewall_status` output: the Windows Firewall profiles beside the
+/// firewalls registered with Security Center. A source that could not be
+/// read is `null` with its message under `<source>_error`, never an empty
+/// list: "no rows" and "not read" lead to different verdicts.
+///
+/// # Errors
+/// Returns both messages when neither source could be read.
+pub fn firewall_status_output<E: std::fmt::Display>(
+    profiles: Result<Value, E>,
+    products: Result<Value, E>,
+) -> Result<Value, String> {
+    if let (Err(profiles), Err(products)) = (&profiles, &products) {
+        return Err(format!(
+            "Windows Firewall profiles could not be read ({profiles}) and neither could the Security Center firewall list ({products})"
+        ));
+    }
+    let mut report = serde_json::Map::new();
+    for (source, reading) in [("profiles", profiles), ("products", products)] {
+        match reading {
+            Ok(rows) => {
+                report.insert(source.to_string(), rows);
+            }
+            Err(error) => {
+                report.insert(source.to_string(), Value::Null);
+                report.insert(format!("{source}_error"), Value::String(error.to_string()));
+            }
+        }
+    }
+    Ok(Value::Object(report))
+}
+
+/// The installed-update rows of the `windows_update` output. A failed reading
+/// stays an error, which fails the task: an output without the rows would read
+/// as "no updates installed". An empty reading is a real answer.
+///
+/// # Errors
+/// Returns the reading's own error unchanged.
+pub fn installed_update_rows<R, E>(reading: Result<Vec<R>, E>) -> Result<Vec<Value>, E>
+where
+    R: IntoIterator<Item = (String, Value)>,
+{
+    Ok(reading?
+        .into_iter()
+        .map(|row| Value::Object(row.into_iter().collect()))
+        .collect())
 }
 
 #[cfg(test)]
@@ -1742,6 +1993,68 @@ mod tests {
     }
 
     #[test]
+    fn firewall_output_records_an_unread_source_instead_of_dropping_it() {
+        use serde_json::json;
+        let on = json!([
+            {"Name":"Domain","Enabled":1},
+            {"Name":"Private","Enabled":1},
+            {"Name":"Public","Enabled":1},
+        ]);
+        let off = json!([
+            {"Name":"Domain","Enabled":0},
+            {"Name":"Private","Enabled":0},
+            {"Name":"Public","Enabled":0},
+        ]);
+        let active = json!([{"displayName":"Example Firewall","productState":266_256}]);
+
+        let both = firewall_status_output::<&str>(Ok(on.clone()), Ok(json!([]))).unwrap();
+        assert_eq!(both, json!({"profiles":on,"products":[]}));
+        assert_eq!(firewall_verdict(&both), FirewallVerdict::Protected);
+
+        // The rule must still see the report, so no top-level "error".
+        let unread = "profile query failed";
+        let products_only = firewall_status_output(Err(unread), Ok(active.clone())).unwrap();
+        assert_eq!(
+            products_only,
+            json!({"profiles":null,"profiles_error":unread,"products":active})
+        );
+        assert_eq!(firewall_verdict(&products_only), FirewallVerdict::Protected);
+        let nothing_known = firewall_status_output(Err(unread), Ok(json!([]))).unwrap();
+        assert_eq!(nothing_known["profiles_error"], unread);
+        assert_eq!(firewall_verdict(&nothing_known), FirewallVerdict::Unknown);
+
+        let unread = "namespace not found";
+        let profiles_only = firewall_status_output(Ok(off.clone()), Err(unread)).unwrap();
+        assert_eq!(
+            profiles_only,
+            json!({"profiles":off,"products":null,"products_error":unread})
+        );
+        assert_eq!(firewall_verdict(&profiles_only), FirewallVerdict::Unknown);
+
+        let neither = firewall_status_output(Err("first failure"), Err("second failure"));
+        let message = neither.expect_err("nothing was read");
+        assert!(message.contains("first failure") && message.contains("second failure"));
+    }
+
+    #[test]
+    fn a_failed_hotfix_reading_is_an_error_and_an_empty_one_is_data() {
+        type Row = HashMap<String, Value>;
+        assert_eq!(
+            installed_update_rows::<Row, _>(Err("WMI query failed")),
+            Err("WMI query failed")
+        );
+        assert_eq!(
+            installed_update_rows::<Row, &str>(Ok(Vec::new())),
+            Ok(Vec::new())
+        );
+        let row = Row::from([("HotFixID".to_string(), serde_json::json!("KB5000001"))]);
+        assert_eq!(
+            installed_update_rows::<Row, &str>(Ok(vec![row])),
+            Ok(vec![serde_json::json!({"HotFixID":"KB5000001"})])
+        );
+    }
+
+    #[test]
     fn temp_files_uses_injected_count() {
         let results = HashMap::new();
         let mut c = ctx(&results);
@@ -2098,6 +2411,53 @@ mod tests {
             r#"[{"DeviceName": "New GPU", "DeviceClass": "DISPLAY", "DriverDate": "20250101000000.000000+***"}]"#,
         );
         assert!(detect_outdated_drivers(&ctx(&results)).is_none());
+    }
+
+    #[test]
+    fn outdated_drivers_skip_the_microsoft_inbox_date_stamp() {
+        let row = |name: &str, provider: &str, date: &str| {
+            serde_json::json!({
+                "DeviceName":name,
+                "DeviceClass":"NET",
+                "DriverProviderName":provider,
+                "DriverDate":date,
+            })
+        };
+        let outdated = |rows: Value| {
+            detect_outdated_drivers(&ctx(&results_with("drivers_list", &rows.to_string())))
+                .map(|detection| detection.description)
+        };
+        let description = outdated(serde_json::json!([
+            row("Inbox adapter", "Microsoft", "20060621000000.******+***"),
+            row(
+                "Vendor adapter",
+                "Example Corp",
+                "20150310000000.******+***"
+            ),
+        ]))
+        .expect("the vendor driver is outdated");
+        assert!(description.contains("Vendor adapter"));
+        assert!(!description.contains("Inbox adapter"), "{description}");
+        // The stamp is recognised in the text Windows returned: a UTC offset
+        // must not move it to another day.
+        assert_eq!(
+            outdated(serde_json::json!([
+                row("Inbox adapter", "Microsoft", "20060621000000.000000+720"),
+                row("Inbox adapter", " microsoft ", "20060621000000.000000-720"),
+            ])),
+            None
+        );
+        // Only that provider and that date are exempt.
+        for (provider, date) in [
+            ("Example Corp", "20060621000000.******+***"),
+            ("Microsoft", "20060620000000.******+***"),
+            ("Microsoft", "20120621000000.******+***"),
+        ] {
+            assert!(
+                outdated(serde_json::json!([row("Old adapter", provider, date)])).is_some(),
+                "{provider} {date}"
+            );
+        }
     }
 
     #[test]

@@ -294,3 +294,126 @@ fn one_dialog_save_commits_credentials_without_echoing_drafts() {
     );
     h.shutdown(Duration::from_secs(2));
 }
+
+fn stored_scans(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("scan_") && name.ends_with(".enc")
+        })
+        .count()
+}
+
+fn finish_scan(harness: &mut support::Harness) {
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: wfdiag_native_diagnostics::ScanKind::Quick,
+            })
+            .is_accepted()
+    );
+    harness.pump_for("a completed scan", |event| {
+        matches!(
+            event,
+            AppEvent::Scan(wfdiag_app::ScanEvent::Finalized { .. })
+        )
+    });
+    harness.pump_until(
+        |h, _| {
+            let snapshot = h.service.snapshot();
+            !snapshot.scan_busy() && !snapshot.guidance.saving
+        },
+        "the scan and its save to settle",
+    );
+}
+
+/// A settings file that cannot be read used to mean "every default": the
+/// next scan was saved, History was trimmed to thirty scans and the
+/// assistant was switched on, whatever the user had chosen.
+#[test]
+fn an_unreadable_settings_file_neither_trims_history_nor_restores_opt_outs() {
+    const KEPT: usize = 33;
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks
+        .settings_storage
+        .seed(br#"{"historyLimit":500}"#.to_vec());
+    let mut first = support::boot_with("settings_unreadable_fill", mocks);
+    for _ in 0..KEPT {
+        finish_scan(&mut first);
+        first.mocks.environment.advance(1500);
+    }
+    let support::Harness {
+        service, directory, ..
+    } = first;
+    let _ = service.shutdown(Duration::from_secs(5));
+    assert_eq!(stored_scans(directory.path()), KEPT);
+
+    // The same History, and a settings file cut short by a bad write.
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks
+        .settings_storage
+        .seed(br#"{"historyLimit":500,"aiEnabled":false,"#.to_vec());
+    let mut second = support::start_with("settings_unreadable", mocks, |config| {
+        config.with_history_dir(directory.path())
+    });
+    assert!(
+        second
+            .service
+            .dispatch(AppCommand::Start {
+                startup_scan: false
+            })
+            .is_accepted()
+    );
+    second.pump_until(
+        |h, _| !h.service.snapshot().settings_loading,
+        "the settings load to fail",
+    );
+    let snapshot = second.service.snapshot();
+    assert!(snapshot.settings_error.is_some(), "the failure is shown");
+    assert!(!snapshot.settings.ai_enabled, "the assistant stays off");
+    assert!(!snapshot.settings.auto_save, "nothing new is saved");
+    assert!(
+        snapshot.settings.retain_history,
+        "saved scans stay readable"
+    );
+
+    finish_scan(&mut second);
+    second.pump_briefly();
+    assert_eq!(
+        stored_scans(directory.path()),
+        KEPT,
+        "no scan may be added or trimmed while the user's limit is unknown"
+    );
+    assert!(
+        !second.service.snapshot().guidance.retained,
+        "the new scan was not saved"
+    );
+    // Saving this document must not shrink History either.
+    assert!(
+        wfdiag_native_history::effective_history_limit(
+            second.service.snapshot().settings.history_limit
+        ) >= KEPT
+    );
+    second.shutdown(Duration::from_secs(5));
+}
+
+/// A settings file saved by a text editor with a byte-order mark is a
+/// readable file: its values apply.
+#[test]
+fn a_settings_file_with_a_byte_order_mark_is_honoured() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    let mut document = b"\xEF\xBB\xBF".to_vec();
+    document.extend_from_slice(br#"{"historyLimit":500,"aiEnabled":false,"autoSave":false}"#);
+    mocks.settings_storage.seed(document);
+    let harness = support::boot_with("settings_bom", mocks);
+    let snapshot = harness.service.snapshot();
+    assert_eq!(snapshot.settings_error, None);
+    assert_eq!(snapshot.settings.history_limit, 500);
+    assert!(!snapshot.settings.ai_enabled);
+    assert!(!snapshot.settings.auto_save);
+    harness.shutdown(Duration::from_secs(2));
+}

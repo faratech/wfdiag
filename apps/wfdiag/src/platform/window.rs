@@ -7,8 +7,12 @@
 //! subclassed with `SetWindowSubclass` (comctl32), which chains to the
 //! original Reactor procedure for every message it does not intercept:
 //!
-//! - `WM_CLOSE` is swallowed only while close-to-tray is enabled and the
-//!   window is visible (hide + add the tray icon instead).
+//! - `WM_CLOSE` is swallowed while close-to-tray is enabled and the window
+//!   is visible (hide + add the tray icon instead), and while an engine is
+//!   running: then the shell is asked to stop the engine and close for real
+//!   (`close_action`). A second close while the shell still holds the first
+//!   goes through, so the window can always be closed.
+//! - `WM_ENDSESSION` waits for History writes already queued.
 //! - The registered tray callback message (see `tray_callback_message`) is
 //!   the tray icon's callback: left click restores, right
 //!   click opens the Store 2.5.8 tray menu (Show / Quick Scan / Exit).
@@ -42,7 +46,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SW_HIDE,
     SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, UnhookWindowsHookEx, WA_INACTIVE, WH_KEYBOARD,
-    WM_ACTIVATE, WM_CLOSE, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED,
+    WM_ACTIVATE, WM_CLOSE, WM_ENDSESSION, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE,
+    WM_WINDOWPOSCHANGED,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIcon, DestroyIcon, HICON, MF_GRAYED, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
@@ -187,6 +192,18 @@ static SHORTCUT_EVENTS: Mutex<VecDeque<u16>> = Mutex::new(VecDeque::new());
 const SHORTCUT_QUEUE_CAPACITY: usize = 64;
 /// Set when the user picks Exit so the next WM_CLOSE passes through.
 static FORCE_CLOSE: AtomicBool = AtomicBool::new(false);
+/// Whether a real close belongs to the shell. It does while an engine runs:
+/// the engine must be stopped, which waits for queued History writes, before
+/// the window goes. With no engine the window simply closes.
+static SHELL_CLOSES: AtomicBool = AtomicBool::new(false);
+/// One real close asked of the shell: idle, asked, or being carried out.
+static CLOSE_REQUEST: AtomicU8 = AtomicU8::new(CLOSE_IDLE);
+const CLOSE_IDLE: u8 = 0;
+const CLOSE_ASKED: u8 = 1;
+const CLOSE_RUNNING: u8 = 2;
+/// Runs when Windows ends the session: no close message follows and the
+/// process may end as soon as the window procedure returns.
+static EXIT_FLUSH: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 /// At most one native wake message is queued at a time. This replaces the
 /// former 50 ms Reactor polling task without allowing a busy producer to
 /// flood the Win32 queue.
@@ -444,6 +461,7 @@ fn dispatch_ui_wake() {
 fn native_signal_pending() -> bool {
     lifecycle_snapshot().revision != 0
         || TRAY_COMMAND.load(Ordering::Acquire) != TRAY_COMMAND_NONE
+        || CLOSE_REQUEST.load(Ordering::Acquire) == CLOSE_ASKED
         || !shortcut_events().is_empty()
 }
 
@@ -1047,21 +1065,32 @@ unsafe extern "system" fn tray_subclass_proc(
     match message {
         WM_CLOSE => {
             let visible = unsafe { IsWindowVisible(window) }.as_bool();
-            if should_hide_on_close(
-                FORCE_CLOSE.swap(false, Ordering::SeqCst),
-                lifecycle_flag_is_set(FLAG_CLOSE_TO_TRAY),
-                lifecycle_flag_is_set(FLAG_TRAY_PRESENT),
+            match close_action(CloseFacts {
+                forced: FORCE_CLOSE.swap(false, Ordering::SeqCst),
+                close_to_tray: lifecycle_flag_is_set(FLAG_CLOSE_TO_TRAY),
+                tray_present: lifecycle_flag_is_set(FLAG_TRAY_PRESENT),
                 visible,
-            ) {
-                // Hide to the tray instead of closing; the tray menu's Exit
-                // sets FORCE_CLOSE so the next close is real.
-                unsafe {
-                    let _ = ShowWindow(window, SW_HIDE);
+                shell_closes: SHELL_CLOSES.load(Ordering::Acquire),
+                already_asked: CLOSE_REQUEST.load(Ordering::Acquire) != CLOSE_IDLE,
+            }) {
+                CloseAction::Hide => {
+                    // Hide to the tray instead of closing; the tray menu's
+                    // Exit sets FORCE_CLOSE so the next close is real.
+                    unsafe {
+                        let _ = ShowWindow(window, SW_HIDE);
+                    }
+                    refresh_window_state(window);
+                    return LRESULT(0);
                 }
-                refresh_window_state(window);
-                return LRESULT(0);
+                // The shell stops the engine first and then closes for real.
+                // If it cannot be told, the window closes now instead.
+                CloseAction::AskShell if ask_shell_to_close() => return LRESULT(0),
+                CloseAction::AskShell | CloseAction::Close => {}
             }
         }
+        // The session is ending for certain. Nothing else will run, so wait
+        // here for the History writes already queued.
+        WM_ENDSESSION if wparam.0 != 0 => run_exit_flush(),
         WM_WTSSESSION_CHANGE if instance::is_registered_main_window(window) => {
             match wparam.0 as u32 {
                 WTS_SESSION_LOCK => set_lifecycle_flag(FLAG_LOCKED, true),
@@ -1300,13 +1329,96 @@ pub fn cancel_forced_close() {
     FORCE_CLOSE.store(false, Ordering::SeqCst);
 }
 
-fn should_hide_on_close(
-    forced_close: bool,
+/// Hand real closes to the shell (an engine is running) or back to the
+/// window (there is none, or it has been stopped).
+pub fn set_shell_closes(enabled: bool) {
+    SHELL_CLOSES.store(enabled, Ordering::Release);
+}
+
+/// Install or remove what runs when Windows ends the session.
+pub fn set_exit_flush(flush: Option<Box<dyn Fn() + Send>>) {
+    *EXIT_FLUSH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = flush;
+}
+
+fn run_exit_flush() {
+    let flush = EXIT_FLUSH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(flush) = flush.as_ref() {
+        flush();
+    }
+}
+
+/// Whether the window asked the shell to close it. Taking the request makes
+/// the shell responsible for it.
+pub fn take_close_request() -> bool {
+    CLOSE_REQUEST
+        .compare_exchange(
+            CLOSE_ASKED,
+            CLOSE_RUNNING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+}
+
+/// The shell could not close the window after all. The next close asks again.
+pub fn abandon_close_request() {
+    CLOSE_REQUEST.store(CLOSE_IDLE, Ordering::Release);
+}
+
+fn ask_shell_to_close() -> bool {
+    if CLOSE_REQUEST
+        .compare_exchange(CLOSE_IDLE, CLOSE_ASKED, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    if post_ui_wake() {
+        return true;
+    }
+    CLOSE_REQUEST.store(CLOSE_IDLE, Ordering::Release);
+    false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// Close-to-tray: keep running, out of sight.
+    Hide,
+    /// Swallow this message and let the shell stop the engine, then close.
+    AskShell,
+    /// Let the window close now.
+    Close,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CloseFacts {
+    /// The shell armed this close itself.
+    forced: bool,
     close_to_tray: bool,
     tray_present: bool,
     visible: bool,
-) -> bool {
-    !forced_close && close_to_tray && tray_present && visible
+    /// An engine is running, so a real close is the shell's to perform.
+    shell_closes: bool,
+    /// An earlier close is still with the shell.
+    already_asked: bool,
+}
+
+/// What one `WM_CLOSE` does. A window must never become impossible to
+/// close: a second close while the shell still holds the first goes through.
+fn close_action(facts: CloseFacts) -> CloseAction {
+    if facts.forced {
+        return CloseAction::Close;
+    }
+    if facts.close_to_tray && facts.tray_present && facts.visible {
+        return CloseAction::Hide;
+    }
+    if facts.shell_closes && !facts.already_asked {
+        return CloseAction::AskShell;
+    }
+    CloseAction::Close
 }
 
 fn refresh_window_state(window: HWND) {
@@ -1513,13 +1625,125 @@ mod tests {
         assert!(snapshot.close_to_tray_enabled);
     }
 
+    fn facts() -> CloseFacts {
+        CloseFacts {
+            forced: false,
+            close_to_tray: true,
+            tray_present: true,
+            visible: true,
+            shell_closes: false,
+            already_asked: false,
+        }
+    }
+
     #[test]
     fn close_to_tray_never_hides_an_unrecoverable_window() {
-        assert!(should_hide_on_close(false, true, true, true));
-        assert!(!should_hide_on_close(false, true, false, true));
-        assert!(!should_hide_on_close(true, true, true, true));
-        assert!(!should_hide_on_close(false, true, true, false));
-        assert!(!should_hide_on_close(false, false, true, true));
+        use CloseAction::{Close, Hide};
+        assert_eq!(close_action(facts()), Hide);
+        for unrecoverable in [
+            CloseFacts {
+                tray_present: false,
+                ..facts()
+            },
+            CloseFacts {
+                forced: true,
+                ..facts()
+            },
+            CloseFacts {
+                visible: false,
+                ..facts()
+            },
+            CloseFacts {
+                close_to_tray: false,
+                ..facts()
+            },
+        ] {
+            assert_eq!(close_action(unrecoverable), Close, "{unrecoverable:?}");
+        }
+    }
+
+    #[test]
+    fn a_real_close_goes_to_the_shell_only_while_an_engine_runs() {
+        use CloseAction::{AskShell, Close, Hide};
+        let real = CloseFacts {
+            close_to_tray: false,
+            shell_closes: true,
+            ..facts()
+        };
+        // The default title-bar close, and a close of a window in the tray.
+        assert_eq!(close_action(real), AskShell);
+        assert_eq!(
+            close_action(CloseFacts {
+                close_to_tray: true,
+                visible: false,
+                ..real
+            }),
+            AskShell
+        );
+        // Close-to-tray still wins while the window can be brought back.
+        assert_eq!(
+            close_action(CloseFacts {
+                close_to_tray: true,
+                ..real
+            }),
+            Hide
+        );
+        // The shell's own close, after it stopped the engine.
+        assert_eq!(
+            close_action(CloseFacts {
+                forced: true,
+                ..real
+            }),
+            Close
+        );
+        // No engine yet, or the engine could not start.
+        assert_eq!(
+            close_action(CloseFacts {
+                shell_closes: false,
+                ..real
+            }),
+            Close
+        );
+        // The shell still holds an earlier close: never trap the user.
+        assert_eq!(
+            close_action(CloseFacts {
+                already_asked: true,
+                ..real
+            }),
+            Close
+        );
+    }
+
+    #[test]
+    fn a_close_request_is_taken_once_and_can_be_asked_again_after_a_refusal() {
+        // No window is registered in a unit test, so the wake cannot be
+        // posted: the request is withdrawn and the window closes by itself.
+        abandon_close_request();
+        assert!(!ask_shell_to_close());
+        assert!(!take_close_request());
+        CLOSE_REQUEST.store(CLOSE_ASKED, Ordering::Release);
+        assert!(native_signal_pending());
+        assert!(take_close_request());
+        assert!(!take_close_request(), "one request, one close");
+        assert_eq!(CLOSE_REQUEST.load(Ordering::Acquire), CLOSE_RUNNING);
+        abandon_close_request();
+        assert_eq!(CLOSE_REQUEST.load(Ordering::Acquire), CLOSE_IDLE);
+    }
+
+    #[test]
+    fn the_session_end_flush_runs_only_while_installed() {
+        use std::sync::atomic::AtomicUsize;
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        run_exit_flush();
+        assert_eq!(RUNS.load(Ordering::SeqCst), 0);
+        set_exit_flush(Some(Box::new(|| {
+            RUNS.fetch_add(1, Ordering::SeqCst);
+        })));
+        run_exit_flush();
+        assert_eq!(RUNS.load(Ordering::SeqCst), 1);
+        set_exit_flush(None);
+        run_exit_flush();
+        assert_eq!(RUNS.load(Ordering::SeqCst), 1);
     }
 
     #[test]

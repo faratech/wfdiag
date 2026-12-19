@@ -79,12 +79,14 @@ impl AppService {
             .review
             .as_ref()
             .map(|r| r.code().to_owned());
+        // Only an accepted scan ends the offer (the scan start clears it), so
+        // a refused run can be answered again and still continue the case.
         let continuation = self
             .cases
             .checklist_continuation
-            .take()
+            .as_ref()
             .filter(|(code, _)| reviewed.as_deref() == Some(code.as_str()))
-            .map(|(_, case)| case);
+            .map(|(_, case)| std::sync::Arc::clone(case));
         let tasks = match self.snapshot.checklist.take_tasks(
             token,
             permission,
@@ -93,7 +95,15 @@ impl AppService {
             save,
         ) {
             Ok(tasks) => tasks,
-            Err(error) => return self.checklist_error(error),
+            Err(error) => {
+                // A review dropped as stale no longer exists, so neither
+                // does its offer. A refusal that leaves the review open
+                // (a permission it does not have) keeps both.
+                if self.snapshot.checklist.review.is_none() {
+                    self.cases.checklist_continuation = None;
+                }
+                return self.checklist_error(error);
+            }
         };
         let outcome = self.start_scoped_scan(
             ScanKind::Checklist,

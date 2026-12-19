@@ -1155,12 +1155,14 @@ pub(crate) async fn one_shot(
             if provider == AIProvider::AionInstruct {
                 break prompt;
             }
-            let fit = wfdiag_native_phi::measure_prompt_fit(&prompt)
-                .await
-                .map_err(|message| OneShotFailure {
-                    message,
-                    retryable: true,
-                })?;
+            let waiting = cancel.clone();
+            let fit =
+                wfdiag_native_phi::measure_prompt_fit(&prompt, move || waiting.is_cancelled())
+                    .await
+                    .map_err(|message| OneShotFailure {
+                        message,
+                        retryable: true,
+                    })?;
             if fit.fits {
                 break prompt;
             }

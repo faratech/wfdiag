@@ -186,9 +186,13 @@ impl ShareRequest {
                     render_saved_report(format, true, &self.metadata, results, tasks)
                         .map(ExportPayload::Report)
                 }
-                Destination::Package => {
-                    render_support_package(true, results, tasks).map(ExportPayload::SupportPackage)
-                }
+                Destination::Package => render_support_package(
+                    true,
+                    Some(self.metadata.generated.as_str()),
+                    results,
+                    tasks,
+                )
+                .map(ExportPayload::SupportPackage),
                 _ => Err(ExportError::InvalidSelection),
             };
         }
@@ -706,6 +710,15 @@ mod tests {
             panic!("expected package")
         };
         assert!(pkg.json.contains("192.0.2.4"));
+        // The HTML file states when it was exported, as text written once:
+        // a script would show the time the file is opened instead.
+        assert!(
+            pkg.html
+                .contains("<p class=\"meta\">Generated: PRIVATE</p>"),
+            "{}",
+            pkg.html
+        );
+        assert!(!pkg.html.contains("<script"));
     }
     #[test]
     fn sections_can_be_omitted_and_all_parts_of_a_package_can_be_reviewed() {

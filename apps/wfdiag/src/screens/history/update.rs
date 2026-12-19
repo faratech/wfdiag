@@ -299,7 +299,10 @@ impl HistoryScreen {
                 cx.status(self.verification.message().to_string());
             }
             HistoryEvent::Listed { scans } => {
-                self.error = None;
+                // A listing normally ends an earlier error. The one that
+                // follows a failed Clear shows what survived, and the engine
+                // keeps that failure for it: it must stay on screen.
+                self.error = cx.history_clear_failure();
                 let latest_id = scans.first().map(|scan| scan.id.clone());
                 let verified =
                     self.verification == wfdiag_app::domain::history::VerificationState::Complete;
@@ -337,7 +340,9 @@ impl HistoryScreen {
                     self.label_editing = false;
                     self.tag_draft.clear();
                 }
-                cx.status(if verified {
+                cx.status(if let Some(error) = &self.error {
+                    format!("{} scans remain · {error}", scans.len())
+                } else if verified {
                     format!(
                         "History verified · {} available · {} unreadable",
                         scans.len(),
@@ -484,6 +489,15 @@ impl HistoryScreen {
                 }
                 HistoryRequest::Clear => {
                     self.ack_busy = false;
+                    self.error = Some(error.clone());
+                    // The engine dropped every read that was under way and
+                    // is listing what survived. No answer will come for
+                    // those reads, so end their waits here.
+                    self.comparing = false;
+                    self.comparison = None;
+                    self.comparison_error = None;
+                    self.clear_task_diff();
+                    self.invalidate_trends();
                     cx.status(format!("Could not clear history · {error}"));
                     cx.notice(NoticeKind::Error, "History not cleared", error);
                 }

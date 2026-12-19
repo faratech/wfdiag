@@ -517,6 +517,9 @@ struct PdhState {
     counters: Vec<SendPtr>,
     initialized: bool,
     first_sample_done: bool,
+    /// The last system-wide idle, kernel and user times, for the reading
+    /// used while the performance counters are unavailable.
+    system_times: Option<[u64; 3]>,
 }
 
 impl Default for PdhState {
@@ -526,6 +529,7 @@ impl Default for PdhState {
             counters: Vec::new(),
             initialized: false,
             first_sample_done: false,
+            system_times: None,
         }
     }
 }
@@ -776,6 +780,10 @@ impl SystemMonitor {
         let handle = tokio::spawn(async move {
             let interval_duration = *update_interval.lock().await;
             let mut interval = interval(interval_duration);
+            // The clock keeps running while the PC sleeps. Catching up one
+            // tick per missed interval would sample thousands of times in a
+            // row on resume: take the next one and drop the rest.
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
                 interval.tick().await;
@@ -1561,6 +1569,44 @@ fn read_counter(handle: &SendPtr) -> Option<f32> {
     (result.is_finite() && result >= 0.0).then_some(result)
 }
 
+/// Busy share of all processors between two readings of the system-wide
+/// idle, kernel and user times (kernel time includes idle time). `None`
+/// when no time passed or a counter went backwards.
+fn cpu_percent_between(previous: [u64; 3], current: [u64; 3]) -> Option<f32> {
+    let [idle, kernel, user] = [0, 1, 2].map(|i| current[i].checked_sub(previous[i]));
+    let (idle, total) = (idle?, kernel?.checked_add(user?)?);
+    if total == 0 || idle > total {
+        return None;
+    }
+    Some(((total - idle) as f64 / total as f64 * 100.0) as f32)
+}
+
+fn system_times() -> Option<[u64; 3]> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+    let mut times = [FILETIME::default(); 3];
+    let [idle, kernel, user] = &mut times;
+    // SAFETY: three valid, writable FILETIME values.
+    unsafe { GetSystemTimes(Some(idle), Some(kernel), Some(user)) }.ok()?;
+    Some(times.map(|t| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)))
+}
+
+impl PdhState {
+    /// Processor use without the performance counters, which a PC can have
+    /// disabled or damaged. Reporting 0 % then would read as an idle PC.
+    /// Every processor gets the overall figure: it is the only one known.
+    fn without_counters(&mut self, cpu_count: usize) -> (f32, Vec<f32>, DiskActivity) {
+        let now = system_times();
+        let overall = match (self.system_times, now) {
+            (Some(before), Some(now)) => cpu_percent_between(before, now),
+            _ => None,
+        }
+        .unwrap_or(0.0);
+        self.system_times = now;
+        (overall, vec![overall; cpu_count], DiskActivity::default())
+    }
+}
+
 fn get_pdh_stats(
     pdh_state: &Arc<std::sync::Mutex<PdhState>>,
     cpu_count: usize,
@@ -1568,30 +1614,40 @@ fn get_pdh_stats(
     let mut state = pdh_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let empty = || (0.0, vec![0.0; cpu_count], DiskActivity::default());
     // SAFETY: initialize provides an open query guarded by the mutex.
     if !state.initialize(cpu_count) || unsafe { PdhCollectQueryData(state.query.as_query()) } != 0 {
-        return empty();
+        return state.without_counters(cpu_count);
     }
     if !state.first_sample_done {
         state.first_sample_done = true;
-        return empty();
+        // A rate needs two samples. This one is replaced before it is shown.
+        return (0.0, vec![0.0; cpu_count], DiskActivity::default());
     }
-    let mut sum = 0.0;
-    let mut measured = 0usize;
-    let per_cpu = state
+    let readings: Vec<Option<f32>> = state
         .counters
         .iter()
         .take(cpu_count)
-        .map(|c| {
-            let Some(value) = read_counter(c) else {
-                return 0.0;
-            };
-            let pct = value.min(100.0);
-            sum += pct;
-            measured += 1;
-            pct
-        })
+        .map(|c| read_counter(c).map(|value| value.min(100.0)))
+        .collect();
+    let measured: Vec<f32> = readings.iter().flatten().copied().collect();
+    if measured.is_empty() {
+        // The query collected, but not one processor counter could be read.
+        // The fallback measures from its baseline, which is one tick old,
+        // and moves it on.
+        return state.without_counters(cpu_count);
+    }
+    // The counters were read, so the fallback is not needed this tick. Keep
+    // its baseline one tick old all the same: left from an earlier failure,
+    // it would turn the next one into an average over hours.
+    state.system_times = system_times();
+    let sum: f32 = measured.iter().sum();
+    let measured = measured.len();
+    let mean = sum / measured as f32;
+    // A processor whose counter failed this once shows the average of the
+    // others instead of an idle core.
+    let per_cpu = readings
+        .into_iter()
+        .map(|reading| reading.unwrap_or(mean))
         .collect();
     let disk = DiskActivity {
         busy_percent: state
@@ -1606,7 +1662,7 @@ fn get_pdh_stats(
             .map(|seconds| seconds * 1000.0)
             .filter(|n| n.is_finite()),
     };
-    (sum / measured.max(1) as f32, per_cpu, disk)
+    (mean, per_cpu, disk)
 }
 
 fn get_cpu_frequency_uncached() -> u64 {
@@ -3184,6 +3240,56 @@ fn format_npu_description(name: &str, tops: Option<u32>) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn processor_use_falls_back_to_the_system_times() {
+        // Kernel time includes idle time: 400 idle of 1,000 total is 60 % busy.
+        assert_eq!(
+            cpu_percent_between([1_000, 5_000, 2_000], [1_400, 5_700, 2_300]),
+            Some(60.0)
+        );
+        assert_eq!(
+            cpu_percent_between([0, 0, 0], [1_000, 1_000, 0]),
+            Some(0.0),
+            "a fully idle interval"
+        );
+        // No time passed, or a counter went backwards: unknown, not a figure.
+        assert_eq!(cpu_percent_between([5, 5, 5], [5, 5, 5]), None);
+        assert_eq!(cpu_percent_between([9, 9, 9], [1, 9, 9]), None);
+
+        // The real call works for any user, and two readings give a figure.
+        let mut state = PdhState::default();
+        let (first, per_cpu, _) = state.without_counters(4);
+        assert_eq!(
+            (first, per_cpu.len()),
+            (0.0, 4),
+            "one reading is not a rate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (overall, per_cpu, _) = state.without_counters(4);
+        assert!((0.0..=100.0).contains(&overall), "{overall}");
+        assert_eq!(per_cpu, vec![overall; 4]);
+    }
+
+    /// The fallback also serves a tick where the query collected but no
+    /// processor counter could be read. Its interval must be that tick, not
+    /// the instant since the baseline was last touched.
+    #[test]
+    fn the_fallback_measures_a_whole_tick_when_no_processor_counter_can_be_read() {
+        let state = Arc::new(std::sync::Mutex::new(PdhState::default()));
+        // Opens the query and takes the first sample a rate needs.
+        let _ = get_pdh_stats(&state, 1);
+        // Asking for no processors leaves no processor counter to read,
+        // which is what a failed read of every one of them looks like.
+        let _ = get_pdh_stats(&state, 0);
+        let busy_until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let mut spins = 0_u64;
+        while std::time::Instant::now() < busy_until {
+            spins = std::hint::black_box(spins.wrapping_add(1));
+        }
+        let (overall, _, _) = get_pdh_stats(&state, 0);
+        assert!(overall > 0.0, "a busy tick read as {overall} %");
+    }
     use super::*;
 
     fn process(pid: u32, name: &str, cpu_percent: f32, memory_percent: f32) -> ProcessInfo {

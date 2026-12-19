@@ -11,10 +11,9 @@ mod screens;
 mod widgets;
 
 use crate::app::WfdiagShell;
-use crate::app::consts::{APP_VERSION, ELEVATED_RELAUNCH_FLAG};
+use crate::app::consts::{APP_VERSION, ELEVATED_HANDOFF_WAIT, ELEVATED_RELAUNCH_FLAG, INSTANCE_ID};
 use crate::fixtures::knobs::write_version_probe_if_requested;
 use crate::platform::instance;
-use std::time::Duration;
 use windows_reactor::App;
 
 fn main() {
@@ -35,9 +34,9 @@ fn main() {
         .skip(1)
         .any(|argument| argument == std::ffi::OsStr::new(ELEVATED_RELAUNCH_FLAG));
     let instance = if elevated_handoff {
-        instance::acquire_for_relaunch("com.windowsforum.diagnostics", Duration::from_secs(30))
+        instance::acquire_for_relaunch(INSTANCE_ID, ELEVATED_HANDOFF_WAIT)
     } else {
-        instance::acquire("com.windowsforum.diagnostics")
+        instance::acquire(INSTANCE_ID)
     };
     let _instance_watch = match instance {
         instance::SingleInstanceDecision::Primary(watch) => watch,

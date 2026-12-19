@@ -280,6 +280,38 @@ fn trends_and_clearing_operate_on_the_stored_scans() {
     harness.shutdown(Duration::from_secs(2));
 }
 
+/// Keeps an entry undeletable for as long as it lives.
+struct Stuck {
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+/// Put something in the store that Clear cannot delete, so it reports a
+/// failure after removing everything else.
+fn undeletable_entry(directory: &std::path::Path) -> Stuck {
+    #[cfg(unix)]
+    {
+        // The store refuses to touch a name with a control character.
+        std::fs::write(directory.join("stuck\u{1}name.enc"), b"not a scan").unwrap();
+        Stuck {}
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let path = directory.join("stuck - Copy.enc");
+        std::fs::write(&path, b"not a scan").unwrap();
+        // Another program has it open without sharing deletion.
+        Stuck {
+            _held: std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(path)
+                .unwrap(),
+        }
+    }
+}
+
 /// A real scan survives: another program has its file open for reading, so
 /// Windows refuses to delete it while everything else is removed.
 #[cfg(windows)]
@@ -363,7 +395,18 @@ fn a_scan_open_in_another_program_survives_a_failed_clear_and_stays_visible() {
 
 #[test]
 fn a_partly_failed_clear_shows_what_actually_remains() {
-    let mut harness = boot("history_partial_clear");
+    partly_failed_clear("history_partial_clear", false);
+}
+
+/// The user presses Refresh before the engine's own listing of the survivors
+/// has answered. That listing is then the one that shows them.
+#[test]
+fn a_refresh_that_overtakes_the_recovery_listing_still_shows_the_failed_clear() {
+    partly_failed_clear("history_partial_clear_refresh", true);
+}
+
+fn partly_failed_clear(name: &str, refresh_at_once: bool) {
+    let mut harness = boot(name);
     let (session_id, events) = run_scan(&mut harness);
     if !events
         .iter()
@@ -388,7 +431,7 @@ fn a_partly_failed_clear_shows_what_actually_remains() {
     );
     // Something in the store cannot be deleted, so Clear reports failure
     // after removing everything else.
-    std::fs::create_dir(harness.directory.path().join("stuck.enc")).unwrap();
+    let _stuck = undeletable_entry(harness.directory.path());
     assert!(
         harness
             .service
@@ -404,6 +447,14 @@ fn a_partly_failed_clear_shows_what_actually_remains() {
             })
         )
     });
+    if refresh_at_once {
+        assert!(
+            harness
+                .service
+                .dispatch(AppCommand::ListHistory)
+                .is_accepted()
+        );
+    }
     harness.pump_until(
         |h, _| !h.service.snapshot().history.loading,
         "the refreshed listing",
@@ -426,7 +477,116 @@ fn a_partly_failed_clear_shows_what_actually_remains() {
             .all(|c| c.session_id != session_id),
         "a deleted session must not stay in Sessions"
     );
+    assert!(
+        snapshot.history.error.is_some(),
+        "the listing of what survived must not erase why Clear failed"
+    );
+    assert!(
+        !snapshot.guidance.retained,
+        "the open session's record was deleted, so it is not a saved one"
+    );
+    // The failure belongs to that Clear. The user's next listing ends it.
+    harness.service.dispatch(AppCommand::ListHistory);
+    harness.pump_for("the next listing", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert_eq!(harness.service.snapshot().history.error, None);
     harness.shutdown(Duration::from_secs(2));
+}
+
+/// The record Clear could not delete is the open session's own. That session
+/// is still a saved one, and a later edit must reach its record.
+#[cfg(windows)]
+#[test]
+fn the_open_session_that_survives_a_failed_clear_is_still_a_saved_session() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut harness = boot("history_clear_current_survives");
+    let (current, events) = run_scan(&mut harness);
+    if !events
+        .iter()
+        .any(|event| matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. })))
+    {
+        harness.pump_for("the save", |event| {
+            matches!(event, AppEvent::History(HistoryEvent::ScanSaved { .. }))
+        });
+    }
+    harness.pump_until(
+        |h, _| {
+            let view = &h.service.snapshot().guidance;
+            view.retained && !view.saving
+        },
+        "session details written",
+    );
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(harness.directory.path().join(format!("{current}.enc")))
+        .unwrap();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ClearHistory)
+            .is_accepted()
+    );
+    harness.pump_for("the failed clear", |event| {
+        matches!(
+            event,
+            AppEvent::History(HistoryEvent::Failed {
+                request: wfdiag_app::HistoryRequest::Clear,
+                ..
+            })
+        )
+    });
+    harness.pump_until(
+        |h, _| !h.service.snapshot().history.loading,
+        "the listing of what survived",
+    );
+    let snapshot = harness.service.snapshot();
+    assert_eq!(
+        snapshot
+            .history
+            .summaries
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        [current.as_str()]
+    );
+    assert!(snapshot.history.error.is_some());
+    assert!(
+        snapshot.guidance.retained,
+        "its record is still in History, so it is still a saved session"
+    );
+    drop(reader);
+    // An edit made now is written to that record.
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: current.clone(),
+                note: "after the failed clear".into(),
+                resolved: false,
+            })
+            .is_accepted()
+    );
+    harness.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "the edit saved",
+    );
+    // Keep the History folder until the record has been read back.
+    let support::Harness {
+        service, directory, ..
+    } = harness;
+    let _ = service.shutdown(Duration::from_secs(2));
+    let stored = wfdiag_native_history::ScanStorage::new_in(
+        directory.path().to_owned(),
+        || (true, 30),
+        Vec::new,
+    )
+    .unwrap()
+    .load_scan(&current)
+    .unwrap();
+    assert_eq!(stored.case.unwrap().note, "after the failed clear");
 }
 
 #[test]

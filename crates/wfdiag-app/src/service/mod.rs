@@ -23,6 +23,8 @@ mod ai;
 mod cases;
 mod checklist;
 mod dropout;
+#[cfg(feature = "validation")]
+mod exit_record;
 mod local_setup;
 mod ondevice_setup;
 mod performance;
@@ -137,6 +139,71 @@ impl ShutdownReport {
                 .workers
                 .iter()
                 .all(|record| record.stopped_within_budget)
+    }
+}
+
+/// What applies while a settings document exists but cannot be read.
+///
+/// The defaults would save the next scan, trim History to the default thirty
+/// scans and switch the assistant on. The user may have chosen otherwise on
+/// all three, and a trim cannot be undone. So until they open Settings and
+/// save: nothing is added to History, the assistant is off, and the limit is
+/// the largest one, so that saving this document cannot shrink History.
+/// Saved scans stay readable.
+fn settings_when_unreadable() -> AppSettings {
+    AppSettings {
+        auto_save: false,
+        ai_enabled: false,
+        history_limit: UNREADABLE_SETTINGS_HISTORY_LIMIT,
+        ..AppSettings::default()
+    }
+}
+
+/// The largest limit History honours (see
+/// `wfdiag_native_history::effective_history_limit`).
+const UNREADABLE_SETTINGS_HISTORY_LIMIT: u32 = 500;
+
+/// The longest [`AppService::shutdown`] can take with `budget` per worker:
+/// five joined workers (issues, export, system, History, settings), the
+/// reply watcher and the scan executor each get `budget`, and the chat and
+/// report runtimes get the fixed AI stop budget. A host that must finish
+/// inside a deadline (an elevated copy waiting to take over) checks this.
+#[must_use]
+pub const fn worst_case_shutdown(budget: Duration) -> Duration {
+    const BUDGETED_STEPS: u32 = 7;
+    const AI_RUNTIMES: u32 = 2;
+    budget
+        .saturating_mul(BUDGETED_STEPS)
+        .saturating_add(crate::ports::ai::AI_STOP_BUDGET.saturating_mul(AI_RUNTIMES))
+}
+
+/// What a host keeps for the moment its session ends: Windows gives no time
+/// to tear anything down in order, and the host's own state may be out of
+/// reach from where it learns of it.
+///
+/// It only waits for writes already queued. It reads nothing, changes no
+/// state and is safe to call from any thread, any number of times.
+#[derive(Clone)]
+pub struct ExitFlush {
+    history: Option<Arc<wfdiag_native_history::NativeHistoryRuntime>>,
+}
+
+impl ExitFlush {
+    /// Wait up to `budget` for the queued History writes. `true` when they
+    /// have all run, or when there is no History worker.
+    #[must_use]
+    pub fn run(&self, budget: Duration) -> bool {
+        self.history
+            .as_ref()
+            .is_none_or(|history| history.flush(budget))
+    }
+}
+
+impl std::fmt::Debug for ExitFlush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExitFlush")
+            .field("history", &self.history.is_some())
+            .finish()
     }
 }
 
@@ -313,6 +380,12 @@ pub struct AppService {
     export_requests: Vec<u64>,
     history_verification: Option<wfdiag_native_history::Verification>,
     history_latest: HashMap<HistoryRequest, RequestId>,
+    /// Why a Clear failed, while no listing has been applied since. The
+    /// next one, whoever asked for it, shows what survived: this failure
+    /// goes on screen beside it and the open session is taken back if its
+    /// record is among the survivors. Kept as the text itself: a listing
+    /// that fails in between must not replace it with its own error.
+    history_recovering: Option<String>,
     cases: cases::CaseState,
     // A passive status refresh supersedes older observations only. It must
     // never discard an accepted preference change or its persistence.
@@ -338,6 +411,8 @@ pub struct AppService {
     update_startup_due: Option<Instant>,
     started: bool,
     terminating: bool,
+    /// Teardown ran (asked for, or on drop), so it must not run again.
+    stopped: bool,
 
     // ---- AI, remediation, and provider setup ---------------------------
     /// Versions the committed evidence a proposal or a ranking is bound to.
@@ -379,6 +454,18 @@ impl std::fmt::Debug for AppService {
             .field("phase", &self.snapshot.scan_phase)
             .field("terminating", &self.terminating)
             .finish_non_exhaustive()
+    }
+}
+
+/// A host whose window was closed lets the service go without a chance to
+/// call [`AppService::shutdown`]. The writes already queued for History are
+/// the user's, so wait for them here too, inside the configured budget.
+impl Drop for AppService {
+    fn drop(&mut self) {
+        if self.stopped || std::thread::panicking() {
+            return;
+        }
+        let _ = self.stop_workers(self.config.shutdown_budget, true);
     }
 }
 
@@ -448,6 +535,7 @@ impl AppService {
             export_requests: Vec::new(),
             history_verification: None,
             history_latest: HashMap::new(),
+            history_recovering: None,
             cases: cases::CaseState::default(),
             provider_preference_request: None,
             provider_status_request: None,
@@ -465,6 +553,7 @@ impl AppService {
             update_startup_due: None,
             started: false,
             terminating: false,
+            stopped: false,
             evidence_generations: Generations::new(),
             evidence_generation: Generation::from_raw(0),
             ai_review: review::ReviewState::default(),
@@ -890,9 +979,27 @@ impl AppService {
         self.queue.take_changes()
     }
 
+    /// The handle to keep for a session that ends without an orderly exit.
+    #[must_use]
+    pub fn exit_flush(&self) -> ExitFlush {
+        ExitFlush {
+            history: self.workers.history.clone(),
+        }
+    }
+
     /// Stop every worker in dependency order within `budget` per worker.
+    ///
+    /// The History worker is joined, so every save, session update and
+    /// deletion already requested is on disk when this returns. A host that
+    /// drops the service without calling this gets the same teardown from
+    /// `Drop`, with the configured budget.
     #[must_use]
     pub fn shutdown(mut self, budget: Duration) -> ShutdownReport {
+        self.stop_workers(budget, false)
+    }
+
+    fn stop_workers(&mut self, budget: Duration, dropped: bool) -> ShutdownReport {
+        self.stopped = true;
         let _ = self.cancel_history_verification();
         let started = Instant::now();
         if let Some((_, cancel)) = &self.chatgpt_pending {
@@ -915,12 +1022,19 @@ impl AppService {
         }
         self.queue.push(AppEvent::Terminated);
         self.queue.wake();
-        ShutdownReport {
+        let report = ShutdownReport {
             workers,
             watcher_stopped,
             ai_stopped_within_budget,
             elapsed: started.elapsed(),
+        };
+        #[cfg(feature = "validation")]
+        if let Some(path) = self.config.validation_exit_record_path.take() {
+            let _ = exit_record::write(&path, &exit_record::document(&report, dropped));
         }
+        #[cfg(not(feature = "validation"))]
+        let _ = dropped;
+        report
     }
 
     // ---- lifecycle -----------------------------------------------------
@@ -939,6 +1053,13 @@ impl AppService {
         match settings_service.load() {
             Ok(settings) => snapshot.settings = settings,
             Err(error) => {
+                // The document may be readable while the credential store is
+                // not: then only the "a key is saved" flags are unknown, and
+                // they stay off. If the document itself cannot be read, the
+                // user's choices are unknown and nothing may assume them.
+                snapshot.settings = settings_service
+                    .load_nonsecret_settings()
+                    .unwrap_or_else(|_| settings_when_unreadable());
                 snapshot.settings_error = Some(error.to_string());
                 snapshot.record_worker_error(WorkerKind::Settings, error.to_string());
             }
@@ -2813,7 +2934,13 @@ impl AppService {
                 self.snapshot.update.in_flight = false;
                 match outcome {
                     Ok(outcome) => {
-                        if !matches!(outcome, UpdateOutcome::Silent) {
+                        // The daily throttle counts checks that completed.
+                        // One that failed (offline, a refused request) must
+                        // not put the next automatic check a day away.
+                        if matches!(
+                            outcome,
+                            UpdateOutcome::UpToDate | UpdateOutcome::Available(_)
+                        ) {
                             let now = self.ports.environment.now_millis();
                             let _ = self.ports.update_throttle.record(now);
                         }
@@ -3308,7 +3435,7 @@ impl AppService {
                 HistoryEvent::VerificationCancelled
             }
             HistoryPayload::Summaries(Ok(Some(listing))) => {
-                self.apply_history_listing(listing, token.is_some())
+                self.apply_listed(listing, token.is_some())
             }
             HistoryPayload::Record(Ok(scan)) => HistoryEvent::Loaded { scan },
             HistoryPayload::Comparison(Ok(comparison)) => {
@@ -3351,6 +3478,10 @@ impl AppService {
                     self.forget_cleared_cases();
                     self.snapshot.history.summaries.clear();
                     self.snapshot.history.unreadable = 0;
+                    // Nothing survived, so an earlier failed Clear has
+                    // nothing left to explain.
+                    self.history_recovering = None;
+                    self.snapshot.history.clear_failure = None;
                     HistoryEvent::Cleared
                 }
                 _ => return,
@@ -3390,11 +3521,64 @@ impl AppService {
     /// A failed Clear still deleted whatever it could, so nothing the views
     /// hold can be trusted. Re-read what survived: the listing, the retained
     /// sessions and the known-good reference (if its scan is still there).
+    /// The failure itself stays in the snapshot until the user acts again.
     fn recover_from_failed_clear(&mut self) {
+        // Teardown answers every pending request as stopped. Nobody is left
+        // to show a recovery to, and new reads would only delay the wait
+        // for History's queued writes.
+        if self.terminating {
+            return;
+        }
+        let failure = self.snapshot.history.error.clone();
         self.retire_history_views();
         self.forget_cleared_cases();
+        // A listing the user asks for before this one answers replaces it,
+        // and if this one is refused or fails, theirs is the first to be
+        // applied. Either way that listing is the one that shows what
+        // survived.
         let _ = self.list_history(false);
+        self.history_recovering.clone_from(&failure);
+        self.snapshot.history.error = failure;
         self.restore_cases();
+    }
+
+    /// One applied listing. The first one after a failed Clear shows what
+    /// survived, so it keeps that failure on screen and takes the open
+    /// session back if its record is among the survivors.
+    fn apply_listed(&mut self, listing: HistoryInventory, verified: bool) -> HistoryEvent {
+        let failed_clear = self.history_recovering.take();
+        let event = self.apply_history_listing(listing, verified);
+        if failed_clear.is_some() {
+            self.adopt_clear_survivor();
+            self.snapshot.history.error.clone_from(&failed_clear);
+        }
+        // Its own field, so a later failure of another kind cannot be read
+        // as the reason these scans remain. The next listing replaces it.
+        self.snapshot.history.clear_failure = failed_clear;
+        event
+    }
+
+    /// The open session's own record can be the one a failed Clear left
+    /// behind. Its listing shows that, and the session is a saved one again:
+    /// later edits must reach the record instead of leaving it stale.
+    fn adopt_clear_survivor(&mut self) {
+        let listed = |id: &str| {
+            self.snapshot
+                .history
+                .summaries
+                .iter()
+                .any(|row| row.id == id)
+        };
+        let survives = self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .is_some_and(|case| listed(&case.session_id));
+        if survives && !self.scan.snapshot().private && !self.snapshot.guidance.retained {
+            self.snapshot.guidance.retained = true;
+            self.queue.mark_changes(crate::SnapshotChanges::HISTORY);
+        }
     }
 
     fn drain_diagnostic_events(&mut self) {
@@ -4298,6 +4482,208 @@ mod pending_death_tests {
         assert!(!service.snapshot.guidance.retained);
     }
 
+    /// The host ends a History wait on that request's own failure, not on
+    /// the generic timeout notice: requests queued behind it are still live.
+    /// So every kind of History request must fail under its own name.
+    #[test]
+    fn a_history_request_that_times_out_fails_under_its_own_kind() {
+        fn timed_out<T>() -> Result<T, String> {
+            Err("the worker did not reply in time".to_string())
+        }
+        for (kind, payload) in [
+            (
+                HistoryRequest::Compare,
+                HistoryPayload::Comparison(timed_out()),
+            ),
+            (
+                HistoryRequest::TaskDiff,
+                HistoryPayload::TaskDiff(timed_out()),
+            ),
+            (HistoryRequest::Trends, HistoryPayload::Trends(timed_out())),
+            (HistoryRequest::Label, HistoryPayload::Unit(timed_out())),
+            (HistoryRequest::Tags, HistoryPayload::Unit(timed_out())),
+            (HistoryRequest::Delete, HistoryPayload::Unit(timed_out())),
+            (HistoryRequest::Clear, HistoryPayload::Unit(timed_out())),
+        ] {
+            let mut service = started_service();
+            let request = service.requests.issue().unwrap();
+            service.history_latest.insert(kind, request);
+            let _ = service.queue.take();
+            service.apply_history_reply(request, kind, Some("scan_x".into()), payload);
+            let events = service.queue.take();
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    AppEvent::History(HistoryEvent::Failed { request, .. }) if *request == kind
+                )),
+                "{kind:?}: {events:?}"
+            );
+            let _ = service.shutdown(Duration::from_secs(2));
+        }
+    }
+
+    /// The reason a Clear failed is shown beside the first listing of what
+    /// survived. A listing that fails in between has its own error, and a
+    /// later failure of another kind is not the reason those scans remain.
+    #[test]
+    fn the_reason_a_clear_failed_is_kept_for_the_listing_that_shows_what_survived() {
+        fn answer(service: &mut AppService, kind: HistoryRequest, payload: HistoryPayload) {
+            let request = service.requests.issue().unwrap();
+            service.history_latest.insert(kind, request);
+            service.apply_history_reply(request, kind, None, payload);
+        }
+        let listed = || {
+            HistoryPayload::Summaries(Ok(Some(wfdiag_native_history::HistoryInventory {
+                summaries: Vec::new(),
+                unreadable: 0,
+            })))
+        };
+        let directory =
+            std::env::temp_dir().join(format!("wfdiag_app_clear_reason_{}", std::process::id()));
+        let config = AppConfig::default().with_history_dir(&directory);
+        let (mut service, _) = AppService::start(config, AppPorts::mock()).unwrap();
+
+        answer(
+            &mut service,
+            HistoryRequest::Clear,
+            HistoryPayload::Unit(Err("one scan could not be deleted".into())),
+        );
+        // The listing that was to show what survived fails for its own reason.
+        answer(
+            &mut service,
+            HistoryRequest::List,
+            HistoryPayload::Summaries(Err("the worker did not reply in time".into())),
+        );
+        let history = &service.snapshot.history;
+        assert_eq!(
+            history.error.as_deref(),
+            Some("the worker did not reply in time")
+        );
+        assert!(history.clear_failure.is_none(), "nothing is listed yet");
+
+        // The next listing that works is the one that shows what survived.
+        answer(&mut service, HistoryRequest::List, listed());
+        let history = &service.snapshot.history;
+        assert_eq!(
+            history.clear_failure.as_deref(),
+            Some("one scan could not be deleted")
+        );
+        assert_eq!(history.error, history.clear_failure);
+
+        answer(
+            &mut service,
+            HistoryRequest::Compare,
+            HistoryPayload::Comparison(Err("a scan could not be read".into())),
+        );
+        assert_eq!(
+            service.snapshot.history.clear_failure.as_deref(),
+            Some("one scan could not be deleted"),
+            "another failure is not why these scans remain"
+        );
+
+        answer(&mut service, HistoryRequest::List, listed());
+        assert!(service.snapshot.history.clear_failure.is_none());
+        let _ = service.shutdown(Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_clear_answered_as_stopped_during_teardown_starts_no_recovery() {
+        let directory =
+            std::env::temp_dir().join(format!("wfdiag_app_teardown_clear_{}", std::process::id()));
+        let config = AppConfig::default().with_history_dir(&directory);
+        let (mut service, _) = AppService::start(config, AppPorts::mock()).unwrap();
+        let answer = |service: &mut AppService| {
+            let request = service.requests.issue().unwrap();
+            service
+                .history_latest
+                .insert(HistoryRequest::Clear, request);
+            service.apply_history_reply(
+                request,
+                HistoryRequest::Clear,
+                None,
+                HistoryPayload::Unit(Err("stopped".into())),
+            );
+        };
+        // While running, a failed Clear re-reads what survived.
+        answer(&mut service);
+        assert_eq!(service.history_recovering.as_deref(), Some("stopped"));
+        assert!(service.history_latest.contains_key(&HistoryRequest::List));
+        assert_eq!(service.snapshot.history.error.as_deref(), Some("stopped"));
+        // During teardown the same answer is only bookkeeping.
+        service.history_latest.clear();
+        service.history_recovering = None;
+        service.terminating = true;
+        answer(&mut service);
+        assert!(service.history_recovering.is_none());
+        assert!(
+            service.history_latest.is_empty(),
+            "no new History read may be queued ahead of the exit: {:?}",
+            service.history_latest
+        );
+        let _ = service.shutdown(Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn report_text_reaches_the_host_before_the_event_that_ends_the_stream() {
+        use wfdiag_native_ai_report::ReportWorkerEvent;
+        for (ending, refused) in [("failed", false), ("cancelled", false), ("failed", true)] {
+            let mut service = started_service();
+            let request = service.requests.issue().unwrap();
+            service.report_pending = Some(request);
+            service.snapshot.ai.report.generating = true;
+            let _ = service.queue.take();
+            let id = request.get();
+            // One drain batch: the text so far, then the end of the stream.
+            let mut delta = String::new();
+            service.apply_report_event(
+                ReportWorkerEvent::Delta {
+                    request_id: id,
+                    text: "Partial answer".into(),
+                },
+                &mut delta,
+            );
+            let last = if ending == "failed" {
+                ReportWorkerEvent::Failed {
+                    request_id: id,
+                    message: "The provider stopped.".into(),
+                    finish_reason: if refused { "refusal" } else { "error" }.into(),
+                }
+            } else {
+                ReportWorkerEvent::Cancelled {
+                    request_id: id,
+                    finish_reason: "cancelled".into(),
+                }
+            };
+            service.apply_report_event(last, &mut delta);
+            assert!(delta.is_empty(), "nothing is left to publish after the end");
+            let events: Vec<_> = service
+                .queue
+                .take()
+                .into_iter()
+                .filter_map(|event| match event {
+                    AppEvent::Report(crate::ReportEvent::Delta { text }) => Some(text),
+                    AppEvent::Report(crate::ReportEvent::Failed { .. }) => Some("<failed>".into()),
+                    AppEvent::Report(crate::ReportEvent::Cancelled) => Some("<cancelled>".into()),
+                    _ => None,
+                })
+                .collect();
+            if refused {
+                // A refusal withdraws the text instead of publishing it.
+                assert_eq!(events, ["<failed>"]);
+                assert_eq!(service.snapshot.ai.report.text, None);
+            } else {
+                assert_eq!(events, ["Partial answer", &format!("<{ending}>")]);
+                assert_eq!(
+                    service.snapshot.ai.report.text.as_deref(),
+                    Some("Partial answer")
+                );
+            }
+            let _ = service.shutdown(Duration::from_secs(2));
+        }
+    }
+
     #[test]
     fn losing_the_issue_worker_ends_automation_waiting_on_a_plain_refresh() {
         let mut service = started_service();
@@ -4432,56 +4818,75 @@ mod pending_death_tests {
 
     #[test]
     fn a_failed_status_refresh_keeps_a_request_that_only_waits_for_its_scan() {
-        let mut service = started_service();
-        service.snapshot.provider_status = Some(ready_status());
-        // A scan is collecting and there is no evidence yet: the report
-        // parks behind that scan.
-        let policy = ScanPolicy {
-            private: false,
-            after_scan_fixes: false,
-            auto_save: false,
-            max_concurrent_tasks: 1,
-            history_tag: "test".into(),
-        };
-        assert!(
-            service
-                .scan
-                .begin(ScanKind::Quick, vec!["os_info".into()], policy)
-        );
-        assert!(
-            service
-                .scan
-                .session_started("parked".into(), ScanKind::Quick, 1)
-        );
-        assert!(
-            service
-                .dispatch(AppCommand::GenerateReport {
-                    force_refresh: false,
-                })
-                .is_accepted()
-        );
-        assert!(service.snapshot.ai.pending_intent.is_some());
-        let _ = service.queue.take();
-        // An unrelated status refresh (screen open, settings) then fails.
-        let refresh = service.requests.issue().unwrap();
-        service.provider_status_request = Some(refresh);
-        service.snapshot.provider_loading = true;
-        service.apply_internal(Internal::ProviderStatus {
-            request: refresh,
-            status: Err("test timeout".into()),
-        });
-        assert!(
-            service.snapshot.ai.pending_intent.is_some(),
-            "the provider was already known; only the scan is outstanding"
-        );
-        let events = service.queue.take();
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, AppEvent::Report(crate::ReportEvent::Failed { .. }))),
-            "{events:?}"
-        );
-        let _ = service.shutdown(Duration::from_secs(2));
+        // The scan streams its rows as they arrive, so the request must keep
+        // waiting both before the first row and after it.
+        for streamed_rows in [0, 1] {
+            let mut service = started_service();
+            service.snapshot.provider_status = Some(ready_status());
+            // A scan is collecting: the report parks behind that scan.
+            let policy = ScanPolicy {
+                private: false,
+                after_scan_fixes: false,
+                auto_save: false,
+                max_concurrent_tasks: 1,
+                history_tag: "test".into(),
+            };
+            assert!(service.scan.begin(
+                ScanKind::Quick,
+                vec!["os_info".into(), "logical_disk".into()],
+                policy
+            ));
+            assert!(
+                service
+                    .scan
+                    .session_started("parked".into(), ScanKind::Quick, 2)
+            );
+            assert!(
+                service
+                    .dispatch(AppCommand::GenerateReport {
+                        force_refresh: false,
+                    })
+                    .is_accepted()
+            );
+            assert!(service.snapshot.ai.pending_intent.is_some());
+            if streamed_rows == 1 {
+                let row = wfdiag_ui_core::DiagnosticTaskResult::new(
+                    "parked",
+                    "os_info",
+                    Arc::new(wfdiag_native_issues::TaskResult {
+                        success: true,
+                        output: "{}".into(),
+                        error: None,
+                        duration_ms: 1,
+                    }),
+                );
+                let catalog = service.snapshot.catalog.clone();
+                assert!(service.scan.apply_result(row, &catalog));
+                assert_eq!(service.scan.snapshot().results.len(), 1);
+            }
+            let _ = service.queue.take();
+            // An unrelated status refresh (screen open, settings) then fails.
+            let refresh = service.requests.issue().unwrap();
+            service.provider_status_request = Some(refresh);
+            service.snapshot.provider_loading = true;
+            service.apply_internal(Internal::ProviderStatus {
+                request: refresh,
+                status: Err("test timeout".into()),
+            });
+            assert!(
+                service.snapshot.ai.pending_intent.is_some(),
+                "the provider was already known; only the scan is outstanding \
+                 ({streamed_rows} rows streamed)"
+            );
+            let events = service.queue.take();
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, AppEvent::Report(crate::ReportEvent::Failed { .. }))),
+                "{events:?}"
+            );
+            let _ = service.shutdown(Duration::from_secs(2));
+        }
     }
 
     #[test]

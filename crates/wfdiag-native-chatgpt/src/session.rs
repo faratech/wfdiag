@@ -166,8 +166,55 @@ impl SessionLease {
     }
 }
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Where token renewals run.
+///
+/// A renewal rotates the stored token and holds the session lock until the
+/// new one is saved, so it must finish whatever happens to the request that
+/// needed it. The caller's runtime cannot promise that: each AI worker runs
+/// its runtime only while it handles one request, and a task left there when
+/// the request is cancelled simply stops, lock and all. This runtime has its
+/// own thread and is always running. It starts with the first renewal, so a
+/// service that never renews (a placeholder, or a PC that never signs in)
+/// costs no thread.
+#[derive(Default)]
+struct RenewalRuntime(std::sync::OnceLock<Option<tokio::runtime::Runtime>>);
+
+impl RenewalRuntime {
+    fn spawn<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let runtime = self.0.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("wfdiag-chatgpt-renewal")
+                .enable_all()
+                .build()
+                .ok()
+        });
+        match runtime {
+            Some(runtime) => runtime.spawn(work),
+            // No thread could be started. The caller's runtime is the only
+            // one there is.
+            None => tokio::spawn(work),
+        }
+    }
+}
+
+impl Drop for RenewalRuntime {
+    fn drop(&mut self) {
+        // The service may be dropped from inside another runtime, where a
+        // runtime cannot be dropped in place.
+        if let Some(Some(runtime)) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 pub struct ChatGptService {
     ports: ChatGptPorts,
+    renewals: RenewalRuntime,
     serial: tokio::sync::Mutex<()>,
     busy_count: std::sync::atomic::AtomicUsize,
     renewal_blocked: Mutex<Vec<AccountId>>,
@@ -186,6 +233,7 @@ impl ChatGptService {
     pub fn new(ports: ChatGptPorts) -> Self {
         Self {
             ports,
+            renewals: RenewalRuntime::default(),
             serial: tokio::sync::Mutex::new(()),
             busy_count: std::sync::atomic::AtomicUsize::new(0),
             renewal_blocked: Mutex::new(Vec::new()),
@@ -720,11 +768,13 @@ impl ChatGptService {
         }
         Ok(())
     }
-    /// Complete renewal and atomic persistence even if the generation is cancelled.
+    /// Complete renewal and atomic persistence even if the generation is
+    /// cancelled or its runtime stops running.
     pub async fn access_token(self: &Arc<Self>, lease: &SessionLease) -> Result<Secret, String> {
         let service = Arc::clone(self);
         let lease = lease.clone();
-        tokio::spawn(async move { service.access_token_inner(&lease).await })
+        self.renewals
+            .spawn(async move { service.access_token_inner(&lease).await })
             .await
             .map_err(|_| "ChatGPT renewal worker stopped")?
     }

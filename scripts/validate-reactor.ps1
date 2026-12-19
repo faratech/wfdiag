@@ -2,7 +2,8 @@
 # JSON report.
 #
 # Suites:
-#   startup - repeated native startup/settings lifecycle gate
+#   startup - repeated native startup/settings lifecycle gate, then the exit
+#             gate (closing the window stops the engine)
 #   live-system - live native system projection + crash/module checks
 #   about   - installed Store oracle vs Reactor About-dialog parity
 #   flows   - mandatory hermetic AI plus supplemental live chat/report and remediation
@@ -96,6 +97,19 @@ if ($Suite -contains "startup") {
     $summary.suites["startup"] = @{ exitCode = $code }
     if ($code -ne 0) {
         $summary.failures.Add("startup exited with code $code")
+    }
+
+    # The other end of the lifecycle: closing the window stops the engine.
+    Write-Host "`n=== exit ==="
+    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
+        -File (Join-Path $PSScriptRoot "test-reactor-exit.ps1") `
+        -Executable $Executable `
+        -OutputDirectory (Join-Path $reportDirectory "exit") 2>&1
+    $code = $LASTEXITCODE
+    $output | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
+    $summary.suites["exit"] = @{ exitCode = $code }
+    if ($code -ne 0) {
+        $summary.failures.Add("exit gate exited with code $code")
     }
 }
 

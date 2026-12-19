@@ -77,7 +77,7 @@ pub use event::{
 };
 pub use ids::{Epoch, RequestId};
 pub use ports::{AppPorts, ElevationPort, EnvironmentPort, UpdateThrottlePort};
-pub use service::{AppService, AppStartError, ShutdownReport};
+pub use service::{AppService, AppStartError, ExitFlush, ShutdownReport, worst_case_shutdown};
 pub use snapshot::{
     AppSnapshot, HistorySnapshot, MonitorSnapshot, SnapshotChanges, UpdateSnapshot,
     WorkerUnavailable,

@@ -200,6 +200,20 @@ pub fn ai_mocks() -> MockPorts {
     mocks
 }
 
+/// As [`ai_mocks`], with a local server whose window is large enough for the
+/// assistant's tools. Ollama's is not, so its turns run without them.
+pub fn tool_ai_mocks() -> MockPorts {
+    let mocks = MockPorts::new();
+    mocks
+        .provider_backend
+        .set_probes(wfdiag_native_ai_provider::ProviderProbeSnapshot {
+            custom_endpoint: Some("http://127.0.0.1:8080".to_string()),
+            openai_available: true,
+            ..wfdiag_native_ai_provider::ProviderProbeSnapshot::default()
+        });
+    mocks
+}
+
 /// Boot with [`ai_mocks`] and refresh the provider status, so every AI
 /// command's readiness gate is satisfied before the test starts.
 pub fn boot_ai(label: &str) -> Harness {

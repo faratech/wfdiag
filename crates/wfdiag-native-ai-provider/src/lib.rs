@@ -29,13 +29,31 @@ mod provider_config;
 mod subscription_spec;
 
 pub use cache::{ProviderCacheControl, SharedAiCache};
+/// The starting point for every HTTP client the AI crates keep for longer
+/// than one request: it keeps no idle connections.
+///
+/// A kept-alive connection is driven by a task on the runtime that opened
+/// it. Each AI worker has its own runtime and runs it only while it handles
+/// a command, so a request from another worker that was handed such a
+/// connection (a chat turn to the local server a status check had just
+/// probed, a fix plan after an analysis) waited on a task nobody was running
+/// until it timed out.
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().pool_max_idle_per_host(0)
+}
+
 /// Shared HTTP client reused across provider probes, model catalogs, and AI
-/// transports so TLS configuration, DNS cache, and connection pools are not
-/// rebuilt on every request.
+/// transports so the TLS configuration is not rebuilt on every request.
 #[must_use]
 pub fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(reqwest::Client::new)
+    CLIENT.get_or_init(|| {
+        http_client_builder()
+            .build()
+            // The same fallback `Client::new` has: only a broken TLS backend
+            // can fail here, and then every request reports it.
+            .unwrap_or_default()
+    })
 }
 
 pub use catalog_service::{

@@ -22,4 +22,6 @@ pub(crate) enum NativeMsg {
     WindowLifecycleChanged(window::WindowLifecycleSnapshot),
     GlobalShortcut(window::GlobalShortcutEvent),
     TrayCommand(u8),
+    /// The window was asked to close for real and handed that to the shell.
+    CloseRequested,
 }

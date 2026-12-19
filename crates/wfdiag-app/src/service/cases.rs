@@ -202,6 +202,15 @@ impl AppService {
             view.known_good = None;
             view.reference_error=Some("Your known-good scan is no longer retained. Choose another scan or clear the reference.".into());
         }
+        // A session that left History cannot hand its notes to a new one.
+        if self
+            .cases
+            .checklist_continuation
+            .as_ref()
+            .is_some_and(|(_, case)| !kept(case))
+        {
+            self.cases.checklist_continuation = None;
+        }
         view.project();
         self.queue.mark_changes(SnapshotChanges::HISTORY);
     }
@@ -299,6 +308,16 @@ impl AppService {
             .is_some_and(|case| case.session_id == id)
         {
             self.cases.continuing = None;
+        }
+        // An open review of the deleted session's checks may still run, but
+        // as a new session: nothing of the deleted one is carried into it.
+        if self
+            .cases
+            .checklist_continuation
+            .as_ref()
+            .is_some_and(|(_, case)| case.session_id == id)
+        {
+            self.cases.checklist_continuation = None;
         }
         if self
             .snapshot

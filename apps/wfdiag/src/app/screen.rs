@@ -136,12 +136,33 @@ impl<'a> ScreenCx<'a> {
         app.dispatch(command)
     }
 
-    /// Whether the engine currently offers a checklist review. A command
-    /// that returns a checklist case to its review opens one.
-    pub(crate) fn checklist_review_open(&self) -> bool {
+    /// Why the last Clear failed, when the current listing is the one that
+    /// shows what survived it.
+    pub(crate) fn history_clear_failure(&self) -> Option<String> {
         self.app
             .as_ref()
-            .is_some_and(|app| app.snapshot().checklist.review.is_some())
+            .and_then(|app| app.snapshot().history.clear_failure.clone())
+    }
+
+    /// The checklist review the engine offers now, if any. Take it before a
+    /// command that may return a checklist case to its own review.
+    pub(crate) fn checklist_review_mark(
+        &self,
+    ) -> Option<wfdiag_app::domain::checklist::ReviewMark> {
+        self.app
+            .as_ref()
+            .and_then(|app| app.snapshot().checklist.review_mark())
+    }
+
+    /// Whether that command opened a review, including one that replaced
+    /// the review that was already open.
+    pub(crate) fn checklist_review_opened_since(
+        &self,
+        before: Option<&wfdiag_app::domain::checklist::ReviewMark>,
+    ) -> bool {
+        self.app
+            .as_ref()
+            .is_some_and(|app| app.snapshot().checklist.review_opened_since(before))
     }
 
     /// Queue an effect for the root to perform after `update` returns.

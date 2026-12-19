@@ -20,6 +20,9 @@ pub(crate) const VERSION_PROBE_FLAG: &str = "--wfdiag-version-probe";
 
 pub(crate) const ELEVATED_RELAUNCH_FLAG: &str = "--wfdiag-elevated-relaunch";
 
+/// Names this application's single-instance objects.
+pub(crate) const INSTANCE_ID: &str = "com.windowsforum.diagnostics";
+
 #[cfg(feature = "validation")]
 pub(crate) const VERSION_PROBE_FILE_ENV: &str = "WFDIAG_REACTOR_VERSION_PROBE_FILE";
 
@@ -127,6 +130,22 @@ pub(crate) const WINDOW_COMMAND_POLL: Duration = Duration::from_millis(250);
 /// This is the budget `AppService::shutdown` reaps each worker inside; the
 /// tray Exit path must not hang on a worker that will not stop.
 pub(crate) const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
+
+/// How long an elevated copy waits for this one to let go of the
+/// single-instance lock.
+pub(crate) const ELEVATED_HANDOFF_WAIT: Duration = Duration::from_secs(30);
+
+// This copy stops its engine before it closes, so even with every worker
+// using its whole budget the hand-off must still fit.
+const _: () = assert!(
+    wfdiag_app::worst_case_shutdown(ENGINE_SHUTDOWN_BUDGET).as_millis()
+        < ELEVATED_HANDOFF_WAIT.as_millis()
+);
+// A launch that finds this copy closing waits for the same teardown.
+const _: () = assert!(
+    wfdiag_app::worst_case_shutdown(ENGINE_SHUTDOWN_BUDGET).as_millis()
+        < crate::platform::instance::CLOSING_HANDOFF_WAIT.as_millis()
+);
 
 pub(crate) const WINDOW_HOOK_RETRY_MIN: Duration = Duration::from_millis(100);
 

@@ -163,7 +163,7 @@ before running live-provider tests.
 
 | Lane | Script(s) | Covers |
 | --- | --- | --- |
-| `startup` | `test-reactor-startup.ps1` | normal + direct-to-Settings startup, Settings open/close via UIA, PE-machine alignment, local XAML, no new Application Error/WER |
+| `startup` | `test-reactor-startup.ps1`, `test-reactor-exit.ps1` | normal + direct-to-Settings startup, Settings open/close via UIA, PE-machine alignment, local XAML, no new Application Error/WER; then the exit gate |
 | `live-system` | `test-reactor-live-system.ps1` | fixture-free live Diagnostics at 1440x1000; machine/OS/elevation/architecture UIA projection, footer version, browserless module state |
 | `about` | `test-reactor-about-parity.ps1` | Current Store build and matching x64 or ARM64 validation build, identity, UI Automation, pixel and focus checks |
 | `flows` | `test-reactor-ai-flows.ps1`, `test-reactor-chat.ps1`, `test-reactor-report.ps1`, `test-reactor-remediation.ps1` | hermetic AI lane (isolated settings + mock provider: streaming chat, mid-stream Stop, the exact-ten tool contract, a real `list_remediations` returning `open_disk_cleanup`, streamed report, forced Regenerate) plus the supplemental live-provider suites |
@@ -224,6 +224,14 @@ The About test requires the same architecture on each side and accepts `-Dpi` 96
 or 192. It checks the 1440×1000 logical frame, dialog contents, rendered pixels, keyboard
 focus, Escape and Close behavior, runtime origin and crash events. Keep a fresh output
 directory per run. Historical Processes comparisons carry their original version.
+
+`test-reactor-exit.ps1` is the exit gate. Closing the window must stop the engine
+through its orderly shutdown and wait for the History worker, which it reads from the
+engine's validation-only exit record (`WFDIAG_REACTOR_EXIT_RECORD=1`, written beside the
+isolated settings file). It then launches a second copy while the first is closing, held
+hidden by `WFDIAG_REACTOR_CLOSE_HOLD_MS`: the second must wait and end with a window,
+and the two must have run at once for at least a second. `clean` (every worker inside
+its budget) is recorded, not required. It needs a `validation` build.
 
 `test-reactor-action-regressions.ps1` is the focused live UIA gate for the
 partial-remediation disclosure, export-format fallback, Device Manager, and

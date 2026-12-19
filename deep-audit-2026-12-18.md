@@ -68,7 +68,7 @@ reads outside `knobs.rs` are path lookups plus `WFDIAG_AI_LOG`; no `#[ignore]` w
 | P1 | Med | A clock set forward while the app was closed was offered as a restart | Fixed (HW⁶) | `headless_guidance::a_clock_change_while_the_app_is_closed_is_not_offered_as_a_restart`, `guidance::tests::a_clock_set_forward_is_not_a_restart_while_the_boot_record_is_unchanged`, `event_record::supplement_tests::the_boot_record_carries_its_own_start_time`, `ports::boot_observation_tests::the_running_boot_is_never_a_restart_even_after_a_clock_step` (Windows) | #659 |
 | P2 | Low | A scan saved just after Clear History was treated as unsaved | Fixed | `pending_death_tests::a_clear_answered_after_commit_keeps_the_scan_saved_behind_it` | #674 |
 | P3 | Low | A saved scan whose file was busy once stayed hidden until the next Verify | Fixed (HW⁷) | `storage::a_scan_whose_file_was_busy_during_a_check_returns_without_another_check` | #675 |
-| H7 | Low | **New.** A History change made just before exit could be lost | Fixed | `headless_performance::a_discard_made_just_before_exit_is_saved_before_shutdown_returns`, `runtime::tests::stopping_waits_for_the_writes_already_queued` | #676 |
+| H7 | Low | **New.** A History change made just before exit could be lost | Partly fixed (see the correction under H7 below) | `headless_performance::a_discard_made_just_before_exit_is_saved_before_shutdown_returns`, `runtime::tests::stopping_waits_for_the_writes_already_queued` | #676 |
 | Doc | — | CLAUDE.md listed a deleted `frontend` CI job; key-field serde wording | Fixed | — | — |
 
 ¹ Premise confirmed on hardware. A real event 25 (Operational channel, Level 2) carries only
@@ -187,6 +187,14 @@ rule clears only on the operational status the fallback does not have.
   up to the same budget: the worker is first in, first out, so everything already requested
   finishes first. Exit can take up to that budget (two seconds in the shell) longer when
   History is busy. Past the budget the worker is reaped on a detached thread as before.
+
+  **Correction, 2026-12-19.** This fix was incomplete. The shell called that shutdown only
+  for the tray's Exit command. Closing the window with the title-bar button, which is the
+  default because close-to-tray is off by default, never shut the engine down, and neither
+  did the hand-off to an elevated copy or the end of a Windows session. Issue #676 was
+  reopened. The 2026-12-19 pass (`deep-audit-2026-12-19.md`, item C1) routes every real
+  close through one path that stops the engine first, adds the same wait when the engine
+  is dropped, and flushes History when the session ends.
 
 ## Hardware verification (2026-12-18)
 
@@ -313,8 +321,11 @@ Dispatched on branch `audit-2026-12-18`.
 - **ARM64** — `validate-arm64` runs the real app on a Windows 11 ARM64 runner: the scan
   review, the mock-provider AI flows, live system details, the remediation review with a
   live Quick Scan, and guided troubleshooting in both layouts.
-- **`aba97ec`** adds H7 and the protocol rows. The validation suites close the real app
-  after each scenario, so they exercise the new wait at exit on both architectures.
+- **`aba97ec`** adds H7 and the protocol rows. ~~The validation suites close the real app
+  after each scenario, so they exercise the new wait at exit on both architectures.~~
+  **Correction, 2026-12-19:** that sentence was wrong. The suites close the app with
+  `CloseMainWindow()`, and at that commit only the tray's Exit command ran the wait, so no
+  validation run exercised it. The headless tests listed for H7 did.
 - **`8b76d95`** changes documents and rewords one test comment. **Later commits** add a
   Windows test and corrections to fixtures and to this report. They change no product
   code, and `ci.yml` is run for each.

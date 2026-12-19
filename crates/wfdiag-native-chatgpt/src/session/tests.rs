@@ -701,3 +701,69 @@ async fn cancellation_during_refresh_finishes_atomic_rotation() {
         "rotated-refresh"
     );
 }
+
+/// Each AI worker runs its runtime only while it handles one request. When a
+/// turn is cancelled that runtime goes idle, alive, with whatever it had
+/// spawned. A renewal left there would stop halfway: the rotated token never
+/// saved, and every other worker waiting behind it.
+#[test]
+fn a_renewal_outlives_the_runtime_of_the_turn_that_started_it() {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let (service, http, memory) = fixture();
+    let turn = runtime();
+    let lease = turn.block_on(async {
+        connect(&service, None, false).await;
+        update_document(memory.as_ref(), |d| {
+            d.accounts[0].tokens.as_mut().unwrap().expires_at = 1000;
+        });
+        service.lease(&CancellationToken::new()).await.unwrap()
+    });
+    // The turn asks for a token, the refresh request goes out, and the turn
+    // is cancelled: its future is dropped and its runtime stops running.
+    turn.block_on(async {
+        let asked = service.access_token(&lease);
+        tokio::pin!(asked);
+        while http.renewals.load(Ordering::Acquire) == 0 {
+            tokio::select! {
+                biased;
+                _ = &mut asked => panic!("the renewal finished before the turn ended"),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+    });
+
+    // Another worker needs a token while that runtime sits idle.
+    let other = runtime();
+    let token = other.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let lease = service.lease(&CancellationToken::new()).await?;
+            service.access_token(&lease).await
+        })
+        .await
+    });
+    assert_eq!(
+        token
+            .expect("the other worker must not wait behind the cancelled turn")
+            .unwrap()
+            .expose(),
+        "rotated-access"
+    );
+    assert_eq!(http.renewals.load(Ordering::Acquire), 1, "renewed once");
+    let guard = memory.try_lock().unwrap().unwrap();
+    assert_eq!(
+        read(guard.as_ref()).unwrap().accounts[0]
+            .tokens
+            .as_ref()
+            .unwrap()
+            .refresh
+            .expose(),
+        "rotated-refresh",
+        "the rotated token was saved"
+    );
+    drop(turn);
+}
