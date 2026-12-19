@@ -316,6 +316,7 @@ impl DiagnosticRuntime {
         );
 
         let expected_task_ids = selected_tasks.clone();
+        let selected_tasks = crate::deadlines::start_order(selected_tasks);
         #[cfg(feature = "validation")]
         let mut queue_wait_ms = HashMap::new();
         #[cfg(feature = "validation")]

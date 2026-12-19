@@ -1886,6 +1886,25 @@ mod tests {
         }
     }
 
+    /// The battery report skips `powercfg` when Windows lists no battery.
+    /// What it returns then must still read as "no battery": OK beside an
+    /// empty battery list, and unknown when that list was not read.
+    #[test]
+    fn the_report_skipped_for_a_pc_without_a_battery_reads_as_no_battery() {
+        let report = crate::issue_detector::battery_report_without_a_battery().to_string();
+        for (power, expected) in [("[]", IssueStatus::Ok), ("null", IssueStatus::Unknown)] {
+            let rows = HashMap::from([
+                ("battery_report".into(), evidence_row(&report)),
+                ("power_status".into(), evidence_row(power)),
+            ]);
+            assert_eq!(
+                issue_for(&rows, "battery_degraded").status,
+                expected,
+                "power_status {power}"
+            );
+        }
+    }
+
     #[test]
     fn a_generated_report_or_charge_level_cannot_certify_battery_capacity() {
         use IssueStatus::{Detected, Ok, Unknown};

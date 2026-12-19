@@ -161,6 +161,14 @@ impl WfdiagShell {
     }
 
     pub(crate) fn sync_ai_stream_timer(&mut self, context: &ComponentContext<Self>) {
+        // The typewriter is for a reader. Off the assistant page or with the
+        // window hidden, the text goes in at once, and no 60 Hz timer
+        // re-renders the shell for an answer nobody sees.
+        let reading = self.shell.page == Page::Ai
+            && crate::app::policy::scan_clock_visible(crate::platform::window::lifecycle_snapshot());
+        if !reading {
+            self.ai.flush_pending_stream();
+        }
         if self.ai.pending_stream_chars.is_empty() {
             self.ai.stream_timer = None;
         } else if self.ai.stream_timer.is_none() {

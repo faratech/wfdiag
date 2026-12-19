@@ -462,7 +462,9 @@ pub(crate) async fn run_scoped_task(
             "os_info" => diagnostics.get_operating_system_info(),
             "bios" => diagnostics.run_wmi_query("Win32_BIOS", None),
             "baseboard" => diagnostics.run_wmi_query("Win32_BaseBoard", None),
-            "processor" => diagnostics.run_wmi_query("Win32_Processor", None),
+            // `LoadPercentage` samples the processor for a second. The load at
+            // scan time is in `performance`; History ignores it here anyway.
+            "processor" => diagnostics.run_wmi_query_without("Win32_Processor", &["LoadPercentage"]),
             "physical_memory" => diagnostics.run_wmi_query("Win32_PhysicalMemory", None),
             "device_memory" => diagnostics.run_wmi_query("Win32_DeviceMemoryAddress", None),
             "dma_channel" => diagnostics.run_wmi_query("Win32_DMAChannel", None),

@@ -26,6 +26,10 @@ pub(crate) struct AiScreen {
     pub(crate) composer_reference: ElementRef<TextBox>,
     pub(crate) transcript_reference: ElementRef<ScrollView>,
     pub(crate) pinned_to_bottom: bool,
+    /// `pinned_to_bottom` as the transcript's scroll observer last saw it,
+    /// so a scroll is passed on only when it changes that. Shared with the
+    /// observer closure, which runs on this thread.
+    pub(crate) pinned_seen: std::rc::Rc<std::cell::Cell<bool>>,
     pub(crate) scroll_revision: u64,
     pub(crate) scroll_animate: bool,
     pub(crate) focus_revision: u64,
@@ -80,6 +84,7 @@ impl Default for AiScreen {
             composer_reference: ElementRef::new(),
             transcript_reference: ElementRef::new(),
             pinned_to_bottom: true,
+            pinned_seen: std::rc::Rc::new(std::cell::Cell::new(true)),
             scroll_revision: 0,
             scroll_animate: false,
             focus_revision: 0,

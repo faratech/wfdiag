@@ -14,8 +14,12 @@ use wfdiag_native_remediation::{
 #[derive(Default)]
 pub(super) struct CaseState {
     restore: Option<RequestId>,
-    reference: Option<RequestId>,
-    write: Option<RequestId>,
+    pub(super) reference: Option<RequestId>,
+    pub(super) write: Option<RequestId>,
+    /// The case as last sent to History, while that write has not failed.
+    /// Many edits leave the case as it was; rewriting the whole encrypted
+    /// record for them would only repeat the last write.
+    persisted: Option<Case>,
     awaiting_save: Option<String>,
     pub(super) continuing: Option<Arc<Case>>,
     /// A checklist case whose restart or follow-up recheck was routed to its
@@ -328,6 +332,7 @@ impl AppService {
         {
             self.clear_recording_link();
             self.cases.write = None;
+            self.cases.persisted = None;
             let view = &mut self.snapshot.guidance;
             view.saving = false;
             view.retained = false;
@@ -433,6 +438,7 @@ impl AppService {
         view.saving = false;
         view.error = None;
         self.cases.write = None;
+        self.cases.persisted = None;
         self.cases.awaiting_save = will_save.then(|| id.to_owned());
         self.cases
             .rechecked
@@ -455,10 +461,34 @@ impl AppService {
         }
         self.cases.awaiting_save = None;
         self.snapshot.guidance.retained = true;
-        if self.snapshot.guidance.known_good.is_some() || self.snapshot.guidance.reference_pending {
+        if self.reference_may_have_expired() {
             let _ = self.known_good(KnownGood::Read);
         }
         self.persist_case();
+    }
+
+    /// Whether the scan just saved can have pushed the known-good scan out of
+    /// the scans History keeps. Reading the reference loads and decrypts its
+    /// whole record, so it is read again only when that is possible: the
+    /// listing places it among the last scans kept, or the listing does not
+    /// show it at all.
+    fn reference_may_have_expired(&self) -> bool {
+        let guidance = &self.snapshot.guidance;
+        if guidance.reference_pending {
+            return true;
+        }
+        let Some(reference) = guidance.known_good.as_ref() else {
+            return false;
+        };
+        let kept =
+            wfdiag_native_history::effective_history_limit(self.snapshot.settings.history_limit);
+        self.snapshot
+            .history
+            .summaries
+            .iter()
+            .position(|row| row.id == reference.session_id)
+            // The saved scan is one more ahead of it in the listing.
+            .is_none_or(|place| place + 1 >= kept)
     }
 
     pub(super) fn project_case(&mut self, id: &str, mut insights: Insights) {
@@ -579,6 +609,9 @@ impl AppService {
         let Some(case) = view.current.as_ref() else {
             return;
         };
+        if self.cases.persisted.as_ref() == Some(case.as_ref()) {
+            return;
+        }
         let Some(history) = self.workers.history.as_ref() else {
             return;
         };
@@ -588,6 +621,7 @@ impl AppService {
         match history.request_update_case(case.as_ref().clone()) {
             Ok(reply) => {
                 view.saving = true;
+                self.cases.persisted = Some(case.as_ref().clone());
                 self.cases.write = Some(request);
                 self.replies
                     .register(WorkerKind::History, request, reply, move |result| {
@@ -606,6 +640,10 @@ impl AppService {
             return;
         }
         self.cases.write = None;
+        if result.is_err() {
+            // Not known to be on disk: the next edit writes it again.
+            self.cases.persisted = None;
+        }
         self.snapshot.guidance.saving = false;
         self.snapshot.guidance.error = result.err();
         self.queue.mark_changes(SnapshotChanges::HISTORY);

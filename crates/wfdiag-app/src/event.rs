@@ -1092,7 +1092,13 @@ impl EventQueue {
         let mut state = self.state();
         // Broad invalidation for cross-domain workflows; hot telemetry and
         // token events are isolated so they never clone scan/history data.
+        // A scan reports each check twice (it started, it ended), so its
+        // progress redraws only the scan: what else changes with it, such as
+        // a case or a History save, marks its own domain.
         state.changes.0 |= match &event {
+            AppEvent::Scan(ScanEvent::Progress { .. } | ScanEvent::TaskResult { .. }) => {
+                SnapshotChanges::SCAN.0
+            }
             AppEvent::Monitor(_) => SnapshotChanges::MONITOR.0,
             AppEvent::Chat(_) => SnapshotChanges::AI_CHAT.0,
             AppEvent::Report(_) => SnapshotChanges::AI_REPORT.0,
@@ -1277,6 +1283,31 @@ mod tests {
         assert!(SnapshotChanges::AI.contains(SnapshotChanges::AI_CHAT));
         assert!(SnapshotChanges::AI.contains(SnapshotChanges::AI_REPORT));
         assert!(SnapshotChanges::AI.contains(SnapshotChanges::AI_ANALYSIS));
+    }
+
+    #[test]
+    fn a_scans_progress_redraws_only_the_scan_and_its_start_and_end_redraw_everything() {
+        use crate::{ScanEvent, SnapshotChanges};
+        let queue = EventQueue::new(8);
+        let _ = queue.take_changes();
+        queue.push(AppEvent::Scan(ScanEvent::Progress {
+            task_id: "os_info".to_string(),
+            status: wfdiag_ui_core::TaskProgressStatus::Running,
+            task_name: None,
+            completed: 0,
+            total: 2,
+        }));
+        queue.push(AppEvent::Scan(ScanEvent::TaskResult {
+            task_id: "os_info".to_string(),
+            success: true,
+            completed: 1,
+            errors: 0,
+        }));
+        assert_eq!(queue.take_changes(), SnapshotChanges::SCAN);
+        queue.push(AppEvent::Scan(ScanEvent::StartFailed {
+            error: "refused".to_string(),
+        }));
+        assert_eq!(queue.take_changes(), SnapshotChanges::ALL);
     }
 
     #[test]

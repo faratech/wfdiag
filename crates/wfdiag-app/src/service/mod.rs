@@ -580,6 +580,7 @@ impl AppService {
             subscription_auth_pending: None,
             subscription_install_pending: None,
         };
+        service.follow_history_queue();
         service.adopt_rehydrated_actions();
         service.record_ai_worker_errors();
         service.request_system_identity();
@@ -1639,8 +1640,25 @@ impl AppService {
             })
     }
 
+    /// Time History requests from when the worker begins each one (#709).
+    fn follow_history_queue(&mut self) {
+        if let Some(history) = self.workers.history.as_ref() {
+            self.replies
+                .follow_history_queue(Box::new(history.progress()));
+        }
+    }
+
     fn record_history_request(&mut self, kind: HistoryRequest, request: RequestId) {
-        self.history_latest.insert(kind, request);
+        let replaced = self.history_latest.insert(kind, request);
+        // A read replaced by a newer one of its kind will be ignored when it
+        // answers. Dropping its reply lets the worker skip it, so the newer
+        // one is answered sooner.
+        if let Some(replaced) = replaced
+            && replaced != request
+            && retirable_read(kind)
+        {
+            self.replies.retire(WorkerKind::History, replaced);
+        }
         self.sync_history_loading();
     }
 
@@ -1739,8 +1757,12 @@ impl AppService {
     }
 
     fn clear_history_comparison(&mut self) {
-        self.history_latest.remove(&HistoryRequest::Compare);
-        self.history_latest.remove(&HistoryRequest::TaskDiff);
+        // Their answers would be ignored: let the worker skip them.
+        for kind in [HistoryRequest::Compare, HistoryRequest::TaskDiff] {
+            if let Some(request) = self.history_latest.remove(&kind) {
+                self.replies.retire(WorkerKind::History, request);
+            }
+        }
         self.snapshot.history.comparison_summary = None;
         self.snapshot.history.comparison = None;
         self.sync_history_loading();
@@ -2080,6 +2102,16 @@ impl AppService {
         self.retire_scan_reviews();
         // A read started before a destructive write may arrive after it, even
         // though operations on the worker itself are strictly serialized.
+        // Its answer will be ignored, so the worker may skip it.
+        let retired: Vec<RequestId> = self
+            .history_latest
+            .iter()
+            .filter(|(kind, _)| retirable_read(**kind))
+            .map(|(_, request)| *request)
+            .collect();
+        for request in retired {
+            self.replies.retire(WorkerKind::History, request);
+        }
         self.history_latest
             .retain(|kind, _| matches!(kind, HistoryRequest::Tags | HistoryRequest::Label));
         self.snapshot.history.verification = VerificationState::Idle;
@@ -4249,6 +4281,20 @@ enum SettingsOutcome {
     Credential,
 }
 
+/// A History read whose reply can be dropped once nobody will look at its
+/// answer, so the worker skips it. Writes always run, and so does a listing:
+/// a verification and the recovery after a failed Clear ride on it.
+const fn retirable_read(kind: HistoryRequest) -> bool {
+    matches!(
+        kind,
+        HistoryRequest::Load
+            | HistoryRequest::Compare
+            | HistoryRequest::CompareToLatest
+            | HistoryRequest::TaskDiff
+            | HistoryRequest::Trends
+    )
+}
+
 fn flatten<T>(result: Result<Result<T, String>, ReplyFailure>) -> Result<T, String> {
     match result {
         Ok(inner) => inner,
@@ -4443,6 +4489,63 @@ mod pending_death_tests {
         );
     }
 
+    /// The known-good scan is read again after a save only when that save
+    /// can have pushed it out of the scans History keeps.
+    #[test]
+    fn a_save_reads_the_reference_again_only_when_it_may_have_expired() {
+        use wfdiag_native_issues::guidance::{Case, Insights};
+        let directory =
+            std::env::temp_dir().join(format!("wfdiag_app_reference_{}", std::process::id()));
+        let config = AppConfig::default().with_history_dir(&directory);
+        let (mut service, _) = AppService::start(config, AppPorts::mock()).unwrap();
+        let reference = Case::new(
+            "scan_reference".into(),
+            service.ports.environment.now(),
+            None,
+            &[],
+            Insights::default(),
+        );
+        service.snapshot.guidance.known_good = Some(Arc::new(reference));
+        service.snapshot.settings.history_limit = 3;
+        let now = service.ports.environment.now();
+        let row = |id: &str| wfdiag_native_history::ScanSummary {
+            id: id.into(),
+            timestamp: now,
+            computer_name: String::new(),
+            task_count: 1,
+            success_count: 1,
+            failure_count: 0,
+            duration_ms: 1,
+            label: None,
+            tags: Vec::new(),
+        };
+        let reads_again = |service: &mut AppService, rows: &[&str]| {
+            service.snapshot.history.summaries = rows.iter().map(|id| row(id)).collect();
+            service.cases.reference = None;
+            service.snapshot.guidance.reference_pending = false;
+            service.begin_case("scan_saved", true);
+            service.scan_saved_for_case("scan_saved");
+            service.cases.reference.is_some()
+        };
+        assert!(
+            !reads_again(&mut service, &["scan_reference", "b", "c"]),
+            "first of three"
+        );
+        assert!(
+            !reads_again(&mut service, &["a", "scan_reference", "c"]),
+            "second of three"
+        );
+        assert!(
+            reads_again(&mut service, &["a", "b", "scan_reference"]),
+            "the last kept"
+        );
+        assert!(reads_again(&mut service, &["a", "b"]), "not in the listing");
+        service.snapshot.guidance.known_good = None;
+        assert!(!reads_again(&mut service, &["a"]), "no reference");
+        let _ = service.shutdown(Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     #[test]
     fn a_clear_answered_after_commit_keeps_the_scan_saved_behind_it() {
         let mut service = started_service();
@@ -4480,6 +4583,51 @@ mod pending_death_tests {
             HistoryPayload::Unit(Ok(())),
         );
         assert!(!service.snapshot.guidance.retained);
+    }
+
+    /// A case is written to History only when it changed since its last
+    /// write, and again after a write that failed.
+    #[test]
+    fn an_unchanged_case_is_not_written_again() {
+        use wfdiag_native_issues::guidance::{Case, Insights};
+        let directory =
+            std::env::temp_dir().join(format!("wfdiag_app_case_writes_{}", std::process::id()));
+        let config = AppConfig::default().with_history_dir(&directory);
+        let (mut service, _) = AppService::start(config, AppPorts::mock()).unwrap();
+        let case = Case::new(
+            "scan_case".into(),
+            service.ports.environment.now(),
+            None,
+            &[],
+            Insights::default(),
+        );
+        service.snapshot.settings.retain_history = true;
+        service.snapshot.guidance.retained = true;
+        service.snapshot.guidance.current = Some(Arc::new(case));
+
+        service.persist_case();
+        let first = service.cases.write.expect("the first persist writes");
+        service.persist_case();
+        assert_eq!(
+            service.cases.write,
+            Some(first),
+            "nothing changed: no write"
+        );
+
+        service.case_saved(first, Err("disk full".into()));
+        service.persist_case();
+        let retried = service
+            .cases
+            .write
+            .expect("a failed write is written again");
+        assert_ne!(retried, first);
+        service.case_saved(retried, Ok(()));
+
+        Arc::make_mut(service.snapshot.guidance.current.as_mut().unwrap()).note = "edited".into();
+        service.persist_case();
+        assert!(service.cases.write.is_some(), "an edit is written");
+        let _ = service.shutdown(Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     /// The host ends a History wait on that request's own failure, not on

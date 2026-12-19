@@ -72,6 +72,38 @@ pub fn task_deadline(task_id: &str) -> Duration {
         })
 }
 
+/// Collectors that take a second or more on an ordinary PC, slowest first,
+/// as measured on a Windows 11 PC on 2026-12-19. A scan starts these before
+/// the others, so the quick checks fill the remaining slots while they run
+/// instead of the slowest one starting last and setting the scan's length.
+///
+/// The external tools with long command budgets (image and disk checks, the
+/// DirectX and battery reports) are left where they are: they can run for
+/// minutes whatever their place, and putting several of them first would
+/// hold every slot while the quick checks wait.
+const SLOWEST_FIRST: &[&str] = &[
+    "disk_usage",
+    "windows_update",
+    "drivers_list",
+    "system_driver",
+    "printer",
+    "performance",
+    "event_codes_critical",
+];
+
+/// The order a scan starts its tasks in: the slow collectors first, slowest
+/// first, then the rest in the order given.
+#[must_use]
+pub fn start_order(mut task_ids: Vec<String>) -> Vec<String> {
+    task_ids.sort_by_key(|id| {
+        SLOWEST_FIRST
+            .iter()
+            .position(|slow| *slow == id.as_str())
+            .unwrap_or(SLOWEST_FIRST.len())
+    });
+    task_ids
+}
+
 /// The collection error a timed-out task reports.
 #[must_use]
 pub fn deadline_error(task_name: &str, deadline: Duration) -> String {
@@ -86,6 +118,51 @@ pub fn deadline_error(task_name: &str, deadline: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_starts_its_slow_collectors_first_and_keeps_the_rest_in_order() {
+        let given: Vec<String> = [
+            "os_info",
+            "performance",
+            "chkdsk",
+            "services",
+            "disk_usage",
+            "hosts_file",
+            "windows_update",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            start_order(given),
+            [
+                "disk_usage",
+                "windows_update",
+                "performance",
+                "os_info",
+                "chkdsk",
+                "services",
+                "hosts_file",
+            ]
+        );
+        assert_eq!(start_order(Vec::new()), Vec::<String>::new());
+        let mut listed = SLOWEST_FIRST.to_vec();
+        listed.sort_unstable();
+        listed.dedup();
+        assert_eq!(listed.len(), SLOWEST_FIRST.len(), "duplicate task id");
+        for tool in [
+            "dism_scan_health",
+            "dism_health",
+            "chkdsk",
+            "disk_fragmentation",
+            "dxdiag",
+            "battery_report",
+        ] {
+            assert!(
+                !SLOWEST_FIRST.contains(&tool),
+                "{tool} is a long-running tool"
+            );
+        }
+    }
 
     #[test]
     fn every_deadline_is_bounded_and_the_default_is_a_minute() {

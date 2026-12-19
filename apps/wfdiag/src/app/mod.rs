@@ -664,6 +664,7 @@ impl Component for WfdiagShell {
             },
         );
         let transcript_observe_ref = self.ai.transcript_reference.clone();
+        let pinned_seen = std::rc::Rc::clone(&self.ai.pinned_seen);
         let scroll_sender = context.sender();
         let observe_transcript = self.shell.page == Page::Ai
             && self.ai.mode == AiMode::Assistant
@@ -671,9 +672,15 @@ impl Component for WfdiagShell {
         context.use_effect("chat-transcript-observe", observe_transcript, move || {
             if observe_transcript {
                 let observation = transcript_observe_ref.observe_view(move |metrics| {
-                    let _ = scroll_sender.send(Message::Ai(
-                        crate::screens::ai::state::AiMsg::TranscriptScrolled(metrics),
-                    ));
+                    // Every scroll step reports here. Only one that starts or
+                    // stops auto-scroll is worth a message and a render.
+                    let pinned = crate::screens::ai::update::transcript_pinned(&metrics);
+                    if pinned != pinned_seen.get() {
+                        pinned_seen.set(pinned);
+                        let _ = scroll_sender.send(Message::Ai(
+                            crate::screens::ai::state::AiMsg::TranscriptScrolled(metrics),
+                        ));
+                    }
                 });
                 Some(Box::new(move || drop(observation)))
             } else {

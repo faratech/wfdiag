@@ -94,8 +94,9 @@ pub struct ScriptedExecutor {
     state: Arc<Mutex<ExecutorState>>,
     hold: Arc<Mutex<Option<String>>>,
     started: Arc<Mutex<Option<mpsc::Sender<()>>>>,
-    release_rx: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
-    release_tx: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+    /// Becomes `true` once the held task may finish, and stays so: every
+    /// later run of it finishes at once, as before a hold.
+    release: Arc<Mutex<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl std::fmt::Debug for ScriptedExecutor {
@@ -143,8 +144,7 @@ impl ScriptedExecutor {
             })),
             hold: Arc::new(Mutex::new(None)),
             started: Arc::new(Mutex::new(None)),
-            release_rx: Arc::new(Mutex::new(None)),
-            release_tx: Arc::new(Mutex::new(None)),
+            release: Arc::new(Mutex::new(tokio::sync::watch::Sender::new(true))),
         }
     }
 
@@ -177,28 +177,25 @@ impl ScriptedExecutor {
         lock(&self.state).executed.clone()
     }
 
-    /// Block `task_id` inside the executor until [`Self::release`] is called.
+    /// Hold `task_id` inside the executor until [`Self::release`] is called.
     ///
     /// The returned receiver yields once the task has actually started, so a
-    /// test can observe the running phase deterministically. The executor
-    /// blocks its worker thread while held; that is acceptable for a test
-    /// double and keeps the API usable from a synchronous test.
+    /// test can observe the running phase deterministically. The held task
+    /// waits without blocking the scan, as a slow collector does on its own
+    /// thread: the other tasks run and stream their rows. Holding again
+    /// releases a run still held by the previous hold.
     #[must_use]
     pub fn hold(&self, task_id: &str) -> mpsc::Receiver<()> {
         let (started_tx, started_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
         *lock(&self.hold) = Some(task_id.to_string());
         *lock(&self.started) = Some(started_tx);
-        *lock(&self.release_rx) = Some(release_rx);
-        *lock(&self.release_tx) = Some(release_tx);
+        *lock(&self.release) = tokio::sync::watch::Sender::new(false);
         started_rx
     }
 
-    /// Let a held task finish.
+    /// Let a held task finish, and every later run of it.
     pub fn release(&self) {
-        if let Some(sender) = lock(&self.release_tx).take() {
-            let _ = sender.send(());
-        }
+        lock(&self.release).send_replace(true);
     }
 }
 
@@ -214,8 +211,8 @@ impl DiagnosticExecutor for ScriptedExecutor {
                 if let Some(started) = lock(&self.started).as_ref() {
                     let _ = started.send(());
                 }
-                let released = lock(&self.release_rx).as_ref().map(mpsc::Receiver::recv);
-                let _ = released;
+                let mut released = lock(&self.release).subscribe();
+                let _ = released.wait_for(|released| *released).await;
             }
             let script = {
                 let mut state = lock(&self.state);

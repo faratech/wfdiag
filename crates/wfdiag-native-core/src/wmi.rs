@@ -16,8 +16,8 @@ use windows::Win32::System::Variant::{
 };
 use windows::Win32::System::Wmi::{
     CIM_FLAG_ARRAY, CIM_UINT32, IWbemClassObject, IWbemContext, IWbemLocator, IWbemServices,
-    WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemContext,
-    WbemLocator,
+    WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
+    WBEM_FLAG_RETURN_WBEM_COMPLETE, WbemContext, WbemLocator,
 };
 use windows::core::{BSTR, PCWSTR};
 
@@ -356,6 +356,79 @@ impl WmiConnection {
     /// Same failures as [`WmiConnection::query`].
     pub fn query_class(&self, class_name: &str) -> Result<Vec<HashMap<String, Value>>> {
         self.query(&format!("SELECT * FROM {class_name}"))
+    }
+
+    /// Execute `SELECT` over every property of a class except `excluded`.
+    ///
+    /// Some properties are computed when asked for and cost far more than the
+    /// rest: `Win32_Processor.LoadPercentage` samples the processor for about
+    /// a second. The property list comes from the class itself, so a property
+    /// that a Windows version lacks or adds is never named by hand.
+    ///
+    /// # Errors
+    /// Same failures as [`WmiConnection::query`], and a class whose definition
+    /// cannot be read.
+    pub fn query_class_without(
+        &self,
+        class_name: &str,
+        excluded: &[&str],
+    ) -> Result<Vec<HashMap<String, Value>>> {
+        let kept: Vec<String> = self
+            .class_property_names(class_name)?
+            .into_iter()
+            .filter(|name| {
+                !excluded
+                    .iter()
+                    .any(|left_out| left_out.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        if kept.is_empty() {
+            return Err(anyhow!(
+                "WMI class '{class_name}' has no property left to read"
+            ));
+        }
+        self.query(&format!("SELECT {} FROM {class_name}", kept.join(", ")))
+    }
+
+    /// The names of a class's own (non-system) properties.
+    fn class_property_names(&self, class_name: &str) -> Result<Vec<String>> {
+        // SAFETY: `services` is a live connection on this thread. The class
+        // object is owned here, and each name BSTR is owned by the loop and
+        // freed when it is dropped. Value, type and flavor may be null.
+        unsafe {
+            let mut class: Option<IWbemClassObject> = None;
+            self.services
+                .GetObject(
+                    &BSTR::from(class_name),
+                    WBEM_FLAG_RETURN_WBEM_COMPLETE,
+                    None,
+                    Some(&raw mut class),
+                    None,
+                )
+                .map_err(|e| anyhow!("WMI class '{class_name}' could not be read: {e}"))?;
+            let class =
+                class.ok_or_else(|| anyhow!("WMI class '{class_name}' was not returned"))?;
+            class
+                .BeginEnumeration(WBEM_FLAG_NONSYSTEM_ONLY.0)
+                .map_err(|e| anyhow!("WMI class '{class_name}' could not be listed: {e}"))?;
+            let mut names = Vec::new();
+            loop {
+                let mut name = BSTR::new();
+                let step = class.Next(
+                    0,
+                    &raw mut name,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                if step.is_err() || name.is_empty() {
+                    break;
+                }
+                names.push(name.display().to_string());
+            }
+            let _ = class.EndEnumeration();
+            Ok(names)
+        }
     }
 
     /// Extract all properties from a WMI object. Properties that fail to read
@@ -791,6 +864,31 @@ mod tests {
         assert!(
             unknown.as_ref().map_or(true, Vec::is_empty),
             "a store that does not exist answered: {unknown:?}"
+        );
+    }
+
+    /// Leaving out a property returns every other one, as `SELECT *` does.
+    #[test]
+    fn a_class_can_be_read_without_one_of_its_properties() {
+        let connection = WmiConnection::new().unwrap();
+        let everything = connection.query_class("Win32_OperatingSystem").unwrap();
+        let without = connection
+            .query_class_without("Win32_OperatingSystem", &["FreePhysicalMemory"])
+            .unwrap();
+        assert_eq!(everything.len(), 1);
+        assert_eq!(without.len(), 1);
+        let mut expected: Vec<&String> = everything[0]
+            .keys()
+            .filter(|name| name.as_str() != "FreePhysicalMemory")
+            .collect();
+        let mut got: Vec<&String> = without[0].keys().collect();
+        expected.sort();
+        got.sort();
+        assert_eq!(got, expected);
+        assert!(
+            connection
+                .query_class_without("Win32_OperatingSystem", &["*"])
+                .is_ok()
         );
     }
 

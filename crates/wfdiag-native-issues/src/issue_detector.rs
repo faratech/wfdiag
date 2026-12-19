@@ -1306,6 +1306,19 @@ pub(crate) fn battery_capacity_percent(summary: &Value) -> Option<f64> {
         .filter(|v| *v > 0.0 && *v <= 150.0)
 }
 
+/// What `battery_report` returns on a PC that reports no battery, without
+/// running `powercfg /batteryreport`. That report has nothing to say there
+/// and took from 6 to 56 seconds on a desktop. The empty summary, with an
+/// empty `power_status`, is what reads as "no battery" here.
+#[must_use]
+pub fn battery_report_without_a_battery() -> Value {
+    serde_json::json!({
+        "battery_summary": {},
+        "parsed_data": false,
+        "battery_present": false,
+    })
+}
+
 pub(crate) fn no_battery(ctx: &DetectCtx, summary: &Value) -> bool {
     summary.get("battery_health_percentage").is_none()
         && summary.get("battery_health_status").is_none()
@@ -1465,6 +1478,21 @@ const HIJACK_WATCHED_DOMAINS: &[&str] = &[
     "malwarebytes.com",
 ];
 
+/// Whether `hostname` is a watched domain or a name under one, ignoring
+/// ASCII case. It allocates nothing: block lists run to hundreds of thousands
+/// of entries, and issue detection runs on every refresh.
+fn is_watched_host(hostname: &str) -> bool {
+    let host = hostname.as_bytes();
+    HIJACK_WATCHED_DOMAINS.iter().any(|domain| {
+        let domain = domain.as_bytes();
+        match host.len().checked_sub(domain.len()) {
+            Some(0) => host.eq_ignore_ascii_case(domain),
+            Some(start) => host[start - 1] == b'.' && host[start..].eq_ignore_ascii_case(domain),
+            None => false,
+        }
+    })
+}
+
 pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
     let hosts = task_object(ctx, "hosts_file")?;
     let mut loopback_warning: Option<Detection> = None;
@@ -1472,11 +1500,7 @@ pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
         let (Some(ip), Some(hostname)) = (entry["ip"].as_str(), entry["hostname"].as_str()) else {
             continue;
         };
-        let hostname_lower = hostname.to_ascii_lowercase();
-        let watched = HIJACK_WATCHED_DOMAINS.iter().any(|domain| {
-            hostname_lower == *domain || hostname_lower.ends_with(&format!(".{}", domain))
-        });
-        if watched {
+        if is_watched_host(hostname) {
             // Classify by target: loopback entries block a domain (the most
             // common ad/telemetry tweak, and not itself a hijack); an
             // entry pointing at a real remote address is the redirect
@@ -2457,6 +2481,33 @@ mod tests {
                 outdated(serde_json::json!([row("Old adapter", provider, date)])).is_some(),
                 "{provider} {date}"
             );
+        }
+    }
+
+    #[test]
+    fn a_watched_host_is_the_domain_or_a_name_under_it_in_any_case() {
+        for host in [
+            "google.com",
+            "GOOGLE.COM",
+            "www.Google.com",
+            "a.b.bing.com",
+            ".microsoft.com",
+            "update.WindowsUpdate.com",
+        ] {
+            assert!(is_watched_host(host), "{host}");
+        }
+        for host in [
+            "",
+            "com",
+            "oogle.com",
+            "evilgoogle.com",
+            "google.com.evil",
+            "google.co",
+            "xn--ggle-0nda.com",
+            "gooğle.com",
+            "localhost",
+        ] {
+            assert!(!is_watched_host(host), "{host}");
         }
     }
 

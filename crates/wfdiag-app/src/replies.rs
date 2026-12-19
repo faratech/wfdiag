@@ -50,9 +50,43 @@ const fn answers_in_turn(worker: WorkerKind) -> bool {
     matches!(worker, WorkerKind::History)
 }
 
+/// How far a worker that answers in turn has got through its queue.
+pub(crate) trait TurnSource {
+    /// The place of the last request this thread sent; read right after
+    /// sending one, that request's place.
+    fn sent(&self) -> u64;
+    /// Requests the worker has begun, and when it began the last of them.
+    fn begun(&self) -> (u64, Option<Instant>);
+    /// Wake the host each time the worker begins a request.
+    fn wake_on_begin(&self, waker: Waker);
+}
+
+impl TurnSource for wfdiag_native_history::QueueProgress {
+    fn sent(&self) -> u64 {
+        wfdiag_native_history::QueueProgress::sent(self)
+    }
+
+    fn begun(&self) -> (u64, Option<Instant>) {
+        wfdiag_native_history::QueueProgress::begun(self)
+    }
+
+    fn wake_on_begin(&self, waker: Waker) {
+        wfdiag_native_history::QueueProgress::wake_on_begin(self, waker);
+    }
+}
+
+/// How many deadlines a queued request may wait while the worker begins
+/// nothing at all. Past that the worker is taken to be stuck and the request
+/// fails. A queue that moves, however slowly, never trips it: each request
+/// the worker begins has its own deadline.
+const QUEUE_LIMIT_TURNS: u32 = 4;
+
 trait PendingReply<M> {
     fn worker(&self) -> WorkerKind;
     fn request(&self) -> RequestId;
+    /// Its place in its worker's queue, when the worker reports one.
+    fn ticket(&self) -> Option<u64>;
+    fn queued_since(&self) -> Instant;
     /// `None` while the request waits behind another on its worker.
     fn deadline(&self) -> Option<Instant>;
     fn start(&mut self, deadline: Instant);
@@ -63,6 +97,8 @@ trait PendingReply<M> {
 struct OneshotReply<T, M, F> {
     worker: WorkerKind,
     request: RequestId,
+    ticket: Option<u64>,
+    queued_since: Instant,
     deadline: Option<Instant>,
     receiver: oneshot::Receiver<T>,
     map: Option<F>,
@@ -79,6 +115,14 @@ where
 
     fn request(&self) -> RequestId {
         self.request
+    }
+
+    fn ticket(&self) -> Option<u64> {
+        self.ticket
+    }
+
+    fn queued_since(&self) -> Instant {
+        self.queued_since
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -105,6 +149,12 @@ where
     }
 }
 
+/// Since when a queued request has seen the worker begin nothing: its own
+/// queuing, or the last request the worker began, whichever is later.
+fn waiting_since(queued: Instant, last_began: Option<Instant>) -> Instant {
+    last_began.map_or(queued, |began| began.max(queued))
+}
+
 /// One elapsed deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ReplyTimeout {
@@ -127,6 +177,8 @@ pub(crate) struct PendingReplies<M> {
     entries: Vec<Box<dyn PendingReply<M>>>,
     timeout: Duration,
     waker: Option<Waker>,
+    /// The History worker's queue, once it runs.
+    history_turns: Option<Box<dyn TurnSource>>,
 }
 
 impl<M> std::fmt::Debug for PendingReplies<M> {
@@ -136,6 +188,7 @@ impl<M> std::fmt::Debug for PendingReplies<M> {
             .field("outstanding", &self.entries.len())
             .field("timeout", &self.timeout)
             .field("waker", &self.waker)
+            .field("follows_history_queue", &self.history_turns.is_some())
             .finish()
     }
 }
@@ -146,7 +199,20 @@ impl<M> PendingReplies<M> {
             entries: Vec::new(),
             timeout,
             waker: None,
+            history_turns: None,
         }
+    }
+
+    /// Time each History request from when the worker begins it.
+    pub(crate) fn follow_history_queue(&mut self, turns: Box<dyn TurnSource>) {
+        if let Some(waker) = &self.waker {
+            turns.wake_on_begin(waker.clone());
+        }
+        self.history_turns = Some(turns);
+    }
+
+    fn queue_limit(&self) -> Duration {
+        self.timeout.saturating_mul(QUEUE_LIMIT_TURNS)
     }
 
     pub(crate) fn with_waker(mut self, waker: Waker) -> Self {
@@ -155,9 +221,19 @@ impl<M> PendingReplies<M> {
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        let last_began = self
+            .history_turns
+            .as_ref()
+            .and_then(|turns| turns.begun().1);
         self.entries
             .iter()
-            .filter_map(|entry| entry.deadline())
+            .filter_map(|entry| {
+                entry.deadline().or_else(|| {
+                    entry.ticket().map(|_| {
+                        waiting_since(entry.queued_since(), last_began) + self.queue_limit()
+                    })
+                })
+            })
             .min()
     }
 
@@ -177,11 +253,18 @@ impl<M> PendingReplies<M> {
         M: 'static,
         F: FnOnce(Result<T, ReplyFailure>) -> M + 'static,
     {
-        let waits = answers_in_turn(worker) && self.owes(worker);
+        let ticket = match (&self.history_turns, worker) {
+            (Some(turns), WorkerKind::History) => Some(turns.sent()),
+            _ => None,
+        };
+        let waits = ticket.is_some() || (answers_in_turn(worker) && self.owes(worker));
+        let now = Instant::now();
         self.entries.push(Box::new(OneshotReply {
             worker,
             request,
-            deadline: (!waits).then(|| Instant::now() + self.timeout),
+            ticket,
+            queued_since: now,
+            deadline: (!waits).then(|| now + self.timeout),
             receiver,
             map: Some(map),
             marker: std::marker::PhantomData,
@@ -200,13 +283,42 @@ impl<M> PendingReplies<M> {
     /// worker's queue: the request ahead of it was answered, or given up on.
     /// Giving up counts, so a worker that never answers cannot hold the
     /// requests behind it forever.
+    ///
+    /// A worker that reports its queue says when it began each request, so
+    /// that request is timed from then: a request ahead that ran past its
+    /// own deadline is still holding the worker. One the worker has not
+    /// begun after [`QUEUE_LIMIT_TURNS`] deadlines in which the worker began
+    /// nothing fails, so a stuck worker cannot hold the requests behind it
+    /// forever.
     fn start_turns(&mut self, now: Instant) {
+        let begun = self.history_turns.as_ref().map(|turns| turns.begun());
+        let limit = self.queue_limit();
         for index in 0..self.entries.len() {
+            if self.entries[index].deadline().is_some() {
+                continue;
+            }
+            if let (Some(ticket), Some((count, began_at))) = (self.entries[index].ticket(), begun) {
+                if count >= ticket {
+                    // Begun now, or answered already and a later one begun.
+                    let from = if count == ticket {
+                        began_at.unwrap_or(now)
+                    } else {
+                        now
+                    };
+                    self.entries[index].start(from + self.timeout);
+                } else if now.saturating_duration_since(waiting_since(
+                    self.entries[index].queued_since(),
+                    began_at,
+                )) >= limit
+                {
+                    self.entries[index].start(now);
+                }
+                continue;
+            }
             let worker = self.entries[index].worker();
-            if self.entries[index].deadline().is_none()
-                && !self.entries[..index]
-                    .iter()
-                    .any(|ahead| ahead.worker() == worker)
+            if !self.entries[..index]
+                .iter()
+                .any(|ahead| ahead.worker() == worker)
             {
                 self.entries[index].start(now + self.timeout);
             }
@@ -244,6 +356,14 @@ impl<M> PendingReplies<M> {
         self.entries = retained;
         self.start_turns(now);
         ReplyBatch { messages, timeouts }
+    }
+
+    /// Stop waiting for one request. Its receiver is dropped, so a worker
+    /// that has not reached it yet can see that nobody wants the answer and
+    /// skip it. No message is produced for it.
+    pub(crate) fn retire(&mut self, worker: WorkerKind, request: RequestId) {
+        self.entries
+            .retain(|entry| entry.worker() != worker || entry.request() != request);
     }
 
     /// Fail every outstanding reply immediately (used during shutdown).
@@ -465,6 +585,41 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_request_closes_its_receiver_and_produces_no_message() {
+        let mut replies = PendingReplies::new(Duration::from_secs(30));
+        let (first_sender, first) = oneshot::channel();
+        let (second_sender, second) = oneshot::channel();
+        replies.register(
+            WorkerKind::History,
+            RequestId::from_raw(1),
+            first,
+            map_message,
+        );
+        replies.register(
+            WorkerKind::History,
+            RequestId::from_raw(2),
+            second,
+            map_message,
+        );
+        replies.retire(WorkerKind::History, RequestId::from_raw(1));
+        assert!(first_sender.is_closed(), "the worker can see nobody waits");
+        assert!(!second_sender.is_closed());
+        assert_eq!(replies.len(), 1);
+        second_sender.send(3).unwrap();
+        assert_eq!(replies.poll(Instant::now()).messages, ["ok:3"]);
+        // A request of another worker with the same number is left alone.
+        let (other_sender, other) = oneshot::channel();
+        replies.register(
+            WorkerKind::System,
+            RequestId::from_raw(2),
+            other,
+            map_message,
+        );
+        replies.retire(WorkerKind::History, RequestId::from_raw(2));
+        assert!(!other_sender.is_closed());
+    }
+
+    #[test]
     fn early_and_superseded_timeouts_cannot_wake_a_deadline_only_wait() {
         let now = Instant::now();
         let first = now + Duration::from_nanos(1);
@@ -603,6 +758,136 @@ mod tests {
             .iter()
             .map(|timeout| timeout.request.get())
             .collect()
+    }
+
+    /// A History queue the test moves by hand.
+    #[derive(Clone, Default)]
+    struct FakeQueue(std::sync::Arc<std::sync::Mutex<(u64, u64, Option<Instant>)>>);
+
+    impl FakeQueue {
+        fn send(&self) {
+            self.0.lock().unwrap().0 += 1;
+        }
+
+        fn begin(&self, at: Instant) {
+            let mut state = self.0.lock().unwrap();
+            state.1 += 1;
+            state.2 = Some(at);
+        }
+    }
+
+    impl super::TurnSource for FakeQueue {
+        fn sent(&self) -> u64 {
+            self.0.lock().unwrap().0
+        }
+
+        fn begun(&self) -> (u64, Option<Instant>) {
+            let state = self.0.lock().unwrap();
+            (state.1, state.2)
+        }
+
+        fn wake_on_begin(&self, _waker: std::task::Waker) {}
+    }
+
+    fn ask_in_queue(
+        replies: &mut PendingReplies<String>,
+        queue: &FakeQueue,
+        request: u64,
+    ) -> oneshot::Sender<u8> {
+        queue.send();
+        ask(replies, WorkerKind::History, request)
+    }
+
+    /// #709: a save queued behind a read that ran past its own deadline is
+    /// timed from when the worker begins the save, not from that deadline.
+    #[test]
+    fn a_save_behind_a_read_that_outlasts_two_deadlines_is_timed_from_its_own_start() {
+        let mut replies = PendingReplies::new(Duration::from_secs(30));
+        let queue = FakeQueue::default();
+        replies.follow_history_queue(Box::new(queue.clone()));
+        let asked = Instant::now();
+        let at = |seconds| asked + Duration::from_secs(seconds);
+        let _reading = ask_in_queue(&mut replies, &queue, 1);
+        let saving = ask_in_queue(&mut replies, &queue, 2);
+        queue.begin(asked);
+        assert_eq!(given_up(&mut replies, at(1)), NOTHING);
+        assert_eq!(given_up(&mut replies, at(31)), [1]);
+        // The read is still running: the worker has not begun the save.
+        assert_eq!(given_up(&mut replies, at(61)), NOTHING);
+        assert_eq!(given_up(&mut replies, at(75)), NOTHING);
+        queue.begin(at(80));
+        assert_eq!(given_up(&mut replies, at(81)), NOTHING);
+        saving.send(7).expect("the save is still awaited");
+        let batch = replies.poll(at(100));
+        assert_eq!(batch.messages, ["ok:7"]);
+        assert_eq!(batch.timeouts.len(), 0);
+    }
+
+    #[test]
+    fn a_request_the_worker_began_and_did_not_answer_times_out_from_its_start() {
+        let mut replies = PendingReplies::new(Duration::from_secs(30));
+        let queue = FakeQueue::default();
+        replies.follow_history_queue(Box::new(queue.clone()));
+        let asked = Instant::now();
+        let at = |seconds| asked + Duration::from_secs(seconds);
+        let _reading = ask_in_queue(&mut replies, &queue, 1);
+        queue.begin(at(10));
+        assert_eq!(given_up(&mut replies, at(11)), NOTHING);
+        assert_eq!(replies.next_deadline(), Some(at(40)));
+        assert_eq!(given_up(&mut replies, at(40)), [1]);
+    }
+
+    /// A queue that moves slowly never trips the stuck-worker limit: each
+    /// request is timed from its own start.
+    #[test]
+    fn a_slow_queue_that_keeps_moving_fails_nothing_for_waiting() {
+        let mut replies = PendingReplies::new(Duration::from_secs(30));
+        let queue = FakeQueue::default();
+        replies.follow_history_queue(Box::new(queue.clone()));
+        let asked = Instant::now();
+        let at = |seconds| asked + Duration::from_secs(seconds);
+        let senders: Vec<_> = (1..=6)
+            .map(|request| ask_in_queue(&mut replies, &queue, request))
+            .collect();
+        // Each request takes 25 s, inside its own 30 s.
+        for (index, sender) in senders.into_iter().enumerate() {
+            let began = at(25 * index as u64);
+            queue.begin(began);
+            assert_eq!(
+                given_up(&mut replies, began + Duration::from_secs(1)),
+                NOTHING
+            );
+            sender.send(1).expect("still awaited");
+            let batch = replies.poll(began + Duration::from_secs(25));
+            assert_eq!(
+                (batch.messages.len(), batch.timeouts.len()),
+                (1, 0),
+                "request {}",
+                index + 1
+            );
+        }
+    }
+
+    #[test]
+    fn a_queue_the_worker_never_moves_still_fails_every_request() {
+        let mut replies = PendingReplies::new(Duration::from_secs(30));
+        let queue = FakeQueue::default();
+        replies.follow_history_queue(Box::new(queue.clone()));
+        let asked = Instant::now();
+        let at = |seconds| asked + Duration::from_secs(seconds);
+        let _held: Vec<_> = (1..=3)
+            .map(|request| ask_in_queue(&mut replies, &queue, request))
+            .collect();
+        // Nothing begun: each waits the queue limit, then fails.
+        let limit = replies.next_deadline().expect("a wake for the queue limit");
+        assert!(limit >= asked + Duration::from_secs(120) && limit <= at(121));
+        assert_eq!(given_up(&mut replies, at(119)), NOTHING);
+        assert_eq!(
+            given_up(&mut replies, at(121)),
+            NOTHING,
+            "the limit starts a deadline"
+        );
+        assert_eq!(given_up(&mut replies, at(121)), [1, 2, 3]);
     }
 
     #[test]

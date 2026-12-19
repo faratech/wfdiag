@@ -57,7 +57,9 @@ pub mod storage;
 
 pub use diagnostics::DiagnosticTask;
 pub use encrypted_storage::EncryptedStorage;
-pub use runtime::{HistoryReply, HistoryRuntimeConfig, HistoryRuntimeError, NativeHistoryRuntime};
+pub use runtime::{
+    HistoryReply, HistoryRuntimeConfig, HistoryRuntimeError, NativeHistoryRuntime, QueueProgress,
+};
 pub use storage::{
     ComparisonResult, ComparisonSummary, HistoryInventory, KnownGood, SaveOutcome, ScanRecord,
     ScanStorage, ScanSummary, TaskChange, TaskChangeSummary, TaskDiffDetail, TaskTrend,
