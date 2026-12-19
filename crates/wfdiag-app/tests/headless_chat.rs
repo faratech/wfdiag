@@ -386,14 +386,14 @@ fn never_persists_the_refusal_and_ends_the_turn_without_reaching_the_cloud() {
 
 #[test]
 fn a_tool_call_reads_the_real_committed_scan_evidence() {
-    let mocks = ai_mocks();
+    let mocks = support::tool_ai_mocks();
     mocks.executor.script(
         "os_info",
         wfdiag_app::ports::mock::TaskScript::ok(r#"{"os":"Windows 11","build":26100}"#),
     );
     let mut harness = boot_ai_with("chat_tools", mocks);
     harness.mocks.ai.chat.script(
-        AIProvider::Ollama,
+        AIProvider::CustomOpenAI,
         vec![
             ScriptedTurn::tool("call-1", "get_scan_summary", serde_json::json!({})),
             ScriptedTurn::text("Your scan looks healthy."),
@@ -446,11 +446,55 @@ fn a_tool_call_reads_the_real_committed_scan_evidence() {
     harness.shutdown(Duration::from_secs(2));
 }
 
+/// Ollama's window holds the ten tools and little else. Its turns go without
+/// them and answer from the scan evidence placed in the prompt.
 #[test]
-fn the_two_action_shaped_tools_only_ever_ask_and_never_act() {
-    let mut harness = boot_ai("chat_tool_requests");
+fn a_provider_whose_window_cannot_hold_the_tools_answers_from_the_scan_in_its_prompt() {
+    let mocks = ai_mocks();
+    mocks.executor.script(
+        "os_info",
+        wfdiag_app::ports::mock::TaskScript::ok(r#"{"os":"Windows 11","build":26100}"#),
+    );
+    let mut harness = boot_ai_with("chat_small_window", mocks);
     harness.mocks.ai.chat.script(
         AIProvider::Ollama,
+        vec![ScriptedTurn::text("Your scan looks healthy.")],
+    );
+    harness.commit_scan();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "summarise my scan".to_string(),
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("the answer", |event| {
+        matches!(event, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    assert_eq!(deltas(&events).concat(), "Your scan looks healthy.");
+    let requests = harness.mocks.ai.chat.requests();
+    let request = requests.last().expect("one request was sent");
+    assert!(
+        request.tools.is_empty(),
+        "no tool is offered: {} were",
+        request.tools.len()
+    );
+    let system = request.system.as_deref().unwrap_or_default();
+    assert!(
+        system.contains("26100"),
+        "the committed scan's evidence is in the prompt instead: {system}"
+    );
+    // Evidence is cut to fit the window. The instructions never are.
+    assert!(system.contains("ANSWERS"), "{system}");
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn the_two_action_shaped_tools_only_ever_ask_and_never_act() {
+    let mut harness = boot_ai_with("chat_tool_requests", support::tool_ai_mocks());
+    harness.mocks.ai.chat.script(
+        AIProvider::CustomOpenAI,
         vec![
             ScriptedTurn::tool(
                 "call-1",

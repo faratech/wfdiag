@@ -48,6 +48,19 @@ const DEADLINES: &[(&str, u64)] = &[
     ("network_path", 15),
 ];
 
+/// The longest deadline of a check that normally answers within seconds. The
+/// checks above it are external tools with their own command budgets (image
+/// and disk checks, the DirectX and battery reports) or stores that can take
+/// minutes to read. A caller that waits a short, fixed time for one check,
+/// as the assistant's tool call does, should not start those.
+pub const INTERACTIVE_TASK_DEADLINE: Duration = Duration::from_secs(90);
+
+/// Whether `task_id` is a check that normally answers within seconds.
+#[must_use]
+pub fn is_interactive(task_id: &str) -> bool {
+    task_deadline(task_id) <= INTERACTIVE_TASK_DEADLINE
+}
+
 /// The deadline for `task_id`.
 #[must_use]
 pub fn task_deadline(task_id: &str) -> Duration {
@@ -90,6 +103,28 @@ mod tests {
         assert_eq!(ids.len(), DEADLINES.len(), "duplicate task id");
         assert_eq!(task_deadline("minidump"), Duration::from_secs(30));
         assert_eq!(task_deadline("os_info"), DEFAULT_TASK_DEADLINE);
+        // The ordinary checks and the large readers are interactive. Only
+        // the tools with their own long command budgets are not.
+        for quick in ["os_info", "event_logs", "drivers_list", "disk_usage"] {
+            assert!(is_interactive(quick), "{quick}");
+        }
+        let slow: Vec<_> = DEADLINES
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !is_interactive(id))
+            .collect();
+        assert_eq!(
+            slow,
+            [
+                "dism_scan_health",
+                "dism_health",
+                "chkdsk",
+                "disk_fragmentation",
+                "dxdiag",
+                "battery_report",
+                "windows_update",
+            ]
+        );
         assert!(
             deadline_error("BSOD Minidumps", task_deadline("minidump")).contains("within 30 s")
         );

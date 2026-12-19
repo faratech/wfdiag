@@ -3,7 +3,7 @@
 use crate::ExportError;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use wfdiag_native_issues::TaskResult;
 use wfdiag_native_issues::overview::ScanOverview;
 
@@ -132,8 +132,9 @@ pub enum ExportRequestKind {
         include_raw: bool,
     },
     /// User-selected single-file export. Store 2.5.8 decorates only the text
-    /// format with local machine metadata; JSON and HTML remain byte-for-byte
-    /// identical to [`Self::Report`].
+    /// format with local machine metadata. HTML states the export time and
+    /// is otherwise identical to [`Self::Report`]; JSON is byte-for-byte
+    /// identical to it.
     SavedReport {
         format: ReportFormat,
         include_raw: bool,
@@ -237,106 +238,145 @@ pub(crate) fn html_escape(value: &str) -> String {
     escaped
 }
 
-fn redacted_json_results<R>(results: &HashMap<String, R>) -> HashMap<String, serde_json::Value>
-where
-    R: Borrow<TaskResult>,
-{
-    results
+/// The results the catalog lists, in the catalog's order. The order must
+/// depend on nothing but the scan and the catalog: a map's own order differs
+/// from one export of the same scan to the next.
+fn listed_results<'a, R>(
+    results: &'a HashMap<String, R>,
+    tasks: &'a [ExportTask],
+) -> Vec<(&'a ExportTask, &'a String, &'a R)> {
+    let mut seen = HashSet::new();
+    tasks
         .iter()
-        .map(|(task_id, result)| {
-            let result = result.borrow();
-            let value = serde_json::json!({
-                "success": result.success,
-                "error": result.error.as_ref().map(|_|"Details withheld"),
-                "duration_ms": result.duration_ms,
-            });
-            (task_id.clone(), value)
+        .filter_map(|task| {
+            let (id, result) = results.get_key_value(&task.id)?;
+            seen.insert(id).then_some((task, id, result))
         })
         .collect()
 }
 
-fn task_map(tasks: &[ExportTask]) -> HashMap<String, &ExportTask> {
-    tasks.iter().map(|task| (task.id.clone(), task)).collect()
+/// Every result for the JSON export: the listed checks first, then any the
+/// catalog does not know, by id.
+fn json_entries<'a, R>(
+    results: &'a HashMap<String, R>,
+    tasks: &'a [ExportTask],
+) -> Vec<(&'a String, &'a R)> {
+    let mut entries: Vec<_> = listed_results(results, tasks)
+        .into_iter()
+        .map(|(_, id, result)| (id, result))
+        .collect();
+    let listed = entries.len();
+    let known: HashSet<&String> = entries.iter().map(|(id, _)| *id).collect();
+    entries.extend(results.iter().filter(|(id, _)| !known.contains(id)));
+    entries[listed..].sort_unstable_by_key(|(id, _)| *id);
+    entries
 }
 
+/// A JSON object written in the order its entries are given.
+struct InOrder<'a, V>(&'a [(&'a String, V)]);
+
+impl<V: Serialize> Serialize for InOrder<'_, V> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(id, value)| (id, value)))
+    }
+}
+
+fn render_json<R>(
+    results: &HashMap<String, R>,
+    tasks: &[ExportTask],
+    include_raw: bool,
+) -> Result<String, ExportError>
+where
+    R: Borrow<TaskResult> + Serialize,
+{
+    let entries = json_entries(results, tasks);
+    let json = if include_raw {
+        serde_json::to_string_pretty(&InOrder(&entries))
+    } else {
+        let redacted: Vec<_> = entries
+            .iter()
+            .map(|&(id, result)| {
+                let result: &TaskResult = result.borrow();
+                let value = serde_json::json!({
+                    "success": result.success,
+                    "error": result.error.as_ref().map(|_|"Details withheld"),
+                    "duration_ms": result.duration_ms,
+                });
+                (id, value)
+            })
+            .collect();
+        serde_json::to_string_pretty(&InOrder(&redacted))
+    };
+    json.map_err(|error| ExportError::Serialization(error.to_string()))
+}
+
+/// The listed checks by category, the categories in alphabetical order. A
+/// check the catalog does not know has no name or category to show, so it
+/// appears in the JSON export only.
 fn grouped_results<'a, R>(
     results: &'a HashMap<String, R>,
-    tasks: &'a HashMap<String, &'a ExportTask>,
-) -> HashMap<String, Vec<(&'a String, &'a TaskResult)>>
+    tasks: &'a [ExportTask],
+) -> BTreeMap<&'a str, Vec<(&'a ExportTask, &'a TaskResult)>>
 where
     R: Borrow<TaskResult>,
 {
-    let mut by_category: HashMap<String, Vec<(&String, &TaskResult)>> = HashMap::new();
-
-    for (task_id, result) in results {
-        if let Some(task) = tasks.get(task_id) {
-            by_category
-                .entry(task.category.clone())
-                .or_default()
-                .push((task_id, result.borrow()));
-        }
+    let mut by_category: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+    for (task, _, result) in listed_results(results, tasks) {
+        by_category
+            .entry(task.category.as_str())
+            .or_default()
+            .push((task, result.borrow()));
     }
-
     by_category
 }
 
-fn render_text<R>(
-    results: &HashMap<String, R>,
-    tasks: &HashMap<String, &ExportTask>,
-    include_raw: bool,
-) -> String
+fn render_text<R>(results: &HashMap<String, R>, tasks: &[ExportTask], include_raw: bool) -> String
 where
     R: Borrow<TaskResult>,
 {
     let mut text = String::new();
-    let results_by_category = grouped_results(results, tasks);
 
-    let mut categories: Vec<_> = results_by_category.keys().cloned().collect();
-    categories.sort();
-
-    for category in categories {
+    for (category, checks) in grouped_results(results, tasks) {
         text.push_str(&format!("\n=== {category} ===\n\n"));
 
-        if let Some(results) = results_by_category.get(&category) {
-            for (task_id, result) in results {
-                if let Some(task) = tasks.get(*task_id) {
-                    text.push_str(&format!("{}:\n", task.name));
-                    text.push_str(&format!(
-                        "  Status: {}\n",
-                        result.status_for(task_id).label()
-                    ));
-                    text.push_str(&format!("  Duration: {} ms\n", result.duration_ms));
+        for (task, result) in checks {
+            text.push_str(&format!("{}:\n", task.name));
+            text.push_str(&format!(
+                "  Status: {}\n",
+                result.status_for(&task.id).label()
+            ));
+            text.push_str(&format!("  Duration: {} ms\n", result.duration_ms));
 
-                    if result.success {
-                        if include_raw {
-                            if let Ok(parsed) =
-                                serde_json::from_str::<serde_json::Value>(&result.output)
-                            {
-                                text.push_str(&format_json_value(&parsed, 1));
-                            } else {
-                                text.push_str(&result.output);
-                                if !result.output.ends_with('\n') {
-                                    text.push('\n');
-                                }
-                            }
+            if result.success {
+                if include_raw {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&result.output) {
+                        text.push_str(&format_json_value(&parsed, 1));
+                    } else {
+                        text.push_str(&result.output);
+                        if !result.output.ends_with('\n') {
+                            text.push('\n');
                         }
-                    } else if include_raw && let Some(error) = &result.error {
-                        text.push_str(&format!("  Error: {error}\n"));
                     }
-
-                    text.push('\n');
                 }
+            } else if include_raw && let Some(error) = &result.error {
+                text.push_str(&format!("  Error: {error}\n"));
             }
+
+            text.push('\n');
         }
     }
 
     text
 }
 
+/// `generated` is the export time as the host rendered it. It is written
+/// into the file as text: a script would instead show whenever the file
+/// happens to be opened.
 fn render_html<R>(
     results: &HashMap<String, R>,
-    tasks: &HashMap<String, &ExportTask>,
+    tasks: &[ExportTask],
     include_raw: bool,
+    generated: Option<&str>,
 ) -> String
 where
     R: Borrow<TaskResult>,
@@ -359,53 +399,47 @@ where
     html.push_str(".meta { color: #9ca3af; font-size: 12px; margin-top: 20px; }\n");
     html.push_str("</style>\n</head>\n<body>\n");
     html.push_str("<h1>WindowsForum Diagnostic Report</h1>\n");
-    html.push_str("<p class=\"meta\">Generated: <span id=\"gendate\"></span></p>\n");
-    html.push_str("<script>document.getElementById('gendate').textContent = new Date().toLocaleString();</script>\n");
+    if let Some(generated) = generated {
+        html.push_str(&format!(
+            "<p class=\"meta\">Generated: {}</p>\n",
+            html_escape(generated)
+        ));
+    }
 
-    let results_by_category = grouped_results(results, tasks);
-    let mut categories: Vec<_> = results_by_category.keys().cloned().collect();
-    categories.sort();
+    for (category, checks) in grouped_results(results, tasks) {
+        html.push_str(&format!("<h2>{}</h2>\n", html_escape(category)));
 
-    for category in categories {
-        html.push_str(&format!("<h2>{}</h2>\n", html_escape(&category)));
+        for (task, result) in checks {
+            let class = if result.success { "task" } else { "task error" };
+            html.push_str(&format!("<div class=\"{class}\">\n"));
+            html.push_str(&format!(
+                "<div class=\"task-name\">{}</div>\n",
+                html_escape(&task.name)
+            ));
+            html.push_str(&format!(
+                "<div class=\"meta\">Status: {} - Duration: {} ms</div>\n",
+                result.status_for(&task.id).label(),
+                result.duration_ms
+            ));
 
-        if let Some(results) = results_by_category.get(&category) {
-            for (task_id, result) in results {
-                if let Some(task) = tasks.get(*task_id) {
-                    let class = if result.success { "task" } else { "task error" };
-                    html.push_str(&format!("<div class=\"{class}\">\n"));
-                    html.push_str(&format!(
-                        "<div class=\"task-name\">{}</div>\n",
-                        html_escape(&task.name)
-                    ));
-                    html.push_str(&format!(
-                        "<div class=\"meta\">Status: {} - Duration: {} ms</div>\n",
-                        result.status_for(task_id).label(),
-                        result.duration_ms
-                    ));
-
-                    if result.success {
-                        if include_raw {
-                            html.push_str("<div class=\"output\">");
-                            if let Ok(parsed) =
-                                serde_json::from_str::<serde_json::Value>(&result.output)
-                            {
-                                html.push_str(&html_escape(&format_json_value(&parsed, 0)));
-                            } else {
-                                html.push_str(&html_escape(&result.output));
-                            }
-                            html.push_str("</div>\n");
-                        }
-                    } else if include_raw && let Some(error) = &result.error {
-                        html.push_str(&format!(
-                            "<div class=\"error-msg\">Error: {}</div>\n",
-                            html_escape(error)
-                        ));
+            if result.success {
+                if include_raw {
+                    html.push_str("<div class=\"output\">");
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&result.output) {
+                        html.push_str(&html_escape(&format_json_value(&parsed, 0)));
+                    } else {
+                        html.push_str(&html_escape(&result.output));
                     }
-
                     html.push_str("</div>\n");
                 }
+            } else if include_raw && let Some(error) = &result.error {
+                html.push_str(&format!(
+                    "<div class=\"error-msg\">Error: {}</div>\n",
+                    html_escape(error)
+                ));
             }
+
+            html.push_str("</div>\n");
         }
     }
 
@@ -428,14 +462,10 @@ pub fn render_report<R>(
 where
     R: Borrow<TaskResult> + Serialize,
 {
-    let tasks = task_map(tasks);
     match format {
-        ReportFormat::Json if include_raw => serde_json::to_string_pretty(results)
-            .map_err(|error| ExportError::Serialization(error.to_string())),
-        ReportFormat::Json => serde_json::to_string_pretty(&redacted_json_results(results))
-            .map_err(|error| ExportError::Serialization(error.to_string())),
-        ReportFormat::Text => Ok(render_text(results, &tasks, include_raw)),
-        ReportFormat::Html => Ok(render_html(results, &tasks, include_raw)),
+        ReportFormat::Json => render_json(results, tasks, include_raw),
+        ReportFormat::Text => Ok(render_text(results, tasks, include_raw)),
+        ReportFormat::Html => Ok(render_html(results, tasks, include_raw, None)),
     }
 }
 
@@ -443,9 +473,11 @@ where
 /// action.
 ///
 /// Text exports receive the exact `Generated`/`Computer`/`OS`/`Admin Mode`
-/// envelope assembled by the shipping UI. JSON and HTML exports deliberately
-/// remain the undecorated core report, as do callers that continue to use
-/// [`render_report`] directly (including support-package generation).
+/// envelope assembled by the shipping UI. An HTML export states the export
+/// time from `metadata.generated` and takes nothing else from the metadata.
+/// JSON exports deliberately remain the undecorated core report, as do
+/// callers that continue to use [`render_report`] directly (including
+/// support-package generation), whose HTML therefore states no time.
 ///
 /// # Errors
 ///
@@ -460,6 +492,10 @@ pub fn render_saved_report<R>(
 where
     R: Borrow<TaskResult> + Serialize,
 {
+    if format == ReportFormat::Html {
+        let generated = Some(metadata.generated.as_str()).filter(|time| !time.trim().is_empty());
+        return Ok(render_html(results, tasks, include_raw, generated));
+    }
     let report = render_report(format, include_raw, results, tasks)?;
     if format != ReportFormat::Text || !include_raw {
         return Ok(report);
@@ -504,7 +540,7 @@ fn shared_content<R: Borrow<TaskResult>>(
             content.push_str(&format!("- {severity} · {}\n", finding.title));
         }
     }
-    content.push_str(&render_text(results, &task_map(tasks), false));
+    content.push_str(&render_text(results, tasks, false));
     content
 }
 
@@ -518,7 +554,7 @@ pub fn render_windows_forum_post<R>(
 where
     R: Borrow<TaskResult>,
 {
-    forum_post(metadata, &render_text(results, &task_map(tasks), false))
+    forum_post(metadata, &render_text(results, tasks, false))
 }
 
 fn forum_post(_: &ExportMetadata, content: &str) -> String {
@@ -550,7 +586,7 @@ pub fn render_email<R>(
 where
     R: Borrow<TaskResult>,
 {
-    email_payload(metadata, &render_text(results, &task_map(tasks), false))
+    email_payload(metadata, &render_text(results, tasks, false))
 }
 
 fn email_payload(_: &ExportMetadata, content: &str) -> EmailPayload {
@@ -566,8 +602,12 @@ fn email_payload(_: &ExportMetadata, content: &str) -> EmailPayload {
 /// # Errors
 ///
 /// Returns [`ExportError::Serialization`] if JSON serialization fails.
+///
+/// `generated` is the export time shown in the HTML file, as text written
+/// once. `None`, or a blank time, leaves the line out.
 pub fn render_support_package<R>(
     include_raw: bool,
+    generated: Option<&str>,
     results: &HashMap<String, R>,
     tasks: &[ExportTask],
 ) -> Result<SupportPackagePayload, ExportError>
@@ -577,7 +617,12 @@ where
     Ok(SupportPackagePayload {
         json: render_report(ReportFormat::Json, include_raw, results, tasks)?,
         text: render_report(ReportFormat::Text, include_raw, results, tasks)?,
-        html: render_report(ReportFormat::Html, include_raw, results, tasks)?,
+        html: render_html(
+            results,
+            tasks,
+            include_raw,
+            generated.filter(|time| !time.trim().is_empty()),
+        ),
     })
 }
 
@@ -613,7 +658,8 @@ where
             &shared_content(results, tasks, overview),
         ))),
         ExportRequestKind::SupportPackage { include_raw } => {
-            render_support_package(*include_raw, results, tasks).map(ExportPayload::SupportPackage)
+            render_support_package(*include_raw, None, results, tasks)
+                .map(ExportPayload::SupportPackage)
         }
     }
 }
@@ -729,14 +775,18 @@ mod tests {
     }
 
     #[test]
-    fn saved_json_and_html_remain_identical_to_undecorated_reports() {
+    fn saved_json_and_html_carry_no_machine_metadata() {
         let results = results(r#"{"edition":"Pro"}"#);
         for format in [ReportFormat::Json, ReportFormat::Html] {
             let raw = render_report(format, true, &results, &tasks()).unwrap();
             let saved = render_saved_report(format, true, &metadata(), &results, &tasks()).unwrap();
-            assert_eq!(saved, raw);
-            assert!(!saved.contains("Computer: TEST-PC"));
-            assert!(!saved.contains("Admin Mode: Yes"));
+            // The export time is the only thing a saved HTML report adds.
+            let time = "<p class=\"meta\">Generated: 8/30/2026, 1:02:03 PM</p>\n";
+            assert_eq!(saved.contains(time), format == ReportFormat::Html);
+            assert_eq!(saved.replace(time, ""), raw);
+            for private in ["TEST-PC", "25H2", "Admin Mode"] {
+                assert!(!saved.contains(private));
+            }
         }
     }
 
@@ -833,10 +883,7 @@ mod tests {
         assert!(html.contains("<h2>&lt;System &amp; Core&gt;</h2>"));
         assert!(html.contains("&lt;script&gt;&quot;name&quot; &amp; task"));
         assert!(html.contains("&lt;b&gt;&quot;raw&quot; &amp; value&lt;/b&gt;"));
-        assert!(!html.contains("<script>\"name\""));
-        assert!(html.contains(
-            "<script>document.getElementById('gendate').textContent = new Date().toLocaleString();</script>"
-        ));
+        assert!(!html.contains("<script"));
         assert!(html.ends_with("</body>\n</html>"));
     }
 
@@ -947,6 +994,141 @@ mod tests {
         assert!(!clipboard.contains("raw payload"));
         assert!(!clipboard.contains("TEST-PC"));
         assert!(clipboard.contains("Status: Collected"));
+    }
+
+    /// Twenty checks in three categories. The catalog order is neither the
+    /// order of the ids nor that of the names.
+    fn wide_catalog() -> Vec<ExportTask> {
+        (0..20_usize)
+            .map(|place| {
+                ExportTask::new(
+                    format!("check_{:02}", (place * 7) % 20),
+                    format!("Check {:02}", (place * 3) % 20),
+                    ["System", "Network", "Storage"][place % 3],
+                )
+            })
+            .collect()
+    }
+
+    /// One result per catalog entry and two the catalog does not know,
+    /// inserted in the given order.
+    fn wide_results(reversed: bool) -> HashMap<String, TaskResult> {
+        let mut ids: Vec<String> = wide_catalog().into_iter().map(|task| task.id).collect();
+        ids.extend(["zz_unlisted".to_string(), "aa_unlisted".to_string()]);
+        if reversed {
+            ids.reverse();
+        }
+        let mut results = HashMap::new();
+        for id in ids {
+            let output = format!(r#"{{"reading":"{id}"}}"#);
+            results.insert(
+                id,
+                TaskResult {
+                    success: true,
+                    output,
+                    error: None,
+                    duration_ms: 3,
+                },
+            );
+        }
+        results
+    }
+
+    /// The names a text or HTML report shows, in the order it shows them.
+    fn shown_names(report: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        let mut rest = report;
+        while let Some(at) = rest.find("Check ") {
+            names.push(&rest[at..at + "Check 00".len()]);
+            rest = &rest[at + "Check 00".len()..];
+        }
+        names
+    }
+
+    #[test]
+    fn the_same_scan_renders_the_same_bytes_however_its_results_were_collected() {
+        let catalog = wide_catalog();
+        let (first, second) = (wide_results(false), wide_results(true));
+        for format in [ReportFormat::Json, ReportFormat::Text, ReportFormat::Html] {
+            for include_raw in [true, false] {
+                assert_eq!(
+                    render_report(format, include_raw, &first, &catalog).unwrap(),
+                    render_report(format, include_raw, &second, &catalog).unwrap(),
+                    "{format:?}, raw output {include_raw}"
+                );
+                assert_eq!(
+                    render_saved_report(format, include_raw, &metadata(), &first, &catalog)
+                        .unwrap(),
+                    render_saved_report(format, include_raw, &metadata(), &second, &catalog)
+                        .unwrap(),
+                    "saved {format:?}, raw output {include_raw}"
+                );
+            }
+        }
+        assert_eq!(
+            render_windows_forum_post(&metadata(), &first, &catalog),
+            render_windows_forum_post(&metadata(), &second, &catalog)
+        );
+        assert_eq!(
+            render_email(&metadata(), &first, &catalog),
+            render_email(&metadata(), &second, &catalog)
+        );
+    }
+
+    #[test]
+    fn checks_are_listed_in_catalog_order_and_unknown_ones_by_id() {
+        let catalog = wide_catalog();
+        let results = wide_results(false);
+        // Categories stay alphabetical; within one, the catalog decides.
+        let mut expected = Vec::new();
+        for category in ["Network", "Storage", "System"] {
+            expected.extend(
+                catalog
+                    .iter()
+                    .filter(|task| task.category == category)
+                    .map(|task| task.name.as_str()),
+            );
+        }
+        let text = render_report(ReportFormat::Text, true, &results, &catalog).unwrap();
+        assert_eq!(shown_names(&text), expected);
+        let html = render_report(ReportFormat::Html, true, &results, &catalog).unwrap();
+        assert_eq!(shown_names(&html), expected);
+
+        let mut ids: Vec<&str> = catalog.iter().map(|task| task.id.as_str()).collect();
+        ids.extend(["aa_unlisted", "zz_unlisted"]);
+        for include_raw in [true, false] {
+            let json = render_report(ReportFormat::Json, include_raw, &results, &catalog).unwrap();
+            let parsed: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed.keys().collect::<Vec<_>>(), ids);
+        }
+    }
+
+    #[test]
+    fn a_saved_html_report_states_its_export_time_as_text() {
+        let results = results(r#"{"edition":"Pro"}"#);
+        let saved =
+            render_saved_report(ReportFormat::Html, true, &metadata(), &results, &tasks()).unwrap();
+        assert!(saved.contains("<p class=\"meta\">Generated: 8/30/2026, 1:02:03 PM</p>\n"));
+        // Nothing in the file computes a date when it is opened.
+        assert!(!saved.contains("<script"));
+        assert!(!saved.contains("Date("));
+
+        let mut odd = metadata();
+        odd.generated = "<8/30> & \"noon\"".to_string();
+        let escaped =
+            render_saved_report(ReportFormat::Html, false, &odd, &results, &tasks()).unwrap();
+        assert!(escaped.contains("Generated: &lt;8/30&gt; &amp; &quot;noon&quot;</p>"));
+
+        // A report rendered without export metadata has no time to state.
+        let bare = render_report(ReportFormat::Html, true, &results, &tasks()).unwrap();
+        assert!(!bare.contains("Generated:"));
+        assert!(!bare.contains("<script"));
+        odd.generated = "  ".to_string();
+        assert_eq!(
+            render_saved_report(ReportFormat::Html, true, &odd, &results, &tasks()).unwrap(),
+            bare
+        );
     }
 
     #[test]

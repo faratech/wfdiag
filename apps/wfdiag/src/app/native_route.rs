@@ -4,6 +4,7 @@
 
 use crate::app::WfdiagShell;
 use crate::app::native_msg::NativeMsg;
+use crate::app::orchestration::lifecycle::Successor;
 use crate::platform::{instance, window};
 use windows_reactor::*;
 
@@ -52,6 +53,11 @@ impl WfdiagShell {
             NativeMsg::TrayCommand(command) => {
                 self.arm_instance_watch(context, self.shell.window_lifecycle_revision);
                 self.handle_tray_command(command, context);
+            }
+            NativeMsg::CloseRequested => {
+                if !self.close_for_real(context, Successor::NextLaunch) {
+                    self.arm_instance_watch(context, self.shell.window_lifecycle_revision);
+                }
             }
         }
     }

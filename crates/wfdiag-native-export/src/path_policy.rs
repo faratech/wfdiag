@@ -226,6 +226,9 @@ pub enum ExportPathErrorKind {
     NotAReportExtension,
     OutsideAllowedRoots,
     TempFilenameNotAllowed,
+    /// The application's own data folder holds its settings and other
+    /// state, so only a report filename may be written there.
+    ApplicationDataFilenameNotAllowed,
     FilenameContainsPath,
     FilenameMissing,
     NotUnicode,
@@ -254,6 +257,9 @@ impl fmt::Display for ExportPathErrorKind {
                 .write_str("choose Documents, Desktop, Downloads, application data, or Temp"),
             Self::TempFilenameNotAllowed => formatter
                 .write_str("Temp exports must use a WindowsForum Diagnostics report filename"),
+            Self::ApplicationDataFilenameNotAllowed => formatter.write_str(
+                "exports in the application's own folder must use a WindowsForum Diagnostics report filename",
+            ),
             Self::FilenameContainsPath => formatter.write_str("filename must not contain a path"),
             Self::FilenameMissing => formatter.write_str("filename is required"),
             Self::NotUnicode => formatter.write_str("the destination is not valid Unicode"),
@@ -368,12 +374,15 @@ impl ValidatedSupportPackagePaths {
     }
 }
 
-/// The directories a user may save a report into, plus the Temp root that
-/// carries the extra application-owned-filename rule.
+/// The directories a user may save a report into, plus the roots that carry
+/// the extra application-owned-filename rule: Temp, which every program
+/// shares, and the application's own data folders, where a report named like
+/// one of its files would replace that file.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ExportPathPolicy {
     allowed_roots: Vec<PathBuf>,
     temp_root: Option<PathBuf>,
+    app_data_roots: Vec<PathBuf>,
 }
 
 impl ExportPathPolicy {
@@ -385,6 +394,7 @@ impl ExportPathPolicy {
         Self {
             allowed_roots,
             temp_root,
+            app_data_roots: Vec::new(),
         }
     }
 
@@ -404,16 +414,21 @@ impl ExportPathPolicy {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-        if let Some(roaming) = roaming_app_data {
-            allowed_roots.push(roaming.join("wfdiag-tauri"));
-            allowed_roots.push(roaming.join("com.windowsforum.diagnostics"));
-        }
+        // The settings file lives in the second of these.
+        let app_data_roots = roaming_app_data.map_or_else(Vec::new, |roaming| {
+            vec![
+                roaming.join("wfdiag-tauri"),
+                roaming.join("com.windowsforum.diagnostics"),
+            ]
+        });
+        allowed_roots.extend(app_data_roots.iter().cloned());
         if let Some(temp) = &temp {
             allowed_roots.push(temp.clone());
         }
         Self {
             allowed_roots,
             temp_root: temp,
+            app_data_roots,
         }
     }
 
@@ -425,6 +440,12 @@ impl ExportPathPolicy {
     #[must_use]
     pub fn temp_root(&self) -> Option<&Path> {
         self.temp_root.as_deref()
+    }
+
+    /// The application's own data folders among the allowed roots.
+    #[must_use]
+    pub fn app_data_roots(&self) -> &[PathBuf] {
+        &self.app_data_roots
     }
 }
 
@@ -697,6 +718,20 @@ pub fn validate_report_path_with_policy(
                 ExportPathErrorKind::TempFilenameNotAllowed,
             ));
         }
+    }
+
+    if canonical_existing_roots(&policy.app_data_roots)
+        .iter()
+        .any(|root| candidate.starts_with(root))
+        && !candidate
+            .file_name()
+            .and_then(|filename| filename.to_str())
+            .is_some_and(filename_is_temp_safe)
+    {
+        return Err(ExportPathError::new(
+            candidate,
+            ExportPathErrorKind::ApplicationDataFilenameNotAllowed,
+        ));
     }
 
     Ok(candidate)
@@ -1159,5 +1194,62 @@ mod tests {
             ]
         );
         assert_eq!(policy.temp_root(), Some(Path::new("/temp")));
+        assert_eq!(
+            policy.app_data_roots(),
+            [
+                PathBuf::from("/roaming/wfdiag-tauri"),
+                PathBuf::from("/roaming/com.windowsforum.diagnostics"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_export_cannot_replace_a_file_in_the_applications_own_folder() {
+        let roaming = scratch("roaming");
+        let documents = scratch("documents");
+        let own = roaming.join("com.windowsforum.diagnostics");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("settings.json"), b"{}").unwrap();
+        let policy = ExportPathPolicy::for_user_folders(
+            Some(documents.clone()),
+            None,
+            None,
+            Some(roaming.clone()),
+            None,
+        );
+        for name in [
+            "settings.json",
+            "Settings.JSON",
+            "notes.json",
+            "update.json",
+        ] {
+            let refused =
+                validate_export_path_with_policy(&own.join(name), ReportFormat::Json, &policy)
+                    .unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                &ExportPathErrorKind::ApplicationDataFilenameNotAllowed,
+                "{name}"
+            );
+        }
+        // The app's own report names are still welcome there, and a user's
+        // own folder takes any report name.
+        let suggested =
+            suggested_export_filename(ReportFormat::Json, ExportUtcDate::new(2026, 6, 12).unwrap());
+        assert!(
+            validate_export_path_with_policy(&own.join(&suggested), ReportFormat::Json, &policy)
+                .is_ok(),
+            "{suggested}"
+        );
+        assert!(
+            validate_export_path_with_policy(
+                &documents.join("settings.json"),
+                ReportFormat::Json,
+                &policy
+            )
+            .is_ok()
+        );
+        fs::remove_dir_all(roaming).unwrap();
+        fs::remove_dir_all(documents).unwrap();
     }
 }

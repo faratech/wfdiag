@@ -24,6 +24,7 @@ use wfdiag_native_ai_chat::{
     BoundedToolBackend, BoundedToolCatalog, BoundedToolOperation, ChatTurnTools, ScanCoverage,
     ToolFuture, search_windows_knowledge, truncate_output,
 };
+use wfdiag_native_diagnostics::network_path::ProbePermit;
 use wfdiag_native_diagnostics::{DiagnosticExecutor, ScanKind};
 use wfdiag_native_history::{NativeHistoryRuntime, ScanRecord, ScanSummary, TaskChange};
 use wfdiag_native_issues::RemediationTier;
@@ -147,6 +148,7 @@ impl ChatTurnTools for AppChatTools {
         tool_catalog(
             tasks
                 .iter()
+                .filter(|task| fits_tool_call(&task.id))
                 .map(|task| (task.id.as_str(), task.description.as_str())),
             evidence
                 .remediations
@@ -201,6 +203,15 @@ impl ChatTurnTools for AppChatTools {
     }
 }
 
+/// A tool call waits `TOOL_TIMEOUT_SECS` for its result, so the assistant is
+/// offered only the checks that normally answer within seconds. The image
+/// and disk tools and the long reports would be reported as timed out while
+/// their collectors ran on for minutes. A deadline is a worst case, not a
+/// typical time: most checks carry sixty or ninety seconds and finish in one.
+fn fits_tool_call(task_id: &str) -> bool {
+    wfdiag_native_diagnostics::deadlines::is_interactive(task_id)
+}
+
 /// The read-only backend behind one turn's validated tool operations.
 pub struct AppChatToolBackend {
     snapshot: ChatToolSnapshot,
@@ -240,7 +251,16 @@ impl BoundedToolBackend for AppChatToolBackend {
                             "Diagnostic {task_id} sends network probes and is disabled in Settings"
                         ));
                     }
-                    let execution = self.ports.diagnostics.execute(task_id.clone());
+                    // The call's token ends with the call, whether it was
+                    // cancelled, timed out or dropped. A collector that asks
+                    // its permit between operations stops there; one already
+                    // inside a blocking Windows call still finishes it.
+                    let call = cancel.clone();
+                    let permitted: ProbePermit = Arc::new(move || !call.is_cancelled());
+                    let execution = self
+                        .ports
+                        .diagnostics
+                        .execute_scoped(task_id.clone(), permitted, None);
                     let output = tokio::select! {
                         biased;
                         () = cancel.cancelled() => return Err("Diagnostic cancelled".to_string()),
@@ -714,5 +734,138 @@ mod windows_evidence_tests {
             assert!(!packet.contains("QUESTION_JSON"));
         }
         assert_eq!(ondevice_evidence(&snapshot, "question", 0), "");
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tool_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use wfdiag_native_ai_chat::{TOOL_TIMEOUT_SECS, ToolCall};
+    use wfdiag_native_diagnostics::deadlines::task_deadline;
+    use wfdiag_native_diagnostics::{DiagnosticFuture, DiagnosticOutput, DiagnosticTask};
+
+    /// A collector that keeps the permit it was started with and never
+    /// returns, like one waiting on the network.
+    #[derive(Default)]
+    struct HeldCheck(Mutex<Option<ProbePermit>>);
+
+    impl DiagnosticExecutor for HeldCheck {
+        fn available_tasks(&self) -> Vec<DiagnosticTask> {
+            [
+                "os_info",
+                "event_logs",
+                "dism_scan_health",
+                "disk_usage",
+                "minidump",
+                "network_path",
+            ]
+            .into_iter()
+            .map(|id| DiagnosticTask {
+                id: id.into(),
+                name: id.into(),
+                description: format!("Check {id}"),
+                category: "Test".into(),
+                admin_required: false,
+            })
+            .collect()
+        }
+
+        fn execute(&self, _task_id: String) -> DiagnosticFuture<'_> {
+            Box::pin(async {
+                DiagnosticOutput {
+                    success: true,
+                    output: "ran without a permit".into(),
+                    error: None,
+                    duration_ms: 0,
+                }
+            })
+        }
+
+        fn execute_scoped(
+            &self,
+            _task_id: String,
+            permitted: ProbePermit,
+            _progress: Option<tokio::sync::watch::Sender<u16>>,
+        ) -> DiagnosticFuture<'_> {
+            *self.0.lock().unwrap() = Some(permitted);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[test]
+    fn the_assistant_is_offered_only_checks_that_fit_one_tool_call() {
+        let tools = AppChatTools::new(ChatToolPorts::new(Arc::new(HeldCheck::default()), None));
+        let catalog = tools.catalog(&ChatToolSnapshot::default());
+        let specs = catalog.specs();
+        assert_eq!(specs.len(), 10);
+        assert_eq!(specs[0].name, "run_diagnostic");
+        // Checks that normally answer in seconds are offered, whatever their
+        // worst-case deadline. The long-running tools are not.
+        assert_eq!(
+            specs[0].parameters["properties"]["task_id"]["enum"],
+            serde_json::json!([
+                "os_info",
+                "event_logs",
+                "disk_usage",
+                "minidump",
+                "network_path"
+            ])
+        );
+        assert!(task_deadline("event_logs") > Duration::from_secs(TOOL_TIMEOUT_SECS));
+        {
+            let id = "dism_scan_health";
+            let refused = catalog
+                .parse(&ToolCall {
+                    id: "1".into(),
+                    name: "run_diagnostic".into(),
+                    arguments: serde_json::json!({"task_id": id, "reason": "check"}),
+                })
+                .unwrap_err();
+            assert!(refused.contains("Unknown diagnostic task"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_ended_tool_call_revokes_the_check_it_started() {
+        let checks = Arc::new(HeldCheck::default());
+        let backend = AppChatToolBackend::new(
+            ChatToolSnapshot {
+                network_tests_enabled: true,
+                ..Default::default()
+            },
+            ChatToolPorts::new(checks.clone(), None),
+            800,
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let call = CancellationToken::new();
+            let run = backend.execute(
+                BoundedToolOperation::RunDiagnostic {
+                    task_id: "network_path".into(),
+                    reason: "is the router reachable".into(),
+                },
+                call.clone(),
+            );
+            tokio::pin!(run);
+            let held = tokio::time::timeout(Duration::from_millis(20), &mut run).await;
+            assert!(held.is_err(), "the check must still be running: {held:?}");
+            let permit = checks
+                .0
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the check runs through the scoped entry point");
+            assert!(permit(), "a live call may keep probing");
+            // The turn loop cancels this token when the call times out, is
+            // cancelled or is dropped.
+            call.cancel();
+            assert_eq!(run.await.unwrap_err(), "Diagnostic cancelled");
+            assert!(!permit(), "the ended call revoked its check");
+        });
     }
 }

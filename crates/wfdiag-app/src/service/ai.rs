@@ -372,17 +372,20 @@ impl AppService {
 
     /// Whether the parked request is waiting for scan evidence that a running
     /// scan will supply, with a usable provider status already in hand.
+    ///
+    /// A running scan streams its rows into the snapshot as they arrive, so
+    /// "no results yet" cannot be part of this test: it would stop holding
+    /// after the first row.
     pub(super) fn pending_intent_waits_for_scan(&self) -> bool {
         let Some(intent) = self.pending_intent.as_ref() else {
             return false;
         };
-        let needs_scan = self.scan.snapshot().results.is_empty()
-            && match intent {
-                PendingAiIntent::Chat { prompt } => {
-                    !self.snapshot.ai.summary_only && requires_scan_data(prompt)
-                }
-                PendingAiIntent::Report { .. } => true,
-            };
+        let needs_scan = match intent {
+            PendingAiIntent::Chat { prompt } => {
+                !self.snapshot.ai.summary_only && requires_scan_data(prompt)
+            }
+            PendingAiIntent::Report { .. } => true,
+        };
         needs_scan
             && (self.scan.is_busy() || self.issues.pending().is_some())
             && matches!(
@@ -2982,16 +2985,7 @@ impl AppService {
         for event in take_events(&mut self.workers.report_events, &self.queue) {
             self.apply_report_event(event, &mut report_delta);
         }
-        if !report_delta.is_empty() {
-            self.snapshot
-                .ai
-                .report
-                .text
-                .get_or_insert_with(String::new)
-                .push_str(&report_delta);
-            self.queue
-                .push(AppEvent::Report(ReportEvent::Delta { text: report_delta }));
-        }
+        self.flush_report_delta(&mut report_delta);
         if had_report
             && self.workers.report_events.is_none()
             && self.report_pending.take().is_some()
@@ -3327,7 +3321,7 @@ impl AppService {
         }
     }
 
-    fn apply_report_event(&mut self, event: ReportWorkerEvent, delta: &mut String) {
+    pub(super) fn apply_report_event(&mut self, event: ReportWorkerEvent, delta: &mut String) {
         let Some(pending) = self.report_pending else {
             return;
         };
@@ -3376,16 +3370,8 @@ impl AppService {
                         provider: provider.clone(),
                         report,
                     }));
-                } else if !delta.is_empty() {
-                    self.snapshot
-                        .ai
-                        .report
-                        .text
-                        .get_or_insert_with(String::new)
-                        .push_str(delta);
-                    self.queue.push(AppEvent::Report(ReportEvent::Delta {
-                        text: std::mem::take(delta),
-                    }));
+                } else {
+                    self.flush_report_delta(delta);
                 }
                 self.queue.push(AppEvent::Report(ReportEvent::Done {
                     provider,
@@ -3401,6 +3387,10 @@ impl AppService {
                 if finish_reason == "refusal" {
                     delta.clear();
                     self.snapshot.ai.report.text = None;
+                } else {
+                    // The text received in this batch comes first: the host
+                    // must not learn of it after the stream has ended.
+                    self.flush_report_delta(delta);
                 }
                 self.report_pending = None;
                 self.snapshot.ai.report.generating = false;
@@ -3409,10 +3399,26 @@ impl AppService {
                     .push(AppEvent::Report(ReportEvent::Failed { message }));
             }
             ReportWorkerEvent::Cancelled { .. } => {
+                self.flush_report_delta(delta);
                 self.report_pending = None;
                 self.snapshot.ai.report.generating = false;
                 self.queue.push(AppEvent::Report(ReportEvent::Cancelled));
             }
+        }
+    }
+
+    /// Publish the report text received so far.
+    fn flush_report_delta(&mut self, delta: &mut String) {
+        if !delta.is_empty() {
+            self.snapshot
+                .ai
+                .report
+                .text
+                .get_or_insert_with(String::new)
+                .push_str(delta);
+            self.queue.push(AppEvent::Report(ReportEvent::Delta {
+                text: std::mem::take(delta),
+            }));
         }
     }
 

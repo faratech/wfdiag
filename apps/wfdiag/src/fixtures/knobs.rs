@@ -190,6 +190,36 @@ pub(crate) fn scan_timing_path() -> Option<std::path::PathBuf> {
     (path.is_absolute() && path.is_file()).then(|| path.with_extension("timings.json"))
 }
 
+/// Validation only: where the engine records that its teardown ran. Derived
+/// from the isolated profile, like the scan timings.
+#[cfg(feature = "validation")]
+pub(crate) fn exit_record_path() -> Option<std::path::PathBuf> {
+    if std::env::var_os("WFDIAG_REACTOR_EXIT_RECORD")?.as_os_str() != "1" {
+        return None;
+    }
+    let path = std::path::PathBuf::from(settings_test_path()?);
+    (path.is_absolute() && path.is_file()).then(|| path.with_extension("exit.json"))
+}
+
+/// Validation only: how long a copy that is closing for real stays hidden
+/// before it stops its engine, so the exit gate can start another copy in
+/// exactly that state. Honoured only with an isolated profile, and bounded.
+#[cfg(feature = "validation")]
+pub(crate) fn close_hold() -> std::time::Duration {
+    const LONGEST_MS: u64 = 10_000;
+    let millis = std::env::var("WFDIAG_REACTOR_CLOSE_HOLD_MS")
+        .ok()
+        .filter(|_| settings_test_path().is_some())
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(0, |value| value.min(LONGEST_MS));
+    std::time::Duration::from_millis(millis)
+}
+
+#[cfg(not(feature = "validation"))]
+pub(crate) const fn close_hold() -> std::time::Duration {
+    std::time::Duration::ZERO
+}
+
 /// Name of the isolated settings-store variable, for harness diagnostics.
 #[cfg(feature = "settings-test-path")]
 pub(crate) fn settings_test_path_env_name() -> &'static str {
@@ -336,6 +366,7 @@ mod production_defaults {
         assert!((initial_window_width(1200.0) - 1200.0).abs() < f64::EPSILON);
         assert!((initial_window_height(800.0) - 800.0).abs() < f64::EPSILON);
         assert!(tray_enabled());
+        assert!(close_hold().is_zero());
         assert!(!write_version_probe_if_requested());
     }
 }

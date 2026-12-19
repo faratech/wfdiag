@@ -16,6 +16,7 @@ use wfdiag_native_issues::{
     DetectCtx, detect_all_with,
     guidance::{Case, Insights},
 };
+use wfdiag_native_projection::json_diff::{JsonDifference, JsonDifferenceKind};
 
 /// The encrypted pointer contains only an id. A recheck never edits the
 /// saved scan's original task results, which define the reference.
@@ -272,69 +273,160 @@ fn result_changed(task: &str, current: &TaskResult, previous: &TaskResult) -> bo
     }
 }
 
+/// What Windows reports about the moment it was asked, not about how the
+/// machine is set up: the clock, the last restart, free memory, and how many
+/// processes and sessions are running. These differ between scans of a
+/// machine that has not changed.
+const OS_LIVE_READINGS: &[&str] = &[
+    "LocalDateTime",
+    "LastBootUpTime",
+    "FreePhysicalMemory",
+    "FreeVirtualMemory",
+    "FreeSpaceInPagingFiles",
+    "NumberOfProcesses",
+    "NumberOfUsers",
+];
+
+/// Drop the named readings from an object, or from each row of a list.
+fn forget_readings(value: &mut serde_json::Value, readings: &[&str]) {
+    let rows = match value {
+        serde_json::Value::Array(rows) => rows.as_mut_slice(),
+        row => std::slice::from_mut(row),
+    };
+    for row in rows.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        row.retain(|key, _| !readings.contains(&key.as_str()));
+    }
+}
+
+/// Parse an output for comparison, without the values that record when or
+/// under what momentary load it was collected. Only the copy being compared
+/// loses them; the stored output is never changed.
 fn comparable_json(task: &str, output: &str) -> Option<serde_json::Value> {
     let mut value = serde_json::from_str::<serde_json::Value>(output).ok()?;
-    if task == "disk_usage"
-        && let Some(object) = value.as_object_mut()
-    {
-        object.remove("elapsed_ms");
-        object.remove("measured_at");
+    match task {
+        "disk_usage" => forget_readings(&mut value, &["elapsed_ms", "measured_at"]),
+        "os_info" => forget_readings(&mut value, OS_LIVE_READINGS),
+        "systeminfo" => {
+            if let Some(os) = value.get_mut("os_version") {
+                forget_readings(os, OS_LIVE_READINGS);
+            }
+        }
+        "processor" => forget_readings(&mut value, &["LoadPercentage"]),
+        _ => {}
     }
     Some(value)
 }
 
-/// Map the previous inventory into the current display order only when
-/// both arrays have the same unique identities. Missing or ambiguous keys
-/// retain the ordinary positional diff.
-fn align_rows(before: &mut serde_json::Value, after: &serde_json::Value) {
+/// Put the previous rows in the order of the current ones wherever every row
+/// on both sides has its own identity and at least one row is on both sides.
+/// A row found on one side only is reported whole, as added or removed,
+/// instead of being compared with whichever row has its position. Missing or
+/// ambiguous keys, and lists with no row in common, retain the ordinary
+/// positional diff.
+///
+/// `path` names the value being aligned the way the leaf diff names it, so
+/// both kinds of difference read alike.
+fn align_rows(
+    before: &mut serde_json::Value,
+    after: &serde_json::Value,
+    path: &mut String,
+    unmatched: &mut Vec<JsonDifference>,
+) {
     use serde_json::Value;
+    use std::fmt::Write as _;
+    let parent = path.len();
     match (before, after) {
         (Value::Object(old), Value::Object(new)) => {
             for (key, row) in old {
                 if let Some(next) = new.get(key) {
-                    align_rows(row, next);
+                    if parent > 0 {
+                        path.push('.');
+                    }
+                    path.push_str(key);
+                    align_rows(row, next, path, unmatched);
+                    path.truncate(parent);
                 }
             }
         }
         (Value::Array(old), Value::Array(new)) => {
-            if let Some(indices) = row_permutation(old, new) {
-                let mut original = std::mem::take(old);
-                old.extend(indices.into_iter().map(|i| original[i].take()));
-            }
-            for (left, right) in old.iter_mut().zip(new) {
-                align_rows(left, right);
+            match_rows(old, new, path, unmatched);
+            for (index, (left, right)) in old.iter_mut().zip(new).enumerate() {
+                let _ = write!(path, "[{index}]");
+                align_rows(left, right, path, unmatched);
+                path.truncate(parent);
             }
         }
         _ => {}
     }
 }
 
-fn row_permutation(old: &[serde_json::Value], new: &[serde_json::Value]) -> Option<Vec<usize>> {
-    if old.len() != new.len() || old.len() < 2 {
-        return None;
+/// Line `old` up with `new` by row identity, as [`align_rows`] describes.
+fn match_rows(
+    old: &mut Vec<serde_json::Value>,
+    new: &[serde_json::Value],
+    list: &str,
+    unmatched: &mut Vec<JsonDifference>,
+) {
+    let Some(old_keys) = row_identities(old) else {
+        return;
+    };
+    let Some(new_keys) = row_identities(new) else {
+        return;
+    };
+    let mut places: HashMap<&str, usize> = old_keys.iter().map(String::as_str).zip(0..).collect();
+    if !new_keys.iter().any(|key| places.contains_key(key.as_str())) {
+        return;
     }
-    let mut keys = std::collections::HashMap::with_capacity(old.len());
-    for (i, row) in old.iter().enumerate() {
-        if keys.insert(ScanStorage::json_identity(row)?, i).is_some() {
-            return None;
+    let mut previous = std::mem::take(old);
+    for (index, (key, row)) in new_keys.iter().zip(new).enumerate() {
+        if let Some(place) = places.remove(key.as_str()) {
+            old.push(previous[place].take());
+        } else {
+            // An equal stand-in keeps the rows after it in step and gives the
+            // leaf diff nothing to report here.
+            old.push(row.clone());
+            unmatched.push(JsonDifference {
+                path: format!("{list}[{index}]"),
+                kind: JsonDifferenceKind::Added,
+                old_value: None,
+                new_value: Some(row.clone()),
+            });
         }
     }
-    new.iter()
-        .map(|row| keys.remove(&ScanStorage::json_identity(row)?))
-        .collect()
+    let mut removed: Vec<usize> = places.into_values().collect();
+    removed.sort_unstable();
+    unmatched.extend(removed.into_iter().map(|place| JsonDifference {
+        path: format!("{list}[{place}]"),
+        kind: JsonDifferenceKind::Removed,
+        old_value: Some(previous[place].take()),
+        new_value: None,
+    }));
 }
 
-fn task_differences(
-    task: &str,
-    previous: &str,
-    current: &str,
-) -> Option<Vec<wfdiag_native_projection::json_diff::JsonDifference>> {
+/// Each row's identity, when every row has one and no two rows share it.
+fn row_identities(rows: &[serde_json::Value]) -> Option<Vec<String>> {
+    let identities: Vec<String> = rows
+        .iter()
+        .map(ScanStorage::json_identity)
+        .collect::<Option<_>>()?;
+    let distinct = identities
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    (distinct == identities.len()).then_some(identities)
+}
+
+fn task_differences(task: &str, previous: &str, current: &str) -> Option<Vec<JsonDifference>> {
     let mut old = comparable_json(task, previous)?;
     let new = comparable_json(task, current)?;
-    align_rows(&mut old, &new);
-    Some(wfdiag_native_projection::json_diff::compare_stored_values(
+    // Rows that came or went lead the list. What changed inside the rows
+    // both scans have follows.
+    let mut differences = Vec::new();
+    align_rows(&mut old, &new, &mut String::new(), &mut differences);
+    differences.extend(wfdiag_native_projection::json_diff::compare_stored_values(
         &old, &new,
-    ))
+    ));
+    Some(differences)
 }
 
 impl From<TaskChange> for TaskChangeSummary {
@@ -407,6 +499,10 @@ pub struct TaskChange {
     pub output_changed: bool,
 }
 
+/// A write stages its copy and renames it within moments. One that is still
+/// there after this long was left by a run that did not finish.
+const ABANDONED_STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The number of scans History keeps for a configured limit. Trimming, the
 /// known-good reference and the Sessions list all use this one clamp, so a
 /// hand-edited `0` or an oversized value means the same thing everywhere.
@@ -461,6 +557,9 @@ impl ScanStorage {
         // Initialize encrypted storage
         let encrypted_storage = EncryptedStorage::new(storage_dir.clone())
             .map_err(|e| DiagError::storage("init_encrypted_storage", e.to_string()))?;
+
+        // A staging copy this old belongs to a run that was killed mid-write.
+        encrypted_storage.remove_abandoned_staging_files(ABANDONED_STAGING_AGE);
 
         println!("Scan storage initialized at: {}", storage_dir.display());
 
@@ -519,12 +618,21 @@ impl ScanStorage {
         self.encrypted_storage
             .store(&scan.id, scan)
             .map_err(|e| DiagError::storage("save_encrypted_scan", e.to_string()))?;
-        self.upsert_summary(Self::summary_for(scan), true)?;
-
         println!("Successfully saved encrypted scan {}", scan.id);
 
-        // Clean up old scans
-        self.cleanup_old_scans()?;
+        // The record is on disk, so the scan is in History whatever happens
+        // next. The index and the trim are housekeeping that the next listing
+        // or save repeats from the directory; reporting their failure as a
+        // failed save would disown a scan that is there.
+        if let Err(error) = self.upsert_summary(Self::summary_for(scan), true) {
+            println!("Warning: Failed to index saved scan '{}': {error}", scan.id);
+        }
+        if let Err(error) = self.cleanup_old_scans() {
+            println!(
+                "Warning: Failed to trim old scans after saving '{}': {error}",
+                scan.id
+            );
+        }
         Ok(if self.encrypted_storage.exists(&scan.id) {
             SaveOutcome::Stored
         } else {
@@ -849,10 +957,18 @@ impl ScanStorage {
     }
 
     fn upsert_summary(&self, summary: ScanSummary, new_scan: bool) -> Result<(), String> {
-        let mut rows = self
+        let mut rows = match self
             .encrypted_storage
             .load_internal::<Vec<IndexedScan>>(SUMMARY_INDEX_ID)
-            .unwrap_or_default();
+        {
+            Ok(rows) => rows,
+            // Only an index that is not there starts empty. One that is there
+            // but could not be read still lists every other scan: a single
+            // row written over it would make the next listing read them all
+            // again. Left alone, that listing adds this scan from its record.
+            Err(_) if self.encrypted_storage.exists_internal(SUMMARY_INDEX_ID) => return Ok(()),
+            Err(_) => Vec::new(),
+        };
         let row = IndexedScan {
             stamp: self.file_stamp(&summary.id),
             summary,
@@ -1327,7 +1443,8 @@ impl ScanStorage {
         self.encrypted_storage
             .store(&scan.id, &scan)
             .map_err(|e| DiagError::storage("update_tags", e.to_string()))?;
-        self.upsert_summary(Self::summary_for(&scan), false)
+        self.index_edit(&scan);
+        Ok(())
     }
 
     pub fn update_label(&self, scan_id: &str, label: Option<String>) -> Result<(), String> {
@@ -1338,7 +1455,20 @@ impl ScanStorage {
         self.encrypted_storage
             .store(&scan.id, &scan)
             .map_err(|e| DiagError::storage("update_label", e.to_string()))?;
-        self.upsert_summary(Self::summary_for(&scan), false)
+        self.index_edit(&scan);
+        Ok(())
+    }
+
+    /// Refresh the index row of a record that was just rewritten. The edit
+    /// is already on disk, so a failure here is not a failed edit: the next
+    /// listing sees that the file changed and reads it again.
+    fn index_edit(&self, scan: &ScanRecord) {
+        if let Err(error) = self.upsert_summary(Self::summary_for(scan), false) {
+            println!(
+                "Warning: Failed to index edited scan '{}': {error}",
+                scan.id
+            );
+        }
     }
 
     /// Per-task failure counts over the newest `limit` scans, for trend
@@ -1654,6 +1784,76 @@ mod tests {
         assert_eq!(view.previous_output, old);
     }
 
+    fn device_diff(previous: &str, current: &str) -> TaskDiffDetail {
+        TaskDiffDetail {
+            current_error: None,
+            previous_error: None,
+            task_id: "drivers_list".into(),
+            previous_output: previous.into(),
+            current_output: current.into(),
+        }
+    }
+
+    #[test]
+    fn an_inserted_row_is_one_addition_and_the_rows_after_it_stay_matched() {
+        use wfdiag_native_projection::json_diff::JsonDifferenceKind;
+        let old = r#"[{"DeviceID":"A","v":1},{"DeviceID":"B","v":2},{"DeviceID":"C","v":3}]"#;
+        let new = r#"[{"DeviceID":"A","v":1},{"DeviceID":"X","v":9},{"DeviceID":"B","v":2},{"DeviceID":"C","v":3}]"#;
+        let previous = scan("then", vec![("drivers_list", result(true, old))]);
+        let current = scan("now", vec![("drivers_list", result(true, new))]);
+        let summary =
+            ScanStorage::compute_comparison_summary_with_catalog(&current, &previous, &[]);
+        assert_eq!(summary.total_changes, 1);
+        assert_eq!(summary.status_unchanged[0].changed_fields, Some(1));
+        let row = serde_json::json!({"DeviceID":"X","v":9});
+        let added = device_diff(old, new).differences().unwrap();
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert_eq!(added[0].kind, JsonDifferenceKind::Added);
+        assert_eq!(added[0].path, "[1]");
+        assert_eq!(added[0].new_value.as_ref(), Some(&row));
+        // The same row leaving is one removal, named by the place it had.
+        let removed = device_diff(new, old).differences().unwrap();
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        assert_eq!(removed[0].kind, JsonDifferenceKind::Removed);
+        assert_eq!(removed[0].path, "[1]");
+        assert_eq!(removed[0].old_value.as_ref(), Some(&row));
+    }
+
+    #[test]
+    fn rows_that_left_and_arrived_are_never_compared_with_each_other() {
+        use wfdiag_native_projection::json_diff::JsonDifferenceKind::{Added, Modified, Removed};
+        let old = r#"{"devices":[{"id":"a","v":1},{"id":"gone","v":2},{"id":"c","v":3}]}"#;
+        let new = r#"{"devices":[{"id":"new","v":7},{"id":"c","v":4},{"id":"a","v":1}]}"#;
+        let mut changes: Vec<_> = device_diff(old, new)
+            .differences()
+            .unwrap()
+            .into_iter()
+            .map(|change| (change.path, change.kind))
+            .collect();
+        changes.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            changes,
+            [
+                ("devices[0]".to_string(), Added),
+                ("devices[1]".to_string(), Removed),
+                ("devices[1].v".to_string(), Modified),
+            ]
+        );
+        assert_eq!(changed_field_count(true, old, new), Some(3));
+        // With no row in common nothing says which row became which, so the
+        // rows are still compared by position and the changed field is named.
+        let renamed = device_diff(
+            r#"[{"Name":"one","v":1}]"#,
+            r#"[{"Name":"two","v":1},{"Name":"three","v":1}]"#,
+        )
+        .differences()
+        .unwrap();
+        assert_eq!(renamed.len(), 2, "{renamed:?}");
+        let named: Vec<_> = renamed.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(named, ["[0].Name", "[1]"]);
+        assert_eq!((renamed[0].kind, renamed[1].kind), (Modified, Added));
+    }
+
     #[test]
     fn the_native_history_diff_keeps_integer_precision_and_collection_shapes() {
         let before = r#"{"samples":[{"bytes":9007199254740992}],"probe":[],"n":1}"#;
@@ -1740,6 +1940,116 @@ mod tests {
         let previous = scan("prev", vec![("performance", result(true, r#"{"cpu":2}"#))]);
         let cmp = ScanStorage::compute_comparison(current, previous);
         assert_eq!(cmp.total_changes, 0);
+    }
+
+    /// The three checks that carry live readings, shaped as their collectors
+    /// write them. `minute` sets the clock and, with it, every other reading
+    /// of the moment, the last restart included.
+    fn machine_outputs(
+        minute: u32,
+        free: u64,
+        load: u32,
+        (build, memory, cpu): (&str, u64, &str),
+    ) -> Vec<(&'static str, TaskResult)> {
+        let os = serde_json::json!({
+            "Caption": "Microsoft Windows 11 Pro",
+            "BuildNumber": build,
+            "CSName": "TEST-PC",
+            "TotalVisibleMemorySize": 33_000_000_u64,
+            "LastBootUpTime": format!("202612{minute:02}080000.500000+000"),
+            "LocalDateTime": format!("2026121810{minute:02}00.000000+000"),
+            "FreePhysicalMemory": free,
+            "FreeVirtualMemory": free + 4_000_000,
+            "FreeSpaceInPagingFiles": free / 2,
+            "NumberOfProcesses": 180 + minute,
+            "NumberOfUsers": 1 + minute % 2,
+        });
+        let system = serde_json::json!({
+            "os_version": os,
+            "computer_system": {"Model": "Test Model", "TotalPhysicalMemory": memory},
+            "cpu_name": cpu,
+        });
+        let processor = serde_json::json!([{
+            "DeviceID": "CPU0",
+            "Name": cpu,
+            "NumberOfCores": 8,
+            "MaxClockSpeed": 3000,
+            "LoadPercentage": load,
+        }]);
+        let rows = serde_json::json!([os]);
+        vec![
+            ("os_info", result(true, &rows.to_string())),
+            ("systeminfo", result(true, &system.to_string())),
+            ("processor", result(true, &processor.to_string())),
+        ]
+    }
+
+    #[test]
+    fn live_readings_of_an_unchanged_machine_are_not_reported_as_changes() {
+        let machine = ("26100", 34_359_738_368, "Example CPU");
+        let earlier = scan("earlier", machine_outputs(15, 9_000_000, 4, machine));
+        let later = scan("later", machine_outputs(16, 7_500_000, 61, machine));
+        let quiet = ScanStorage::compute_comparison_summary_with_catalog(&later, &earlier, &[]);
+        assert_eq!(quiet.total_changes, 0, "{:?}", quiet.status_unchanged);
+        assert_eq!(quiet.status_unchanged.len(), 3);
+        for row in &quiet.status_unchanged {
+            assert!(!row.output_changed, "{}", row.task_id);
+            assert_eq!(row.changed_fields, Some(0), "{}", row.task_id);
+        }
+        let full = ScanStorage::compute_comparison_with_catalog(&later, &earlier, &[]);
+        assert_eq!(full.total_changes, 0);
+        for change in &full.status_unchanged {
+            let detail = TaskDiffDetail {
+                current_error: None,
+                previous_error: None,
+                task_id: change.task_id.clone(),
+                previous_output: change.previous_output.clone(),
+                current_output: change.current_output.clone(),
+            };
+            assert_eq!(detail.differences().unwrap().len(), 0, "{}", change.task_id);
+        }
+        // The saved outputs themselves keep every reading.
+        assert!(
+            later.results["os_info"]
+                .output
+                .contains("\"LocalDateTime\":\"20261218101600.000000+000\"")
+        );
+    }
+
+    #[test]
+    fn a_real_change_beside_the_live_readings_is_still_reported() {
+        let earlier = scan(
+            "earlier",
+            machine_outputs(15, 9_000_000, 4, ("26100", 34_359_738_368, "Example CPU")),
+        );
+        let upgraded = scan(
+            "upgraded",
+            machine_outputs(17, 8_000_000, 9, ("26200", 68_719_476_736, "Another CPU")),
+        );
+        let real = ScanStorage::compute_comparison_summary_with_catalog(&upgraded, &earlier, &[]);
+        assert_eq!(real.total_changes, 3);
+        let fields = |task: &str| {
+            let row = real.status_unchanged.iter().find(|row| row.task_id == task);
+            row.unwrap().changed_fields
+        };
+        // Only the build, the memory size and the processor name are counted.
+        assert_eq!(fields("os_info"), Some(1));
+        assert_eq!(fields("systeminfo"), Some(3));
+        assert_eq!(fields("processor"), Some(1));
+        let build_only = scan(
+            "build",
+            machine_outputs(18, 5_000_000, 30, ("26200", 34_359_738_368, "Example CPU")),
+        );
+        // The operating system check and the system summary both carry it.
+        let build =
+            ScanStorage::compute_comparison_summary_with_catalog(&build_only, &earlier, &[]);
+        assert_eq!(build.total_changes, 2);
+        // The same field names mean nothing special in another check.
+        assert!(!ScanStorage::outputs_are_equivalent_for_task(
+            "services",
+            r#"[{"Name":"one","LoadPercentage":1}]"#,
+            r#"[{"Name":"one","LoadPercentage":2}]"#
+        ));
     }
 
     #[test]
@@ -1914,7 +2224,7 @@ mod tests {
     /// Make reads of `path` fail without changing its size or modified time,
     /// as another program holding the file does. `None` where that cannot be
     /// arranged: a Unix superuser reads through any file mode.
-    fn hold_exclusively(path: &std::path::Path) -> Option<impl Drop> {
+    fn hold_exclusively(path: &std::path::Path) -> Option<impl Drop + use<>> {
         struct Held {
             #[cfg(windows)]
             _file: fs::File,
@@ -1957,11 +2267,29 @@ mod tests {
                 .unwrap();
         }
         let path = dir.join("held.enc");
-        // A folder in the file's place fails the same way on every platform
-        // and user: the file cannot be read, so the entry keeps no stamp.
-        let contents = fs::read(&path).unwrap();
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
+        // The entry is there but cannot be read, so it keeps no stamp. A
+        // folder in its place no longer serves: a folder is not listed as a
+        // scan at all. On Unix a link to a folder fails for every user,
+        // root included; on Windows an exclusive handle does.
+        #[cfg(unix)]
+        let restore = {
+            let contents = fs::read(&path).unwrap();
+            let target = dir.join("held_target");
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&target).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            let path = path.clone();
+            move || {
+                fs::remove_file(&path).unwrap();
+                fs::remove_dir(&target).unwrap();
+                fs::write(&path, &contents).unwrap();
+            }
+        };
+        #[cfg(windows)]
+        let restore = {
+            let held = hold_exclusively(&path).expect("an exclusive handle blocks every reader");
+            move || drop(held)
+        };
         let report = storage.verify(&Verification::default()).unwrap().unwrap();
         assert_eq!((report.summaries.len(), report.unreadable), (1, 1));
         let entry = &storage
@@ -1981,8 +2309,7 @@ mod tests {
             .unwrap();
         assert_eq!(storage.inventory().unwrap().unreadable, 1);
         assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), long_ago);
-        fs::remove_dir(&path).unwrap();
-        fs::write(&path, &contents).unwrap();
+        restore();
         // Damaged contents are a lasting verdict and keep their stamp.
         fs::write(dir.join("other.enc"), b"damaged").unwrap();
         let report = storage.inventory().unwrap();
@@ -2015,6 +2342,151 @@ mod tests {
             );
             assert_eq!(again.unreadable, 1);
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_written_record_is_a_stored_save_even_when_the_index_cannot_be_updated() {
+        let (dir, storage) = index_fixture("index_unwritable", 30);
+        storage
+            .save_scan(&scan("earlier", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        // A folder where the index belongs can be neither read nor replaced,
+        // by any user on any platform.
+        let index = dir.join(format!("{SUMMARY_INDEX_ID}.enc"));
+        fs::remove_file(&index).unwrap();
+        fs::create_dir(&index).unwrap();
+        let mut newer = scan("newer", vec![("os_info", result(true, "ok"))]);
+        newer.timestamp.secs += 60;
+        assert_eq!(storage.save_scan_tracked(&newer), Ok(SaveOutcome::Stored));
+        assert_eq!(storage.load_scan("newer").unwrap().id, "newer");
+        // The same holds for an edit: the label and tags are in the record.
+        assert_eq!(storage.update_label("earlier", Some("kept".into())), Ok(()));
+        assert_eq!(
+            storage.update_tags("earlier", vec!["baseline".into()]),
+            Ok(())
+        );
+        let edited = storage.load_scan("earlier").unwrap();
+        assert_eq!(edited.label.as_deref(), Some("kept"));
+        assert_eq!(edited.tags, ["baseline"]);
+        // A record that could not be written is still a failed save.
+        fs::create_dir(dir.join("blocked.enc")).unwrap();
+        let blocked = scan("blocked", vec![("os_info", result(true, "ok"))]);
+        assert!(storage.save_scan_tracked(&blocked).is_err());
+        fs::remove_dir(dir.join("blocked.enc")).unwrap();
+        fs::remove_dir(&index).unwrap();
+        // The next listing finds both records in the directory.
+        let listed: Vec<_> = storage
+            .list_scans()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(listed, ["newer", "earlier"]);
+        assert_eq!(
+            storage.list_scans().unwrap()[1].label.as_deref(),
+            Some("kept"),
+            "the listing reads the edited record again"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Make the summary index unreadable where it stands, as another program
+    /// holding it would, until the returned closure runs. On Unix a link to
+    /// a folder fails for every reader, root included, yet can be replaced;
+    /// on Windows an exclusive handle prevents both.
+    fn block_index(dir: &Path) -> impl FnOnce() {
+        let index = dir.join(format!("{SUMMARY_INDEX_ID}.enc"));
+        #[cfg(unix)]
+        {
+            let contents = fs::read(&index).unwrap();
+            let target = dir.join("index_target");
+            fs::remove_file(&index).unwrap();
+            fs::create_dir(&target).unwrap();
+            std::os::unix::fs::symlink(&target, &index).unwrap();
+            move || {
+                // The original comes back unless a rebuilt index took the
+                // link's place.
+                let entry = fs::symlink_metadata(&index).unwrap();
+                if entry.file_type().is_symlink() {
+                    fs::remove_file(&index).unwrap();
+                    fs::write(&index, &contents).unwrap();
+                }
+                fs::remove_dir(&target).unwrap();
+            }
+        }
+        #[cfg(windows)]
+        {
+            let held = hold_exclusively(&index).expect("an exclusive handle blocks every reader");
+            move || drop(held)
+        }
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_read_is_not_replaced_by_one_listing_a_single_scan() {
+        let (dir, storage) = index_fixture("index_unreadable", 30);
+        for name in ["first", "second"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        let index = dir.join(format!("{SUMMARY_INDEX_ID}.enc"));
+        let before = fs::read(&index).unwrap();
+        let release = block_index(&dir);
+        storage
+            .update_label("first", Some("kept".into()))
+            .expect("the label is in the record");
+        #[cfg(unix)]
+        {
+            let entry = fs::symlink_metadata(&index).unwrap();
+            assert!(
+                entry.file_type().is_symlink(),
+                "the unreadable index was overwritten"
+            );
+        }
+        release();
+        assert_eq!(fs::read(&index).unwrap(), before);
+        // The index still knows both scans, and the next listing reads the
+        // change from the record itself.
+        let listed = storage.list_scans().unwrap();
+        assert_eq!(listed.len(), 2);
+        let first = listed.iter().find(|row| row.id == "first").unwrap();
+        assert_eq!(first.label.as_deref(), Some("kept"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_beside_an_unreadable_index_is_stored_and_every_scan_stays_listed() {
+        let (dir, storage) = index_fixture("index_unreadable_save", 30);
+        for name in ["first", "second"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        let release = block_index(&dir);
+        let mut third = scan("third", vec![("os_info", result(true, "ok"))]);
+        third.timestamp.secs += 60;
+        assert_eq!(storage.save_scan_tracked(&third), Ok(SaveOutcome::Stored));
+        // Where the index can be replaced, the trim that follows a save has
+        // already rebuilt it from the directory, with every scan in it.
+        #[cfg(unix)]
+        {
+            let rebuilt: Vec<IndexedScan> = storage
+                .encrypted_storage
+                .load_internal(SUMMARY_INDEX_ID)
+                .unwrap();
+            assert_eq!(rebuilt.len(), 3);
+        }
+        release();
+        let mut listed: Vec<_> = storage
+            .list_scans()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(listed[0], "third");
+        listed.sort();
+        assert_eq!(listed, ["first", "second", "third"]);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2057,6 +2529,20 @@ mod tests {
         // An Explorer copy cannot pass the id grammar, but Clear promises
         // that every saved scan is deleted.
         fs::write(dir.join("kept - Copy.enc"), b"copy").unwrap();
+        // A link whose target is gone is still an entry with a scan's name.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("missing-target"), dir.join("scan_gone.enc")).unwrap();
+        // A folder is not a scan, whatever it is called. It is neither
+        // counted as an unreadable scan nor deleted.
+        fs::create_dir(dir.join("scan_folder.enc")).unwrap();
+        fs::write(dir.join("scan_folder.enc").join("inside.txt"), b"not ours").unwrap();
+        let listed = storage.inventory().unwrap();
+        assert_eq!(listed.summaries.len(), 1);
+        assert_eq!(
+            listed.unreadable,
+            if cfg!(unix) { 2 } else { 1 },
+            "the copy and the dead link are unreadable scans; the folder is not"
+        );
         storage.clear_history().unwrap();
         let left: Vec<_> = fs::read_dir(&dir)
             .unwrap()
@@ -2064,7 +2550,71 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "enc"))
             .collect();
-        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(left, ["scan_folder.enc"]);
+        assert!(dir.join("scan_folder.enc").join("inside.txt").exists());
+        let after = storage.inventory().unwrap();
+        assert_eq!((after.summaries.len(), after.unreadable), (0, 0));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleting_or_trimming_a_scan_removes_its_staging_copies() {
+        let (dir, storage) = index_fixture("staging_of_one", 2);
+        for name in ["scan_a", "scan_b"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+            fs::write(
+                dir.join(format!("{name}.enc.4242.7.tmp")),
+                b"encrypted copy",
+            )
+            .unwrap();
+        }
+        let at = storage.load_scan("scan_b").unwrap().timestamp;
+        storage.delete_scan("scan_b", at).unwrap();
+        assert!(!dir.join("scan_b.enc.4242.7.tmp").exists());
+        assert!(
+            dir.join("scan_a.enc.4242.7.tmp").exists(),
+            "another scan's copy is not this delete's business"
+        );
+        // Two newer scans push scan_a past the limit of two.
+        for name in ["scan_c", "scan_d"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        assert!(storage.load_scan("scan_a").is_err());
+        assert!(!dir.join("scan_a.enc.4242.7.tmp").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opening_the_store_removes_only_staging_copies_no_write_can_be_using() {
+        let (dir, storage) = index_fixture("staging_at_open", 30);
+        storage
+            .save_scan(&scan("kept", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        let old = dir.join("kept.enc.4242.7.tmp");
+        let fresh = dir.join("kept.enc.4242.8.tmp");
+        fs::write(&old, b"left by a killed run").unwrap();
+        fs::write(&fresh, b"a write in progress").unwrap();
+        fs::write(dir.join("notes.txt"), b"not ours").unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        drop(storage);
+        let reopened = ScanStorage::new_in(dir.clone(), || (true, 30), Vec::new).unwrap();
+        assert!(!old.exists(), "an hour-old staging copy is abandoned");
+        assert!(
+            fresh.exists(),
+            "a new one may belong to a write in progress"
+        );
+        assert!(dir.join("notes.txt").exists());
+        assert!(reopened.load_scan("kept").is_ok());
         let _ = fs::remove_dir_all(dir);
     }
 

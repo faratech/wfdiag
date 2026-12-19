@@ -16,6 +16,7 @@ pub const MAX_GROUNDING_QUERY_CHARS: usize = 420;
 const MAX_ISSUE_ID_CHARS: usize = 120;
 
 /// Closed task metadata used by the `run_diagnostic` schema and validator.
+/// Only the id is sent to a provider; the description stays with the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticToolDescriptor {
     pub id: String,
@@ -52,12 +53,6 @@ impl BoundedToolCatalog {
     #[allow(clippy::too_many_lines)] // One audited, closed ten-tool schema is clearer kept together.
     pub fn specs(&self) -> Vec<ToolSpec> {
         let task_ids: Vec<&str> = self.tasks.iter().map(|task| task.id.as_str()).collect();
-        let task_list = self
-            .tasks
-            .iter()
-            .map(|task| format!("{}: {}", task.id, task.description))
-            .collect::<Vec<_>>()
-            .join("; ");
         let remediation_ids: Vec<&str> = self
             .remediations
             .iter()
@@ -67,9 +62,13 @@ impl BoundedToolCatalog {
         vec![
             ToolSpec {
                 name: "run_diagnostic".into(),
-                description: format!(
-                    "Run one Windows diagnostic task and return its output. Available tasks — {task_list}"
-                ),
+                // The enum carries the closed id list once. Repeating every
+                // id here with its description cost more of a small
+                // provider's window than its instructions do.
+                description: "Run one Windows diagnostic task and return its output. task_id \
+                              must be one of the listed IDs; each ID names what the task \
+                              collects."
+                    .into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -396,6 +395,44 @@ fn empty_operation(
     Ok(operation)
 }
 
+/// A catalog the size of the shipping one, for context-budget tests. The real
+/// task catalog is Windows-only and lives in a crate this one cannot depend
+/// on, so the entries are synthetic with the shipping totals: 53 checks (ids
+/// 636 characters, descriptions 2,106) and 29 remediations (ids 529).
+#[cfg(test)]
+pub(crate) fn shipping_sized_catalog() -> BoundedToolCatalog {
+    let tasks = (0..53)
+        .map(|index| DiagnosticToolDescriptor {
+            id: format!("diag_task_{index:02}"),
+            description: "d".repeat(if index < 39 { 40 } else { 39 }),
+        })
+        .collect::<Vec<_>>();
+    let remediations = (0..29)
+        .map(|index| RemediationToolDescriptor {
+            id: format!(
+                "remediation_{index:02}_{}",
+                "r".repeat(if index < 7 { 4 } else { 3 })
+            ),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tasks.iter().map(|task| task.id.len()).sum::<usize>(), 636);
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|task| task.description.len())
+            .sum::<usize>(),
+        2_106
+    );
+    assert_eq!(
+        remediations
+            .iter()
+            .map(|remediation| remediation.id.len())
+            .sum::<usize>(),
+        529
+    );
+    BoundedToolCatalog::new(tasks, remediations)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +474,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_task_list_reaches_a_provider_once_as_the_closed_enum() {
+        let specs = shipping_sized_catalog().specs();
+        let run_diagnostic = &specs[0];
+        assert_eq!(run_diagnostic.name, "run_diagnostic");
+        let offered = run_diagnostic.parameters["properties"]["task_id"]["enum"]
+            .as_array()
+            .expect("task_id is a closed enum");
+        assert_eq!(offered.len(), 53);
+        assert_eq!(offered[0], "diag_task_00");
+        assert!(
+            !run_diagnostic.description.contains("diag_task_"),
+            "ids repeated in the description: {}",
+            run_diagnostic.description
+        );
     }
 
     #[test]

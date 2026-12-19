@@ -99,6 +99,12 @@ impl Default for OpenAiHttp {
     fn default() -> Self {
         Self(
             reqwest::Client::builder()
+                // Sign-in, renewal and catalog requests come from different
+                // workers, each with a runtime that runs only while it
+                // handles a command. A kept-alive connection belongs to the
+                // runtime that opened it, so a request handed another
+                // worker's connection would wait until it timed out.
+                .pool_max_idle_per_host(0)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(30))
                 .build()

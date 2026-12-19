@@ -416,46 +416,45 @@ impl NativeDiagnostics {
         }?;
         let query = EventLogHandle(query);
 
-        let mut batch = EventBatch::default();
         let mut handles = [0isize; 16];
-        let mut retries = 2;
-        let mut remaining = row_cap;
-        while remaining > 0 {
-            // Bound the work including malformed records. Reading past the
-            // cap could flag an unreadable row outside the requested window.
-            let capacity = remaining.min(handles.len());
-            let mut returned = 0u32;
-            if let Err(error) =
-                unsafe { EvtNext(query.0, &mut handles[..capacity], 250, 0, &raw mut returned) }
-            {
-                let code = error.code();
-                if code == ERROR_NO_MORE_ITEMS.to_hresult() {
-                    break;
+        let (records, incomplete) = crate::event_record::read_capped(
+            row_cap,
+            handles.len(),
+            crate::event_record::EVENT_QUERY_PATIENCE,
+            std::time::Instant::now,
+            |capacity| {
+                use crate::event_record::Fetched;
+                let mut returned = 0u32;
+                if let Err(error) =
+                    unsafe { EvtNext(query.0, &mut handles[..capacity], 250, 0, &raw mut returned) }
+                {
+                    let code = error.code();
+                    return if code == ERROR_NO_MORE_ITEMS.to_hresult() {
+                        Fetched::End
+                    } else if code == ERROR_TIMEOUT.to_hresult() {
+                        Fetched::TimedOut
+                    } else {
+                        Fetched::Failed
+                    };
                 }
-                if code == ERROR_TIMEOUT.to_hresult() && retries > 0 {
-                    retries -= 1;
-                    continue;
-                }
-                batch.incomplete = true;
-                break;
-            }
-            if returned == 0 {
-                batch.incomplete = true;
-                break;
-            }
-
-            remaining -= returned as usize;
-            for raw_handle in handles.iter().take(returned as usize) {
-                let event = EventLogHandle(EVT_HANDLE(*raw_handle));
-                let xml = Self::render_event_xml(event.0);
-                if let Some(record) = xml.ok().and_then(|text| EventRecord::parse(&text)) {
-                    batch.records.push(record);
-                } else {
-                    batch.incomplete = true;
-                }
-            }
-        }
-        Ok(batch)
+                Fetched::Rows(
+                    handles
+                        .iter()
+                        .take(returned as usize)
+                        .map(|raw_handle| {
+                            let event = EventLogHandle(EVT_HANDLE(*raw_handle));
+                            Self::render_event_xml(event.0)
+                                .ok()
+                                .and_then(|text| EventRecord::parse(&text))
+                        })
+                        .collect(),
+                )
+            },
+        );
+        Ok(EventBatch {
+            records,
+            incomplete,
+        })
     }
 
     fn render_event_xml(event_handle: EVT_HANDLE) -> Result<String> {
@@ -541,6 +540,36 @@ impl NativeDiagnostics {
     /// the resulting task failure reads as "unknown", never as "disabled".
     pub fn get_defender_status(&self) -> Result<Value> {
         self.run_wmi_query("AntiVirusProduct", Some(r"root\SecurityCenter2"))
+    }
+
+    /// Windows Firewall's own profiles beside the firewalls registered with
+    /// Security Center. That list holds third-party products only, so it is
+    /// empty on a PC whose only firewall is Windows Firewall. One unreadable
+    /// source is recorded in the output; the task fails when both are.
+    pub fn get_firewall_status(&self) -> Result<Value> {
+        let profiles = Self::firewall_profiles();
+        let products = self.run_wmi_query("FirewallProduct", Some(r"root\SecurityCenter2"));
+        wfdiag_native_issues::issue_detector::firewall_status_output(profiles, products)
+            .map_err(|error| anyhow::anyhow!(error))
+    }
+
+    /// Whether each Windows Firewall profile is on, as it is in effect.
+    ///
+    /// Asked for without a store, this class answers from the stored local
+    /// policy, and so does `INetFwPolicy2::get_FirewallEnabled` ("enabled
+    /// locally; the effective result may differ due to group policy"). The
+    /// active store is the result of every policy that applies, Group Policy
+    /// and device management included. Needs no elevation.
+    fn firewall_profiles() -> Result<Value> {
+        let rows = WmiConnection::with_namespace(r"root\StandardCimv2")?.query_with_context(
+            "SELECT Name, Enabled FROM MSFT_NetFirewallProfile",
+            &[("PolicyStore", "ActiveStore")],
+        )?;
+        Ok(Value::Array(
+            rows.into_iter()
+                .map(|row| Value::Object(row.into_iter().collect()))
+                .collect(),
+        ))
     }
 
     pub fn get_native_disk_space(&self) -> Result<Value> {
@@ -808,7 +837,7 @@ impl NativeDiagnostics {
                     .map(|record| crate::event_record::error_row(log_file, &record)),
             );
         }
-        all_events.extend(Self::supplementary_events()?);
+        all_events.extend(Self::supplementary_events());
 
         Ok(Value::Array(all_events))
     }
@@ -816,7 +845,7 @@ impl NativeDiagnostics {
     /// Display driver recoveries and application crash reports are logged
     /// below Error level, so the query above never returns them. They follow
     /// the error rows, which keeps the error page and its count unchanged.
-    fn supplementary_events() -> Result<Vec<Value>> {
+    fn supplementary_events() -> Vec<Value> {
         use crate::event_record::{event_name_predicate, supplementary_row};
         use wfdiag_native_issues::evidence::{
             APPLICATION_REPORTS, DISPLAY_RECOVERY, ERROR_LOG_DAYS, ERROR_REPORT,
@@ -833,7 +862,10 @@ impl NativeDiagnostics {
                 ERROR_REPORT_FIELDS,
             ),
         ] {
-            let records = Self::query_channel_events_where(
+            // These pages add to the error rows. One that cannot be read
+            // must not cost the scan its error rows, and must not vanish
+            // either: its marker row says the page is missing.
+            let page = Self::query_channel_events_where(
                 log_file,
                 &[
                     format!("Provider[@Name='{source}']"),
@@ -842,15 +874,20 @@ impl NativeDiagnostics {
                 data,
                 ERROR_LOG_DAYS,
                 SUPPLEMENT_ROW_LIMIT,
-            )?
-            .complete()?;
-            rows.extend(
-                records
-                    .into_iter()
-                    .filter_map(|record| supplementary_row(log_file, &record, keep)),
-            );
+            )
+            .and_then(EventBatch::complete);
+            match page {
+                Ok(records) => rows.extend(
+                    records
+                        .into_iter()
+                        .filter_map(|record| supplementary_row(log_file, &record, keep)),
+                ),
+                Err(_) => rows.push(crate::event_record::unread_supplement_row(
+                    log_file, source, code,
+                )),
+            }
         }
-        Ok(rows)
+        rows
     }
 
     pub fn get_installed_programs(&self) -> Result<Value> {
@@ -2351,23 +2388,20 @@ impl NativeDiagnostics {
     }
 
     pub fn get_windows_update_history(&self) -> Result<Value> {
+        const HOTFIX_QUERY: &str = "SELECT HotFixID, Description, InstalledOn, InstalledBy, \
+                                    Caption FROM Win32_QuickFixEngineering";
         let wmi_con = WmiConnection::new()?;
         let mut update_info = json!({});
 
-        // Get installed hotfixes via WMI (native, no PowerShell)
-        if let Ok(hotfix_results) = wmi_con.query("SELECT HotFixID, Description, InstalledOn, InstalledBy, Caption FROM Win32_QuickFixEngineering") {
-            let hotfixes: Vec<Value> = hotfix_results
-                .into_iter()
-                .map(|r| {
-                    let obj: serde_json::Map<String, Value> = r.into_iter().collect();
-                    Value::Object(obj)
-                })
-                .collect();
-            update_info["summary"] = Self::windows_update_hotfix_summary(&hotfixes);
-            update_info["installed_updates"] = json!(hotfixes);
-            // Also provide as hotfix_details for frontend compatibility
-            update_info["hotfix_details"] = json!(hotfixes);
-        }
+        // Get installed hotfixes via WMI (native, no PowerShell). A failed
+        // query fails the task instead of leaving the installed updates out.
+        let hotfixes = wfdiag_native_issues::issue_detector::installed_update_rows(
+            wmi_con.query(HOTFIX_QUERY),
+        )?;
+        update_info["summary"] = Self::windows_update_hotfix_summary(&hotfixes);
+        update_info["installed_updates"] = json!(hotfixes);
+        // Also provide as hotfix_details for frontend compatibility
+        update_info["hotfix_details"] = json!(hotfixes);
 
         // Try to get update history from Windows Update namespace
         if let Ok(wmi_update) =

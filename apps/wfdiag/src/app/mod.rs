@@ -220,6 +220,14 @@ impl Component for WfdiagShell {
             match started {
                 Ok((service, events)) => {
                     events.set_wake_handler(UiWakeHandler::new(ui_wake::notify));
+                    // While the engine runs, closing the window is the
+                    // shell's job (`close_for_real`), and a session that ends
+                    // without a close still waits for queued History writes.
+                    crate::platform::window::set_shell_closes(true);
+                    let flush = service.exit_flush();
+                    crate::platform::window::set_exit_flush(Some(Box::new(move || {
+                        let _ = flush.run(crate::app::consts::ENGINE_SHUTDOWN_BUDGET);
+                    })));
                     (Some(service), Some(events))
                 }
                 Err(error) => {

@@ -135,6 +135,8 @@ enum HistoryCommand {
     Clear {
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Answered once every request queued before it has run.
+    Barrier(std_mpsc::Sender<()>),
     Shutdown,
 }
 
@@ -153,16 +155,44 @@ impl std::fmt::Display for HistoryRuntimeError {
 
 impl std::error::Error for HistoryRuntimeError {}
 
-/// Join a stopped worker on a detached thread so the caller never blocks.
-/// `done` (when supplied) receives one message once the join completes.
-fn reap_worker(worker: JoinHandle<()>, done: Option<std_mpsc::Sender<()>>) {
+/// Set once the worker thread has exited, whoever asked it to stop.
+#[derive(Default)]
+struct Exited {
+    done: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl Exited {
+    fn mark(&self) {
+        *self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    /// Whether the worker has exited, waiting up to `budget` for it.
+    fn wait(&self, budget: Duration) -> bool {
+        let done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (done, _) = self
+            .changed
+            .wait_timeout_while(done, budget, |done| !*done)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *done
+    }
+}
+
+/// Join a stopped worker on a detached thread so the caller never blocks,
+/// and record that it exited.
+fn reap_worker(worker: JoinHandle<()>, exited: Arc<Exited>) {
     let _ = std::thread::Builder::new()
         .name("wfdiag-history-reaper".to_string())
         .spawn(move || {
             let _ = worker.join();
-            if let Some(done) = done {
-                let _ = done.send(());
-            }
+            exited.mark();
         });
 }
 
@@ -176,6 +206,7 @@ pub struct NativeHistoryRuntime {
     commands: mpsc::UnboundedSender<HistoryCommand>,
     // Shared handles stop the one worker, so taking it needs no `&mut`.
     worker: std::sync::Mutex<Option<JoinHandle<()>>>,
+    exited: Arc<Exited>,
 }
 
 impl NativeHistoryRuntime {
@@ -310,6 +341,9 @@ impl NativeHistoryRuntime {
                             HistoryCommand::Clear { reply } => {
                                 let _ = reply.send(storage.clear_history());
                             }
+                            HistoryCommand::Barrier(reached) => {
+                                let _ = reached.send(());
+                            }
                             HistoryCommand::Shutdown => break,
                         }
                     }
@@ -320,6 +354,7 @@ impl NativeHistoryRuntime {
             Ok(Ok(())) => Ok(Self {
                 commands,
                 worker: std::sync::Mutex::new(Some(worker)),
+                exited: Arc::default(),
             }),
             Ok(Err(message)) => {
                 let _ = worker.join();
@@ -327,7 +362,7 @@ impl NativeHistoryRuntime {
             }
             Err(error) => {
                 let _ = commands.send(HistoryCommand::Shutdown);
-                reap_worker(worker, None);
+                reap_worker(worker, Arc::default());
                 Err(io::Error::new(io::ErrorKind::TimedOut, error.to_string()))
             }
         }
@@ -567,6 +602,10 @@ impl NativeHistoryRuntime {
     /// that exits without waiting can lose them. A worker that is still busy
     /// when the budget elapses is reaped on a detached thread, as `Drop` does
     /// without waiting. Requests sent after this call are not answered.
+    ///
+    /// Every call reports the worker's real state: a second call after one
+    /// that ran out of budget waits again and is `true` only once the worker
+    /// has exited.
     pub fn stop_and_join(&self, budget: Duration) -> bool {
         let _ = self.commands.send(HistoryCommand::Shutdown);
         let worker = self
@@ -574,12 +613,33 @@ impl NativeHistoryRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        let Some(worker) = worker else {
+        if let Some(worker) = worker {
+            reap_worker(worker, Arc::clone(&self.exited));
+        }
+        self.exited.wait(budget)
+    }
+
+    /// Wait until every request queued so far has run, up to `budget`. The
+    /// worker keeps running. Returns `true` when the queue was reached, or
+    /// when the worker has already stopped and can run nothing more.
+    ///
+    /// For a host that is told its session is ending and has no time left to
+    /// tear anything down in order.
+    pub fn flush(&self, budget: Duration) -> bool {
+        let (reached, done) = std_mpsc::channel();
+        if self
+            .commands
+            .send(HistoryCommand::Barrier(reached))
+            .is_err()
+        {
             return true;
-        };
-        let (done, finished) = std_mpsc::channel();
-        reap_worker(worker, Some(done));
-        finished.recv_timeout(budget).is_ok()
+        }
+        // A worker that drops the barrier unanswered stopped first, which
+        // also means nothing queued can still run. Only a timeout is a "no".
+        !matches!(
+            done.recv_timeout(budget),
+            Err(std_mpsc::RecvTimeoutError::Timeout)
+        )
     }
 }
 
@@ -594,7 +654,7 @@ impl Drop for NativeHistoryRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         if let Some(worker) = worker {
-            reap_worker(worker, None);
+            reap_worker(worker, Arc::clone(&self.exited));
         }
     }
 }
@@ -700,6 +760,83 @@ mod tests {
         if let Ok(reply) = reader.request_list() {
             assert!(reply.blocking_recv().is_err());
         }
+        assert!(
+            reader.flush(Duration::ZERO),
+            "a stopped worker runs nothing"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_stop_that_ran_out_of_budget_is_not_reported_as_done_by_the_next_call() {
+        let directory = temp_dir("stop_twice");
+        // The worker asks for the retention policy inside each save. Holding
+        // that answer holds the worker there for as long as the test wants.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let runtime = NativeHistoryRuntime::start(HistoryRuntimeConfig::new(
+            directory.clone(),
+            move || {
+                let _ = held.lock().unwrap().recv();
+                (true, 100)
+            },
+            task_catalog,
+        ))
+        .expect("start runtime");
+        let reply = runtime
+            .request_save(scan("held", "2026-06-12T10:00:00Z", true))
+            .expect("queue save");
+        assert!(!runtime.stop_and_join(Duration::ZERO));
+        assert!(
+            !runtime.stop_and_join(Duration::from_millis(50)),
+            "the worker is still writing, whoever asked first"
+        );
+        // Let every later question through as well.
+        drop(release);
+        assert!(runtime.stop_and_join(Duration::from_secs(60)));
+        assert!(runtime.stop_and_join(Duration::ZERO));
+        drop(reply);
+        let storage = crate::ScanStorage::new_in(directory.clone(), || (true, 100), task_catalog)
+            .expect("reopen");
+        assert_eq!(storage.list_scans().expect("list").len(), 1);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_flush_waits_for_queued_writes_and_leaves_the_worker_running() {
+        let directory = temp_dir("flush");
+        let runtime = NativeHistoryRuntime::start(HistoryRuntimeConfig::new(
+            directory.clone(),
+            || (true, 100),
+            task_catalog,
+        ))
+        .expect("start runtime");
+        let replies: Vec<_> = (0..20)
+            .map(|index| {
+                runtime
+                    .request_save(scan(
+                        &format!("flushed_{index:02}"),
+                        &format!("2026-06-12T10:00:{index:02}Z"),
+                        true,
+                    ))
+                    .expect("queue save")
+            })
+            .collect();
+        assert!(runtime.flush(Duration::from_secs(60)));
+        // Read with a second store: the worker itself is not asked.
+        let storage = crate::ScanStorage::new_in(directory.clone(), || (true, 100), task_catalog)
+            .expect("reopen");
+        assert_eq!(storage.list_scans().expect("list").len(), 20);
+        drop(replies);
+        // The worker still answers.
+        let listed = runtime
+            .request_list()
+            .expect("queue list")
+            .blocking_recv()
+            .expect("answered")
+            .expect("list");
+        assert_eq!(listed.len(), 20);
+        assert!(runtime.stop_and_join(Duration::from_secs(30)));
         let _ = std::fs::remove_dir_all(directory);
     }
 

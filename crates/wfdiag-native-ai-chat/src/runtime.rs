@@ -20,14 +20,15 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use wfdiag_native_ai_provider::{AIProvider, compat_caps};
 
+use crate::engine::turn_plan;
 use crate::tools::summarize_tool_arguments;
 use crate::workers::{ActiveRequestSlot, WorkerWake, reap_worker, send_worker_event};
 use crate::{
     BoundedToolBackend, BoundedToolCatalog, BoundedToolExecutor, BoundedToolOperation, ChatEmitter,
     ChatMessage, ChatProvider, ChatRole, DeltaPayload, DonePayload, ErrorPayload, ProposalPayload,
     ProviderUse, ScanCoverage, ScanRequestPayload, ToolCall, ToolExecutor, ToolFuture, ToolPayload,
-    TurnStatus, build_system_prompt, completed_scan_request_reason, plan_context, run_chat_turn,
-    truncate_output,
+    ToolSpec, TurnStatus, build_system_prompt, completed_scan_request_reason, plan_context,
+    run_chat_turn, truncate_output,
 };
 
 /// Stable engine session id. A native shell keeps one conversation.
@@ -740,6 +741,28 @@ impl ToolExecutor for NoTools {
     }
 }
 
+/// The capabilities one turn runs under. A provider that can call tools
+/// still goes without them when its window cannot hold a useful tool turn:
+/// everything downstream then treats it as a provider without tools, so the
+/// scan evidence goes into its prompt instead.
+fn turn_caps(
+    mut caps: wfdiag_native_ai_provider::ProviderCaps,
+    network_grounding: bool,
+    tools: &[ToolSpec],
+) -> wfdiag_native_ai_provider::ProviderCaps {
+    if caps.supports_tools {
+        let tool_system = build_system_prompt(
+            true,
+            network_grounding,
+            None,
+            &plan_context(caps.context_budget_chars),
+        );
+        caps.supports_tools =
+            crate::engine::tool_turn_fits(caps.context_budget_chars, &tool_system, tools);
+    }
+    caps
+}
+
 struct WorkerState<R: ProviderResolver, T: ChatTurnTools> {
     resolver: R,
     tools: T,
@@ -768,24 +791,29 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         let Some(resolved) = self.resolve_or_finish(route, &cancel, emitter).await else {
             return;
         };
-        let caps = resolved.caps(provider);
-        let plan = plan_context(caps.context_budget_chars);
         let summary_only = self.tools.summary_only(&evidence);
+        let catalog = self.tools.catalog(&evidence);
+        let caps = turn_caps(
+            resolved.caps(provider),
+            self.tools.network_grounding_enabled(&evidence),
+            &catalog.specs(),
+        );
         let tools_enabled = caps.supports_tools && !summary_only;
         let system = self.system_for_turn(&evidence, &prompt, &resolved, caps, summary_only);
         let message_id = format!("chat_{}", emitter.request_id);
         let mut provider_use = ProviderUse::for_provider(provider, fallback_from)
             .with_requested_model(resolved.requested_model.as_deref());
-        let catalog = self.tools.catalog(&evidence);
         let specs = if tools_enabled {
             catalog.specs()
         } else {
             Vec::new()
         };
-        let bounded_executor = BoundedToolExecutor::new(
-            catalog,
-            self.tools.backend(&evidence, plan.tool_result_chars),
-        );
+        // The turn loop derives this same plan and reports a budget that
+        // cannot hold the fixed text; no tool runs in that case.
+        let tool_result_chars =
+            turn_plan(caps, &system, &specs).map_or(0, |plan| plan.tool_result_chars);
+        let bounded_executor =
+            BoundedToolExecutor::new(catalog, self.tools.backend(&evidence, tool_result_chars));
         let no_tools = NoTools;
         let tool_executor: &dyn ToolExecutor = if tools_enabled {
             &bounded_executor
@@ -1562,6 +1590,27 @@ mod tests {
             ChatWorkerEvent::Failed { request_id: 2, .. }
         ));
         assert!(runtime.stop_and_join(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn a_turn_offers_tools_only_when_the_window_leaves_room_to_use_them() {
+        let specs = crate::bounded_tools::shipping_sized_catalog().specs();
+        let caps = |provider| turn_caps(compat_caps(provider), true, &specs);
+        // Ollama's window holds the tools and little else, so its turns
+        // answer from the scan evidence in the prompt.
+        assert!(compat_caps(AIProvider::Ollama).supports_tools);
+        assert!(!caps(AIProvider::Ollama).supports_tools);
+        assert!(caps(AIProvider::CustomOpenAI).supports_tools);
+        assert!(caps(AIProvider::OpenAI).supports_tools);
+        // Nothing else about the provider changes, and a provider without
+        // tools stays without them.
+        assert_eq!(
+            caps(AIProvider::Ollama).context_budget_chars,
+            compat_caps(AIProvider::Ollama).context_budget_chars
+        );
+        assert!(!caps(AIProvider::FoundryLocal).supports_tools);
+        // With no tools to describe there is nothing to make room for.
+        assert!(turn_caps(compat_caps(AIProvider::Ollama), true, &[]).supports_tools);
     }
 
     #[test]

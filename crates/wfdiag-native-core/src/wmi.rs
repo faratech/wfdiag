@@ -15,13 +15,26 @@ use windows::Win32::System::Variant::{
     VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VariantClear,
 };
 use windows::Win32::System::Wmi::{
-    IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
+    CIM_FLAG_ARRAY, CIM_UINT32, IWbemClassObject, IWbemContext, IWbemLocator, IWbemServices,
+    WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemContext,
+    WbemLocator,
 };
 use windows::core::{BSTR, PCWSTR};
 
 const WMI_NEXT_TIMEOUT_MS: i32 = 30_000;
 const WBEM_S_TIMEDOUT: i32 = 0x0004_0004;
+
+/// WMI hands a CIM `uint32` over in a signed 32-bit VARIANT (`VT_I4`), so a
+/// value above `i32::MAX` arrives negative. The property's CIM type says which
+/// reading is meant; an array property reports the element type with
+/// `CIM_FLAG_ARRAY` set. Every other type keeps the signed value.
+fn i4_to_json(cim_type: i32, raw: i32) -> Value {
+    if cim_type & !CIM_FLAG_ARRAY.0 == CIM_UINT32.0 {
+        json!(raw.cast_unsigned())
+    } else {
+        json!(raw)
+    }
+}
 
 // Thread-local COM initialization state
 thread_local! {
@@ -210,11 +223,27 @@ impl WmiConnection {
     /// release profile builds with `panic = "abort"`, where a panic ends
     /// the process before `catch_unwind` could observe it.
     pub fn query(&self, wql: &str) -> Result<Vec<HashMap<String, Value>>> {
+        self.query_with_context(wql, &[])
+    }
+
+    /// Execute a WQL query with named values for the provider. Some
+    /// providers answer differently depending on them: the firewall classes
+    /// read the stored local policy unless `PolicyStore` names another store.
+    ///
+    /// # Errors
+    /// Same failures as [`WmiConnection::query`], and a context that could
+    /// not be created.
+    pub fn query_with_context(
+        &self,
+        wql: &str,
+        context: &[(&str, &str)],
+    ) -> Result<Vec<HashMap<String, Value>>> {
         // Unwind builds only: keep a panicking extraction from taking the
         // worker down. Under `panic = "abort"` (release) the first line of
         // defense is moot, but the guard is free.
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.query_internal(wql)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.query_internal(wql, context)
+        }));
 
         match result {
             Ok(r) => {
@@ -236,7 +265,35 @@ impl WmiConnection {
         }
     }
 
-    fn query_internal(&self, wql: &str) -> Result<Vec<HashMap<String, Value>>> {
+    /// The named values a provider reads beside the query, or `None` when
+    /// there are none.
+    fn provider_context(values: &[(&str, &str)]) -> Result<Option<IWbemContext>> {
+        if values.is_empty() {
+            return Ok(None);
+        }
+        // SAFETY: COM is initialised on this thread (a connection exists).
+        // Each name is a NUL-terminated buffer that outlives its call, and
+        // each VARIANT is owned here and released when it goes out of scope.
+        unsafe {
+            let context: IWbemContext = CoCreateInstance(&WbemContext, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| anyhow!("WMI context is unavailable: {e}"))?;
+            for (name, value) in values {
+                let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                let value = VARIANT::from(*value);
+                context
+                    .SetValue(PCWSTR(name.as_ptr()), 0, &raw const value)
+                    .map_err(|e| anyhow!("WMI context value was refused: {e}"))?;
+            }
+            Ok(Some(context))
+        }
+    }
+
+    fn query_internal(
+        &self,
+        wql: &str,
+        context: &[(&str, &str)],
+    ) -> Result<Vec<HashMap<String, Value>>> {
+        let context = Self::provider_context(context)?;
         unsafe {
             let query_lang = BSTR::from("WQL");
             let query_str = BSTR::from(wql);
@@ -247,7 +304,7 @@ impl WmiConnection {
                     &query_lang,
                     &query_str,
                     WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                    None,
+                    context.as_ref(),
                 )
                 .map_err(|e| anyhow!("WMI query failed for '{wql}': {e}"))?;
 
@@ -332,7 +389,7 @@ impl WmiConnection {
                     break;
                 }
 
-                let json_value = self.variant_to_json(&value);
+                let json_value = self.variant_to_json(&value, cim_type);
                 props.insert(prop_name, json_value);
 
                 // Free the VARIANT's heap payload (BSTR / SAFEARRAY / COM ref). The Win32
@@ -348,14 +405,15 @@ impl WmiConnection {
         props
     }
 
-    /// Convert a VARIANT to JSON Value
-    fn variant_to_json(&self, variant: &VARIANT) -> Value {
+    /// Convert a VARIANT to JSON Value. `cim_type` is the property's declared
+    /// CIM type, which the VARIANT type alone does not carry.
+    fn variant_to_json(&self, variant: &VARIANT, cim_type: i32) -> Value {
         unsafe {
             let vt = variant.Anonymous.Anonymous.vt;
 
             // Handle arrays first (check the VT_ARRAY flag)
             if (vt.0 & VT_ARRAY.0) != 0 {
-                return self.safearray_to_json(variant);
+                return self.safearray_to_json(variant, cim_type);
             }
 
             match vt {
@@ -389,7 +447,7 @@ impl WmiConnection {
 
                 VT_I4 => {
                     let i = variant.Anonymous.Anonymous.Anonymous.lVal;
-                    json!(i)
+                    i4_to_json(cim_type, i)
                 }
 
                 VT_I8 => {
@@ -450,7 +508,7 @@ impl WmiConnection {
         clippy::cast_sign_loss,
         clippy::cast_possible_truncation
     )]
-    fn safearray_to_json(&self, variant: &VARIANT) -> Value {
+    fn safearray_to_json(&self, variant: &VARIANT, cim_type: i32) -> Value {
         unsafe {
             use windows::Win32::System::Ole::{
                 SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
@@ -507,7 +565,7 @@ impl WmiConnection {
                     )
                     .is_ok()
                     {
-                        arr.push(json!(val));
+                        arr.push(i4_to_json(cim_type, val));
                     }
                 } else if base_vt == VT_UI1.0 {
                     let mut val: u8 = 0;
@@ -703,5 +761,59 @@ mod tests {
     fn test_wmi_connection() {
         let conn = WmiConnection::new();
         assert!(conn.is_ok());
+    }
+
+    /// The firewall check depends on the provider seeing `PolicyStore`. A
+    /// store that does not exist must be refused, which can only happen if
+    /// the value arrived; the active store answers with the three profiles.
+    #[test]
+    fn a_context_value_reaches_the_provider() {
+        const PROFILES: &str = "SELECT Name, Enabled FROM MSFT_NetFirewallProfile";
+        let connection = WmiConnection::with_namespace(r"root\StandardCimv2").unwrap();
+        if let Err(error) = connection.query(PROFILES) {
+            // Nothing to compare against where the firewall provider itself
+            // cannot answer, such as a machine with its service stopped.
+            eprintln!("skipped: the firewall provider is unavailable here ({error})");
+            return;
+        }
+
+        let active = connection
+            .query_with_context(PROFILES, &[("PolicyStore", "ActiveStore")])
+            .unwrap();
+        let mut names: Vec<String> = active
+            .iter()
+            .filter_map(|row| get_string(row, "Name"))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Domain", "Private", "Public"]);
+
+        let unknown = connection.query_with_context(PROFILES, &[("PolicyStore", "NoSuchStore")]);
+        assert!(
+            unknown.as_ref().map_or(true, Vec::is_empty),
+            "a store that does not exist answered: {unknown:?}"
+        );
+    }
+
+    #[test]
+    fn a_uint32_property_is_read_unsigned_and_other_types_keep_their_sign() {
+        use windows::Win32::System::Wmi::{CIM_SINT32, CIM_UINT16};
+
+        assert_eq!(i4_to_json(CIM_UINT32.0, -1), json!(4_294_967_295_u32));
+        assert_eq!(
+            i4_to_json(CIM_UINT32.0, -1_048_576),
+            json!(4_293_918_720_u32)
+        );
+        assert_eq!(i4_to_json(CIM_UINT32.0, 7), json!(7));
+        // An array property reports its element type with the array flag.
+        assert_eq!(
+            i4_to_json(CIM_UINT32.0 | CIM_FLAG_ARRAY.0, -1),
+            json!(4_294_967_295_u32)
+        );
+        assert_eq!(i4_to_json(CIM_SINT32.0, -1), json!(-1));
+        assert_eq!(i4_to_json(CIM_SINT32.0 | CIM_FLAG_ARRAY.0, -1), json!(-1));
+        // A uint16 also travels as VT_I4 and never needs the wider reading.
+        assert_eq!(i4_to_json(CIM_UINT16.0, 65_535), json!(65_535));
+        // A property whose type was not reported keeps the signed value.
+        assert_eq!(i4_to_json(0, -1), json!(-1));
     }
 }

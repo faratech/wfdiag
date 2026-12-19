@@ -92,6 +92,10 @@ pub struct HistorySnapshot {
     pub loading: bool,
     /// The most recent history failure.
     pub error: Option<String>,
+    /// Why the last Clear failed, while the listing beside it is the one
+    /// that shows what survived. The next listing, or a Clear that
+    /// succeeds, replaces it.
+    pub clear_failure: Option<String>,
     /// The most recent full comparison.
     pub comparison: Option<ComparisonResult>,
     /// The most recent lightweight comparison.

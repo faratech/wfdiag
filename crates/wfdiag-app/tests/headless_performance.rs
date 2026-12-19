@@ -794,9 +794,19 @@ fn discarding_during_a_private_scan_still_removes_the_saved_recording() {
     );
 }
 
-#[test]
-fn a_discard_made_just_before_exit_is_saved_before_shutdown_returns() {
-    let mut h = boot("discard_then_exit");
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    /// The host asked for an orderly shutdown.
+    Shutdown,
+    /// The host's window closed and it let the service go.
+    Dropped,
+    /// Windows is ending the session: only the flush handle can run.
+    SessionEnd,
+}
+
+/// The user discards the recording and the app ends at once.
+fn discard_then_exit(name: &str, exit: Exit) {
+    let mut h = boot(name);
     h.commit_scan();
     let saved = h.service.snapshot().scan.session_id.clone().unwrap();
     assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
@@ -823,15 +833,38 @@ fn a_discard_made_just_before_exit_is_saved_before_shutdown_returns() {
             .recording
             .is_some()
     );
-    // The user discards the recording and closes the app at once. Nothing
-    // pumps the service again, so only shutdown can let the write finish.
+    // Nothing pumps the service again, so only its teardown can let the
+    // write finish.
     assert!(
         h.service
             .dispatch(AppCommand::DiscardRecording)
             .is_accepted()
     );
-    let report = h.service.shutdown(Duration::from_secs(10));
-    assert!(report.is_clean(), "{report:?}");
+    // Keep the History folder until the record has been read back.
+    let support::Harness {
+        service,
+        directory: _folder,
+        ..
+    } = h;
+    let _still_running = match exit {
+        Exit::Shutdown => {
+            let report = service.shutdown(Duration::from_secs(10));
+            assert!(report.is_clean(), "{report:?}");
+            None
+        }
+        Exit::Dropped => {
+            drop(service);
+            None
+        }
+        Exit::SessionEnd => {
+            // Taken at start-up by the host; the service itself is not asked.
+            let flush = service.exit_flush();
+            assert!(flush.run(Duration::from_secs(10)));
+            // It may be asked again, from any copy of the handle.
+            assert!(flush.clone().run(Duration::from_secs(10)));
+            Some(service)
+        }
+    };
     assert!(
         open()
             .load_scan(&saved)
@@ -840,8 +873,24 @@ fn a_discard_made_just_before_exit_is_saved_before_shutdown_returns() {
             .unwrap()
             .recording
             .is_none(),
-        "the process may end when shutdown returns, so the discard must already be saved"
+        "the process may end when teardown returns, so the discard must already be saved"
     );
+}
+
+#[test]
+fn a_discard_made_just_before_exit_is_saved_before_shutdown_returns() {
+    discard_then_exit("discard_then_exit", Exit::Shutdown);
+}
+
+/// A closed window drops the service without asking it to shut down.
+#[test]
+fn a_discard_made_just_before_the_service_is_dropped_is_saved() {
+    discard_then_exit("discard_then_drop", Exit::Dropped);
+}
+
+#[test]
+fn a_discard_made_just_before_the_session_ends_is_saved_by_the_flush() {
+    discard_then_exit("discard_then_logoff", Exit::SessionEnd);
 }
 
 #[test]

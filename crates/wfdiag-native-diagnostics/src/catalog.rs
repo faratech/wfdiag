@@ -515,9 +515,7 @@ pub(crate) async fn run_scoped_task(
             "pending_reboot" => diagnostics.get_pending_reboot(),
             "device_errors" => diagnostics.get_device_errors(),
             "defender_status" => diagnostics.get_defender_status(),
-            "firewall_status" => {
-                diagnostics.run_wmi_query("FirewallProduct", Some(r"root\SecurityCenter2"))
-            }
+            "firewall_status" => diagnostics.get_firewall_status(),
             "store_apps" => diagnostics.get_store_apps(),
             "performance" => diagnostics.get_performance_data(),
             "scheduled_tasks" => diagnostics.get_scheduled_tasks(),

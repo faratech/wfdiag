@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const PROBE_TTL: Duration = Duration::from_secs(30);
-const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-const FOUNDRY_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
-const FOUNDRY_HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const FOUNDRY_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const FOUNDRY_HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Environment credentials that override a CLI's subscription login.
 ///

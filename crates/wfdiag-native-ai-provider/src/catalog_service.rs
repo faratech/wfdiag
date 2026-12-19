@@ -31,6 +31,20 @@ const DEEPSEEK_API_BASE: &str = "https://api.deepseek.com";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
 const BRIDGE_CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
+/// Foundry Local has no fixed port. Finding it checks a saved endpoint, runs
+/// the CLI lookup and the status command (and its older spelling), checks
+/// the endpoint it finds, and then asks for the models on the current route
+/// and the older one. Like the bridge budget, this one must exceed the sum
+/// of the steps it wraps: with the 15-second HTTP budget, a cold CLI start
+/// ended discovery at the outer limit and hid which step was slow.
+const FOUNDRY_CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
+const _: () = assert!(
+    FOUNDRY_CATALOG_TIMEOUT.as_secs()
+        > crate::local_probes::CLI_PROBE_TIMEOUT.as_secs()
+            + 2 * crate::local_probes::FOUNDRY_STATUS_TIMEOUT.as_secs()
+            + 2 * crate::local_probes::FOUNDRY_HEALTH_TIMEOUT.as_secs()
+            + 2 * REQUEST_TIMEOUT.as_secs()
+);
 const MAX_PAGES: usize = 50;
 const OPENAI_NON_CHAT_MARKERS: &[&str] = &[
     "embedding",
@@ -480,6 +494,7 @@ pub fn parse_model_catalog_provider(provider: &str) -> Result<AIProvider, String
 const fn catalog_timeout(provider: AIProvider) -> Duration {
     match provider {
         AIProvider::CodexCli | AIProvider::ClaudeCode => BRIDGE_CATALOG_TIMEOUT,
+        AIProvider::FoundryLocal => FOUNDRY_CATALOG_TIMEOUT,
         _ => CATALOG_TIMEOUT,
     }
 }

@@ -123,6 +123,7 @@ pub(crate) fn start_application_service(
     #[cfg(feature = "validation")]
     {
         config.validation_scan_timing_path = crate::fixtures::knobs::scan_timing_path();
+        config.validation_exit_record_path = crate::fixtures::knobs::exit_record_path();
     }
     AppService::start(config, ports).map_err(|error| error.to_string())
 }

@@ -827,9 +827,8 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
                     .as_array()
                     .is_some_and(|rows| det::dns_configured(rows))
             }),
-        "unsigned_drivers" | "disk_fragmentation" | "device_manager_errors" => {
+        "disk_fragmentation" | "device_manager_errors" => {
             let (task, usable): (&str, fn(&serde_json::Value) -> bool) = match id {
-                "unsigned_drivers" => ("drivers_list", |row| row["IsSigned"].is_boolean()),
                 "disk_fragmentation" => ("disk_fragmentation", |row| {
                     det::fragmentation(row).is_some()
                 }),
@@ -838,21 +837,24 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             ctx.cached_task_json(task)
                 .is_some_and(|data| data.as_array().is_some_and(|rows| rows.iter().all(usable)))
         }
-        "outdated_drivers" => ctx.cached_task_json("drivers_list").is_some_and(|drivers| {
-            drivers.as_array().is_some_and(|rows| {
-                rows.iter().all(|row| {
-                    let Some(class) = row["DeviceClass"].as_str().filter(|s| !s.trim().is_empty())
-                    else {
-                        return false;
-                    };
-                    !det::driver_age_applies(class)
-                        || row["DriverDate"]
-                            .as_str()
-                            .and_then(crate::timestamp::parse_wmi_datetime)
-                            .is_some()
+        // Only a row that could still turn out to be detected blocks a clean
+        // verdict: real inventories always hold devices without a driver.
+        "unsigned_drivers" | "outdated_drivers" => {
+            ctx.cached_task_json("drivers_list").is_some_and(|drivers| {
+                drivers.as_array().is_some_and(|rows| {
+                    if id == "unsigned_drivers" {
+                        det::driver_signatures_measured(rows)
+                    } else {
+                        det::driver_ages_measured(rows, ctx.now)
+                    }
                 })
             })
-        }),
+        }
+        "firewall_disabled" => ctx
+            .cached_task_json("firewall_status")
+            .is_some_and(|report| {
+                det::firewall_verdict(&report) == det::FirewallVerdict::Protected
+            }),
         "stopped_services" => ctx.cached_task_json("services").is_some_and(|rows| {
             rows.as_array().is_some_and(|rows| {
                 det::CoreServices::inspect(rows.iter().map(det::service_row))
@@ -1148,9 +1150,33 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
         "defender_quick_scan_overdue" => {
             det::last_defender_scan(active_defender(source("defender_health")?)?).is_some()
         }
-        "firewall_disabled" | "defender_disabled" => nonempty_array(spec.source_tasks[0])?
+        "defender_disabled" => nonempty_array("defender_status")?
             .iter()
             .all(|product| product.get("productState").is_some_and(numeric)),
+        "firewall_disabled" => match source("firewall_status")? {
+            // Stored scans hold the bare Security Center product rows.
+            serde_json::Value::Array(_) => nonempty_array("firewall_status")?
+                .iter()
+                .all(|product| product.get("productState").is_some_and(numeric)),
+            report => {
+                if det::firewall_verdict(report) == det::FirewallVerdict::Unknown {
+                    let unread = |key: &str| {
+                        report[key]
+                            .as_str()
+                            .filter(|error| !error.trim().is_empty())
+                    };
+                    return Err(if let Some(error) = unread("profiles_error") {
+                        format!("the Windows Firewall profiles could not be read: {error}")
+                    } else if let Some(error) = unread("products_error") {
+                        format!("the list of other installed firewalls could not be read: {error}")
+                    } else {
+                        "Windows did not report a firewall state for every network profile"
+                            .to_string()
+                    });
+                }
+                true
+            }
+        },
         "dns_misconfigured" => {
             nonempty_array("network_adapter")?;
             true
@@ -1877,6 +1903,13 @@ mod tests {
             (r#"{"battery_health_percentage":85.5}"#, "null", Ok),
             (r#"{"battery_health_percentage":42}"#, "null", Detected),
             (r#"{"battery_health_status":"Poor"}"#, "null", Detected),
+            // A stored scan from before the collector fix: no full-charge
+            // reading was labelled "Poor" at 0 %.
+            (
+                r#"{"battery_health_percentage":0,"battery_health_status":"Poor"}"#,
+                "null",
+                Unknown,
+            ),
         ] {
             let rows = HashMap::from([
                 (
@@ -2258,5 +2291,272 @@ mod tests {
             issue_for(&results, "firewall_disabled").status,
             IssueStatus::Unknown
         );
+    }
+
+    #[test]
+    fn a_never_run_defender_scan_reads_the_same_in_either_stored_encoding() {
+        use IssueStatus::{Detected, Ok};
+        use serde_json::json;
+        // The scan ages are CIM uint32 values. Scans stored while the
+        // collector read them as signed hold -1 where Windows said "never".
+        for never in [json!(-1), json!(4_294_967_295_u64)] {
+            for (quick, full, status) in [
+                (json!(45), never.clone(), Detected),
+                (never.clone(), json!(45), Detected),
+                (never.clone(), never.clone(), Detected),
+                (json!(3), never.clone(), Ok),
+            ] {
+                let defender =
+                    json!({"AMRunningMode":"Normal","QuickScanAge":quick,"FullScanAge":full});
+                let rows = HashMap::from([(
+                    "defender_health".into(),
+                    evidence_row(&json!({"defender":defender}).to_string()),
+                )]);
+                let issue = issue_for(&rows, "defender_quick_scan_overdue");
+                assert_eq!(issue.status, status, "quick={quick} full={full}");
+                assert!(
+                    !issue.description.contains("-1") && !issue.description.contains("4294967295"),
+                    "{}",
+                    issue.description
+                );
+                if quick == never && full == never {
+                    assert!(issue.description.contains("no recorded quick or full scan"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn firewall_verdict_weighs_windows_firewall_profiles_against_other_firewalls() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let profiles = |domain: u64, private: u64, public: u64| {
+            json!([
+                {"Name":"Domain","Enabled":domain},
+                {"Name":"Private","Enabled":private},
+                {"Name":"Public","Enabled":public},
+            ])
+        };
+        let active = json!({"displayName":"Example Firewall","productState":266_256});
+        let inactive = json!({"displayName":"Example Firewall","productState":262_144});
+        let unread = "WMI query failed";
+        for (report, status, remediation) in [
+            (
+                json!({"profiles":profiles(1, 1, 1),"products":[]}),
+                Ok,
+                None,
+            ),
+            (
+                json!({"profiles":profiles(1, 0, 0),"products":[]}),
+                Detected,
+                Some("enable_firewall"),
+            ),
+            // Another firewall legitimately turns Windows Firewall off.
+            (
+                json!({"profiles":profiles(0, 0, 0),"products":[active]}),
+                Ok,
+                None,
+            ),
+            (
+                json!({"profiles":profiles(0, 0, 0),"products":[inactive]}),
+                Detected,
+                Some("enable_firewall"),
+            ),
+            // Neither source says anything.
+            (
+                json!({"profiles":null,"profiles_error":unread,"products":[]}),
+                Unknown,
+                None,
+            ),
+            (json!({"profiles":[],"products":[]}), Unknown, None),
+            // 2 is "not configured": unknown for that profile, never "off".
+            (
+                json!({"profiles":profiles(1, 1, 2),"products":[]}),
+                Unknown,
+                None,
+            ),
+            (
+                json!({"profiles":profiles(1, 0, 2),"products":[]}),
+                Detected,
+                Some("enable_firewall"),
+            ),
+            // One readable source can still settle the verdict.
+            (
+                json!({"profiles":null,"profiles_error":unread,"products":[active]}),
+                Ok,
+                None,
+            ),
+            (
+                json!({"profiles":null,"profiles_error":unread,"products":[inactive]}),
+                Unknown,
+                None,
+            ),
+            (
+                json!({"profiles":profiles(1, 1, 1),"products":null,"products_error":unread}),
+                Ok,
+                None,
+            ),
+            // Without the product list nothing rules out another firewall.
+            (
+                json!({"profiles":profiles(0, 1, 1),"products":null,"products_error":unread}),
+                Unknown,
+                None,
+            ),
+            // A partial profile list cannot certify the missing profile.
+            (
+                json!({"profiles":[{"Name":"Domain","Enabled":1},{"Name":"Private","Enabled":1}],"products":[]}),
+                Unknown,
+                None,
+            ),
+            (
+                json!({"profiles":[{"Name":"Public","Enabled":0}],"products":[]}),
+                Detected,
+                Some("enable_firewall"),
+            ),
+            (json!({}), Unknown, None),
+            // Stored scans hold the bare Security Center product rows.
+            (json!([active]), Ok, None),
+            (json!([inactive]), Detected, Some("enable_firewall")),
+            (json!([inactive, active]), Ok, None),
+            (json!([{"displayName":"Example Firewall"}]), Unknown, None),
+            (json!([]), Unknown, None),
+        ] {
+            let rows = HashMap::from([(
+                "firewall_status".to_owned(),
+                evidence_row(&report.to_string()),
+            )]);
+            let issue = issue_for(&rows, "firewall_disabled");
+            assert_eq!(issue.status, status, "{report}");
+            assert_eq!(
+                issue.remediation.as_ref().map(|r| r.id.as_str()),
+                remediation,
+                "{report}"
+            );
+            // The rule reports exactly what the decision function decides.
+            let decided = match det::firewall_verdict(&report) {
+                det::FirewallVerdict::Protected => Ok,
+                det::FirewallVerdict::Off(_) => Detected,
+                det::FirewallVerdict::Unknown => Unknown,
+            };
+            assert_eq!(decided, status, "{report}");
+        }
+    }
+
+    #[test]
+    fn firewall_detection_names_the_profiles_that_are_off() {
+        use serde_json::json;
+        let describe = |report: serde_json::Value| {
+            let rows = HashMap::from([(
+                "firewall_status".to_owned(),
+                evidence_row(&report.to_string()),
+            )]);
+            issue_for(&rows, "firewall_disabled").description
+        };
+        let description = describe(json!({
+            "profiles":[
+                {"Name":"Domain","Enabled":1},
+                {"Name":"Private","Enabled":0},
+                {"Name":"Public","Enabled":0},
+            ],
+            "products":[],
+        }));
+        assert!(description.contains("Private") && description.contains("Public"));
+        assert!(!description.contains("Domain"), "{description}");
+        let description = describe(json!({
+            "profiles":[{"Name":"Public","Enabled":0}],
+            "products":[{"displayName":"Example Firewall","productState":262_144}],
+        }));
+        assert!(description.contains("Public") && description.contains("Example Firewall"));
+        // An unread source is the stated reason for an open verdict.
+        let description = describe(json!({
+            "profiles":null,
+            "profiles_error":"profile query failed",
+            "products":[],
+        }));
+        assert!(
+            description.contains("profile query failed"),
+            "{description}"
+        );
+        let description = describe(json!({
+            "profiles":[{"Name":"Public","Enabled":0}],
+            "products":null,
+            "products_error":"product query failed",
+        }));
+        assert!(
+            description.contains("product query failed"),
+            "{description}"
+        );
+    }
+
+    #[test]
+    fn inbox_drivers_and_driverless_rows_do_not_block_a_clean_driver_verdict() {
+        use IssueStatus::{Detected, Ok, Unknown};
+        use serde_json::json;
+        let driver = |class: serde_json::Value, provider: &str, date: &str| {
+            json!({
+                "DeviceName":"Example device",
+                "DeviceClass":class,
+                "DriverProviderName":provider,
+                "DriverVersion":"1.2.3.4",
+                "DriverDate":date,
+                "IsSigned":true,
+            })
+        };
+        // Windows stamps every inbox driver with 2006-06-21.
+        let inbox_date = "20060621000000.******+***";
+        let inbox_display = driver(json!("DISPLAY"), "Microsoft", inbox_date);
+        let inbox_net = driver(json!("NET"), "Microsoft", inbox_date);
+        let inbox_unclassed = driver(json!(null), "Microsoft", inbox_date);
+        let vendor_old = driver(json!("NET"), "Example Corp", "20150310000000.******+***");
+        let vendor_new = driver(
+            json!("DISPLAY"),
+            "Example Corp",
+            "20250310000000.******+***",
+        );
+        let unclassed_old = driver(json!(null), "Example Corp", "20150310000000.******+***");
+        let unclassed_new = driver(json!(null), "Example Corp", "20250310000000.******+***");
+        // A device without an installed driver has nothing to sign or date.
+        let driverless = json!({
+            "DeviceName":"Example software device",
+            "DeviceClass":null,
+            "DriverProviderName":null,
+            "DriverVersion":null,
+            "DriverDate":null,
+            "IsSigned":null,
+        });
+        let mut unverified_signature = driver(json!("USB"), "Example Corp", inbox_date);
+        unverified_signature["IsSigned"] = json!(null);
+        for (drivers, outdated, unsigned) in [
+            (json!([vendor_new, driverless]), Ok, Ok),
+            (
+                json!([inbox_display, inbox_net, inbox_unclassed, driverless]),
+                Ok,
+                Ok,
+            ),
+            (json!([inbox_display, vendor_new, driverless]), Ok, Ok),
+            (json!([inbox_display, vendor_old, driverless]), Detected, Ok),
+            // An old driver without a class could be a display or network
+            // driver.
+            (json!([vendor_new, unclassed_old]), Unknown, Ok),
+            (json!([vendor_new, unclassed_new]), Ok, Ok),
+            (json!([vendor_new, unverified_signature]), Ok, Unknown),
+            // Nothing in the list was measured.
+            (json!([driverless]), Unknown, Unknown),
+            (json!([{}]), Unknown, Unknown),
+            (json!(["Example device"]), Unknown, Unknown),
+            (json!([]), Unknown, Unknown),
+        ] {
+            let rows = HashMap::from([("drivers_list".into(), evidence_row(&drivers.to_string()))]);
+            assert_eq!(
+                issue_for(&rows, "outdated_drivers").status,
+                outdated,
+                "outdated {drivers}"
+            );
+            assert_eq!(
+                issue_for(&rows, "unsigned_drivers").status,
+                unsigned,
+                "unsigned {drivers}"
+            );
+        }
     }
 }

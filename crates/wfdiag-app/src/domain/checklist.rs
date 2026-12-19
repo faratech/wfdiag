@@ -161,6 +161,17 @@ impl Check {
     }
 }
 
+/// Identifies one review on screen. A second review of the same list is a
+/// different review. It answers nothing and authorizes nothing.
+#[derive(Debug, Clone)]
+pub struct ReviewMark(Approval);
+
+impl PartialEq for ReviewMark {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.0, &other.0.0)
+    }
+}
+
 /// What was actually disclosed. The service revalidates it at execution.
 #[derive(Debug, Clone)]
 pub struct Review {
@@ -193,6 +204,11 @@ impl Review {
     #[must_use]
     pub fn code(&self) -> &str {
         &self.code
+    }
+    /// Which review this is, for a host that needs to notice a new one.
+    #[must_use]
+    pub fn mark(&self) -> ReviewMark {
+        ReviewMark(self.approval.clone())
     }
     /// Exactly the same IDs and permission states used by the runner.
     #[must_use]
@@ -252,6 +268,18 @@ impl Checklist {
     #[must_use]
     pub fn draft(&self) -> &str {
         &self.draft
+    }
+    /// The review on screen, if any.
+    #[must_use]
+    pub fn review_mark(&self) -> Option<ReviewMark> {
+        self.review.as_ref().map(Review::mark)
+    }
+    /// Whether a review is on screen that was not the one at `before`. A
+    /// command that replaces an open review opens one just as much as a
+    /// command that finds none open.
+    #[must_use]
+    pub fn review_opened_since(&self, before: Option<&ReviewMark>) -> bool {
+        self.review_mark().is_some_and(|now| before != Some(&now))
     }
     /// The builder can only display checked boxes for a wholly valid draft.
     #[must_use]
@@ -345,6 +373,25 @@ impl Checklist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_that_replaces_an_open_one_counts_as_opened() {
+        let mut list = Checklist::default();
+        assert!(!list.review_opened_since(None));
+        list.edit("WFDIAG/1 os_info");
+        list.preview(&[], false, true).unwrap();
+        let first = list.review_mark();
+        assert!(list.review_opened_since(None), "none was open before");
+        assert!(
+            !list.review_opened_since(first.as_ref()),
+            "the same review is still the one on screen"
+        );
+        // The same list reviewed again is a new review to answer.
+        list.preview(&[], false, true).unwrap();
+        assert!(list.review_opened_since(first.as_ref()));
+        list.review = None;
+        assert!(!list.review_opened_since(first.as_ref()), "closed");
+    }
     #[test]
     fn only_the_versioned_closed_grammar_is_accepted() {
         for invalid in [

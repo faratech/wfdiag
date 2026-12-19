@@ -67,9 +67,21 @@ AppService::start(config: AppConfig, ports: AppPorts) -> Result<(Self, AppEventR
         .dispatch(AppCommand) -> DispatchOutcome   // never blocks
         .take_snapshot_changes() -> SnapshotChanges // rendering domains to redraw; the rendering host acks here
         .drain() -> Vec<AppEvent>            // only reader of workers, only writer of the snapshot
+        .exit_flush() -> ExitFlush           // Send + Sync: waits for queued History writes
         .shutdown(budget: Duration) -> ShutdownReport
 ```
 
+* **Teardown always runs.** `shutdown` joins the History worker, so every save, session
+  update and deletion already requested is on disk when it returns. Dropping the service
+  without calling it runs the same teardown with `AppConfig::shutdown_budget`. The shell
+  closes for real through one function, `close_for_real` (title-bar close, tray Exit, the
+  hand-off to an elevated copy): it hides the window, stops the engine, then closes. A
+  `WM_CLOSE` is handed to the shell only while an engine runs, and a second one while the
+  first is pending goes through, so the window can always be closed. `WM_ENDSESSION` runs
+  `ExitFlush`. A closing copy still holds the single-instance lock while its engine stops,
+  so it announces that (`instance::announce_closing`) and a launch in that time waits for
+  the lock and takes over instead of exiting with no window.
+  `scripts/test-reactor-exit.ps1` asserts both in the real app.
 * **Single-threaded and host-owned**: `dispatch`/`drain` take `&mut self`. Workers wake the
   host through the callback installed with `AppEventReceiver::set_wake_handler`.
 * **All staleness lives in `drain`**, compared against the newtypes in `ids` (`Epoch`,
@@ -173,7 +185,8 @@ python3 scripts/bump-version.py 2.5.9 [--dry-run]
 Windows-only (PowerShell, real hardware):
 `scripts/validate-reactor.ps1 -Suite startup|live-system|about|flows|roadmap|visual|x64|readiness|gates|all`
 (reports land in `validation-reports/`), `capture-reactor-baselines.ps1`,
-`capture-reactor-variants.ps1`, and the focused `test-reactor-*.ps1` suites.
+`capture-reactor-variants.ps1`, and the focused `test-reactor-*.ps1` suites. `startup` also
+runs the exit gate (`test-reactor-exit.ps1`: closing the window must stop the engine).
 
 ## CI
 
@@ -290,7 +303,13 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   requests — they never execute (with `assistant_may_run_safe_fixes` on, the facade runs a
   staged `AutoSafe` action through the automation path above; the tool itself still only asks). The loop is bounded: `MAX_TOOL_ITERATIONS = 4`,
   `MAX_TOOL_CALLS_PER_TURN = 8`, `TOOL_TIMEOUT_SECS = 45`, `TOOL_CONCURRENCY = 3`,
-  `TURN_TIMEOUT_SECS = 180`, then a forced final answer. Chat-triggered scans are never
+  `TURN_TIMEOUT_SECS = 180`, then a forced final answer. No tool runs in the last
+  `FINAL_ANSWER_RESERVE_SECS = 45` of a turn, and each tool gets the lesser of its timeout
+  and the tool time left. A tool call that times out or is cancelled revokes its check's
+  permit. `run_diagnostic` offers only checks that normally answer in seconds
+  (`deadlines::is_interactive`), never the long-running tools. A turn's context is planned
+  from the real system text and tool schema (`plan_tool_context`): neither is ever cut,
+  and a window that cannot hold them is refused. Chat-triggered scans are never
   written into the scan session.
 * **One grounding sanitizer.** `crates/wfdiag-native-ai-chat/src/grounding.rs` is the single
   untrusted-input → search-query boundary: every *machine-derived* query is reduced through
@@ -303,6 +322,11 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   canonicalization against junction/symlink replacement). `crates/wfdiag-native-export/src/external.rs` resolves a
   typed `ExportExternalAction` to one trusted HTTPS URL — a URL string never crosses the UI
   boundary.
+* **An unreadable `settings.json` assumes nothing.** A byte-order mark is accepted. If the
+  document still cannot be parsed, `settings_when_unreadable` applies until the user saves
+  Settings: nothing is added to History, the assistant is off, and the limit is the
+  largest one, so History is never trimmed on a guess. A report can be exported into the
+  app's own data folder only under a report filename, so it cannot replace that file.
 * **API keys never land in `settings.json`.** Every key field in `AppSettings` is
   `#[serde(skip)]` (never read from or written to the file); the `*_api_key_set` booleans
   are `skip_deserializing`, so a hand-edited file cannot claim a key exists. Storage is
@@ -344,7 +368,7 @@ transports live in `crates/wfdiag-native-ai-chat/src/providers/` (plus the share
 | `aion_instruct` | standalone developer preview in validation builds only | package identity | no | yes | 12,000 |
 | `phi_silica` | Windows AI (Store build, model reported by Windows) | package identity | no | yes | 2,500 or 12,000 measured |
 | `foundry_local` | local server | none | no | yes | 12,000 |
-| `ollama` | local server | none | yes | yes | 12,000 |
+| `ollama` | local server | none | yes, but not used at this budget (see below) | yes | 12,000 |
 | `custom_openai` | any `/v1/chat/completions` server | optional key | yes | yes | 24,000 |
 | `chatgpt` | cloud via public Responses API | native browser sign-in; current-user DPAPI | yes | yes | 48,000 |
 | `codex_cli` | cloud via installed Codex CLI | CLI-owned sign-in | no | no | 24,000 |
@@ -353,6 +377,14 @@ transports live in `crates/wfdiag-native-ai-chat/src/providers/` (plus the share
 | `anthropic` | cloud (native Messages API) | API key | yes | yes | 48,000 |
 | `gemini` | cloud (native generateContent) | API key | yes | yes | 48,000 |
 | `deepseek` | cloud (OpenAI-compatible) | API key | yes | yes | 48,000 |
+
+Tools are offered only when the window leaves room to use them. After the instructions, the
+ten tool schemas and the reserve for the answer, a turn needs `MIN_TOOL_TURN_ROOM_CHARS =
+4,000` for the question, history and results (`engine::tool_turn_fits`, applied per turn in
+`runtime::turn_caps`). Ollama's 12,000 leaves about 1,000, so an Ollama turn runs without
+tools and answers from the scan evidence in its prompt, like Foundry Local. The owner chose
+this on 2026-12-19 over a larger Ollama budget: Ollama's default context would silently cut
+a longer prompt from the top. The rule follows the window, not the provider name.
 
 Auto routing is local-first — `AUTO_FALLBACK_ORDER` in `crates/wfdiag-native-ai-provider/src/fallback.rs`:
 Windows AI → Foundry → Ollama → ChatGPT → custom → Codex CLI → Claude Code → OpenAI → Anthropic → Gemini →
@@ -364,6 +396,13 @@ with explicit `#[serde(rename)]` (plus `alias = "open_a_i"` for old settings fil
 `rename_all = "snake_case"` would emit `"open_a_i"` for OpenAI, a real bug fixed in 2.5.0.
 
 Gotchas encoded in the clients — do not relearn these:
+
+* **No HTTP client keeps idle connections.** Every AI worker runs its runtime only while it
+  handles one command, and a kept-alive connection is driven by the runtime that opened
+  it. A request from another worker that was handed such a connection hung until its
+  timeout. Build long-lived clients from `wfdiag_native_ai_provider::http_client_builder()`.
+  For the same reason, work that must finish whatever happens to its request (ChatGPT
+  token renewal) runs on its own always-running runtime, never `tokio::spawn` on a worker.
 
 * **Anthropic**: `max_tokens` is REQUIRED; never send `temperature`; branch on
   `stop_reason == "refusal"` *before* reading content. Default model constant

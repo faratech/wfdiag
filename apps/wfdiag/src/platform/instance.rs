@@ -40,14 +40,15 @@ static ACTIVATION_EVENT: OnceLock<EventHandle> = OnceLock::new();
 static ACTIVATION_PENDING: AtomicBool = AtomicBool::new(false);
 static ACTIVATION_WAIT_REGISTERED: AtomicBool = AtomicBool::new(false);
 
-/// Keep the primary's named-mutex handle alive for the process lifetime.
-/// Secondary probes close their temporary handle immediately, which is also
-/// what lets an accepted elevated relaunch observe the old process exiting.
-struct MutexHandle(HANDLE);
-unsafe impl Send for MutexHandle {}
-unsafe impl Sync for MutexHandle {}
+/// A named-object handle this process owns and closes when dropped. It keeps
+/// the primary's named mutex alive for the process lifetime. Secondary probes
+/// close their temporary handle immediately, which is also what lets an
+/// accepted elevated relaunch observe the old process exiting.
+struct OwnedHandle(HANDLE);
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
 
-impl Drop for MutexHandle {
+impl Drop for OwnedHandle {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseHandle(self.0);
@@ -55,7 +56,24 @@ impl Drop for MutexHandle {
     }
 }
 
-static INSTANCE_MUTEX: OnceLock<MutexHandle> = OnceLock::new();
+static INSTANCE_MUTEX: OnceLock<OwnedHandle> = OnceLock::new();
+
+/// Exists only while this copy is closing for real: its window is gone and
+/// it is finishing its saves. See [`announce_closing`].
+static CLOSING_EVENT: std::sync::Mutex<Option<OwnedHandle>> = std::sync::Mutex::new(None);
+
+/// How long a new launch waits for a closing copy to let go of the lock.
+/// Longer than the engine's worst-case teardown (checked in `app::consts`).
+pub const CLOSING_HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How often a waiting launch looks again.
+const HANDOFF_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Looks a waiting launch still takes once the closing announcement is gone
+/// while the lock is held. A process that is exiting lets go of the two a
+/// moment apart; a copy whose close was refused lets go of the announcement
+/// only. Half a second tells them apart.
+const POLLS_AFTER_WITHDRAWAL: u32 = 10;
 
 /// Process-local identity of the Reactor-owned top-level window. HWND values
 /// are process-local opaque handles, so an integer atomic is sufficient for
@@ -95,21 +113,166 @@ pub enum SingleInstanceDecision {
 pub fn acquire(identifier: &str) -> SingleInstanceDecision {
     match try_claim_mutex(identifier) {
         MutexClaim::Occupied => {
+            // A copy that is closing has no window left to bring forward.
+            // Asking it would end this launch with nothing on screen, so
+            // wait for it to finish and take its place.
+            if primary_is_closing(identifier) {
+                return take_over_from_closing(identifier);
+            }
             signal_primary(identifier);
             SingleInstanceDecision::Secondary
         }
         MutexClaim::Acquired => initialize_primary(identifier),
-        // #188: an indeterminate mutex result is NOT ownership, but it is also
-        // not evidence that another instance exists. Treating it as
-        // "secondary" made the app silently unlaunchable — no window, no
-        // message, exit code 0. Run as primary and let `main` say so; the
-        // failure mode is at worst a duplicate window, never a dead launch.
-        MutexClaim::Failed(reason) => match initialize_primary(identifier) {
-            SingleInstanceDecision::Primary(watch) => {
-                SingleInstanceDecision::PrimaryWithoutLock { watch, reason }
+        MutexClaim::Failed(reason) => primary_without_lock(identifier, reason),
+    }
+}
+
+/// #188: an indeterminate mutex result is NOT ownership, but it is also not
+/// evidence that another instance exists. Treating it as "secondary" made the
+/// app silently unlaunchable — no window, no message, exit code 0. Run as
+/// primary and let `main` say so; the failure mode is at worst a duplicate
+/// window, never a dead launch.
+fn primary_without_lock(identifier: &str, reason: String) -> SingleInstanceDecision {
+    match initialize_primary(identifier) {
+        SingleInstanceDecision::Primary(watch) => {
+            SingleInstanceDecision::PrimaryWithoutLock { watch, reason }
+        }
+        other => other,
+    }
+}
+
+fn closing_event_name(identifier: &str) -> Vec<u16> {
+    wide(&format!("Local\\{identifier}-closing"))
+}
+
+/// Tell later launches that this copy is closing: its window is hidden and
+/// it only has to stop its engine. Until it exits it still holds the
+/// single-instance lock, and a launch in that time would otherwise ask a
+/// window that is never coming back to show itself, and exit.
+///
+/// If Windows refuses the object nothing is announced, and such a launch
+/// behaves as it did before: it asks this copy to come forward and exits.
+pub fn announce_closing(identifier: &str) {
+    let Ok(security) = NamedObjectSecurity::for_interactive_session() else {
+        return;
+    };
+    let name = closing_event_name(identifier);
+    // SAFETY: the name and security descriptor are valid for the call. The
+    // handle is owned by `CLOSING_EVENT` and closed when it is withdrawn or
+    // the process exits.
+    if let Ok(handle) = unsafe {
+        CreateEventW(
+            Some(&security.attributes),
+            true,
+            true,
+            PCWSTR(name.as_ptr()),
+        )
+    } {
+        *CLOSING_EVENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(OwnedHandle(handle));
+    }
+}
+
+/// The close was refused, so this copy stays: later launches go back to
+/// asking it to come forward.
+pub fn withdraw_closing() {
+    CLOSING_EVENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+}
+
+fn primary_is_closing(identifier: &str) -> bool {
+    let name = closing_event_name(identifier);
+    // SAFETY: the name is a valid NUL-terminated string; the probe handle is
+    // closed at once so it cannot keep the object alive.
+    match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
+        Ok(handle) => {
+            unsafe {
+                let _ = CloseHandle(handle);
             }
-            other => other,
-        },
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// What a launch that found a closing copy does at one look.
+#[derive(Debug, PartialEq, Eq)]
+enum HandoffStep {
+    /// The lock is still held: look again shortly.
+    Wait,
+    /// The copy holding the lock is a running one again, or another launch
+    /// took over first. Ask it to come forward and exit.
+    AskRunningCopy,
+    /// The closing copy outlasted the whole wait.
+    GiveUp,
+}
+
+/// A launch's wait for a closing copy, one look at a time.
+#[derive(Debug, Default)]
+struct Handoff {
+    /// Looks in a row at a lock that is held with no announcement beside it.
+    withdrawn: u32,
+}
+
+impl Handoff {
+    /// The decision for one look at a lock that is still held.
+    fn look(&mut self, closing: bool, timed_out: bool) -> HandoffStep {
+        if closing {
+            self.withdrawn = 0;
+            return if timed_out {
+                HandoffStep::GiveUp
+            } else {
+                HandoffStep::Wait
+            };
+        }
+        self.withdrawn += 1;
+        if self.withdrawn >= POLLS_AFTER_WITHDRAWAL {
+            HandoffStep::AskRunningCopy
+        } else {
+            HandoffStep::Wait
+        }
+    }
+}
+
+/// Wait for a closing copy to let go of the lock and become the primary in
+/// its place.
+///
+/// The wait ends early when the announcement goes away while the lock stays
+/// held: the close was refused, or another launch that was also waiting took
+/// over. That copy has a window, so it is asked to come forward as usual.
+fn take_over_from_closing(identifier: &str) -> SingleInstanceDecision {
+    let deadline = std::time::Instant::now() + CLOSING_HANDOFF_WAIT;
+    let mut handoff = Handoff::default();
+    loop {
+        match try_claim_mutex(identifier) {
+            MutexClaim::Acquired => return initialize_primary(identifier),
+            MutexClaim::Failed(reason) => return primary_without_lock(identifier, reason),
+            MutexClaim::Occupied => {}
+        }
+        let closing = primary_is_closing(identifier);
+        match handoff.look(closing, std::time::Instant::now() >= deadline) {
+            HandoffStep::Wait => std::thread::sleep(HANDOFF_POLL),
+            HandoffStep::AskRunningCopy => {
+                signal_primary(identifier);
+                return SingleInstanceDecision::Secondary;
+            }
+            HandoffStep::GiveUp => {
+                // Like #189: ending here with no output would leave the user
+                // with no window and no reason.
+                super::crash::show_startup_warning(&format!(
+                    "WindowsForum Diagnostics is still closing.\n\n\
+                     The copy that was closed has not finished after {} seconds, so this \
+                     one is not starting, to avoid running two at once.\n\n\
+                     Wait a moment and start WindowsForum Diagnostics again. If this keeps \
+                     happening, end wfdiag.exe in Task Manager first.",
+                    CLOSING_HANDOFF_WAIT.as_secs()
+                ));
+                return SingleInstanceDecision::Secondary;
+            }
+        }
     }
 }
 
@@ -200,7 +363,7 @@ fn try_claim_mutex(identifier: &str) -> MutexClaim {
         }
         MutexClaim::Occupied
     } else {
-        if let Err(extra) = INSTANCE_MUTEX.set(MutexHandle(handle)) {
+        if let Err(extra) = INSTANCE_MUTEX.set(OwnedHandle(handle)) {
             drop(extra);
         }
         MutexClaim::Acquired
@@ -697,6 +860,34 @@ fn wide(value: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A launch that found a closing copy keeps waiting while that copy says
+    /// it is closing, and stops as soon as the copy holding the lock is one
+    /// with a window again.
+    #[test]
+    fn a_waiting_launch_stops_when_the_copy_it_waits_for_is_running_again() {
+        // Still closing: wait, until the whole wait is used up.
+        let mut handoff = Handoff::default();
+        assert_eq!(handoff.look(true, false), HandoffStep::Wait);
+        assert_eq!(handoff.look(true, true), HandoffStep::GiveUp);
+
+        // The announcement has gone. A process that is exiting drops the
+        // lock a moment later, so the next few looks are not a timeout,
+        // even past the deadline.
+        let mut handoff = Handoff::default();
+        for _ in 1..POLLS_AFTER_WITHDRAWAL {
+            assert_eq!(handoff.look(false, true), HandoffStep::Wait);
+        }
+        // Seen again in between: the count starts over.
+        assert_eq!(handoff.look(true, false), HandoffStep::Wait);
+        for _ in 1..POLLS_AFTER_WITHDRAWAL {
+            assert_eq!(handoff.look(false, false), HandoffStep::Wait);
+        }
+        // The lock is still held after that many looks in a row: a refused
+        // close, or another waiting launch that took over. Either has a
+        // window to bring forward.
+        assert_eq!(handoff.look(false, false), HandoffStep::AskRunningCopy);
+    }
 
     #[test]
     fn named_object_strings_are_nul_terminated_without_losing_unicode() {

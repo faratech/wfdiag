@@ -15,7 +15,7 @@ sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["json", "form", "native-tls", "stream"] }
-tokio = { workspace = true, features = ["rt", "sync", "time", "net", "io-util", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 tokio-util.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

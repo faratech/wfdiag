@@ -117,6 +117,16 @@ jobs:
             -OutputDirectory "validation-reports\live-system" `
             -HoldSeconds 2
 
+      - name: Exit validation
+        id: exit
+        continue-on-error: true
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass `
+            -File scripts/test-reactor-exit.ps1 `
+            -Executable $env:EXE `
+            -OutputDirectory "validation-reports\exit"
+
       - name: Chat flow validation
         id: chat
         if: ${{ inputs.run-ui-suites && inputs.run-live-providers }}
@@ -185,6 +195,7 @@ jobs:
           ROADMAP: ${{ steps.roadmap.outcome }}
           HERMETIC: ${{ steps.hermetic.outcome }}
           SYSTEM_CHECK: ${{ steps.system.outcome }}
+          EXIT_CHECK: ${{ steps.exit.outcome }}
           CHAT: ${{ steps.chat.outcome }}
           REPORT: ${{ steps.report.outcome }}
           REMEDIATION: ${{ steps.remediation.outcome }}
@@ -192,6 +203,7 @@ jobs:
           $required = [ordered]@{
             engine = $env:ENGINE; build = $env:BUILD; probe = $env:PROBE
             hermetic = $env:HERMETIC; liveSystem = $env:SYSTEM_CHECK
+            exit = $env:EXIT_CHECK
           }
           $optional = [ordered]@{
             roadmap = $env:ROADMAP

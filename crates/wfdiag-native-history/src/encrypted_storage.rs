@@ -311,42 +311,65 @@ impl EncryptedStorage {
         self.delete_inner(filename)
     }
 
-    /// Remove staging copies (`<name>.enc.<pid>.<n>.tmp`, see
-    /// `wfdiag_native_core::fs_atomic`) that an interrupted write left in the
-    /// store. They hold encrypted scan data that no listing can see.
-    /// Returns how many could not be removed.
-    pub(crate) fn remove_staging_files(&self) -> usize {
+    /// Which stored name a staging copy belongs to. Staging copies are named
+    /// `<name>.enc.<pid>.<n>.tmp` (see `wfdiag_native_core::fs_atomic`).
+    fn staging_owner(name: &str) -> Option<&str> {
+        let rest = name.strip_suffix(".tmp")?;
+        // <stem>.enc.<pid>.<attempt>
+        let mut parts = rest.rsplitn(3, '.');
+        let digits = |part: Option<&str>| {
+            part.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if !digits(parts.next()) || !digits(parts.next()) {
+            return None;
+        }
+        parts
+            .next()?
+            .strip_suffix(".enc")
+            .filter(|stem| !stem.is_empty())
+    }
+
+    /// Remove staging copies that an interrupted write left in the store.
+    /// They hold encrypted scan data that no listing can see. `wanted`
+    /// chooses among them by owner and age. Returns how many could not be
+    /// removed.
+    fn remove_staging(&self, wanted: impl Fn(&str, &fs::Metadata) -> bool) -> usize {
         let Ok(entries) = fs::read_dir(&self.storage_path) else {
             return 0;
         };
         let mut failed = 0;
         for entry in entries.filter_map(std::result::Result::ok) {
             let name = entry.file_name();
-            let Some(name) = name.to_str() else {
+            let Some(owner) = name.to_str().and_then(Self::staging_owner) else {
                 continue;
             };
-            let staging = name.strip_suffix(".tmp").is_some_and(|rest| {
-                // <stem>.enc.<pid>.<attempt>
-                let mut parts = rest.rsplitn(3, '.');
-                let attempt = parts.next();
-                let pid = parts.next();
-                let stem = parts.next();
-                attempt.is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
-                    && pid.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                    && stem.is_some_and(|s| {
-                        let path = std::path::Path::new(s);
-                        path.extension().is_some_and(|ext| ext == "enc")
-                            && path.file_stem().is_some_and(|stem| !stem.is_empty())
-                    })
-            });
-            if staging
-                && entry.file_type().is_ok_and(|kind| kind.is_file())
-                && fs::remove_file(entry.path()).is_err()
-            {
+            // `DirEntry::metadata` does not follow links.
+            let Ok(info) = entry.metadata() else {
+                continue;
+            };
+            if info.is_file() && wanted(owner, &info) && fs::remove_file(entry.path()).is_err() {
                 failed += 1;
             }
         }
         failed
+    }
+
+    /// Every staging copy, for Clear History.
+    pub(crate) fn remove_staging_files(&self) -> usize {
+        self.remove_staging(|_, _| true)
+    }
+
+    /// Staging copies no write can still be using. A write stages and
+    /// renames within moments, so anything older belongs to a run that was
+    /// killed. Run when the store opens.
+    pub(crate) fn remove_abandoned_staging_files(&self, older_than: std::time::Duration) -> usize {
+        let now = std::time::SystemTime::now();
+        self.remove_staging(|_, info| {
+            info.modified()
+                .ok()
+                .and_then(|written| now.duration_since(written).ok())
+                .is_some_and(|age| age >= older_than)
+        })
     }
 
     /// Clear History removes every `*.enc` file in the store, including a
@@ -368,13 +391,36 @@ impl EncryptedStorage {
         self.delete_inner(stem)
     }
 
+    /// Remove one stored name and any staging copy of it. Writes are
+    /// serialized by the History worker, so no write of this name is under
+    /// way.
+    ///
+    /// The staging copies go first. If one cannot be removed the record is
+    /// still there, so "could not delete" is true and the caller's rollback
+    /// of its index describes what is on disk.
     fn delete_inner(&self, filename: &str) -> Result<()> {
-        let file_path = self.storage_path.join(format!("{filename}.enc"));
-        if file_path.exists() {
-            fs::remove_file(file_path)
-                .map_err(|error| anyhow!("Failed to delete encrypted file: {error}"))?;
+        if self.remove_staging(|owner, _| owner == filename) > 0 {
+            return Err(anyhow!("Failed to delete a staging copy of the file"));
         }
-        Ok(())
+        let file_path = self.storage_path.join(format!("{filename}.enc"));
+        // Look at the entry itself: `exists` follows links, so a link whose
+        // target is gone would be reported absent and never removed.
+        let kind = match fs::symlink_metadata(&file_path) {
+            Ok(info) => info.file_type(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(anyhow!("Failed to delete encrypted file: {error}")),
+        };
+        let removed = if kind.is_symlink() {
+            // A link to a folder is removed as a folder on Windows.
+            fs::remove_file(&file_path).or_else(|_| fs::remove_dir(&file_path))
+        } else if kind.is_dir() {
+            // The store never creates folders. One with a scan's name is
+            // not a scan: listings skip it and nothing here removes it.
+            Ok(())
+        } else {
+            fs::remove_file(&file_path)
+        };
+        removed.map_err(|error| anyhow!("Failed to delete encrypted file: {error}"))
     }
 
     /// Enumerate stored payload IDs in deterministic lexical order.
@@ -390,9 +436,15 @@ impl EncryptedStorage {
             .map_err(|error| anyhow!("Failed to read storage directory: {error}"))?;
         let mut files = Vec::new();
         for entry in entries {
-            let path = entry
-                .map_err(|error| anyhow!("Failed to read directory entry: {error}"))?
-                .path();
+            let entry =
+                entry.map_err(|error| anyhow!("Failed to read directory entry: {error}"))?;
+            // A real folder is never a stored payload, whatever its name. A
+            // link is listed even when its target is gone, so it can be
+            // counted as unreadable and removed.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
             if path.extension().is_some_and(|extension| extension == "enc")
                 && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
             {

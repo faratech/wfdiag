@@ -30,6 +30,15 @@ use wfdiag_app::AppCommand;
 use wfdiag_native_diagnostics::ScanKind;
 use windows_reactor::*;
 
+/// Who takes this copy's place once it has closed for real.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Successor {
+    /// Nobody yet: whichever copy is launched next.
+    NextLaunch,
+    /// The elevated copy this one just started, already waiting for the lock.
+    ElevatedCopy,
+}
+
 impl WfdiagShell {
     /// Drain everything the coalesced native wake stands for.
     ///
@@ -53,6 +62,9 @@ impl WfdiagShell {
         let tray_command = window::take_tray_command();
         if tray_command != window::TRAY_COMMAND_NONE {
             messages.push(Message::Native(NativeMsg::TrayCommand(tray_command)));
+        }
+        if window::take_close_request() {
+            messages.push(Message::Native(NativeMsg::CloseRequested));
         }
         // The save picker runs on its own STA thread (#140) and answers
         // through the same coalesced wake every other producer uses. Drain
@@ -785,28 +797,78 @@ impl WfdiagShell {
                 self.begin_diagnostic_scan(ScanKind::Quick);
             }
             window::TRAY_COMMAND_EXIT => {
-                // Close for real, not to tray. The engine is stopped in the
-                // same order a normal shutdown uses.
-                self.begin_engine_shutdown();
-                window::request_forced_close();
-                if !context.close_window() {
+                // Close for real, not to tray.
+                if !self.close_for_real(context, Successor::NextLaunch)
+                    && let Some(target) = instance::main_window_hwnd()
+                {
                     // Reactor declined the close (never seen in practice).
-                    // Disarm the forced close so the next ordinary title-bar
-                    // close still honours close-to-tray (#197), and drop the
-                    // tray icon.
-                    window::cancel_forced_close();
-                    if let Some(target) = instance::main_window_hwnd() {
-                        window::remove_tray_icon(target);
-                    }
+                    // The engine is gone, so the tray menu has nothing left
+                    // to drive: drop the icon.
+                    window::remove_tray_icon(target);
                 }
             }
             _ => (),
         }
     }
 
+    /// The one way this window closes for real: the title-bar close, the
+    /// tray's Exit and the hand-off to an elevated copy all end here.
+    ///
+    /// The engine is stopped first, which waits for the History writes
+    /// already queued, and the window is hidden while that happens so a slow
+    /// worker never leaves a frozen window on screen. Returns `false` when
+    /// Reactor refused the close.
+    pub(crate) fn close_for_real(
+        &mut self,
+        context: &ComponentContext<Self>,
+        successor: Successor,
+    ) -> bool {
+        // From here until the process exits this copy has no window but
+        // still holds the single-instance lock. A launch in that time waits
+        // for it and takes over, instead of asking it to come forward. The
+        // announcement is made before the window is hidden, so a launch that
+        // comes after the window went can already see it.
+        //
+        // Not when an elevated copy is already waiting for the lock: an
+        // ordinary launch must not be invited to race it for the lock, and
+        // the user gets that copy's window either way.
+        if successor == Successor::NextLaunch {
+            instance::announce_closing(crate::app::consts::INSTANCE_ID);
+        }
+        let target = instance::main_window_hwnd();
+        if let Some(target) = target {
+            window::hide(target);
+        }
+        // Zero in a release build. The exit gate holds a validation build
+        // here to start another copy while this one is closing.
+        let hold = crate::fixtures::knobs::close_hold();
+        if !hold.is_zero() {
+            std::thread::sleep(hold);
+        }
+        self.begin_engine_shutdown();
+        window::request_forced_close();
+        if context.close_window() {
+            return true;
+        }
+        // Disarm the forced close so a later title-bar close still honours
+        // close-to-tray (#197), and let the next close ask again. With the
+        // engine stopped that close goes straight through.
+        instance::withdraw_closing();
+        window::cancel_forced_close();
+        window::abandon_close_request();
+        if let Some(target) = target {
+            window::restore(target);
+        }
+        self.shell.status = "This window could not close · close it again to exit".to_string();
+        false
+    }
+
     /// Stop the engine and reap its workers inside the shutdown budget.
     pub(crate) fn begin_engine_shutdown(&mut self) {
         let _ = self.dispatch(AppCommand::Shutdown);
+        // From here a close is the window's own again.
+        window::set_shell_closes(false);
+        window::set_exit_flush(None);
         if let Some(app) = self.app.take() {
             self.app_events = None;
             let report = app.shutdown(crate::app::consts::ENGINE_SHUTDOWN_BUDGET);

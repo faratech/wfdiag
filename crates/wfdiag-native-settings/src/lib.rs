@@ -205,6 +205,10 @@ impl Default for AppSettings {
     }
 }
 
+fn without_byte_order_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
 const fn default_max_concurrent() -> u32 {
     5
 }
@@ -820,7 +824,10 @@ impl SettingsService {
     /// entries. That preserves the shipping 2.5.8 probe behavior.
     pub fn load_nonsecret_settings(&self) -> Result<AppSettings, SettingsError> {
         let mut settings = match self.settings.load()? {
-            Some(bytes) => serde_json::from_slice(&bytes)
+            // Notepad and Windows PowerShell put a byte-order mark in front
+            // of UTF-8. JSON forbids it, and a hand-edited file that failed
+            // to parse would put every setting back to its default.
+            Some(bytes) => serde_json::from_slice(without_byte_order_mark(&bytes))
                 .map_err(|error| SettingsError::Serialization(error.to_string())),
             None => Ok(AppSettings::default()),
         }?;
@@ -1626,6 +1633,22 @@ mod tests {
                 "input: {raw:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_from_a_text_editor_does_not_make_settings_unreadable() {
+        let (service, settings_store, _) = service();
+        let mut document = b"\xEF\xBB\xBF".to_vec();
+        document.extend_from_slice(br#"{"historyLimit":500,"aiEnabled":false,"autoSave":false}"#);
+        *settings_store.0.lock().unwrap() = Some(document);
+        let loaded = service.load().unwrap();
+        assert_eq!(loaded.history_limit, 500);
+        assert!(!loaded.ai_enabled);
+        assert!(!loaded.auto_save);
+        // Anything else in front of the document is still an error, not a
+        // silent return to defaults.
+        *settings_store.0.lock().unwrap() = Some(b"\xEF\xBB{}".to_vec());
+        assert!(service.load().is_err());
     }
 
     #[test]

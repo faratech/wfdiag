@@ -155,3 +155,39 @@ fn the_startup_check_is_throttled_but_a_manual_check_is_not() {
     assert_eq!(harness.mocks.release_http.requests().len(), 1);
     harness.shutdown(Duration::from_secs(2));
 }
+
+/// The daily throttle counts checks that completed. One that failed (offline
+/// at start-up, a rate-limited answer) leaves the next start free to try.
+#[test]
+fn a_failed_check_does_not_use_up_the_days_check() {
+    let mocks = MockPorts::new();
+    mocks
+        .release_http
+        .set_response(Err("dns lookup failed".to_string()));
+    let mut harness = boot_with("update_failed_not_throttled", mocks);
+    assert!(matches!(check(&mut harness), UpdateOutcome::Failed(_)));
+    assert_eq!(
+        harness.mocks.update_throttle.last_run(),
+        None,
+        "a check that could not complete is not the day's check"
+    );
+    let outcome = harness.service.dispatch(AppCommand::CheckForUpdates {
+        reason: UpdateCheckReason::Startup,
+    });
+    assert!(
+        outcome.is_accepted(),
+        "the next passive check still runs: {outcome:?}"
+    );
+    harness.pump_for("the second check", |event| {
+        matches!(event, AppEvent::Update(UpdateEvent::Checked(_)))
+    });
+
+    // A completed check is recorded, whatever it found.
+    harness
+        .mocks
+        .release_http
+        .set_release("v0.0.1", "https://example.invalid/tag/v0.0.1");
+    assert_eq!(check(&mut harness), UpdateOutcome::UpToDate);
+    assert!(harness.mocks.update_throttle.last_run().is_some());
+    harness.shutdown(Duration::from_secs(2));
+}

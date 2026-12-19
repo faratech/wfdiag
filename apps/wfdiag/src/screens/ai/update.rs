@@ -850,7 +850,10 @@ impl AiScreen {
     fn on_report_event(&mut self, event: &ReportEvent, cx: &mut ScreenCx<'_>) {
         match event {
             ReportEvent::Started { provider } => {
-                self.report_text = Some(String::new());
+                // The body belongs to the snapshot, which was synced before
+                // this handler ran and already holds any text that arrived
+                // in the same batch. Clearing it here would hide a report
+                // that streamed in one batch until something else changed.
                 self.report_generating = true;
                 self.report_error = None;
                 cx.status(format!(

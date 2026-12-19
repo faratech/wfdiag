@@ -40,11 +40,19 @@ use super::cli_bridge;
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// The adapter spawns the agent CLI underneath during session/new.
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
-/// One prompt turn. Must stay STRICTLY below `ai_chat`'s whole-turn deadline
-/// (`TURN_TIMEOUT_SECS` = 180 s, which wraps everything including this) or the
-/// outer limit kills the turn first and its specific "prompt timed out"
-/// error — and the adapter cleanup it triggers — becomes unreachable.
+/// One adapter turn: start-up, session and prompt together. Must stay
+/// STRICTLY below `ai_chat`'s whole-turn deadline (`TURN_TIMEOUT_SECS` =
+/// 180 s, which wraps everything including this) or the outer limit kills
+/// the turn first and its specific "prompt timed out" error — and the
+/// adapter cleanup it triggers — becomes unreachable.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(170);
+
+/// What one step of an adapter turn may still use: its own limit, or what is
+/// left of the whole turn, whichever is less. The steps run one after
+/// another, so three independent limits would add up to well past the turn.
+fn step_budget(step: Duration, spent: Duration) -> Duration {
+    step.min(PROMPT_TIMEOUT.saturating_sub(spent))
+}
 /// Outer safety net around model discovery: must exceed the sum of the
 /// per-step budgets it wraps (INIT 60 + SESSION 30 + margin), otherwise the
 /// inner timeouts are unreachable and a first-run `npx` package download
@@ -506,10 +514,11 @@ pub async fn claude_prompt(
             );
 
     let workdir_for_session = workdir.clone();
+    let started = tokio::time::Instant::now();
     let connect =
         builder.connect_with(acp::ByteStreams::new(outgoing, incoming), async move |cx| {
             tokio::time::timeout(
-                INIT_TIMEOUT,
+                step_budget(INIT_TIMEOUT, started.elapsed()),
                 cx.send_request(
                     v1::InitializeRequest::new(acp::schema::ProtocolVersion::V1)
                         .client_info(v1::Implementation::new("wfdiag", env!("CARGO_PKG_VERSION"))),
@@ -520,7 +529,7 @@ pub async fn claude_prompt(
             .map_err(|_| acp::Error::internal_error().data("initialize timed out"))??;
 
             let session = tokio::time::timeout(
-                SESSION_TIMEOUT,
+                step_budget(SESSION_TIMEOUT, started.elapsed()),
                 cx.send_request(v1::NewSessionRequest::new(workdir_for_session))
                     .block_task(),
             )
@@ -528,7 +537,7 @@ pub async fn claude_prompt(
             .map_err(|_| acp::Error::internal_error().data("session/new timed out"))??;
 
             let response = tokio::time::timeout(
-                PROMPT_TIMEOUT,
+                step_budget(PROMPT_TIMEOUT, started.elapsed()),
                 cx.send_request(v1::PromptRequest::new(
                     session.session_id,
                     vec![v1::ContentBlock::Text(v1::TextContent::new(payload))],
@@ -623,6 +632,30 @@ mod tests {
         // BRIDGE_CATALOG_TIMEOUT test.
         assert!(PROMPT_TIMEOUT < Duration::from_secs(180));
         assert!(PROMPT_TIMEOUT > INIT_TIMEOUT + SESSION_TIMEOUT);
+    }
+
+    #[test]
+    fn the_steps_of_one_adapter_turn_share_one_deadline() {
+        // A warm start leaves the prompt nearly the whole turn.
+        assert_eq!(step_budget(INIT_TIMEOUT, Duration::ZERO), INIT_TIMEOUT);
+        assert_eq!(
+            step_budget(PROMPT_TIMEOUT, Duration::from_secs(3)),
+            Duration::from_secs(167)
+        );
+        // A first run that used its whole start-up and session limits
+        // leaves the prompt what remains, not another 170 seconds.
+        let slow_start = INIT_TIMEOUT + SESSION_TIMEOUT;
+        assert_eq!(
+            step_budget(PROMPT_TIMEOUT, slow_start),
+            Duration::from_secs(80)
+        );
+        assert!(slow_start + step_budget(PROMPT_TIMEOUT, slow_start) < Duration::from_secs(180));
+        // Nothing left is an immediate, specific timeout, never a fresh
+        // allowance.
+        assert_eq!(
+            step_budget(SESSION_TIMEOUT, PROMPT_TIMEOUT + Duration::from_secs(1)),
+            Duration::ZERO
+        );
     }
 
     fn option(id: &str, kind: v1::PermissionOptionKind) -> v1::PermissionOption {

@@ -25,6 +25,10 @@ pub struct AppConfig {
     /// Disposable, explicitly requested validation evidence. No production writer.
     #[cfg(feature = "validation")]
     pub validation_scan_timing_path: Option<PathBuf>,
+    /// Disposable validation evidence that teardown ran: what joined, and
+    /// whether it was asked for or happened when the service was dropped.
+    #[cfg(feature = "validation")]
+    pub validation_exit_record_path: Option<PathBuf>,
     /// Capacity of the diagnostic event bus.
     pub diagnostic_event_capacity: NonZeroUsize,
     /// Capacity of the outbound [`crate::AppEvent`] queue.
@@ -54,6 +58,8 @@ impl Default for AppConfig {
             history_storage_dir: None,
             #[cfg(feature = "validation")]
             validation_scan_timing_path: None,
+            #[cfg(feature = "validation")]
+            validation_exit_record_path: None,
             diagnostic_event_capacity: NonZeroUsize::new(DIAGNOSTIC_EVENT_CAPACITY)
                 .expect("the shipping diagnostic capacity is non-zero"),
             event_capacity: 1024,

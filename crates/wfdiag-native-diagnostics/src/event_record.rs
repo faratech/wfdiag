@@ -65,6 +65,91 @@ pub(crate) fn event_name_predicate(names: &[&str]) -> String {
         .join(" or ")
 }
 
+/// What the event log answered when asked for the next batch.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Fetched {
+    /// Records in the order returned. `None` marks one that could not be
+    /// rendered or parsed.
+    Rows(Vec<Option<EventRecord>>),
+    /// The query has no more records.
+    End,
+    /// Nothing arrived inside one wait. The service may only be slow.
+    TimedOut,
+    /// The query failed.
+    Failed,
+}
+
+/// How long a query keeps asking after a wait that returned nothing. A busy
+/// disk can stall the event log for seconds, and every check that reads it
+/// has a deadline many times this.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const EVENT_QUERY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Read up to `row_cap` records, `batch` at a time. Returns them with
+/// whether the result is incomplete: a failure, an unreadable record, or a
+/// silence longer than `patience` since the last record arrived.
+///
+/// The cap bounds the work including unreadable records: reading past it
+/// could flag a bad row outside the requested window.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn read_capped(
+    row_cap: usize,
+    batch: usize,
+    patience: std::time::Duration,
+    clock: impl Fn() -> std::time::Instant,
+    mut next: impl FnMut(usize) -> Fetched,
+) -> (Vec<EventRecord>, bool) {
+    let mut records = Vec::new();
+    let mut incomplete = false;
+    let mut remaining = row_cap;
+    let mut silent_since = None;
+    while remaining > 0 {
+        match next(remaining.min(batch.max(1))) {
+            Fetched::End => break,
+            Fetched::TimedOut => {
+                let since = *silent_since.get_or_insert_with(&clock);
+                if clock().saturating_duration_since(since) >= patience {
+                    incomplete = true;
+                    break;
+                }
+            }
+            Fetched::Rows(rows) if !rows.is_empty() => {
+                silent_since = None;
+                remaining = remaining.saturating_sub(rows.len());
+                for row in rows {
+                    match row {
+                        Some(record) => records.push(record),
+                        None => incomplete = true,
+                    }
+                }
+            }
+            // A failure, or a success that returned nothing.
+            Fetched::Failed | Fetched::Rows(_) => {
+                incomplete = true;
+                break;
+            }
+        }
+    }
+    (records, incomplete)
+}
+
+/// The row that stands in for a supplementary page that could not be read.
+/// It has no time on purpose: a reader checking how far back the log
+/// reaches finds it invalid and claims nothing about that page, and a
+/// person reading the list sees why it is short.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn unread_supplement_row(log_file: &str, source: &str, code: u64) -> Value {
+    serde_json::json!({
+        "LogFile": log_file,
+        "Type": "Information",
+        "SourceName": source,
+        "EventCode": code,
+        "Incomplete": true,
+        "Message": "These events could not be read in time. This part of the log is missing from the scan.",
+        "EventData": {},
+    })
+}
+
 /// One `event_logs` row from the recent-error query.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn error_row(log_file: &str, record: &EventRecord) -> Value {
@@ -237,6 +322,120 @@ mod cap_tests {
 
 #[cfg(test)]
 mod tests {
+
+    fn record(code: u64) -> EventRecord {
+        EventRecord {
+            source: "Test".into(),
+            code,
+            time_iso: "2026-06-12T10:00:00Z".into(),
+            time_secs: 1_781_258_400,
+            level: Some(2),
+            sample_message: String::new(),
+            event_data: Map::new(),
+        }
+    }
+
+    /// A clock the test moves, and a log that answers from a script.
+    fn read_scripted(
+        row_cap: usize,
+        script: Vec<Fetched>,
+        seconds_per_wait: u64,
+    ) -> (Vec<u64>, bool, usize) {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let elapsed = Cell::new(Duration::ZERO);
+        let asked = Cell::new(0);
+        let mut script = script.into_iter();
+        let (records, incomplete) = read_capped(
+            row_cap,
+            16,
+            EVENT_QUERY_PATIENCE,
+            || start + elapsed.get(),
+            |_| {
+                asked.set(asked.get() + 1);
+                let answer = script.next().unwrap_or(Fetched::TimedOut);
+                if matches!(answer, Fetched::TimedOut) {
+                    elapsed.set(elapsed.get() + Duration::from_secs(seconds_per_wait));
+                }
+                answer
+            },
+        );
+        (
+            records.into_iter().map(|r| r.code).collect(),
+            incomplete,
+            asked.get(),
+        )
+    }
+
+    #[test]
+    fn a_slow_event_log_is_asked_again_until_its_patience_runs_out() {
+        // Three silent waits used to end the query. A log that answers after
+        // a few seconds is complete.
+        let slow = vec![
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::Rows(vec![Some(record(1)), Some(record(2))]),
+            Fetched::End,
+        ];
+        assert_eq!(read_scripted(50, slow, 1), (vec![1, 2], false, 6));
+        // A log that never answers is given up on after the patience, not
+        // asked forever, and the page is reported incomplete.
+        let (rows, incomplete, asked) = read_scripted(50, Vec::new(), 1);
+        assert!(rows.is_empty() && incomplete);
+        assert_eq!(asked, 6, "five seconds of patience, one-second waits");
+        // The patience restarts after each record that arrives.
+        let stop_start = vec![
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::Rows(vec![Some(record(1))]),
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::TimedOut,
+            Fetched::Rows(vec![Some(record(2))]),
+            Fetched::End,
+        ];
+        assert_eq!(read_scripted(50, stop_start, 1), (vec![1, 2], false, 9));
+    }
+
+    #[test]
+    fn a_page_stops_at_its_cap_and_reports_what_it_could_not_read() {
+        let full = vec![
+            Fetched::Rows(vec![Some(record(1)), Some(record(2))]),
+            Fetched::Rows(vec![Some(record(3))]),
+            Fetched::Rows(vec![Some(record(4))]),
+        ];
+        assert_eq!(read_scripted(3, full, 1), (vec![1, 2, 3], false, 2));
+        let unreadable = vec![
+            Fetched::Rows(vec![Some(record(1)), None, Some(record(3))]),
+            Fetched::End,
+        ];
+        assert_eq!(read_scripted(50, unreadable, 1), (vec![1, 3], true, 2));
+        for broken in [Fetched::Failed, Fetched::Rows(Vec::new())] {
+            let script = vec![Fetched::Rows(vec![Some(record(1))]), broken];
+            assert_eq!(read_scripted(50, script, 1), (vec![1], true, 2));
+        }
+    }
+
+    #[test]
+    fn an_unread_supplement_is_a_row_without_a_time() {
+        let row = unread_supplement_row("System", "Display", 4101);
+        assert_eq!(row["LogFile"], "System");
+        assert_eq!(row["SourceName"], "Display");
+        assert_eq!(row["EventCode"], 4101);
+        assert_eq!(row["Incomplete"], true);
+        assert!(row.get("TimeGenerated").is_none());
+        // Not an error row, so error counts ignore it, and it belongs to the
+        // page it stands in for.
+        assert!(!wfdiag_native_issues::evidence::is_error_log_row(&row));
+        assert_eq!(
+            wfdiag_native_issues::evidence::supplement_page(&row),
+            Some(0)
+        );
+    }
     use super::*;
 
     const EVENT: &str = r"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>

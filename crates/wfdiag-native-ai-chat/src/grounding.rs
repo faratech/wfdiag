@@ -942,7 +942,7 @@ impl McpHttpClient {
         static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
         let client = CLIENT
             .get_or_init(|| {
-                reqwest::Client::builder()
+                wfdiag_native_ai_provider::http_client_builder()
                     .timeout(Duration::from_secs(10))
                     .user_agent(format!("{CLIENT_NAME}/{CLIENT_VERSION}"))
                     .build()
