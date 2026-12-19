@@ -42,7 +42,47 @@ pub struct JsonDifference {
     pub new_value: Option<Value>,
 }
 
+/// The bounded visual and accessibility text for a single History row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryDifference {
+    pub label: String,
+    pub previous: Option<String>,
+    pub current: Option<String>,
+}
+
+// A single JSON leaf can contain the entire source file. A fixed-size
+// writer stops serialization without allocating another copy of that file.
+fn preview_value(value: &Value) -> String {
+    let mut bytes = [0_u8; 512];
+    let mut remaining = bytes.as_mut_slice();
+    let truncated = serde_json::to_writer(&mut remaining, value).is_err();
+    let used = 512 - remaining.len();
+    let prefix = &bytes[..used];
+    let mut rendered = match std::str::from_utf8(prefix) {
+        Ok(s) => s.to_owned(),
+        Err(error) => String::from_utf8_lossy(&prefix[..error.valid_up_to()]).into_owned(),
+    };
+    if truncated {
+        rendered.push('…');
+    }
+    rendered
+}
+
 impl JsonDifference {
+    #[must_use]
+    pub fn history_row(mut self) -> HistoryDifference {
+        if self.path.len() > 256 {
+            self.path.truncate(self.path.floor_char_boundary(256));
+            self.path.push('…');
+        }
+        let line = |value: &Value| format!("{}: {}", self.path, preview_value(value));
+        HistoryDifference {
+            label: format_with(&self, preview_value),
+            previous: self.old_value.as_ref().map(line),
+            current: self.new_value.as_ref().map(line),
+        }
+    }
+
     #[must_use]
     pub fn formatted(&self) -> String {
         format_difference(self)
@@ -52,6 +92,47 @@ impl JsonDifference {
     #[must_use]
     pub fn formatted_for_history(&self) -> String {
         format_with(self, Value::to_string)
+    }
+}
+
+/// A summary only needs a count. A detail view needs the same count and a
+/// small prefix. Delay copying values until we know that a row will be used.
+#[derive(Debug)]
+pub struct DifferenceCollector {
+    limit: usize,
+    total: usize,
+    rows: Vec<JsonDifference>,
+}
+
+impl DifferenceCollector {
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            total: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn record(&mut self, make: impl FnOnce() -> JsonDifference) {
+        if self.total < self.limit {
+            self.rows.push(make());
+        }
+        self.total += 1;
+    }
+
+    #[must_use]
+    pub const fn total(&self) -> usize {
+        self.total
+    }
+
+    #[must_use]
+    pub fn into_rows(self) -> Vec<JsonDifference> {
+        self.rows
+    }
+
+    pub fn compare_stored(&mut self, previous: &Value, current: &Value) {
+        compare_values(Some(previous), Some(current), "", self, Comparison::Stored);
     }
 }
 
@@ -74,7 +155,7 @@ pub fn find_json_differences(
 /// classification rules.
 #[must_use]
 pub fn compare_json_values(previous: &Value, current: &Value) -> Vec<JsonDifference> {
-    let mut differences = Vec::new();
+    let mut differences = DifferenceCollector::new(usize::MAX);
     compare_values(
         Some(previous),
         Some(current),
@@ -82,22 +163,16 @@ pub fn compare_json_values(previous: &Value, current: &Value) -> Vec<JsonDiffere
         &mut differences,
         Comparison::JavaScript,
     );
-    differences
+    differences.into_rows()
 }
 
 /// Compare persisted diagnostic results using the same numeric and
 /// container semantics as the History summary.
 #[must_use]
 pub fn compare_stored_values(previous: &Value, current: &Value) -> Vec<JsonDifference> {
-    let mut differences = Vec::new();
-    compare_values(
-        Some(previous),
-        Some(current),
-        "",
-        &mut differences,
-        Comparison::Stored,
-    );
-    differences
+    let mut differences = DifferenceCollector::new(usize::MAX);
+    differences.compare_stored(previous, current);
+    differences.into_rows()
 }
 
 /// Retain exact integer comparisons. A float spelling such as 1.0 can still
@@ -189,21 +264,20 @@ fn compare_values(
     previous: Option<&Value>,
     current: Option<&Value>,
     path: &str,
-    differences: &mut Vec<JsonDifference>,
+    differences: &mut DifferenceCollector,
     mode: Comparison,
 ) {
     let (Some(previous), Some(current)) = (previous, current) else {
-        let (kind, old_value, new_value) = match (previous, current) {
-            (None, Some(current)) => (JsonDifferenceKind::Added, None, Some(current.clone())),
-            (Some(previous), None) => (JsonDifferenceKind::Removed, Some(previous.clone()), None),
-            (None, None) => return,
-            (Some(_), Some(_)) => unreachable!("both values were handled above"),
+        let kind = match (previous, current) {
+            (None, Some(_)) => JsonDifferenceKind::Added,
+            (Some(_), None) => JsonDifferenceKind::Removed,
+            _ => return,
         };
-        differences.push(JsonDifference {
+        differences.record(|| JsonDifference {
             path: root_path(path),
             kind,
-            old_value,
-            new_value,
+            old_value: previous.cloned(),
+            new_value: current.cloned(),
         });
         return;
     };
@@ -222,7 +296,7 @@ fn compare_values(
             (Value::Array(_), Value::Object(_)) | (Value::Object(_), Value::Array(_))
         )
     {
-        differences.push(modified(path, previous, current));
+        differences.record(|| modified(path, previous, current));
         return;
     }
     if scalar_equal(previous, current, mode) {
@@ -232,12 +306,12 @@ fn compare_values(
     // The React hook classifies every null/non-null transition as modified,
     // even when JavaScript `typeof` would otherwise differ.
     if previous.is_null() || current.is_null() {
-        differences.push(modified(path, previous, current));
+        differences.record(|| modified(path, previous, current));
         return;
     }
 
     if javascript_type(previous) != javascript_type(current) {
-        differences.push(JsonDifference {
+        differences.record(|| JsonDifference {
             path: root_path(path),
             kind: JsonDifferenceKind::TypeChanged,
             old_value: Some(previous.clone()),
@@ -283,17 +357,9 @@ fn compare_values(
         return;
     }
 
-    differences.push(modified(path, previous, current));
+    differences.record(|| modified(path, previous, current));
 }
 
-// This clones the whole `previous`/`current` subtree at a recorded
-// difference node (here, and at the type-changed and added/removed branches
-// above). `compare_values` only reaches this without recursing further when
-// the values are leaves, a null/non-null transition, or a type change — a
-// case where per-field decomposition wouldn't be meaningful anyway, so
-// something has to be cloned whole to show the user what changed. This runs
-// on a user-triggered history comparison, not a render-loop hot path, so the
-// bound (however large the one differing subtree is) is acceptable.
 fn modified(path: &str, previous: &Value, current: &Value) -> JsonDifference {
     JsonDifference {
         path: root_path(path),

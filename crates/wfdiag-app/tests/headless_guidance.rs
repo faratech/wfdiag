@@ -957,6 +957,50 @@ fn clearing_history_during_a_scan_keeps_that_scan_linked_to_its_new_record() {
 }
 
 #[test]
+fn consecutive_saves_expire_the_reference_without_another_history_visit() {
+    let mut h = boot_with("unlisted_saves", setup());
+    let mut settings = h.service.snapshot().settings.clone();
+    settings.history_limit = 2;
+    assert!(
+        h.service
+            .dispatch(AppCommand::SaveSettings(Box::new(settings)))
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().settings.history_limit == 2,
+        "retention",
+    );
+    let first = scan(&mut h, start(Symptom::Space));
+    h.service.dispatch(AppCommand::ListHistory);
+    h.pump_for("list", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    assert!(
+        h.service
+            .dispatch(AppCommand::SetKnownGood {
+                session_id: Some(first.clone())
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| h.service.snapshot().guidance.known_good.is_some(),
+        "reference",
+    );
+    for still_kept in [true, false] {
+        h.mocks.environment.advance(3000);
+        scan(&mut h, start(Symptom::Space));
+        h.pump_until(
+            |h, _| !h.service.snapshot().guidance.reference_pending,
+            "reference settled",
+        );
+        let g = &h.service.snapshot().guidance;
+        assert_eq!(g.known_good.is_some(), still_kept);
+        assert_eq!(g.reference_error.is_some(), !still_kept);
+    }
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn known_good_compares_original_readings_survives_relaunch_and_respects_clear() {
     let mut h = boot_with("pick_known_good", setup());
     h.mocks.executor.script(
@@ -2567,4 +2611,177 @@ fn a_changed_quick_image_flag_cannot_leave_a_stale_repair_when_deep_is_missing()
     assert!(image(&h).remediation.is_none());
     assert_eq!(details(&h).sources(), [QUICK, DEEP]);
     h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn replacing_review_of_same_code_starts_fresh() {
+    let (mut h, id, offer, _old) = checklist_review_after_restart("review_same_code");
+    assert!(
+        h.service
+            .dispatch(AppCommand::Checklist(
+                wfdiag_app::domain::checklist::Action::Review
+            ))
+            .is_accepted()
+    );
+    let reviewed = h.service.snapshot().checklist.review.clone().unwrap();
+    assert_ne!(reviewed.mark(), offer.mark());
+    assert_eq!(reviewed.code(), offer.code());
+    run_review(&mut h, &reviewed);
+    assert_starts_fresh(&h, &id);
+    h.shutdown(Duration::from_secs(2));
+}
+#[test]
+fn losing_a_busy_start_does_not_consume_this_review() {
+    let (mut h, _, offer, _old) = checklist_review_after_restart("review_busy");
+    assert!(h.service.dispatch(AppCommand::LoadSettings).is_accepted());
+    let outcome = h.service.dispatch(AppCommand::Checklist(
+        offer.run(wfdiag_app::domain::checklist::Permission::LocalOnly),
+    ));
+    assert!(!outcome.is_accepted());
+    h.pump_until(
+        |h, _| !h.service.snapshot().settings_loading,
+        "loaded settings",
+    );
+    assert_eq!(
+        h.service.snapshot().checklist.review_mark(),
+        Some(offer.mark())
+    );
+    run_review(&mut h, &offer);
+    assert_eq!(
+        h.service.snapshot().guidance.current.as_ref().unwrap().note,
+        "note from the saved session"
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_late_projection_belongs_to_the_restored_guided_scan() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use wfdiag_app::{AppService, IssuesEvent, ports::EnvironmentPort};
+    struct Pause(Mutex<mpsc::Receiver<()>>);
+    impl EnvironmentPort for Pause {
+        fn now(&self) -> wfdiag_native_history::Timestamp {
+            wfdiag_native_history::Timestamp::from_secs(1_777_000_000)
+        }
+        fn now_millis(&self) -> u64 {
+            1_777_000_000_000
+        }
+        fn temp_file_count(&self) -> Option<usize> {
+            self.0
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            Some(10)
+        }
+    }
+
+    let directory = support::TempDir::new("case_race");
+    let mocks = setup();
+    let mut ports = mocks.to_ports();
+    let (release, held) = mpsc::channel();
+    ports.environment = Arc::new(Pause(Mutex::new(held)));
+    let (service, events) = AppService::start(support::test_config(&directory), ports).unwrap();
+    let mut h = Harness {
+        service,
+        events,
+        mocks,
+        directory,
+        startup_events: vec![],
+    };
+    h.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    h.pump_until(
+        |h, _| !h.service.snapshot().settings_loading && h.service.snapshot().system_info.is_some(),
+        "boot",
+    );
+    assert!(h.service.dispatch(start(Symptom::Space)).is_accepted());
+    h.pump_for("saved A", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Finalized { .. }))
+    });
+    let first = h.service.snapshot().scan.session_id.clone().unwrap();
+    assert!(h.service.snapshot().guidance.current.is_none());
+    let started = h.mocks.executor.hold("logical_disk");
+    let outcome = h.service.dispatch(AppCommand::StartScan {
+        kind: ScanKind::Full,
+    });
+    assert!(outcome.is_accepted());
+    h.pump_for("B started", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Started { .. }))
+    });
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    release.send(()).unwrap();
+    h.pump_for(
+        "A issues arrived",
+        |e| matches!(e,AppEvent::Issues(IssuesEvent::Updated{session_id,..}) if session_id==&first),
+    );
+    assert!(h.service.dispatch(AppCommand::CancelScan).is_accepted());
+    h.pump_for("ack stop B", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::CancelAcknowledged))
+    });
+    h.mocks.executor.release();
+    h.pump_for("B cancelled", |e| {
+        matches!(e, AppEvent::Scan(ScanEvent::Cancelled))
+    });
+    let s = h.service.snapshot();
+    assert_eq!(s.scan.session_id.as_deref(), Some(first.as_str()));
+    assert_eq!(
+        s.guidance.current.as_ref().unwrap().symptom,
+        Some(Symptom::Space)
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: first,
+                note: "note".into(),
+                resolved: false
+            })
+            .is_accepted()
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn battery_verdict_follows_both_collectors_in_either_order() {
+    use wfdiag_native_issues::{IssueStatus, issue_detector::battery_report_without_a_battery};
+    for (first, second) in [
+        ("battery_report", "power_status"),
+        ("power_status", "battery_report"),
+    ] {
+        let mut m = MockPorts::new();
+        m.executor = ScriptedExecutor::with_tasks(&["battery_report", "power_status"]);
+        m.executor.script(
+            "battery_report",
+            TaskScript::ok(battery_report_without_a_battery().to_string()),
+        );
+        m.executor.script("power_status", TaskScript::ok("[]"));
+        let mut h = boot_with("review_battery", m);
+        for (next, expected) in [
+            (first, IssueStatus::Unknown),
+            (second, IssueStatus::Ok),
+            ("power_status", IssueStatus::Unknown),
+        ] {
+            if h.service.snapshot().scan.task_ids.len() == 2 {
+                h.mocks.executor.script(
+                    "power_status",
+                    TaskScript::ok(r#"[{"EstimatedChargeRemaining":80}]"#),
+                );
+            }
+            scan(
+                &mut h,
+                AppCommand::StartTargetedScan {
+                    task_ids: vec![next.into()],
+                },
+            );
+            let s = h.service.snapshot();
+            let rule = s
+                .issues
+                .iter()
+                .find(|i| i.id == "battery_degraded")
+                .unwrap();
+            assert_eq!(rule.status, expected, "first {first}, latest {next}");
+        }
+        h.shutdown(Duration::from_secs(2));
+    }
 }

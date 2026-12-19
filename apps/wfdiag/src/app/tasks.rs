@@ -205,38 +205,20 @@ pub(crate) fn spawn_support_package_write(
     epoch: u64,
     paths: ValidatedSupportPackagePaths,
     payload: SupportPackagePayload,
+    replacements: Option<wfdiag_native_export::path_policy::PackageReplacements>,
 ) -> ComponentTask {
     context.spawn_background(move |cancellation| {
-        let write = || -> Result<ValidatedSupportPackagePaths, String> {
-            if cancellation.is_cancelled() {
-                return Err("Support-package generation was cancelled".to_string());
-            }
-            let validated = save_picker::revalidate_support_package_paths(&paths)
-                .map_err(|error| error.to_string())?;
-            std::fs::write(&validated.json, payload.json.as_bytes()).map_err(|error| {
-                format!("could not write {}: {error}", validated.json.display())
-            })?;
-            if cancellation.is_cancelled() {
-                return Err("Support-package generation was cancelled".to_string());
-            }
-            let validated = save_picker::revalidate_support_package_paths(&paths)
-                .map_err(|error| error.to_string())?;
-            std::fs::write(&validated.text, payload.text.as_bytes()).map_err(|error| {
-                format!("could not write {}: {error}", validated.text.display())
-            })?;
-            if cancellation.is_cancelled() {
-                return Err("Support-package generation was cancelled".to_string());
-            }
-            let validated = save_picker::revalidate_support_package_paths(&paths)
-                .map_err(|error| error.to_string())?;
-            std::fs::write(&validated.html, payload.html.as_bytes()).map_err(|error| {
-                format!("could not write {}: {error}", validated.html.display())
-            })?;
-            Ok(validated)
-        };
+        let result = paths
+            .write_package(
+                &save_picker::current_user_export_policy(),
+                replacements.as_ref(),
+                &payload,
+                || cancellation.is_cancelled(),
+            )
+            .map(|()| paths);
         Message::Export(ExportMsg::SupportPackageSaved {
             epoch,
-            result: Box::new(write()),
+            result: Box::new(result),
         })
     })
 }

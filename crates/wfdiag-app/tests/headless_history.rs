@@ -514,10 +514,23 @@ fn the_open_session_that_survives_a_failed_clear_is_still_a_saved_session() {
     harness.pump_until(
         |h, _| {
             let view = &h.service.snapshot().guidance;
-            view.retained && !view.saving
+            view.retained && !view.saving && h.service.snapshot().scan_overview.is_some()
         },
         "session details written",
     );
+    let edit = |h: &mut support::Harness, note: &str| {
+        assert!(
+            h.service
+                .dispatch(AppCommand::UpdateCase {
+                    session_id: current.clone(),
+                    note: note.to_string(),
+                    resolved: false,
+                })
+                .is_accepted()
+        );
+        h.pump_until(|h, _| !h.service.snapshot().guidance.saving, "edit saved");
+    };
+    edit(&mut harness, "before the failed clear");
     let reader = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -558,21 +571,12 @@ fn the_open_session_that_survives_a_failed_clear_is_still_a_saved_session() {
         "its record is still in History, so it is still a saved session"
     );
     drop(reader);
+    assert_eq!(
+        snapshot.guidance.current.as_ref().unwrap().note,
+        "before the failed clear"
+    );
     // An edit made now is written to that record.
-    assert!(
-        harness
-            .service
-            .dispatch(AppCommand::UpdateCase {
-                session_id: current.clone(),
-                note: "after the failed clear".into(),
-                resolved: false,
-            })
-            .is_accepted()
-    );
-    harness.pump_until(
-        |h, _| !h.service.snapshot().guidance.saving,
-        "the edit saved",
-    );
+    edit(&mut harness, "after the failed clear");
     // Keep the History folder until the record has been read back.
     let support::Harness {
         service, directory, ..

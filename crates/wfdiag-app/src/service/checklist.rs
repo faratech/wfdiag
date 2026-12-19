@@ -46,6 +46,14 @@ impl AppService {
             }
             Action::Run(token, permission) => return self.run_checklist(&token, permission),
         };
+        if self
+            .cases
+            .checklist_continuation
+            .as_ref()
+            .is_some_and(|(mark, _)| editor.review_mark().as_ref() != Some(mark))
+        {
+            self.cases.checklist_continuation = None;
+        }
         match result {
             Ok(()) => DispatchOutcome::accepted(),
             Err(msg) => self.checklist_error(msg),
@@ -73,21 +81,16 @@ impl AppService {
         let admin = self.snapshot.is_admin();
         let save = self.checklist_saves();
         // Continue a case only when the user runs the very review it offered.
-        let reviewed = self
-            .snapshot
-            .checklist
-            .review
-            .as_ref()
-            .map(|r| r.code().to_owned());
+        let reviewed = self.snapshot.checklist.review_mark();
         // Only an accepted scan ends the offer (the scan start clears it), so
         // a refused run can be answered again and still continue the case.
         let continuation = self
             .cases
             .checklist_continuation
             .as_ref()
-            .filter(|(code, _)| reviewed.as_deref() == Some(code.as_str()))
+            .filter(|(mark, _)| reviewed.as_ref() == Some(mark))
             .map(|(_, case)| std::sync::Arc::clone(case));
-        let tasks = match self.snapshot.checklist.take_tasks(
+        let tasks = match self.snapshot.checklist.reviewed_tasks(
             token,
             permission,
             &self.snapshot.catalog,

@@ -432,7 +432,13 @@ pub fn run_diagnostic_task_sync(task_id: &str) -> Result<TaskResult, String> {
 }
 
 pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
-    run_scoped_task(task_id, std::sync::Arc::new(|| true), None).await
+    run_scoped_task(
+        task_id,
+        std::sync::Arc::new(|| true),
+        None,
+        crate::network_path::AdapterFields::Inventory,
+    )
+    .await
 }
 
 // One exhaustive task-id dispatch table plus its command fallbacks; splitting it
@@ -443,6 +449,7 @@ pub(crate) async fn run_scoped_task(
     task_id: &str,
     permitted: crate::network_path::ProbePermit,
     progress: Option<tokio::sync::watch::Sender<u16>>,
+    adapter_fields: crate::network_path::AdapterFields,
 ) -> TaskResult {
     let start = std::time::Instant::now();
 
@@ -475,7 +482,7 @@ pub(crate) async fn run_scoped_task(
             "logical_disk" => diagnostics.get_native_disk_space(),
             "disk_fragmentation" => diagnostics.get_disk_fragmentation(),
             "system_devices" => diagnostics.run_wmi_query("Win32_SystemDevices", None),
-            "network_adapter" => diagnostics.get_native_network_adapters(),
+            "network_adapter" => NativeDiagnostics::network_adapters(adapter_fields),
             "printer" => diagnostics.run_wmi_query("Win32_Printer", None),
             "environment" => diagnostics.run_wmi_query("Win32_Environment", None),
             "boot_performance" => diagnostics.get_boot_performance(),

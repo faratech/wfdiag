@@ -310,7 +310,6 @@ fn service_request(
         scan,
         comparison,
         force_refresh,
-        detection_now: wfdiag_native_issues::Timestamp::now(),
     }
 }
 
@@ -804,6 +803,7 @@ mod tests {
                 scan: ReportScan {
                     session_id: "current".to_string(),
                     results: SharedScanEvidence::default(),
+                    issues: Arc::default(),
                 },
                 provider: AIProvider::OpenAI,
                 fallback_from: None,
@@ -838,6 +838,7 @@ mod tests {
             ReportScan {
                 session_id: "current".to_string(),
                 results: SharedScanEvidence::default(),
+                issues: Arc::default(),
             },
             Some(ComparisonResult {
                 current_scan: summary("current"),

@@ -12,14 +12,16 @@
 //! the resolved folders to [`ExportPathPolicy::for_user_folders`] and every
 //! rule below is shared.
 //!
-//! Nothing here touches a UI framework, and the only filesystem access is the
-//! canonicalization required to defend against junction/symlink replacement.
+//! Package delivery also checks that the files found at review time are
+//! still the ones the user chose to replace.
 
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::renderer::ReportFormat;
 
@@ -233,6 +235,7 @@ pub enum ExportPathErrorKind {
     FilenameMissing,
     NotUnicode,
     NotJsonSupportPackageBase,
+    PackageChanged,
 }
 
 impl fmt::Display for ExportPathErrorKind {
@@ -266,6 +269,9 @@ impl fmt::Display for ExportPathErrorKind {
             Self::NotJsonSupportPackageBase => {
                 formatter.write_str("a support package must be based on a JSON destination")
             }
+            Self::PackageChanged => formatter.write_str(
+                "A support package destination changed or is unavailable. Review the files again.",
+            ),
         }
     }
 }
@@ -353,9 +359,94 @@ pub struct ValidatedSupportPackagePaths {
     pub json: PathBuf,
     pub text: PathBuf,
     pub html: PathBuf,
+    replacements: Option<PackageReplacements>,
+}
+
+/// Only the preview that listed these files can approve their replacement.
+#[derive(Clone, Debug)]
+pub struct PackageReplacements(Arc<[(PathBuf, FileStamp)]>);
+
+impl PartialEq for PackageReplacements {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PackageReplacements {}
+
+impl PackageReplacements {
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.0.iter().map(|(path, _)| path.as_path())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FileStamp {
+    bytes: u64,
+    modified: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn read(metadata: &fs::Metadata) -> io::Result<Self> {
+        if !metadata.is_file() {
+            return Err(io::Error::other("Expected a regular report file"));
+        }
+        Ok(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified()?,
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+fn package_stamp(path: &Path) -> Result<Option<FileStamp>, ExportPathError> {
+    let changed = || ExportPathError::new(path, ExportPathErrorKind::PackageChanged);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => FileStamp::read(&metadata).map(Some).map_err(|_| changed()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(changed()),
+    }
 }
 
 impl ValidatedSupportPackagePaths {
+    #[must_use]
+    pub const fn replacements(&self) -> Option<&PackageReplacements> {
+        self.replacements.as_ref()
+    }
+
+    fn destinations(&self) -> [(&Path, ReportFormat); 3] {
+        [
+            (&self.json, ReportFormat::Json),
+            (&self.text, ReportFormat::Text),
+            (&self.html, ReportFormat::Html),
+        ]
+    }
+
+    fn expected(&self, path: &Path) -> Option<&FileStamp> {
+        self.replacements
+            .as_ref()?
+            .0
+            .iter()
+            .find_map(|(p, stamp)| (p == path).then_some(stamp))
+    }
+
+    fn check(
+        &self,
+        path: &Path,
+        format: ReportFormat,
+        policy: &ExportPathPolicy,
+    ) -> Result<(), ExportPathError> {
+        let current = validate_export_path_with_policy(path, format, policy)?;
+        if current.as_path() != path || package_stamp(path)?.as_ref() != self.expected(path) {
+            return Err(ExportPathError::new(
+                path,
+                ExportPathErrorKind::PackageChanged,
+            ));
+        }
+        Ok(())
+    }
+
     /// Re-check all three sibling destinations immediately before delivery.
     /// Each file is subsequently checked again just before its own write.
     ///
@@ -363,14 +454,71 @@ impl ValidatedSupportPackagePaths {
     /// Returns [`ExportPathError`] for the first sibling that no longer
     /// satisfies the policy.
     pub fn revalidate_with(&self, policy: &ExportPathPolicy) -> Result<Self, ExportPathError> {
-        Ok(Self {
-            json: validate_export_path_with_policy(&self.json, ReportFormat::Json, policy)?
-                .into_path(),
-            text: validate_export_path_with_policy(&self.text, ReportFormat::Text, policy)?
-                .into_path(),
-            html: validate_export_path_with_policy(&self.html, ReportFormat::Html, policy)?
-                .into_path(),
-        })
+        for (path, format) in self.destinations() {
+            self.check(path, format, policy)?;
+        }
+        Ok(self.clone())
+    }
+
+    /// Deliver the three previewed documents on the host's file worker.
+    ///
+    /// # Errors
+    /// Reject unapproved replacements, changed destinations, cancellation
+    /// and file errors. A file created after the review is never truncated.
+    pub fn write_package(
+        &self,
+        policy: &ExportPathPolicy,
+        approved: Option<&PackageReplacements>,
+        payload: &crate::SupportPackagePayload,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        if self.replacements() != approved {
+            return Err("Review which files will be replaced before saving.".into());
+        }
+        self.revalidate_with(policy).map_err(|e| e.to_string())?;
+        let documents = [&payload.json, &payload.text, &payload.html];
+        // Check every existing handle without truncating it. Create new
+        // names only at delivery, before replacing anything, so a late
+        // collision or cancellation cannot leave empty reservations behind.
+        let mut opened = Vec::new();
+        for ((path, format), body) in self.destinations().into_iter().zip(documents) {
+            let existing = if let Some(expected) = self.expected(path) {
+                let handle = fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+                if handle
+                    .metadata()
+                    .and_then(|m| FileStamp::read(&m))
+                    .as_ref()
+                    .ok()
+                    != Some(expected)
+                {
+                    return Err(ExportPathErrorKind::PackageChanged.to_string());
+                }
+                Some(handle)
+            } else {
+                None
+            };
+            opened.push((path, format, existing, body));
+        }
+        opened.sort_by_key(|(_, _, file, _)| file.is_some());
+        for (path, format, existing, body) in opened {
+            if cancelled() {
+                return Err("Support package cancelled.".into());
+            }
+            self.check(path, format, policy)
+                .map_err(|e| e.to_string())?;
+            let mut file = match existing {
+                Some(file) => file,
+                None => fs::File::create_new(path)
+                    .map_err(|e| format!("Could not create {}: {e}", path.display()))?,
+            };
+            file.write_all(body.as_bytes())
+                .and_then(|()| file.set_len(body.len() as u64))
+                .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        }
+        Ok(())
     }
 }
 
@@ -769,7 +917,7 @@ pub fn validate_support_package_paths_with_policy(
     }
     let (json_candidate, text_candidate, html_candidate) =
         shipping_support_package_sibling_paths(selected_json.as_path())?;
-    Ok(ValidatedSupportPackagePaths {
+    let mut paths = ValidatedSupportPackagePaths {
         json: validate_report_path_with_policy(
             &json_candidate,
             ExportExtensionRule::Format(ReportFormat::Json),
@@ -785,7 +933,16 @@ pub fn validate_support_package_paths_with_policy(
             ExportExtensionRule::Format(ReportFormat::Html),
             policy,
         )?,
-    })
+        replacements: None,
+    };
+    let mut existing = Vec::new();
+    for (path, _) in paths.destinations() {
+        if let Some(stamp) = package_stamp(path)? {
+            existing.push((path.to_owned(), stamp));
+        }
+    }
+    paths.replacements = (!existing.is_empty()).then(|| PackageReplacements(existing.into()));
+    Ok(paths)
 }
 
 /// Match the frontend's case-sensitive `endsWith('.json')` base derivation.
@@ -1090,6 +1247,114 @@ mod tests {
     }
 
     #[test]
+    fn package_requires_the_specific_replacement_list_and_checks_again_at_write() {
+        let root = scratch("replace-package");
+        let policy = policy(&root, None);
+        let selected = validate_export_path_with_policy(
+            &root.join("session.json"),
+            ReportFormat::Json,
+            &policy,
+        )
+        .unwrap();
+        let txt = root.join("session.txt");
+        fs::write(&txt, "unrelated notes").unwrap();
+        let paths = validate_support_package_paths_with_policy(&selected, &policy).unwrap();
+        let approval = paths.replacements().unwrap();
+        assert_eq!(approval.paths().collect::<Vec<_>>(), [&*paths.text]);
+        let second_review = validate_support_package_paths_with_policy(&selected, &policy).unwrap();
+        assert_ne!(second_review.replacements(), Some(approval));
+        let package = crate::SupportPackagePayload {
+            json: "{}".into(),
+            text: "notes".into(),
+            html: "web".into(),
+        };
+        assert!(
+            paths
+                .write_package(&policy, None, &package, || false)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&txt).unwrap(), "unrelated notes");
+        assert!(!paths.json.exists());
+        fs::write(&paths.html, "late arrival").unwrap();
+        assert!(
+            paths
+                .write_package(&policy, Some(approval), &package, || false)
+                .is_err()
+        );
+        assert!(!paths.json.exists());
+        assert_eq!(fs::read_to_string(&paths.html).unwrap(), "late arrival");
+        let updated = validate_support_package_paths_with_policy(&selected, &policy).unwrap();
+        assert!(
+            updated
+                .write_package(&policy, Some(approval), &package, || false)
+                .is_err()
+        );
+        updated
+            .write_package(&policy, updated.replacements(), &package, || false)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&txt).unwrap(), package.text);
+        assert_eq!(fs::read_to_string(&updated.json).unwrap(), package.json);
+        assert_eq!(fs::read_to_string(&updated.html).unwrap(), package.html);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancellation_and_a_collision_during_delivery_leave_reviewed_files_untouched() {
+        let root = scratch("package-cancel");
+        let policy = policy(&root, None);
+        let json = root.join("existing.json");
+        fs::write(&json, "existing JSON").unwrap();
+        let selected =
+            validate_export_path_with_policy(&json, ReportFormat::Json, &policy).unwrap();
+        let paths = validate_support_package_paths_with_policy(&selected, &policy).unwrap();
+        let package = crate::SupportPackagePayload {
+            json: "{}".into(),
+            text: "notes".into(),
+            html: "web".into(),
+        };
+        let approved = paths.replacements();
+        assert!(
+            paths
+                .write_package(&policy, approved, &package, || true)
+                .is_err()
+        );
+        assert!(!paths.text.exists() && !paths.html.exists());
+        let collision = || {
+            fs::write(&paths.text, "new unrelated file").unwrap();
+            false
+        };
+        assert!(
+            paths
+                .write_package(&policy, approved, &package, collision)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(&paths.text).unwrap(),
+            "new unrelated file"
+        );
+        assert_eq!(fs::read_to_string(&json).unwrap(), "existing JSON");
+        assert!(!paths.html.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_sibling_during_preview_requires_another_review() {
+        let root = scratch("late-sibling");
+        let policy = policy(&root, None);
+        let selected = validate_export_path_with_policy(
+            &root.join("session.json"),
+            ReportFormat::Json,
+            &policy,
+        )
+        .unwrap();
+        let paths = validate_support_package_paths_with_policy(&selected, &policy).unwrap();
+        fs::write(&paths.html, "existing page").unwrap();
+        assert!(paths.revalidate_with(&policy).is_err());
+        assert_eq!(fs::read_to_string(&paths.html).unwrap(), "existing page");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn support_package_write_time_revalidation_rejects_a_changed_sibling() {
         let allowed = scratch("support-revalidate-allowed");
         let outside = scratch("support-revalidate-outside");
@@ -1098,6 +1363,7 @@ mod tests {
             json: allowed.join("support-package-case.json"),
             text: outside.join("support-package-case.txt"),
             html: allowed.join("support-package-case.html"),
+            replacements: None,
         };
 
         assert!(paths.revalidate_with(&policy).is_err());

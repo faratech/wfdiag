@@ -44,6 +44,24 @@ impl HistoryScreen {
             }
             HistoryMsg::Select(scan_id) => self.select_scan(scan_id, cx),
             HistoryMsg::ToggleTaskDetail(task_id) => self.toggle_task_detail(task_id, cx),
+            HistoryMsg::OutputPage {
+                task_id,
+                side,
+                page,
+            } => {
+                use wfdiag_native_history::OutputSide;
+                if let Some(projection) = self
+                    .task_diff
+                    .as_mut()
+                    .filter(|p| p.data.task_id == task_id)
+                {
+                    let page = projection.data.page(side, page).index;
+                    match side {
+                        OutputSide::Previous => projection.previous_page = page,
+                        OutputSide::Current => projection.current_page = page,
+                    }
+                }
+            }
             HistoryMsg::ToggleClearConfirm(open) => {
                 self.dismiss_delete(cx);
                 self.clear_confirm = open;
@@ -378,7 +396,11 @@ impl HistoryScreen {
                     return;
                 }
                 self.task_diff_loading = false;
-                self.task_diff = Some(HistoryTaskDiffProjection::from(*diff));
+                self.task_diff = Some(HistoryTaskDiffProjection {
+                    data: diff,
+                    previous_page: 0,
+                    current_page: 0,
+                });
                 self.task_diff_error = None;
                 cx.status("Stored task details loaded".to_string());
             }

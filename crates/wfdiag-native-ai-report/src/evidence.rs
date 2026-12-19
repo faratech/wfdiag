@@ -379,9 +379,12 @@ where
                 (EvidenceStatus::Detected, IssueSeverity::Critical) => 1,
                 (EvidenceStatus::Detected, IssueSeverity::Warning) => 2,
                 (EvidenceStatus::Detected, _) => 3,
-                (EvidenceStatus::Unknown, IssueSeverity::Critical) => 2,
-                (EvidenceStatus::Unknown, IssueSeverity::Warning) => 3,
-                (EvidenceStatus::Unknown, _) => 4,
+                // Coverage and omissions already count the unknowns. Keep
+                // detected issues, relevant diagnostics and core readings
+                // ahead of individual checks that could not be run.
+                (EvidenceStatus::Unknown, IssueSeverity::Critical) => 7,
+                (EvidenceStatus::Unknown, IssueSeverity::Warning) => 8,
+                (EvidenceStatus::Unknown, _) => 9,
                 _ => 5,
             }
         };
@@ -437,9 +440,17 @@ where
         } else if is_core {
             6
         } else {
-            8
+            10
         };
-        let value = if result.success {
+        let selectable = !result.success
+            || policy.include_collected_tasks
+            || explicitly_preferred
+            || relevance > 0
+            || is_core;
+        let value = if !selectable {
+            // The omission summary needs the category, never the body.
+            String::new()
+        } else if result.success {
             compact_diagnostic_output(&result.output, question_terms, policy.max_record_chars)
         } else {
             compact_plain_text(
@@ -461,11 +472,7 @@ where
             source_tasks: vec![task_id.clone()],
             priority,
             relevance,
-            selectable: !result.success
-                || policy.include_collected_tasks
-                || explicitly_preferred
-                || relevance > 0
-                || is_core,
+            selectable,
         });
     }
 

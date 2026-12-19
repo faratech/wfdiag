@@ -598,53 +598,13 @@ impl NativeDiagnostics {
         Ok(Value::Array(drives))
     }
 
-    // WMI `Index` is an API-defined uint32 that serde_json widens to u64.
-    #[allow(clippy::cast_possible_truncation)]
     pub fn get_native_network_adapters(&self) -> Result<Value> {
-        let wmi_con = WmiConnection::new()?;
-        let config_results = wmi_con
-            .query("SELECT * FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE")?;
-        let adapter_results = wmi_con.query("SELECT * FROM Win32_NetworkAdapter")?;
+        Self::network_adapters(crate::network_path::AdapterFields::Inventory)
+    }
 
-        let mut adapters = Vec::new();
-
-        for config in config_results {
-            let mut adapter_info: serde_json::Map<String, Value> =
-                config.clone().into_iter().collect();
-
-            // Get the index to match with adapter
-            let index = config
-                .get("Index")
-                .and_then(serde_json::Value::as_u64)
-                .map(|u| u as u32);
-
-            // Find matching adapter info.
-            // Match on Win32_NetworkAdapter.Index (a uint32 that equals the config's
-            // Index), NOT DeviceID. DeviceID is a CIM_STRING, so as_u64() always returned
-            // None and the enrichment (Name/Speed/MAC/Manufacturer/...) never merged.
-            if let Some(idx) = index {
-                for adapter in &adapter_results {
-                    if let Some(adapter_idx) = adapter
-                        .get("Index")
-                        .and_then(serde_json::Value::as_u64)
-                        .map(|u| u as u32)
-                        && adapter_idx == idx
-                    {
-                        // Add adapter-specific info
-                        for (key, value) in adapter {
-                            if !adapter_info.contains_key(key) {
-                                adapter_info.insert(key.clone(), value.clone());
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-
-            adapters.push(Value::Object(adapter_info));
-        }
-
-        Ok(Value::Array(adapters))
+    pub(crate) fn network_adapters(fields: crate::network_path::AdapterFields) -> Result<Value> {
+        let wmi = WmiConnection::new()?;
+        fields.collect(|query| wmi.query(query))
     }
 
     pub fn get_system_info(&self) -> Result<Value> {

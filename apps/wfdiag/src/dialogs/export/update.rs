@@ -250,6 +250,7 @@ impl WfdiagShell {
         &mut self,
         action: PendingExportAction,
         payload: ExportPayload,
+        replacements: Option<wfdiag_native_export::path_policy::PackageReplacements>,
         context: &ComponentContext<Self>,
     ) {
         match (action, payload) {
@@ -345,6 +346,7 @@ impl WfdiagShell {
                     self.export.picker_epoch,
                     paths,
                     package,
+                    replacements,
                 ));
             }
             (PendingExportAction::SaveToFile { path }, ExportPayload::Report(content)) => {

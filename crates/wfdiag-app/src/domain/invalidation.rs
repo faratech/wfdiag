@@ -70,12 +70,12 @@ impl Invalidation {
         Self::all()
     }
 
-    /// The invalidation applied when new issues are projected. The report and
-    /// analyses describe diagnostic output, not issues, so they survive.
+    /// A report also describes the committed findings. Only an actual
+    /// change invalidates it on a refresh of the same diagnostic results.
     #[must_use]
-    pub const fn on_issue_projection() -> Self {
+    pub const fn on_issue_projection(changed: bool) -> Self {
         Self {
-            report: false,
+            report: changed,
             fix_plan: true,
             prioritization: true,
             analyses: false,
@@ -97,7 +97,8 @@ mod tests {
 
     #[test]
     fn new_issues_drop_only_the_issue_derived_projections() {
-        let invalidation = Invalidation::on_issue_projection();
+        assert!(Invalidation::on_issue_projection(true).report);
+        let invalidation = Invalidation::on_issue_projection(false);
         assert!(invalidation.fix_plan && invalidation.prioritization);
         assert!(!invalidation.report && !invalidation.analyses);
     }

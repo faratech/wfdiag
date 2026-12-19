@@ -171,6 +171,7 @@ fn run_safe_fixes_runs_the_safe_fix_defers_the_repair_and_re_detects() {
         (vec!["defender_definitions_stale".to_string()], vec![])
     );
     // The audit trail has the plan, the run, its verification and the end.
+    assert!(harness.service.exit_flush().run(Duration::from_secs(2)));
     let kinds: Vec<AuditKind> = harness
         .mocks
         .audit
@@ -719,6 +720,7 @@ fn a_stop_after_the_run_finished_still_ends_the_session() {
         "Stop ends the session even when its run had already finished"
     );
     // The first group's verification is still recorded under the session.
+    assert!(harness.service.exit_flush().run(Duration::from_secs(2)));
     let verified = harness
         .mocks
         .audit

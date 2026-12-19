@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Safety tier of a cataloged remediation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemediationTier {
     OpenTool,
@@ -65,7 +65,7 @@ impl RemediationMetadata {
 }
 
 /// Read-only remediation projection embedded in Issues and action previews.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct RemediationSummary {
     pub id: String,

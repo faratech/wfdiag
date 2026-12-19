@@ -180,7 +180,11 @@ impl WfdiagShell {
         }
     }
 
-    pub(super) fn confirm_preview(&mut self, context: &ComponentContext<Self>) {
+    pub(super) fn confirm_preview(
+        &mut self,
+        replacements: Option<wfdiag_native_export::path_policy::PackageReplacements>,
+        context: &ComponentContext<Self>,
+    ) {
         if self.export.pending.is_some() {
             return;
         }
@@ -204,7 +208,7 @@ impl WfdiagShell {
             review.action
         };
         if let Some(payload) = review.payload {
-            self.deliver_export_payload(action, payload, context);
+            self.deliver_export_payload(action, payload, replacements, context);
         }
     }
 }
@@ -217,13 +221,31 @@ impl ExportState {
         let p = env.palette;
         let target = review.target();
         let selection = &review.selection;
-        let confirm = if review.reply() {
+        let replacements = match &review.action {
+            PendingExportAction::SupportPackage { paths } => paths.replacements(),
+            _ => None,
+        };
+        let confirm = if replacements.is_some() {
+            "Replace listed files and save"
+        } else if review.reply() {
             "Copy forum update"
         } else {
             target.confirm_label()
         };
         let message = |m| Message::Export(m);
         let mut rows = vec![];
+        if let Some(existing) = replacements {
+            let paths = existing
+                .paths()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            rows.push(TextBlock::new()
+                .text(format!("Saving this package will replace the following files. Cancel to choose a different name.\n{paths}"))
+                .foreground(p.warn)
+                .text_wrapping(TextWrapping::Wrap)
+                .into());
+        }
         let profiles = [Privacy::Public, Privacy::Support, Privacy::Private]
             .into_iter()
             .filter(|profile| *profile != Privacy::Private || target.allows_private())
@@ -408,7 +430,7 @@ impl ExportState {
                         .is_enabled(review.payload.is_some() && self.pending.is_none())
                         .automation_name(confirm)
                         .content(confirm)
-                        .on_click(vc.message(message(ExportMsg::Confirm)))
+                        .on_click(vc.message(message(ExportMsg::Confirm(replacements.cloned()))))
                 },
             ));
         let content = StackPanel::new().width(446.0).spacing(10.0).children((

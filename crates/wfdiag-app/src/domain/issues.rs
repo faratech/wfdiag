@@ -35,6 +35,11 @@ pub(crate) fn preserve_unchecked_verdicts(
         {
             continue;
         }
+        // An empty battery report needs a second measurement to establish
+        // absence. A newly attached battery also invalidates that verdict.
+        if issue.id == "battery_degraded" && rechecked.iter().any(|id| id == "power_status") {
+            continue;
+        }
         if let Some(sources) = &issue.source_tasks
             && !sources.is_empty()
             && !sources.iter().any(|id| rechecked.contains(id))

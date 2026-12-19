@@ -17,6 +17,7 @@ pub(super) fn document(report: &ShutdownReport, dropped: bool) -> Value {
         })
         .collect();
     json!({
+        "auditDrained": report.audit_drained,
         "trigger": if dropped { "drop" } else { "shutdown" },
         "clean": report.is_clean(),
         "elapsedMs": u64::try_from(report.elapsed.as_millis()).unwrap_or(u64::MAX),
@@ -49,6 +50,7 @@ mod tests {
                 },
             ],
             watcher_stopped: true,
+            audit_drained: true,
             ai_stopped_within_budget: true,
             elapsed: Duration::from_millis(12),
         };

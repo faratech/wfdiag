@@ -16,7 +16,7 @@ use crate::app::consts::{
     WINDOW_HOOK_RETRY_MIN,
 };
 use crate::app::message::HistoryChangeKind;
-use crate::app::state::{HistoryTrendBadge, Page};
+use crate::app::state::{AiMode, HistoryTrendBadge, Page};
 use crate::platform::window;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1246,6 +1246,14 @@ pub(crate) fn machine_card_accessibility_name(
     label
 }
 
+pub(crate) const fn chat_stream_visible(
+    page: Page,
+    mode: AiMode,
+    window: window::WindowLifecycleSnapshot,
+) -> bool {
+    matches!((page, mode), (Page::Ai, AiMode::Assistant)) && scan_clock_visible(window)
+}
+
 /// A visible scan can be read beside another app. Losing the keyboard
 /// must not freeze its elapsed time. Before hook registration, continue
 /// painting the active scan until the window publishes a visibility fact.
@@ -1498,6 +1506,13 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert!(scan_clock_visible(visible));
+        assert!(chat_stream_visible(Page::Ai, AiMode::Assistant, visible));
+        assert!(!chat_stream_visible(Page::Ai, AiMode::ScanReport, visible));
+        assert!(!chat_stream_visible(
+            Page::Diagnostics,
+            AiMode::Assistant,
+            visible
+        ));
         assert!(!window_is_usable(visible));
         assert!(scan_clock_visible(window::WindowLifecycleSnapshot {
             focused: true,
@@ -1521,6 +1536,7 @@ pub(crate) mod tests {
             },
         ] {
             assert!(!scan_clock_visible(hidden));
+            assert!(!chat_stream_visible(Page::Ai, AiMode::Assistant, hidden));
         }
     }
 

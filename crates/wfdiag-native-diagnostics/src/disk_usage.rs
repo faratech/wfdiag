@@ -79,8 +79,8 @@ pub struct ConsumerUsage {
     pub label: &'static str,
     pub bytes: u64,
     pub entries: u64,
-    /// The budget ran out before this consumer was fully walked; `bytes` is a
-    /// lower bound.
+    /// A limit or filesystem error prevented a complete walk. The bytes
+    /// counted so far are only a lower bound.
     pub truncated: bool,
     /// The root itself could not be read (typically a standard user on a
     /// system folder).
@@ -121,19 +121,28 @@ struct Budget<'a> {
 }
 
 impl Budget<'_> {
+    fn out_of_time(&self) -> bool {
+        (self.now)().saturating_duration_since(self.started) >= self.limits.max_duration
+    }
+
+    // A pending directory may be empty. Visiting thousands of them would
+    // otherwise never reach the entry check that observes the deadline.
+    fn can_list_child(&self) -> bool {
+        if self.is_exhausted() || self.out_of_time() {
+            self.exhausted.store(true, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
     fn spend(&self) -> bool {
         if self.exhausted.load(Ordering::Relaxed) {
             return false;
         }
         let entries = self.entries.fetch_add(1, Ordering::Relaxed) + 1;
-        // Throttle clock syscalls to every 256 entries once past the first few
-        // entries, keeping large walks fast while still catching short/small
-        // time budgets immediately.
-        let check_clock = entries <= 4 || entries.is_multiple_of(256);
-        if entries > self.limits.max_entries
-            || (check_clock
-                && (self.now)().saturating_duration_since(self.started) > self.limits.max_duration)
-        {
+        // A single directory entry on slow storage can take tens of
+        // milliseconds. Check at every boundary between blocking operations.
+        if entries > self.limits.max_entries || self.out_of_time() {
             self.exhausted.store(true, Ordering::Relaxed);
             return false;
         }
@@ -193,8 +202,10 @@ fn walk_directory(
         Err(error) => {
             if error.kind() == std::io::ErrorKind::PermissionDenied {
                 outcome.access_denied = true;
-            } else {
+            } else if error.kind() == std::io::ErrorKind::NotFound {
                 outcome.missing = true;
+            } else {
+                outcome.truncated = true;
             }
             return outcome;
         }
@@ -205,7 +216,13 @@ fn walk_directory(
         listing: 0,
     });
     let changed = Condvar::new();
-    let threads = budget.limits.threads.max(1);
+    // Once spent, a single listing still distinguishes empty and inaccessible
+    // roots. There can be no subdirectories for more threads to share.
+    let threads = if budget.is_exhausted() || budget.out_of_time() {
+        1
+    } else {
+        budget.limits.threads.max(1)
+    };
     std::thread::scope(|scope| {
         for _ in 1..threads {
             // A thread Windows will not start is one walker fewer; this
@@ -246,7 +263,7 @@ fn walk_folders(
                     // listed, as one thread did: an empty root is complete
                     // and an unreadable one is "access denied", while one
                     // with entries is truncated at its first.
-                    if budget.is_exhausted() && depth > 0 {
+                    if depth > 0 && !budget.can_list_child() {
                         tally.truncated.store(true, Ordering::Relaxed);
                         state.folders.clear();
                         changed.notify_all();
@@ -312,17 +329,24 @@ fn list_folder(
         Err(error) => {
             if depth == 0 && error.kind() == std::io::ErrorKind::PermissionDenied {
                 tally.access_denied.store(true, Ordering::Relaxed);
+            } else {
+                tally.truncated.store(true, Ordering::Relaxed);
             }
             return found;
         }
     };
     let (mut bytes, mut files) = (0_u64, 0_u64);
-    for entry in entries.flatten() {
+    for entry in entries {
         if !budget.spend() {
             tally.truncated.store(true, Ordering::Relaxed);
             break;
         }
+        let Ok(entry) = entry else {
+            tally.truncated.store(true, Ordering::Relaxed);
+            continue;
+        };
         let Ok(metadata) = entry.metadata() else {
+            tally.truncated.store(true, Ordering::Relaxed);
             continue;
         };
         let file_type = metadata.file_type();
@@ -372,9 +396,12 @@ fn measure_single_file(path: &Path) -> WalkOutcome {
         Err(error) => WalkOutcome {
             bytes: 0,
             entries: 0,
-            truncated: false,
+            truncated: !matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+            ),
             access_denied: error.kind() == std::io::ErrorKind::PermissionDenied,
-            missing: error.kind() != std::io::ErrorKind::PermissionDenied,
+            missing: error.kind() == std::io::ErrorKind::NotFound,
         },
     }
 }
@@ -780,6 +807,77 @@ mod tests {
             "a spent budget truncates later consumers too"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_directory_cannot_spend_another_250_entries_past_the_deadline() {
+        let root = scratch("slow_clock");
+        for index in 0..100 {
+            write(&root.join(index.to_string()), 1);
+        }
+        let began = Instant::now();
+        let millis = AtomicU64::new(0);
+        let targets = [ConsumerTarget {
+            id: ConsumerId::Downloads,
+            root: root.clone(),
+            kind: TargetKind::Directory,
+        }];
+        let report = measure(
+            "C:",
+            100_000,
+            1000,
+            &targets,
+            WalkBudget::default(),
+            &|| began + Duration::from_millis(millis.load(Ordering::Relaxed)),
+            &|_| {
+                millis.fetch_add(50, Ordering::Relaxed);
+                false
+            },
+        );
+        assert!(report.budget_exhausted && report.consumers[0].truncated);
+        assert_eq!(report.consumers[0].entries, 80);
+        assert_eq!(report.elapsed_ms, 4000);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_deadline_also_applies_between_empty_directories() {
+        let root = scratch("empty_children");
+        let started = Instant::now();
+        let budget = Budget {
+            limits: WalkBudget::default(),
+            started,
+            entries: AtomicUsize::new(1),
+            now: &|| started + Duration::from_secs(5),
+            exhausted: AtomicBool::new(false),
+        };
+        let pending = Mutex::new(Pending {
+            folders: vec![(root.clone(), 1)],
+            listing: 0,
+        });
+        let tally = Tally::default();
+        walk_folders(&pending, &Condvar::new(), &budget, &tally, &no_placeholders);
+        assert!(budget.is_exhausted());
+        assert!(tally.truncated.load(Ordering::Relaxed));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_child_that_cannot_be_listed_makes_the_measurement_partial() {
+        let root = scratch("missing_child");
+        let tally = Tally::default();
+        let budget = Budget {
+            limits: WalkBudget::default(),
+            started: Instant::now(),
+            entries: AtomicUsize::new(0),
+            now: &Instant::now,
+            exhausted: AtomicBool::new(false),
+        };
+        // A child can disappear after its parent has already been listed.
+        let _ = list_folder(&root.join("gone"), 1, &budget, &tally, &no_placeholders);
+        assert!(tally.truncated.load(Ordering::Relaxed));
+        assert!(!budget.is_exhausted());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

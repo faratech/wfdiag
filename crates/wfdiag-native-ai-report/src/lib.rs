@@ -22,9 +22,7 @@ use wfdiag_native_ai_chat::{
 };
 use wfdiag_native_ai_provider::{AIProvider, AIProviderPreference, ProviderCaps, SharedAiCache};
 use wfdiag_native_history::ComparisonResult;
-use wfdiag_native_issues::{
-    DetectCtx, Issue, SharedScanEvidence, TaskResult, Timestamp, detect_all_with,
-};
+use wfdiag_native_issues::{Issue, SharedScanEvidence, TaskResult};
 
 // Reuse the shipping deterministic evidence implementation verbatim. These
 // compatibility modules bind it to the canonical native contracts; the
@@ -111,6 +109,9 @@ pub trait ReportEmitter: Send + Sync + 'static {
 pub struct ReportScan {
     pub session_id: String,
     pub results: SharedScanEvidence,
+    /// Exactly the projection seen by the user, including sampled checks
+    /// and verdicts carried over from unaffected sources on a recheck.
+    pub issues: Arc<[Issue]>,
 }
 
 /// A route approved before the asynchronous history comparison began.
@@ -128,9 +129,6 @@ pub struct ReportRequest {
     pub scan: ReportScan,
     pub comparison: Option<ComparisonResult>,
     pub force_refresh: bool,
-    /// Injected clock keeps issue detection deterministic in tests and native
-    /// shells; no detector reads the wall clock itself.
-    pub detection_now: Timestamp,
 }
 
 pub type ReportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -289,6 +287,7 @@ impl ReportService {
             .map(|comparison| comparison.previous_scan.id.as_str());
         let cache_hash = report_cache_hash(
             &request.scan.results,
+            &request.scan.issues,
             previous_scan_id,
             fingerprint
                 .as_deref()
@@ -441,15 +440,6 @@ async fn report_prompt(
     } else {
         (caps.context_budget_chars / 2).min(20_000)
     };
-    let issues = {
-        let detect_ctx = DetectCtx {
-            parsed_cache: std::cell::RefCell::new(HashMap::new()),
-            results: request.scan.results.as_ref(),
-            now: request.detection_now,
-            temp_file_count: None,
-        };
-        detect_all_with(&detect_ctx, &|_| None)
-    };
     let system = if compact {
         format!("{REPORT_SYSTEM}{REPORT_SYSTEM_COMPACT_SUFFIX}")
     } else {
@@ -458,7 +448,7 @@ async fn report_prompt(
     let prompt = loop {
         let context = build_report_context(
             &request.scan.results,
-            &issues,
+            &request.scan.issues,
             request.comparison.as_ref(),
             budget,
         )?;
@@ -701,6 +691,7 @@ where
 
 fn report_cache_hash<R>(
     results: &HashMap<String, R>,
+    issues: &[Issue],
     previous_scan_id: Option<&str>,
     config_fingerprint: &str,
 ) -> String
@@ -721,6 +712,7 @@ where
         result.error.hash(&mut hasher);
         result.duration_ms.hash(&mut hasher);
     }
+    issues.hash(&mut hasher);
     previous_scan_id.unwrap_or("none").hash(&mut hasher);
     config_fingerprint.hash(&mut hasher);
     format!("{:x}", hasher.finish())
@@ -865,23 +857,23 @@ mod tests {
     fn cache_hash_tracks_content_baseline_and_configuration() {
         let mut results =
             HashMap::from([("os_info".to_string(), result(true, "build 26100", None))]);
-        let base = report_cache_hash(&results, None, "provider=openai;model=gpt");
+        let base = report_cache_hash(&results, &[], None, "provider=openai;model=gpt");
         assert_eq!(
             base,
-            report_cache_hash(&results, None, "provider=openai;model=gpt")
+            report_cache_hash(&results, &[], None, "provider=openai;model=gpt")
         );
         results.get_mut("os_info").unwrap().output = "build 26200".to_string();
         assert_ne!(
             base,
-            report_cache_hash(&results, None, "provider=openai;model=gpt")
+            report_cache_hash(&results, &[], None, "provider=openai;model=gpt")
         );
         assert_ne!(
             base,
-            report_cache_hash(&results, Some("scan_1"), "provider=openai;model=gpt")
+            report_cache_hash(&results, &[], Some("scan_1"), "provider=openai;model=gpt")
         );
         assert_ne!(
             base,
-            report_cache_hash(&results, None, "provider=openai;model=new")
+            report_cache_hash(&results, &[], None, "provider=openai;model=new")
         );
     }
 
@@ -979,6 +971,7 @@ mod tests {
             reviewed_route: None,
             scan: ReportScan {
                 session_id: "scan_1".to_string(),
+                issues: Arc::default(),
                 results: Arc::new(HashMap::from([(
                     "os_info".to_string(),
                     Arc::new(result(true, r#"{"Caption":"Windows 11"}"#, None)),
@@ -986,7 +979,6 @@ mod tests {
             },
             comparison: None,
             force_refresh: false,
-            detection_now: Timestamp::from_secs(1_788_112_800),
         }
     }
 

@@ -294,6 +294,14 @@ impl AppService {
     /// Both surfaces are judged against **one** snapshot: capturing two would
     /// let evidence land between them.
     pub(super) fn reconcile_staged_reviews(&mut self) {
+        // A fresh issue generation invalidates the snapshot cache. Building a
+        // replacement hashes every result on the host thread, even when there
+        // is no proposal to check. Prepare and approve still validate in full.
+        if self.snapshot.actions.review.is_none()
+            && self.snapshot.actions.repair_confirmation.is_none()
+        {
+            return;
+        }
         let snapshot = self.action_snapshot();
         let stale = stale_reviews(
             self.snapshot.actions.review.as_ref(),
@@ -1246,6 +1254,9 @@ impl AppService {
     }
 
     pub(super) fn begin_report(&mut self, force_refresh: bool) -> DispatchOutcome {
+        if let Err(reason) = self.require_current_findings() {
+            return DispatchOutcome::Rejected(reason);
+        }
         let Some(status) = self.provider_status().cloned() else {
             let reason = self.provider_not_ready("generating");
             return DispatchOutcome::Rejected(reason);
@@ -1283,6 +1294,7 @@ impl AppService {
             scan: ReportScan {
                 session_id: session_id.clone(),
                 results: self.scan.snapshot().evidence(),
+                issues: self.snapshot.issues.clone().into(),
             },
             provider: actual,
             fallback_from: (actual != provider).then_some(provider),
@@ -1742,11 +1754,12 @@ impl AppService {
         // output bytes) each time. The value only changes when the committed
         // session or the evidence generation does; memoize against exactly
         // those (2026-09-03 audit).
+        let results = &self.scan.committed_snapshot().results;
         let key = (
             self.issues.committed_session_id().map(str::to_string),
             self.evidence_generation.get(),
             self.snapshot.is_admin(),
-            self.scan.snapshot().results.len(),
+            results.len(),
         );
         if self
             .action_snapshot_cache
@@ -1763,7 +1776,7 @@ impl AppService {
         let snapshot = build_snapshot(
             self.issues.committed_session_id(),
             self.evidence_generation.get(),
-            &self.scan.snapshot().results,
+            results,
             &self.snapshot.issues,
             self.snapshot.is_admin(),
         );
@@ -2244,7 +2257,7 @@ impl AppService {
         let succeeded = self.automation.succeeded;
         let totals = self.automation.totals;
         if let Some(origin) = self.automation.finish() {
-            self.ports.audit.record(&AuditEntry {
+            self.enqueue_audit(AuditEntry {
                 at: self.ports.environment.now(),
                 kind: AuditKind::SafeFixesFinished,
                 origin: Some(origin),
@@ -2268,10 +2281,16 @@ impl AppService {
         }
     }
 
+    fn enqueue_audit(&self, entry: AuditEntry) {
+        if let Some(executor) = self.executor.as_ref() {
+            self.audit_queue.submit(executor, entry);
+        }
+    }
+
     /// Record one audit entry attributed to the active automation session,
     /// or to the user's own review when none is active.
     pub(super) fn audit(&self, kind: AuditKind, detail: serde_json::Value) {
-        self.ports.audit.record(&AuditEntry {
+        self.enqueue_audit(AuditEntry {
             at: self.ports.environment.now(),
             kind,
             origin: self.automation.origin,
@@ -2285,7 +2304,7 @@ impl AppService {
         actions: &[ActionRequest],
         deferred: &[wfdiag_native_issues::auto_fix::DeferredFix],
     ) {
-        self.ports.audit.record(&AuditEntry {
+        self.enqueue_audit(AuditEntry {
             at: self.ports.environment.now(),
             kind: AuditKind::SafeFixesPlanned,
             origin: Some(origin),

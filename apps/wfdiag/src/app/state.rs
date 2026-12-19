@@ -15,8 +15,7 @@ use wfdiag_app::domain::ai_intent::PendingAiIntent;
 use wfdiag_native_ai_analysis::GroundingTrace;
 use wfdiag_native_ai_chat::{ChatToolHistory, ProviderUse};
 use wfdiag_native_ai_provider::AIProvider;
-use wfdiag_native_history::TaskDiffDetail;
-use wfdiag_native_projection::json_diff::JsonDifference;
+use wfdiag_native_history::TaskDiffProjection;
 use wfdiag_native_remediation::broker::ActionRequest;
 use wfdiag_ui_core::SystemStats;
 
@@ -222,31 +221,18 @@ impl Page {
     }
 }
 
-/// Reactor presentation state for one expanded History task.
-///
-/// The native history contract remains the source of the raw payloads. The
-/// structured JSON projection is computed once, when the engine's task-diff
-/// event arrives, so rebuilding the WinUI tree never reparses large output.
+/// Only the page positions belong to the shell. The worker owns the diff.
 #[derive(Clone, Debug)]
 pub(crate) struct HistoryTaskDiffProjection {
-    pub(crate) detail: TaskDiffDetail,
-    pub(crate) differences: Option<Vec<JsonDifference>>,
+    pub(crate) data: std::sync::Arc<TaskDiffProjection>,
+    pub(crate) previous_page: usize,
+    pub(crate) current_page: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HistoryTrendBadge {
     pub(crate) label: String,
     pub(crate) description: String,
-}
-
-impl From<TaskDiffDetail> for HistoryTaskDiffProjection {
-    fn from(detail: TaskDiffDetail) -> Self {
-        let differences = detail.differences();
-        Self {
-            detail,
-            differences,
-        }
-    }
 }
 
 /// What the shell must do with a rendered export payload once it arrives.

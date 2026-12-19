@@ -206,7 +206,7 @@ fn schema_cost(tools: &[ToolSpec]) -> usize {
 /// Reserve the current user turn before filling the system evidence. The
 /// overhead is the same system, empty tool list and message estimate used by
 /// `prepare_chat_request`. No evidence may push a fitting question over budget.
-pub(crate) fn ondevice_evidence_budget(budget: usize, prompt: &str, plan: &ContextPlan) -> usize {
+pub(crate) fn prompt_evidence_budget(budget: usize, prompt: &str, plan: &ContextPlan) -> usize {
     let system = build_system_prompt(false, false, Some(""), plan);
     let fixed = system_cost(&system) + schema_cost(&[]) + MESSAGE_OVERHEAD_CHARS;
     budget
@@ -648,7 +648,7 @@ async fn run_one_tool(
     message_id: &str,
     cancel: CancellationToken,
     tools_end: tokio::time::Instant,
-) -> (usize, ToolCall, String, String, u64) {
+) -> (usize, Result<String, String>) {
     let start = Instant::now();
     let activity = |status: &str, duration_ms: Option<u64>, result_preview: Option<String>| {
         emitter.tool(&ToolPayload {
@@ -666,7 +666,7 @@ async fn run_one_tool(
     if cancel.is_cancelled() {
         let text = "Tool cancelled before it started.".to_string();
         activity("cancelled", Some(0), Some(text.clone()));
-        return (index, call, text, "cancelled".to_string(), 0);
+        return (index, Err(text));
     }
     // A call queued behind the concurrency limit starts late, so its
     // allowance is measured when it starts, not when the round does.
@@ -675,7 +675,7 @@ async fn run_one_tool(
     if allowance.is_zero() {
         let text = "Tool not started: the turn's time for tools ran out.".to_string();
         activity("timed_out", Some(0), Some(text.clone()));
-        return (index, call, text, "timed_out".to_string(), 0);
+        return (index, Err(text));
     }
 
     activity("running", None, None);
@@ -736,7 +736,14 @@ async fn run_one_tool(
         Some(duration_ms),
         Some(truncate_output(&text, PREVIEW_CHARS)),
     );
-    (index, call.clone(), text, status.to_string(), duration_ms)
+    (
+        index,
+        if status == "completed" {
+            Ok(text)
+        } else {
+            Err(text)
+        },
+    )
 }
 
 async fn run_tools(
@@ -747,7 +754,7 @@ async fn run_tools(
     message_id: &str,
     cancel: CancellationToken,
     tools_end: tokio::time::Instant,
-) -> Vec<String> {
+) -> Vec<Result<String, String>> {
     use futures::StreamExt;
 
     for call in calls {
@@ -763,7 +770,7 @@ async fn run_tools(
         });
     }
 
-    let mut results = vec![String::new(); calls.len()];
+    let mut results = vec![Err(String::new()); calls.len()];
     let mut stream =
         futures::stream::iter(calls.iter().cloned().enumerate().map(|(index, call)| {
             run_one_tool(
@@ -778,8 +785,8 @@ async fn run_tools(
             )
         }))
         .buffer_unordered(TOOL_CONCURRENCY);
-    while let Some((index, _call, text, _status, _duration_ms)) = stream.next().await {
-        results[index] = text;
+    while let Some((index, result)) = stream.next().await {
+        results[index] = result;
     }
     results
 }
@@ -1234,7 +1241,10 @@ pub async fn run_chat_turn(
             .saturating_sub(history_calls.len().saturating_mul(MESSAGE_OVERHEAD_CHARS));
         for call in &history_calls {
             let (result, is_error) = if let Some(result) = executed_results.get(call.id.as_str()) {
-                (result.clone(), false)
+                match result {
+                    Ok(text) => (text.clone(), false),
+                    Err(error) => (error.clone(), true),
+                }
             } else {
                 let reason = rejected_reasons
                     .get(call.id.as_str())
@@ -1933,7 +1943,7 @@ mod tests {
         assert!(!system.contains("lower"));
         assert!(system.contains("OMITTED"));
         assert_eq!(
-            ondevice_evidence_budget(2_500, &"x".repeat(5_000), &plan_context(2_500)),
+            prompt_evidence_budget(2_500, &"x".repeat(5_000), &plan_context(2_500)),
             0
         );
     }
@@ -2010,6 +2020,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_execution_is_a_model_visible_tool_error() {
+        struct Offline;
+        impl ToolExecutor for Offline {
+            fn execute<'a>(&'a self, _: &'a ToolCall, _: CancellationToken) -> ToolFuture<'a> {
+                Box::pin(async { Err("offline".to_string()) })
+            }
+        }
+        let mut messages = vec![ChatMessage::user("status?")];
+        let status = run_tool_turn(
+            &ToolThenAnswerProvider(AtomicUsize::new(0)),
+            &Offline,
+            &RecordingEmitter::default(),
+            &mut messages,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(matches!(status, TurnStatus::Completed { .. }));
+        assert_eq!(messages[2].content, "Tool failed: offline");
+        assert!(messages[2].tool_result_is_error);
+    }
+
+    #[tokio::test]
     async fn tool_round_preserves_order_and_finishes_with_answer() {
         let emitter = RecordingEmitter::default();
         let provider = ToolThenAnswerProvider(AtomicUsize::new(0));
@@ -2054,6 +2086,7 @@ mod tests {
         );
         assert!(matches!(messages[1].role, ChatRole::Assistant));
         assert!(matches!(messages[2].role, ChatRole::Tool));
+        assert!(!messages[2].tool_result_is_error);
         assert_eq!(
             messages.last().map(|message| message.content.as_str()),
             Some("The scan is healthy.")
@@ -2437,6 +2470,12 @@ mod tests {
         assert!(results[0].contains("timed out after 45 seconds"));
         assert!(results[1].contains("timed out after 45 seconds"));
         assert!(results[2].contains("timed out after 15 seconds"));
+        assert!(
+            messages
+                .iter()
+                .filter(|m| m.role == ChatRole::Tool)
+                .all(|m| m.tool_result_is_error)
+        );
         assert_eq!(start.elapsed(), Duration::from_secs(145));
     }
 
