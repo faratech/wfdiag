@@ -562,6 +562,8 @@ struct CachedNpuUtilization {
 struct FastStats {
     profile: MonitorProfile,
     captured_at: Instant,
+    // Report the time of the measurement, even when the next sampler is slow.
+    timestamp: i64,
     cpu_utilization: f32,
     per_cpu_utilization: Vec<f32>,
     cpu_frequency: u64,
@@ -1180,7 +1182,7 @@ async fn collect_stats_optimized(
         npu_memory_total_mb: npu_memory_total as f64 / (1024.0 * 1024.0),
         top_processes: fast_stats.top_processes.clone(),
         all_processes: Vec::new(),
-        timestamp: unix_timestamp_secs(),
+        timestamp: fast_stats.timestamp,
     }
 }
 
@@ -1206,6 +1208,10 @@ fn compute_fast_stats(
     // (commit-charge) denominator as swap_total instead of being recomputed from the
     // page-file-relative PDH "% Usage" counter.
     let (memory_total, memory_used, memory_available, swap_total, swap_used) = get_memory_info();
+    // Record CPU/memory observation time before possibly slow adapter and
+    // process enumeration. Re-emitting this cache entry cannot extend a spike.
+    let captured_at = Instant::now();
+    let timestamp = unix_timestamp_secs();
 
     // 3. Network
     // Need to lock async mutex in blocking context - use block_on
@@ -1242,7 +1248,8 @@ fn compute_fast_stats(
 
     FastStats {
         profile,
-        captured_at: Instant::now(),
+        captured_at,
+        timestamp,
         cpu_utilization,
         per_cpu_utilization,
         cpu_frequency,
@@ -1394,27 +1401,32 @@ async fn get_fast_stats_cached(
         .as_ref()
         .filter(|stats| stats.profile == profile)
         .cloned()
-        .unwrap_or_else(|| {
-            Arc::new(FastStats {
-                profile,
-                captured_at: Instant::now(),
-                cpu_utilization: 0.0,
-                per_cpu_utilization: Vec::new(),
-                cpu_frequency: 0,
-                memory_total: 0,
-                memory_used: 0,
-                memory_available: 0,
-                swap_total: 0,
-                swap_used: 0,
-                network_upload_kb: 0.0,
-                network_download_kb: 0.0,
-                top_processes: Vec::new(),
-                disk: DiskActivity::default(),
-                disk_read_bytes: 0,
-                disk_write_bytes: 0,
-                adapter_snapshot: crate::adapter_monitor::AdapterSnapshot::default(),
-            })
-        })
+        .unwrap_or_else(|| Arc::new(FastStats::placeholder(profile)))
+}
+
+impl FastStats {
+    fn placeholder(profile: MonitorProfile) -> Self {
+        Self {
+            profile,
+            captured_at: Instant::now(),
+            timestamp: 0,
+            cpu_utilization: 0.0,
+            per_cpu_utilization: Vec::new(),
+            cpu_frequency: 0,
+            memory_total: 0,
+            memory_used: 0,
+            memory_available: 0,
+            swap_total: 0,
+            swap_used: 0,
+            network_upload_kb: 0.0,
+            network_download_kb: 0.0,
+            top_processes: Vec::new(),
+            disk: DiskActivity::default(),
+            disk_read_bytes: 0,
+            disk_write_bytes: 0,
+            adapter_snapshot: crate::adapter_monitor::AdapterSnapshot::default(),
+        }
+    }
 }
 
 // ============================================================================
@@ -3240,6 +3252,40 @@ fn format_npu_description(name: &str, tops: Option<u32>) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stalled_refresh_reuses_the_capture_timestamp() {
+        let mut frame = FastStats::placeholder(MonitorProfile::SystemOnly);
+        frame.timestamp = 1_750_000_000;
+        frame.captured_at = Instant::now()
+            .checked_sub(Duration::from_secs(30))
+            .unwrap_or(frame.captured_at);
+        frame.cpu_utilization = 96.0;
+        frame.memory_total = 1 << 30;
+        frame.adapter_snapshot.npu = Some(crate::adapter_monitor::AdapterMetrics::default());
+        let cache = Arc::new(Mutex::new(Some(Arc::new(frame))));
+        // Hold all refreshes, including the independent disk and NPU caches.
+        let refreshing = Arc::new(AtomicBool::new(true));
+        for tick in 0..16 {
+            let sample = futures::executor::block_on(collect_stats_optimized(
+                &Arc::default(),
+                &Arc::new(Mutex::new(NetworkState {
+                    bytes: HashMap::new(),
+                    last_update: Instant::now(),
+                })),
+                &Arc::default(),
+                &Arc::default(),
+                &Arc::default(),
+                &cache,
+                &Arc::new(RwLock::new(MonitorProfile::SystemOnly)),
+                &refreshing,
+                &refreshing,
+                &refreshing,
+                tick,
+            ));
+            assert_eq!(sample.timestamp, 1_750_000_000);
+        }
+    }
 
     #[test]
     fn processor_use_falls_back_to_the_system_times() {

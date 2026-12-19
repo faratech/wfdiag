@@ -14,6 +14,11 @@ use wfdiag_native_remediation::{
 #[derive(Default)]
 pub(super) struct CaseState {
     restore: Option<RequestId>,
+    /// A failed clear may have left the open scan on disk. Only its exact
+    /// stored session can re-enable writes to that record.
+    pub(super) recover: Option<(String, wfdiag_native_history::Timestamp)>,
+    /// Saves since the last listing, including ones made off the History page.
+    pub(super) unlisted_saves: usize,
     pub(super) reference: Option<RequestId>,
     pub(super) write: Option<RequestId>,
     /// The case as last sent to History, while that write has not failed.
@@ -21,11 +26,12 @@ pub(super) struct CaseState {
     /// record for them would only repeat the last write.
     persisted: Option<Case>,
     awaiting_save: Option<String>,
-    pub(super) continuing: Option<Arc<Case>>,
-    /// A checklist case whose restart or follow-up recheck was routed to its
-    /// own review, keyed by that review's code. Running exactly that review
-    /// continues the case, so its restart verdict can be recorded.
-    pub(super) checklist_continuation: Option<(String, Arc<Case>)>,
+    /// The parent awaiting the committed scan's first issue projection.
+    continuing: Option<Arc<Case>>,
+    /// A replacement cannot displace the committed parent until it commits.
+    pub(super) next_continuation: Option<Arc<Case>>,
+    /// The exact review that may continue a saved checklist.
+    pub(super) checklist_continuation: Option<(crate::domain::checklist::ReviewMark, Arc<Case>)>,
     pub(super) rechecked: Vec<String>,
     pub(super) skipped: Vec<String>,
     declined: Option<String>,
@@ -65,21 +71,16 @@ impl AppService {
     fn review_checklist_continuation(&mut self, old: Arc<Case>) -> DispatchOutcome {
         let outcome = self.review_saved_checklist(&old.checklist);
         if outcome.is_accepted()
-            && let Some(code) = self
-                .snapshot
-                .checklist
-                .review
-                .as_ref()
-                .map(|r| r.code().to_owned())
+            && let Some(mark) = self.snapshot.checklist.review_mark()
         {
-            self.cases.checklist_continuation = Some((code, old));
+            self.cases.checklist_continuation = Some((mark, old));
         }
         outcome
     }
 
     pub(super) fn continue_case(&mut self, previous: Arc<Case>) {
         self.scan.disarm_fixes();
-        self.cases.continuing = Some(previous);
+        self.cases.next_continuation = Some(previous);
     }
 
     pub(super) fn check_after_restart(&mut self, id: &str) -> DispatchOutcome {
@@ -298,6 +299,14 @@ impl AppService {
     }
 
     pub(super) fn forget_one_case(&mut self, id: &str) {
+        if self
+            .cases
+            .recover
+            .as_ref()
+            .is_some_and(|(key, _)| key == id)
+        {
+            self.cases.recover = None;
+        }
         self.cases.restore = None;
         if self.cases.awaiting_save.as_deref() == Some(id) {
             self.cases.awaiting_save = None;
@@ -312,6 +321,14 @@ impl AppService {
             .is_some_and(|case| case.session_id == id)
         {
             self.cases.continuing = None;
+        }
+        if self
+            .cases
+            .next_continuation
+            .as_ref()
+            .is_some_and(|case| case.session_id == id)
+        {
+            self.cases.next_continuation = None;
         }
         // An open review of the deleted session's checks may still run, but
         // as a new session: nothing of the deleted one is carried into it.
@@ -406,7 +423,40 @@ impl AppService {
         self.queue.mark_changes(SnapshotChanges::HISTORY);
     }
 
+    pub(super) fn adopt_clear_survivor(&mut self, survivor: Option<Arc<Case>>) {
+        let Some((id, at)) = self.cases.recover.take() else {
+            return;
+        };
+        let view = &mut self.snapshot.guidance;
+        let Some(case) = survivor.filter(|c| c.session_id == id && c.at == at) else {
+            return;
+        };
+        if view.retained
+            || !self.snapshot.settings.retain_history
+            || self.scan.committed_private()
+            || !view
+                .current
+                .as_ref()
+                .is_some_and(|c| c.session_id == id && c.at == at)
+        {
+            return;
+        }
+        view.recommendation = case.recommendation(&self.snapshot.issues);
+        let recording = &mut self.snapshot.monitor.performance;
+        if case.recording.is_some() && case.recording.as_ref() == recording.report.as_deref() {
+            recording.attached = true;
+            self.queue.mark_changes(SnapshotChanges::MONITOR);
+        }
+        self.cases.persisted = Some(case.as_ref().clone());
+        view.current = Some(case);
+        view.retained = true;
+        self.snapshot.scan_overview = None;
+        self.queue.mark_changes(SnapshotChanges::HISTORY);
+    }
+
     pub(super) fn begin_case(&mut self, id: &str, save: bool) {
+        self.cases.recover = None;
+        self.cases.continuing = self.cases.next_continuation.take();
         self.cases.declined = None;
         self.clear_recording_link();
         let view = &mut self.snapshot.guidance;
@@ -456,6 +506,7 @@ impl AppService {
     }
 
     pub(super) fn scan_saved_for_case(&mut self, id: &str) {
+        self.cases.unlisted_saves = self.cases.unlisted_saves.saturating_add(1);
         if self.cases.awaiting_save.as_deref() != Some(id) {
             return;
         }
@@ -487,14 +538,14 @@ impl AppService {
             .summaries
             .iter()
             .position(|row| row.id == reference.session_id)
-            // The saved scan is one more ahead of it in the listing.
-            .is_none_or(|place| place + 1 >= kept)
+            // The screen may still show a list from many saves ago.
+            .is_none_or(|place| place.saturating_add(self.cases.unlisted_saves) >= kept)
     }
 
     pub(super) fn project_case(&mut self, id: &str, mut insights: Insights) {
         let is_admin = self.snapshot.is_admin();
         let view = &mut self.snapshot.guidance;
-        let scan = self.scan.snapshot();
+        let scan = self.scan.committed_snapshot();
         if scan.session_id.as_deref() != Some(id) {
             return;
         }

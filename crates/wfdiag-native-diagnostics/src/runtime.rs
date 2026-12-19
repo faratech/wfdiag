@@ -50,6 +50,13 @@ pub trait DiagnosticExecutor: Send + Sync {
         self.execute(task_id)
     }
 
+    /// A local-only link sample. Native recording reads just the four fields
+    /// used for connectivity comparisons. Existing executors can supply their
+    /// usual adapter inventory.
+    fn recording_adapters(&self) -> DiagnosticFuture<'_> {
+        self.execute("network_adapter".into())
+    }
+
     /// A time-limited, individually revocable connection check. The native
     /// executor also checks the permit inside each blocking operation.
     fn recording_probe(&self, permitted: crate::network_path::ProbePermit) -> DiagnosticFuture<'_> {

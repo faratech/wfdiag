@@ -5,9 +5,11 @@
 
 use crate::event::SafeFixOrigin;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use wfdiag_native_issues::Timestamp;
 
 /// What an entry records.
@@ -69,6 +71,74 @@ pub trait AuditSink: Send + Sync {
     /// Record one entry. Failures are swallowed: the trail must never stop
     /// the action it describes.
     fn record(&self, entry: &AuditEntry);
+}
+
+/// One FIFO per engine. A burst shares a single blocking task. Never hold
+/// the queue lock during file I/O or rotation, or keep a thread when idle.
+pub(crate) struct AuditQueue {
+    sink: Arc<dyn AuditSink>,
+    state: Mutex<Pending>,
+    idle: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    entries: VecDeque<AuditEntry>,
+    running: bool,
+}
+
+impl AuditQueue {
+    pub(crate) fn new(sink: Arc<dyn AuditSink>) -> Arc<Self> {
+        Arc::new(Self {
+            sink,
+            state: Mutex::default(),
+            idle: Condvar::new(),
+        })
+    }
+
+    pub(crate) fn submit(self: &Arc<Self>, executor: &tokio::runtime::Runtime, entry: AuditEntry) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.entries.push_back(entry);
+        if state.running {
+            return;
+        }
+        state.running = true;
+        drop(state);
+        let queue = Arc::clone(self);
+        executor.spawn_blocking(move || {
+            while let Some(entry) = queue.next() {
+                queue.sink.record(&entry);
+            }
+        });
+    }
+
+    fn next(&self) -> Option<AuditEntry> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = state.entries.pop_front();
+        if next.is_none() {
+            state.running = false;
+            self.idle.notify_all();
+        }
+        next
+    }
+
+    pub(crate) fn flush(&self, budget: Duration) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (state, _) = self
+            .idle
+            .wait_timeout_while(state, budget, |s| s.running)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.running
+    }
 }
 
 /// Drops every entry.
@@ -160,6 +230,64 @@ impl AuditSink for FileAuditSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flush_waits_for_the_active_entry_and_preserves_queue_order() {
+        use std::sync::mpsc;
+
+        struct SlowSink {
+            arrived: mpsc::Sender<AuditKind>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl AuditSink for SlowSink {
+            fn record(&self, entry: &AuditEntry) {
+                self.arrived.send(entry.kind).unwrap();
+                if entry.kind == AuditKind::RunFinished {
+                    self.release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }
+            }
+        }
+
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (arrived, received) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let queue = AuditQueue::new(Arc::new(SlowSink {
+            arrived,
+            release: Mutex::new(resume),
+        }));
+        let post = |kind| {
+            queue.submit(
+                &executor,
+                AuditEntry {
+                    at: Timestamp::from_secs(1_700_000_000),
+                    kind,
+                    origin: None,
+                    detail: Value::Null,
+                },
+            );
+        };
+        post(AuditKind::RunFinished);
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            AuditKind::RunFinished
+        );
+        assert!(!queue.flush(Duration::ZERO));
+        post(AuditKind::Verified);
+        post(AuditKind::SafeFixesFinished);
+        assert!(received.try_recv().is_err());
+        release.send(()).unwrap();
+        assert!(queue.flush(Duration::from_secs(2)));
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [AuditKind::Verified, AuditKind::SafeFixesFinished]
+        );
+    }
 
     #[test]
     fn entries_are_json_lines_and_the_file_never_follows_a_non_file() {

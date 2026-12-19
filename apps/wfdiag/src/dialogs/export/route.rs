@@ -26,7 +26,7 @@ impl WfdiagShell {
             ExportMsg::EditForum => self.edit_forum(),
             ExportMsg::ForumField(change) => self.update_forum(change),
             ExportMsg::PreviewForum => self.preview_forum(),
-            ExportMsg::Confirm => self.confirm_preview(context),
+            ExportMsg::Confirm(replacements) => self.confirm_preview(replacements, context),
             ExportMsg::PickerFinished {
                 epoch,
                 kind,

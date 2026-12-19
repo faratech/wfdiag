@@ -155,8 +155,9 @@ pub trait ChatTurnTools: Send + 'static {
     /// Bounded evidence text for providers that cannot call tools.
     fn prompt_evidence(&self, evidence: &Self::Evidence) -> String;
 
-    /// Local models need complete evidence records, with room reserved for
-    /// the current question. The shipping port ranks scan data by severity.
+    /// Every tool-free turn needs complete evidence records, with room
+    /// reserved for the question. This hook also serves providers whose
+    /// context window is too small to offer their tools.
     fn ondevice_evidence(
         &self,
         evidence: &Self::Evidence,
@@ -404,7 +405,12 @@ impl ChatToolHistory {
                 self.activities.len() - 1
             });
             let activity = &mut self.activities[index];
-            if message.tool_result_is_error {
+            if message.tool_result_is_error
+                && !matches!(
+                    activity.state,
+                    ChatToolActivityState::TimedOut | ChatToolActivityState::Cancelled
+                )
+            {
                 activity.state = ChatToolActivityState::Failed;
             } else if !activity.state.is_terminal() {
                 activity.state = ChatToolActivityState::Done;
@@ -799,7 +805,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             &catalog.specs(),
         );
         let tools_enabled = caps.supports_tools && !summary_only;
-        let system = self.system_for_turn(&evidence, &prompt, &resolved, caps, summary_only);
+        let system = self.system_for_turn(&evidence, &prompt, caps, summary_only);
         let message_id = format!("chat_{}", emitter.request_id);
         let mut provider_use = ProviderUse::for_provider(provider, fallback_from)
             .with_requested_model(resolved.requested_model.as_deref());
@@ -879,7 +885,6 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         &self,
         evidence: &T::Evidence,
         prompt: &str,
-        resolved: &ResolvedChatProvider,
         caps: wfdiag_native_ai_provider::ProviderCaps,
         summary_only: bool,
     ) -> String {
@@ -887,15 +892,15 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         let tools = caps.supports_tools && !summary_only;
         let records = if tools || summary_only {
             None
-        } else if resolved.chat.ondevice_context().is_some() {
+        } else {
+            // Every tool-free transport gets ranked, complete records. A raw
+            // inventory prefix can crowd out both the question and the finding.
             plan.tool_data_chars =
-                crate::engine::ondevice_evidence_budget(caps.context_budget_chars, prompt, &plan);
+                crate::engine::prompt_evidence_budget(caps.context_budget_chars, prompt, &plan);
             Some(
                 self.tools
                     .ondevice_evidence(evidence, prompt, plan.tool_data_chars),
             )
-        } else {
-            Some(self.tools.prompt_evidence(evidence))
         };
         build_system_prompt(
             tools,
@@ -1372,6 +1377,32 @@ mod tests {
             Some("the exact rejection inserted into model context")
         );
         assert_eq!(rejected.model_output, None);
+    }
+
+    #[test]
+    fn model_error_flags_preserve_a_more_specific_tool_outcome() {
+        for (status, expected) in [
+            ("timed_out", ChatToolActivityState::TimedOut),
+            ("cancelled", ChatToolActivityState::Cancelled),
+        ] {
+            let mut history = ChatToolHistory::default();
+            history.upsert(ChatToolActivity::from_payload(&tool_payload(
+                "call-1",
+                status,
+                Some(40),
+                Some("preview"),
+            )));
+            history.reconcile_model_messages(&[ChatMessage::tool_error(
+                "call-1",
+                "run_diagnostic",
+                "bounded failure",
+            )]);
+            assert_eq!(history.activities()[0].state, expected);
+            assert_eq!(
+                history.activities()[0].model_error.as_deref(),
+                Some("bounded failure")
+            );
+        }
     }
 
     #[test]

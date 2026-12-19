@@ -594,3 +594,48 @@ fn cancel_pending_only_stops_the_queued_domain() {
         h.shutdown(Duration::from_secs(2));
     }
 }
+
+#[test]
+fn report_tracks_the_committed_temp_finding_and_refreshes_its_cache() {
+    let mut h = boot_ai("report_temp");
+    h.mocks.environment.set_temp_file_count(Some(501));
+    script(&h, 2);
+    h.commit_scan();
+    let generate = |h: &mut support::Harness| {
+        assert!(
+            h.service
+                .dispatch(AppCommand::GenerateReport {
+                    force_refresh: false
+                })
+                .is_accepted()
+        );
+        h.pump_for("report", |e| {
+            matches!(e, AppEvent::Report(ReportEvent::Done { .. }))
+        });
+        h.mocks.ai.report.chat.prompts().pop().unwrap()
+    };
+    assert!(
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .any(|i| i.detected && i.id == "temp_files")
+    );
+    let first = generate(&mut h);
+    assert!(first.contains("501 files") && first.contains("checks:1 detected"));
+    h.mocks.environment.set_temp_file_count(Some(0));
+    h.service.dispatch(AppCommand::RefreshIssues);
+    let events = h.pump_for("updated findings", |e| {
+        matches!(e, AppEvent::Issues(wfdiag_app::IssuesEvent::Updated { .. }))
+    });
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AppEvent::Report(ReportEvent::Invalidated)))
+    );
+    let fresh = generate(&mut h);
+    assert!(fresh.contains("checks:0 detected"));
+    assert!(!fresh.contains("501 files"));
+    assert_eq!(h.mocks.ai.report.chat.requests().len(), 2);
+    h.shutdown(Duration::from_secs(2));
+}

@@ -987,3 +987,38 @@ fn recorder_shortcuts_carry_no_capture_permission_and_expire_on_session_replacem
     }
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_cached_sample_is_only_observed_once_even_after_recording_starts() {
+    let mut h = boot("cached_pressure");
+    h.service.dispatch(AppCommand::UpdateSetting(
+        SettingsUpdate::ProactiveMonitoring(true),
+    ));
+    h.pump_for("opt in", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Updated { .. }))
+    });
+    let sample = SystemStats {
+        timestamp: h.mocks.environment.now().secs,
+        cpu_utilization: 97.0,
+        memory_total_gb: 16.0,
+        memory_utilization: 50.0,
+        ..Default::default()
+    };
+    assert!(h.mocks.monitor.publish(sample.clone()));
+    h.service.drain();
+    assert!(h.service.dispatch(AppCommand::StartRecording).is_accepted());
+    for _ in 0..15 {
+        assert!(h.mocks.monitor.publish(sample.clone()));
+        let events = h.service.drain();
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            AppEvent::Monitor(MonitorEvent::Stats(_) | MonitorEvent::Pressure(_))
+        )));
+        h.mocks.environment.advance(1000);
+    }
+    assert_eq!(h.service.snapshot().monitor.performance.samples, 0);
+    assert!(h.service.snapshot().monitor.performance.pressure.is_none());
+    publish(&mut h, 97.);
+    assert_eq!(h.service.snapshot().monitor.performance.samples, 1);
+    h.shutdown(Duration::from_secs(2));
+}

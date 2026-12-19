@@ -326,7 +326,7 @@ impl Checklist {
         self.review = Some(Review::build(&self.draft, catalog, admin, save)?);
         Ok(())
     }
-    pub(crate) fn take_tasks(
+    pub(crate) fn reviewed_tasks(
         &mut self,
         approval: &Approval,
         permission: Permission,
@@ -362,7 +362,7 @@ impl Checklist {
             .filter(|check| !tasks.iter().any(|id| id == check.id))
             .map(|check| check.id.to_owned())
             .collect();
-        self.review = None;
+        // Only start_scoped_scan consumes a valid review, once admitted.
         Ok(ChecklistTasks {
             allowed: tasks,
             skipped,

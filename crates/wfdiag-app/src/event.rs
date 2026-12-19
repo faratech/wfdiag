@@ -25,7 +25,7 @@ use wfdiag_native_ai_provider::{AIProviderStatus, ModelCatalog};
 use wfdiag_native_diagnostics::ScanKind;
 use wfdiag_native_export::ExportPayload;
 use wfdiag_native_history::{
-    ComparisonResult, ComparisonSummary, ScanRecord, ScanSummary, TaskDiffDetail, TaskTrend,
+    ComparisonResult, ComparisonSummary, ScanRecord, ScanSummary, TaskDiffProjection, TaskTrend,
 };
 use wfdiag_native_issues::Issue;
 use wfdiag_native_issues::auto_fix::DeferredFix;
@@ -224,7 +224,7 @@ pub enum HistoryEvent {
     /// Both outputs for one task.
     TaskDiff {
         /// The diff.
-        diff: Box<TaskDiffDetail>,
+        diff: Arc<TaskDiffProjection>,
     },
     /// Per-task failure trends.
     Trends {

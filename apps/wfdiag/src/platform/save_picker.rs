@@ -287,7 +287,7 @@ fn known_folder(folder: &windows::core::GUID) -> Result<PathBuf, SavePickerError
 /// `dirs` treats unavailable known folders independently. Mirror that
 /// behavior instead of making one missing redirected folder disable every
 /// otherwise valid destination.
-fn current_user_export_policy() -> ExportPathPolicy {
+pub(crate) fn current_user_export_policy() -> ExportPathPolicy {
     ExportPathPolicy::for_user_folders(
         known_folder(&FOLDERID_Documents).ok(),
         known_folder(&FOLDERID_Desktop).ok(),
@@ -303,14 +303,6 @@ pub fn revalidate_export_path(
     path: &ValidatedExportPath,
 ) -> Result<ValidatedExportPath, SavePickerError> {
     Ok(path.revalidate_with(&current_user_export_policy())?)
-}
-
-/// Re-check all three support-package destinations immediately before
-/// delivery. Each file is subsequently checked again just before its own write.
-pub fn revalidate_support_package_paths(
-    paths: &ValidatedSupportPackagePaths,
-) -> Result<ValidatedSupportPackagePaths, SavePickerError> {
-    Ok(paths.revalidate_with(&current_user_export_policy())?)
 }
 
 fn default_export_directory() -> Option<PathBuf> {

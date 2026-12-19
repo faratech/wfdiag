@@ -67,6 +67,15 @@ mod windows_executor {
                 .collect()
         }
 
+        fn recording_adapters(&self) -> DiagnosticFuture<'_> {
+            Box::pin(catalog::run_scoped_task(
+                "network_adapter",
+                std::sync::Arc::new(|| true),
+                None,
+                crate::network_path::AdapterFields::Recording,
+            ))
+        }
+
         fn recording_probe(
             &self,
             permitted: crate::network_path::ProbePermit,
@@ -80,7 +89,15 @@ mod windows_executor {
             permitted: crate::network_path::ProbePermit,
             progress: Option<tokio::sync::watch::Sender<u16>>,
         ) -> DiagnosticFuture<'_> {
-            Box::pin(async move { catalog::run_scoped_task(&task_id, permitted, progress).await })
+            Box::pin(async move {
+                catalog::run_scoped_task(
+                    &task_id,
+                    permitted,
+                    progress,
+                    crate::network_path::AdapterFields::Inventory,
+                )
+                .await
+            })
         }
 
         fn execute(&self, task_id: String) -> DiagnosticFuture<'_> {

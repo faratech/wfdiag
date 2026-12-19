@@ -27,6 +27,69 @@ pub const TASK_BUDGET: Duration = Duration::from_secs(6);
 /// scoped recording. Cancelling a future cannot interrupt a blocking WMI call.
 pub type ProbePermit = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
+#[cfg(any(windows, test))]
+pub(crate) enum AdapterFields {
+    Inventory,
+    Recording,
+}
+
+#[cfg(any(windows, test))]
+impl AdapterFields {
+    pub(crate) fn collect<E>(
+        self,
+        mut query: impl FnMut(
+            &str,
+        )
+            -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, E>,
+    ) -> Result<serde_json::Value, E> {
+        use serde_json::Value;
+        let (config, adapter) = match self {
+            Self::Inventory => (
+                "SELECT * FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE",
+                "SELECT * FROM Win32_NetworkAdapter",
+            ),
+            Self::Recording => (
+                "SELECT Index, IPEnabled, DefaultIPGateway FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE",
+                "SELECT Index, NetConnectionStatus FROM Win32_NetworkAdapter",
+            ),
+        };
+        let configurations = query(config)?;
+        // Index, unlike the string DeviceID, is shared by both WMI classes.
+        let mut links = std::collections::HashMap::new();
+        for row in query(adapter)? {
+            if let Some(index) = row.get("Index").and_then(Value::as_u64) {
+                links.entry(index).or_insert(row);
+            }
+        }
+        let rows = configurations
+            .into_iter()
+            .map(|mut row| {
+                if let Some(link) = row
+                    .get("Index")
+                    .and_then(Value::as_u64)
+                    .and_then(|i| links.get(&i))
+                {
+                    for (key, value) in link {
+                        if !row.contains_key(key) {
+                            row.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                if matches!(self, Self::Recording) {
+                    row.retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            "Index" | "IPEnabled" | "DefaultIPGateway" | "NetConnectionStatus"
+                        )
+                    });
+                }
+                Value::Object(row.into_iter().collect())
+            })
+            .collect();
+        Ok(Value::Array(rows))
+    }
+}
+
 /// The exact operations for a single run, including every possible destination.
 #[must_use]
 pub fn destinations() -> String {
@@ -163,6 +226,28 @@ pub fn assess(probes: Probes) -> NetworkPathReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_recording_queries_only_link_fields_and_joins_by_index() {
+        use serde_json::json;
+        for fields in [AdapterFields::Recording, AdapterFields::Inventory] {
+            let recording = matches!(fields, AdapterFields::Recording);
+            let rows = fields.collect(|query| {
+                assert_eq!(query.contains('*'), !recording);
+                let input = if query.contains("AdapterConfiguration") {
+                    assert!(query.ends_with("WHERE IPEnabled=TRUE"));
+                    json!([{"Index":2,"IPEnabled":true,"DefaultIPGateway":null,"Name":"omit"},{"Index":3,"IPEnabled":true}])
+                } else {
+                    json!([{"Index":1,"NetConnectionStatus":0},{"Index":2,"NetConnectionStatus":2,"MACAddress":"omit"}])
+                };
+                serde_json::from_value(input)
+            }).unwrap();
+            assert_eq!(rows[0]["NetConnectionStatus"], 2);
+            assert_eq!(rows[0].get("Name").is_none(), recording);
+            assert_eq!(rows[0].get("MACAddress").is_none(), recording);
+            assert!(rows[1].get("NetConnectionStatus").is_none());
+        }
+    }
 
     fn probes(
         gateway: Option<&str>,

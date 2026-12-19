@@ -472,6 +472,11 @@ enum UpdateCommand {
     Check {
         reply: oneshot::Sender<UpdateOutcome>,
     },
+    Scheduled {
+        allowed: Box<dyn FnOnce() -> bool + Send>,
+        record: Box<dyn FnOnce() + Send>,
+        reply: oneshot::Sender<Option<UpdateOutcome>>,
+    },
     Shutdown,
 }
 
@@ -530,6 +535,32 @@ impl NativeUpdateRuntime {
                         UpdateCommand::Check { reply } => {
                             let _ = reply.send(service.check_outcome());
                         }
+                        UpdateCommand::Scheduled {
+                            allowed,
+                            record,
+                            reply,
+                        } => {
+                            if reply.is_closed() {
+                                continue;
+                            }
+                            if !allowed() {
+                                let _ = reply.send(None);
+                                continue;
+                            }
+                            if reply.is_closed() {
+                                continue;
+                            }
+                            let outcome = service.check_outcome();
+                            if !reply.is_closed()
+                                && matches!(
+                                    outcome,
+                                    UpdateOutcome::UpToDate | UpdateOutcome::Available(_)
+                                )
+                            {
+                                record();
+                            }
+                            let _ = reply.send(Some(outcome));
+                        }
                         UpdateCommand::Shutdown => break,
                     }
                 }
@@ -550,6 +581,27 @@ impl NativeUpdateRuntime {
         let (reply, receiver) = oneshot::channel();
         self.commands
             .send(UpdateCommand::Check { reply })
+            .map_err(|_| UpdateRuntimeError::WorkerStopped)?;
+        Ok(receiver)
+    }
+
+    /// Serialize the throttle decision, release check and successful-check
+    /// timestamp on this worker. A throttled request answers with `None`.
+    ///
+    /// # Errors
+    /// Returns [`UpdateRuntimeError::WorkerStopped`] after shutdown.
+    pub fn request_scheduled_check(
+        &self,
+        allowed: impl FnOnce() -> bool + Send + 'static,
+        record: impl FnOnce() + Send + 'static,
+    ) -> Result<oneshot::Receiver<Option<UpdateOutcome>>, UpdateRuntimeError> {
+        let (reply, receiver) = oneshot::channel();
+        self.commands
+            .send(UpdateCommand::Scheduled {
+                allowed: Box::new(allowed),
+                record: Box::new(record),
+                reply,
+            })
             .map_err(|_| UpdateRuntimeError::WorkerStopped)?;
         Ok(receiver)
     }

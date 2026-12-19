@@ -31,10 +31,9 @@ use crate::widgets::typography::{
     BADGE_RADIUS, BODY, CAPTION, CARD_RADIUS, DISPLAY, LABEL, MONOSPACE_FONT, PAGE_GUTTER,
     ROW_RADIUS, SECTION,
 };
+use wfdiag_native_history::OutputSide;
 use wfdiag_native_history::{ComparisonSummary, ScanSummary, TaskChangeSummary, TaskTrend};
-use wfdiag_native_projection::json_diff::{
-    JsonDifference, JsonDifferenceKind, visible_differences,
-};
+use wfdiag_native_projection::json_diff::HistoryDifference;
 use windows_reactor::*;
 
 /// Width of the comparison pane beside the session table.
@@ -278,7 +277,7 @@ impl HistoryScreen {
             vc.message(Message::History(HistoryMsg::SaveLabel)),
             vc.callback(|value| Message::History(HistoryMsg::TagDraftChanged(value))),
             vc.message(Message::History(HistoryMsg::SaveTags)),
-            vc.callback(|value| Message::History(HistoryMsg::ToggleTaskDetail(value))),
+            vc.callback(Message::History),
             vc.message(Message::History(HistoryMsg::ToggleClearConfirm(true))),
             vc.message(Message::History(HistoryMsg::ClearConfirmed)),
             vc.message(Message::History(HistoryMsg::ToggleClearConfirm(false))),
@@ -326,7 +325,7 @@ pub(crate) fn history_page(
     save_label: Callback<()>,
     tag_changed: Callback<String>,
     save_tags: Callback<()>,
-    toggle_task_detail: Callback<String>,
+    detail_event: Callback<HistoryMsg>,
     clear_request: Callback<()>,
     clear_confirmed: Callback<()>,
     clear_cancelled: Callback<()>,
@@ -376,7 +375,7 @@ pub(crate) fn history_page(
         save_label,
         tag_changed,
         save_tags,
-        toggle_task_detail,
+        detail_event,
         clear_request,
         clear_confirmed,
         clear_cancelled,
@@ -557,7 +556,7 @@ pub(crate) fn history_live_page(
     save_label: Callback<()>,
     tag_changed: Callback<String>,
     save_tags: Callback<()>,
-    toggle_task_detail: Callback<String>,
+    detail_event: Callback<HistoryMsg>,
     clear_request: Callback<()>,
     clear_confirmed: Callback<()>,
     clear_cancelled: Callback<()>,
@@ -655,7 +654,7 @@ pub(crate) fn history_live_page(
         cancel_label_edit,
         label_changed,
         save_label,
-        toggle_task_detail,
+        detail_event,
     )];
     if let Some(controls) = reference_controls {
         pane_sections.push(controls);
@@ -1112,7 +1111,7 @@ pub(crate) fn history_live_comparison(
     cancel_label_edit: Callback<()>,
     label_changed: Callback<String>,
     save_label: Callback<()>,
-    toggle_task_detail: Callback<String>,
+    detail_event: Callback<HistoryMsg>,
 ) -> View {
     let stamp = selected_scan.map(history_timestamp);
     let label_editor = history_label_editor(
@@ -1147,7 +1146,7 @@ pub(crate) fn history_live_comparison(
                         is_expanded.then_some(task_diff).flatten(),
                         is_expanded && task_diff_loading,
                         is_expanded.then_some(task_diff_error).flatten(),
-                        toggle_task_detail.clone(),
+                        detail_event.clone(),
                     ),
                 )
             })
@@ -1323,9 +1322,7 @@ fn history_change_trailing(
             ("failure changed".into(), palette.warn)
         }
         HistoryChangeKind::Changed => {
-            let loaded = detail
-                .and_then(|projection| projection.differences.as_deref())
-                .map(<[_]>::len);
+            let loaded = detail.and_then(|projection| projection.data.count);
             match loaded.or(change.changed_fields) {
                 Some(count) if count > 0 => (
                     format!("{count} field{}", if count == 1 { "" } else { "s" }),
@@ -1347,8 +1344,9 @@ pub(crate) fn history_change_toggle(
     detail: Option<&HistoryTaskDiffProjection>,
     detail_loading: bool,
     detail_error: Option<&str>,
-    toggle: Callback<String>,
+    detail_event: Callback<HistoryMsg>,
 ) -> View {
+    let toggle = detail_event.clone();
     let trend_badge = history_trend_badge(trends, &change.task_id);
     let trend_announcement = trend_badge
         .as_ref()
@@ -1393,7 +1391,7 @@ pub(crate) fn history_change_toggle(
             trend_announcement
         ))
         .on_click(move || {
-            toggle.call(task_id.clone());
+            toggle.call(HistoryMsg::ToggleTaskDetail(task_id.clone()));
         })
         .content(history_change(
             palette,
@@ -1404,7 +1402,7 @@ pub(crate) fn history_change_toggle(
             expanded,
         ));
     let detail: View = if expanded {
-        history_task_diff_panel(palette, detail, detail_loading, detail_error)
+        history_task_diff_panel(palette, detail, detail_loading, detail_error, &detail_event)
     } else {
         empty_view()
     };
@@ -1487,6 +1485,7 @@ pub(crate) fn history_task_diff_panel(
     detail: Option<&HistoryTaskDiffProjection>,
     loading: bool,
     error: Option<&str>,
+    detail_event: &Callback<HistoryMsg>,
 ) -> View {
     let message = |text: String, color: Color| -> View {
         Border::new()
@@ -1520,13 +1519,19 @@ pub(crate) fn history_task_diff_panel(
     let raw_outputs: View = StackPanel::new()
         .spacing(8.0)
         .children((
-            history_task_output(palette, "Previous", &projection.detail.previous_text()),
-            history_task_output(palette, "Current", &projection.detail.current_text()),
+            history_task_output(palette, projection, OutputSide::Previous, detail_event),
+            history_task_output(palette, projection, OutputSide::Current, detail_event),
         ))
         .into();
-    let body: View = if let Some((differences, hidden_count)) =
-        history_visible_json_differences(projection.differences.as_deref())
-    {
+    let differences = &projection.data.rows;
+    let body: View = if differences.is_empty() {
+        raw_outputs
+    } else {
+        let hidden_count = projection
+            .data
+            .count
+            .unwrap_or_default()
+            .saturating_sub(differences.len());
         StackPanel::new()
             .spacing(10.0)
             .children((
@@ -1534,20 +1539,11 @@ pub(crate) fn history_task_diff_panel(
                 raw_outputs,
             ))
             .into()
-    } else {
-        raw_outputs
     };
     Border::new()
         .margin(Thickness::new(0.0, 4.0, 0.0, 8.0))
         .content(body)
         .into()
-}
-
-pub(crate) fn history_visible_json_differences(
-    differences: Option<&[JsonDifference]>,
-) -> Option<(&[JsonDifference], usize)> {
-    let differences = differences.filter(|differences| !differences.is_empty())?;
-    Some(visible_differences(differences))
 }
 
 /// One tinted `−` / `+` line of the diff block.
@@ -1583,35 +1579,23 @@ fn diff_line(palette: Palette, sign: &str, text: String, added: bool) -> View {
         .into()
 }
 
-fn json_value_text(value: Option<&impl ToString>) -> String {
-    value.map_or_else(|| "null".to_string(), ToString::to_string)
-}
-
 pub(crate) fn history_json_difference_rows(
     palette: Palette,
-    differences: &[JsonDifference],
+    differences: &[HistoryDifference],
     hidden_count: usize,
 ) -> View {
     let rows = differences
         .iter()
         .enumerate()
         .map(|(index, difference)| {
-            let formatted = difference.formatted_for_history();
-            let path = if difference.path.is_empty() {
-                "(root)".to_string()
-            } else {
-                difference.path.clone()
-            };
-            let old = format!("{path}: {}", json_value_text(difference.old_value.as_ref()));
-            let new = format!("{path}: {}", json_value_text(difference.new_value.as_ref()));
-            let lines: Vec<View> = match difference.kind {
-                JsonDifferenceKind::Added => vec![diff_line(palette, "+", new, true)],
-                JsonDifferenceKind::Removed => vec![diff_line(palette, "−", old, false)],
-                JsonDifferenceKind::Modified | JsonDifferenceKind::TypeChanged => vec![
-                    diff_line(palette, "−", old, false),
-                    diff_line(palette, "+", new, true),
-                ],
-            };
+            let formatted = &difference.label;
+            let mut lines = Vec::new();
+            if let Some(old) = &difference.previous {
+                lines.push(diff_line(palette, "−", old.clone(), false));
+            }
+            if let Some(new) = &difference.current {
+                lines.push(diff_line(palette, "+", new.clone(), true));
+            }
             KeyedView::new(
                 format!("json-difference-{index}"),
                 StackPanel::new()
@@ -1646,12 +1630,61 @@ pub(crate) fn history_json_difference_rows(
         .into()
 }
 
-pub(crate) fn history_task_output(palette: Palette, title: &str, output: &str) -> View {
-    let output = if output.is_empty() { "(empty)" } else { output };
+fn history_task_output(
+    palette: Palette,
+    projection: &HistoryTaskDiffProjection,
+    side: OutputSide,
+    detail_event: &Callback<HistoryMsg>,
+) -> View {
+    let (title, index) = match side {
+        OutputSide::Previous => ("Previous", projection.previous_page),
+        OutputSide::Current => ("Current", projection.current_page),
+    };
+    let page = projection.data.page(side, index);
+    let output = if page.text.is_empty() {
+        "(empty)"
+    } else {
+        page.text
+    };
+    let heading: View = if page.pages == 1 {
+        section_label(palette, title).into()
+    } else {
+        let navigation = |name: &'static str, next: usize, enabled: bool| {
+            let event = detail_event.clone();
+            let task_id = projection.data.task_id.clone();
+            Button::new()
+                .content(name)
+                .is_enabled(enabled)
+                .automation_name(format!("{title} output · {name} page"))
+                .on_click(move || {
+                    event.call(HistoryMsg::OutputPage {
+                        task_id: task_id.clone(),
+                        side,
+                        page: next,
+                    })
+                })
+        };
+        StackPanel::new()
+            .spacing(4.0)
+            .children((
+                section_label(
+                    palette,
+                    format!("{title} · {} / {}", page.index + 1, page.pages),
+                ),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        navigation("Back", page.index.saturating_sub(1), page.index > 0),
+                        navigation("Next", page.index + 1, page.index + 1 < page.pages),
+                    )),
+            ))
+            .into()
+    };
     StackPanel::new()
         .spacing(4.0)
         .children((
-            section_label(palette, title),
+            heading,
             Border::new()
                 .padding(Thickness::uniform(10.0))
                 .background(palette.card_strong)
@@ -2028,30 +2061,29 @@ pub(crate) fn history_fixture_page(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use wfdiag_native_history::TaskDiffDetail;
 
     #[test]
     fn history_json_projection_uses_raw_fallback_and_caps_structured_rows() {
-        let malformed = HistoryTaskDiffProjection::from(TaskDiffDetail {
+        let malformed = wfdiag_native_history::TaskDiffProjection::from(TaskDiffDetail {
             current_error: None,
             previous_error: None,
             task_id: "malformed".to_string(),
             previous_output: "not json".to_string(),
             current_output: "still not json".to_string(),
         });
-        assert!(malformed.differences.is_none());
-        assert!(history_visible_json_differences(malformed.differences.as_deref()).is_none());
+        assert!(malformed.count.is_none());
+        assert_eq!(malformed.rows.len(), 0);
 
-        let identical = HistoryTaskDiffProjection::from(TaskDiffDetail {
+        let identical = wfdiag_native_history::TaskDiffProjection::from(TaskDiffDetail {
             current_error: None,
             previous_error: None,
             task_id: "identical".to_string(),
             previous_output: r#"{"value":1}"#.to_string(),
             current_output: r#"{"value":1}"#.to_string(),
         });
-        assert_eq!(identical.differences.as_deref(), Some([].as_slice()));
-        assert!(history_visible_json_differences(identical.differences.as_deref()).is_none());
+        assert_eq!(identical.count, Some(0));
+        assert_eq!(identical.rows.len(), 0);
 
         let previous = format!(
             "[{}]",
@@ -2061,17 +2093,15 @@ mod tests {
             "[{}]",
             std::iter::repeat_n("1", 13).collect::<Vec<_>>().join(",")
         );
-        let changed = HistoryTaskDiffProjection::from(TaskDiffDetail {
+        let changed = wfdiag_native_history::TaskDiffProjection::from(TaskDiffDetail {
             current_error: None,
             previous_error: None,
             task_id: "changed".to_string(),
             previous_output: previous,
             current_output: current.clone(),
         });
-        let (visible, hidden) = history_visible_json_differences(changed.differences.as_deref())
-            .expect("valid changed JSON has a structured projection");
-        assert_eq!(visible.len(), 12);
-        assert_eq!(hidden, 1);
+        assert_eq!(changed.rows.len(), 12);
+        assert_eq!(changed.count, Some(13));
         assert_eq!(changed.detail.current_output, current);
     }
 }

@@ -135,10 +135,13 @@ fn the_startup_check_is_throttled_but_a_manual_check_is_not() {
         reason: UpdateCheckReason::Startup,
     });
     assert!(
-        matches!(outcome, wfdiag_app::DispatchOutcome::Ignored { .. }),
-        "the passive check honours the daily throttle"
+        outcome.is_accepted(),
+        "the throttle is evaluated on the update worker"
     );
-    let events = harness.pump_briefly();
+    let events = harness.pump_for("daily throttle", |event| {
+        matches!(event, AppEvent::Update(UpdateEvent::Throttled))
+    });
+    assert!(!harness.service.snapshot().update.in_flight);
     assert!(
         events
             .iter()
@@ -190,4 +193,97 @@ fn a_failed_check_does_not_use_up_the_days_check() {
     assert_eq!(check(&mut harness), UpdateOutcome::UpToDate);
     assert!(harness.mocks.update_throttle.last_run().is_some());
     harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn storage_never_runs_on_dispatch_or_drain_and_audits_flush_in_order() {
+    use std::sync::{Arc, mpsc};
+    use wfdiag_app::{
+        AppService,
+        ports::{AuditEntry, AuditSink, UpdateThrottlePort},
+    };
+    struct Calls(mpsc::Sender<(&'static str, std::thread::ThreadId)>);
+    impl Calls {
+        fn seen(&self, operation: &'static str) {
+            self.0
+                .send((operation, std::thread::current().id()))
+                .unwrap();
+        }
+    }
+    impl UpdateThrottlePort for Calls {
+        fn should_check(&self, _: u64) -> bool {
+            self.seen("read");
+            true
+        }
+        fn record(&self, _: u64) -> Result<(), String> {
+            self.seen("write");
+            Ok(())
+        }
+    }
+    impl AuditSink for Calls {
+        fn record(&self, entry: &AuditEntry) {
+            self.seen(entry.kind.id());
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let calls = Arc::new(Calls(tx));
+    let mocks = MockPorts::new();
+    mocks
+        .release_http
+        .set_release("v0.0.1", "https://example.invalid/old");
+    let mut ports = mocks.to_ports();
+    ports.audit = calls.clone();
+    ports.update_throttle = calls;
+    let directory = support::TempDir::new("host_io");
+    let (service, events) = AppService::start(support::test_config(&directory), ports).unwrap();
+    let mut h = support::Harness {
+        service,
+        events,
+        mocks,
+        directory,
+        startup_events: vec![],
+    };
+    h.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    h.pump_until(
+        |h, _| !h.service.snapshot().settings_loading && h.service.snapshot().system_info.is_some(),
+        "ready",
+    );
+    h.commit_scan();
+    let host = std::thread::current().id();
+    let manual = || AppCommand::CheckForUpdates {
+        reason: UpdateCheckReason::Manual,
+    };
+    assert!(h.service.dispatch(manual()).is_accepted());
+    assert!(!h.service.dispatch(manual()).is_accepted());
+    h.pump_for("manual", |e| {
+        matches!(e, AppEvent::Update(UpdateEvent::Checked(_)))
+    });
+    assert!(
+        h.service
+            .dispatch(AppCommand::CheckForUpdates {
+                reason: UpdateCheckReason::Startup
+            })
+            .is_accepted()
+    );
+    h.pump_for("startup", |e| {
+        matches!(e, AppEvent::Update(UpdateEvent::Checked(_)))
+    });
+    h.service.dispatch(AppCommand::RunSafeFixes);
+    assert!(h.service.exit_flush().run(Duration::from_secs(2)));
+    h.service.dispatch(AppCommand::RunSafeFixes);
+    assert!(h.shutdown(Duration::from_secs(2)).is_clean());
+    let seen: Vec<_> = rx.try_iter().collect();
+    assert!(seen.iter().all(|(_, thread)| *thread != host), "{seen:?}");
+    assert_eq!(
+        seen.into_iter().map(|(op, _)| op).collect::<Vec<_>>(),
+        [
+            "write",
+            "read",
+            "write",
+            "safe_fixes_planned",
+            "safe_fixes_planned"
+        ]
+    );
 }

@@ -178,7 +178,7 @@ impl AppService {
                     let operation = if external {
                         diagnostics.recording_probe(window.permit(tick))
                     } else {
-                        diagnostics.execute("network_adapter".into())
+                        diagnostics.recording_adapters()
                     };
                     // Let a slow WMI call reach its own bounded deadline before
                     // the next round. The permit independently expires after

@@ -628,9 +628,16 @@ impl ScanState {
     /// about to replace.
     #[must_use]
     pub fn committed_private(&self) -> bool {
+        self.committed_snapshot().private
+    }
+
+    /// Issue replies can still describe the committed session while another
+    /// scan is starting or collecting. Neither transaction has committed yet.
+    pub(crate) fn committed_snapshot(&self) -> &ScanSnapshot {
         self.previous
             .as_ref()
-            .map_or(self.snapshot.private, |previous| previous.private)
+            .or_else(|| self.overlay.as_ref().map(|overlay| &overlay.base))
+            .unwrap_or(&self.snapshot)
     }
 
     pub(crate) fn mark_captured(&mut self, at: wfdiag_native_issues::Timestamp) {

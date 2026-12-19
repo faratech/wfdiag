@@ -77,7 +77,8 @@ use wfdiag_native_ai_provider::parse_provider_preference;
 use wfdiag_native_diagnostics::{DiagnosticRuntime, ScanKind};
 use wfdiag_native_export::{ExportRequest, ExportRequestKind};
 use wfdiag_native_history::{
-    ComparisonResult, ComparisonSummary, HistoryInventory, ScanRecord, TaskDiffDetail, TaskTrend,
+    ComparisonResult, ComparisonSummary, HistoryInventory, ScanRecord, TaskDiffProjection,
+    TaskTrend,
 };
 use wfdiag_native_issues::SharedScanEvidence;
 use wfdiag_native_issues::projection::newly_critical;
@@ -125,6 +126,8 @@ pub struct ShutdownReport {
     /// reapers, so they carry no `WorkerKind` record — exited inside their
     /// stop budget. `true` when no AI runtime was running.
     pub ai_stopped_within_budget: bool,
+    /// All queued audit entries reached the sink inside the executor budget.
+    pub audit_drained: bool,
     /// How long teardown took.
     pub elapsed: Duration,
 }
@@ -135,6 +138,7 @@ impl ShutdownReport {
     pub fn is_clean(&self) -> bool {
         self.watcher_stopped
             && self.ai_stopped_within_budget
+            && self.audit_drained
             && self
                 .workers
                 .iter()
@@ -185,17 +189,19 @@ pub const fn worst_case_shutdown(budget: Duration) -> Duration {
 /// state and is safe to call from any thread, any number of times.
 #[derive(Clone)]
 pub struct ExitFlush {
+    audit: Arc<crate::ports::audit::AuditQueue>,
     history: Option<Arc<wfdiag_native_history::NativeHistoryRuntime>>,
 }
 
 impl ExitFlush {
-    /// Wait up to `budget` for the queued History writes. `true` when they
-    /// have all run, or when there is no History worker.
+    /// Wait up to `budget` for queued History and action audit writes.
     #[must_use]
     pub fn run(&self, budget: Duration) -> bool {
+        let started = Instant::now();
         self.history
             .as_ref()
             .is_none_or(|history| history.flush(budget))
+            && self.audit.flush(budget.saturating_sub(started.elapsed()))
     }
 }
 
@@ -203,7 +209,7 @@ impl std::fmt::Debug for ExitFlush {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExitFlush")
             .field("history", &self.history.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -227,7 +233,7 @@ enum HistoryPayload {
     Comparison(Result<Box<ComparisonResult>, String>),
     ComparisonSummary(Result<Box<ComparisonSummary>, String>),
     OptionalComparison(Result<Option<Box<ComparisonResult>>, String>),
-    TaskDiff(Result<Box<TaskDiffDetail>, String>),
+    TaskDiff(Result<Arc<TaskDiffProjection>, String>),
     Trends(Result<Vec<TaskTrend>, String>),
 }
 
@@ -291,7 +297,7 @@ enum Internal {
     },
     Update {
         request: RequestId,
-        outcome: Result<UpdateOutcome, String>,
+        outcome: Result<Option<UpdateOutcome>, String>,
     },
     ProviderStatus {
         request: RequestId,
@@ -357,6 +363,7 @@ pub struct AppService {
     chatgpt_pending: Option<(RequestId, tokio_util::sync::CancellationToken)>,
     config: AppConfig,
     ports: AppPorts,
+    audit_queue: Arc<crate::ports::audit::AuditQueue>,
     settings_service: SettingsService,
     workers: AppWorkers,
     queue: Arc<EventQueue>,
@@ -512,6 +519,7 @@ impl AppService {
             replies: PendingReplies::new(config.reply_timeout)
                 .with_waker(std::task::Waker::from(Arc::clone(&queue))),
             config,
+            audit_queue: crate::ports::audit::AuditQueue::new(Arc::clone(&ports.audit)),
             ports,
             settings_service,
             workers,
@@ -611,6 +619,23 @@ impl AppService {
     pub fn dispatch(&mut self, command: AppCommand) -> DispatchOutcome {
         if self.terminating && !matches!(command, AppCommand::Shutdown) {
             return DispatchOutcome::Rejected(RejectReason::Terminating);
+        }
+        // Don't acknowledge an edit to the temporary, annotation-free
+        // view of a case while its previous contents are being recovered.
+        if (self.cases.recover.is_some()
+            || self.history_latest.contains_key(&HistoryRequest::Clear))
+            && matches!(
+                command,
+                AppCommand::UpdateCase { .. }
+                    | AppCommand::ChooseCaseDevice { .. }
+                    | AppCommand::RateRecheck { .. }
+                    | AppCommand::RecheckCase
+                    | AppCommand::AttachRecording
+            )
+        {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Wait for History to refresh before editing this session.".into(),
+            });
         }
         if matches!(
             command,
@@ -984,6 +1009,7 @@ impl AppService {
     #[must_use]
     pub fn exit_flush(&self) -> ExitFlush {
         ExitFlush {
+            audit: Arc::clone(&self.audit_queue),
             history: self.workers.history.clone(),
         }
     }
@@ -1018,8 +1044,10 @@ impl AppService {
         }
         let workers = self.workers.stop(budget);
         let watcher_stopped = self.watcher.stop(budget);
+        let executor_stop = Instant::now();
+        let audit_drained = self.audit_queue.flush(budget);
         if let Some(executor) = self.executor.take() {
-            executor.shutdown_timeout(budget);
+            executor.shutdown_timeout(budget.saturating_sub(executor_stop.elapsed()));
         }
         self.queue.push(AppEvent::Terminated);
         self.queue.wake();
@@ -1027,6 +1055,7 @@ impl AppService {
             workers,
             watcher_stopped,
             ai_stopped_within_budget,
+            audit_drained,
             elapsed: started.elapsed(),
         };
         #[cfg(feature = "validation")]
@@ -1246,11 +1275,8 @@ impl AppService {
         self.cases.checklist_continuation = None;
         let invalidates = self.scan.begin(kind, task_ids.clone(), policy);
         self.scan.record_skipped(&skipped);
-        self.cases.skipped = skipped;
         self.after_scan_pending = None;
-        if !targeted_rerun {
-            self.cases.continuing = None;
-        }
+        self.cases.next_continuation = None;
         self.snapshot.scan_phase = self.scan.phase();
         self.snapshot.scan = self.scan.snapshot().clone();
         self.snapshot.scan_overview = None;
@@ -1699,7 +1725,7 @@ impl AppService {
             return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
         };
         let token = verify.then(wfdiag_native_history::Verification::default);
-        match history.request_inventory(token.clone()) {
+        match history.request_inventory_with_case(token.clone(), self.cases.recover.clone()) {
             Ok(reply) => {
                 self.history_verification = token;
                 self.snapshot.history.verification = if verify {
@@ -1913,7 +1939,7 @@ impl AppService {
                             request,
                             kind: HistoryRequest::TaskDiff,
                             scan_id: None,
-                            payload: HistoryPayload::TaskDiff(flatten(result).map(Box::new)),
+                            payload: HistoryPayload::TaskDiff(flatten(result).map(Arc::new)),
                         }
                     });
                 DispatchOutcome::accepted_request(request)
@@ -2728,55 +2754,55 @@ impl AppService {
     }
 
     fn check_for_updates(&mut self, reason: UpdateCheckReason) -> DispatchOutcome {
-        let now = self.ports.environment.now_millis();
-        let decision = schedule(
-            reason,
-            self.snapshot.update.in_flight,
-            self.ports.update_throttle.should_check(now),
-        );
-        match decision {
-            UpdateSchedule::Throttled => {
-                self.queue.push(AppEvent::Update(UpdateEvent::Throttled));
-                DispatchOutcome::Ignored {
-                    detail: "an update check already ran today",
-                }
-            }
-            UpdateSchedule::AlreadyRunning => DispatchOutcome::Ignored {
+        if self.snapshot.update.in_flight {
+            return DispatchOutcome::Ignored {
                 detail: "an update check is already running",
+            };
+        }
+        let Some(runtime) = self.workers.update.as_ref() else {
+            return DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
+                worker: WorkerKind::Update,
+                detail: self
+                    .snapshot
+                    .worker_error(WorkerKind::Update)
+                    .unwrap_or("the update worker is unavailable")
+                    .to_string(),
+            });
+        };
+        let Some(request) = self.requests.issue() else {
+            return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
+        };
+        let throttle = Arc::clone(&self.ports.update_throttle);
+        let clock = Arc::clone(&self.ports.environment);
+        let writer = Arc::clone(&throttle);
+        let completion_clock = Arc::clone(&clock);
+        let queued = runtime.request_scheduled_check(
+            move || {
+                let allowed = reason == UpdateCheckReason::Manual
+                    || throttle.should_check(clock.now_millis());
+                schedule(reason, false, allowed) == UpdateSchedule::Check
             },
-            UpdateSchedule::Check => {
-                let Some(runtime) = self.workers.update.as_ref() else {
-                    return DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
-                        worker: WorkerKind::Update,
-                        detail: self
-                            .snapshot
-                            .worker_error(WorkerKind::Update)
-                            .unwrap_or("the update worker is unavailable")
-                            .to_string(),
+            move || {
+                let _ = writer.record(completion_clock.now_millis());
+            },
+        );
+        match queued {
+            Ok(reply) => {
+                self.snapshot.update.in_flight = true;
+                self.update_request = Some(request);
+                self.replies
+                    .register(WorkerKind::Update, request, reply, move |result| {
+                        Internal::Update {
+                            request,
+                            outcome: result.map_err(failure_text),
+                        }
                     });
-                };
-                match runtime.request_check() {
-                    Ok(reply) => {
-                        let Some(request) = self.requests.issue() else {
-                            return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
-                        };
-                        self.snapshot.update.in_flight = true;
-                        self.update_request = Some(request);
-                        self.replies
-                            .register(WorkerKind::Update, request, reply, move |result| {
-                                Internal::Update {
-                                    request,
-                                    outcome: result.map_err(failure_text),
-                                }
-                            });
-                        DispatchOutcome::accepted_request(request)
-                    }
-                    Err(error) => DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
-                        worker: WorkerKind::Update,
-                        detail: error.to_string(),
-                    }),
-                }
+                DispatchOutcome::accepted_request(request)
             }
+            Err(error) => DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
+                worker: WorkerKind::Update,
+                detail: error.to_string(),
+            }),
         }
     }
 
@@ -2965,17 +2991,8 @@ impl AppService {
                 self.update_request = None;
                 self.snapshot.update.in_flight = false;
                 match outcome {
-                    Ok(outcome) => {
-                        // The daily throttle counts checks that completed.
-                        // One that failed (offline, a refused request) must
-                        // not put the next automatic check a day away.
-                        if matches!(
-                            outcome,
-                            UpdateOutcome::UpToDate | UpdateOutcome::Available(_)
-                        ) {
-                            let now = self.ports.environment.now_millis();
-                            let _ = self.ports.update_throttle.record(now);
-                        }
+                    Ok(None) => self.queue.push(AppEvent::Update(UpdateEvent::Throttled)),
+                    Ok(Some(outcome)) => {
                         self.snapshot.update.available = outcome.available().cloned();
                         self.snapshot.update.last_outcome = Some(outcome.clone());
                         self.queue
@@ -3254,9 +3271,10 @@ impl AppService {
         // here too so the final counters never depend on thread ordering.
         self.drain_diagnostic_events();
         let allow_fixes = self.scan.policy().is_some_and(|p| p.after_scan_fixes)
-            && self.cases.continuing.is_none()
+            && self.cases.next_continuation.is_none()
             && self.verification.is_none()
             && !self.automation.active();
+        let skipped = self.scan.snapshot().skipped_ids.clone();
         let outcome = self
             .scan
             .finish_run(session_id, cancelled, evidence, &self.snapshot.catalog);
@@ -3291,6 +3309,7 @@ impl AppService {
                 task_ids,
                 evidence,
             } => {
+                self.cases.skipped = skipped;
                 // A second overlay can supersede a pending detection before
                 // the first reply arrives. Both sets of inputs are fresh.
                 for id in &task_ids {
@@ -3316,6 +3335,7 @@ impl AppService {
                 auto_save,
             } => {
                 self.scan.mark_captured(self.ports.environment.now());
+                self.cases.skipped = skipped;
                 self.begin_case(&session_id, auto_save);
                 // A verification that had no committed session to overlay
                 // runs as a replacement; its commit is still the rerun's.
@@ -3356,6 +3376,7 @@ impl AppService {
     /// End AI work that required this evidence. A verification rerun
     /// that could not commit must also release the automation session.
     fn abandon_scan_dependents(&mut self, cancelled: bool) {
+        self.cases.next_continuation = None;
         self.after_scan_pending = None;
         self.end_deferred_scan_work(cancelled);
         if let Some(mut pending) = self.verification.take() {
@@ -3400,7 +3421,10 @@ impl AppService {
         let HistoryInventory {
             summaries: scans,
             unreadable,
+            survivor,
         } = listing;
+        self.cases.unlisted_saves = 0;
+        self.adopt_clear_survivor(survivor);
         if verified {
             self.snapshot.history.verification = VerificationState::Complete;
             self.clear_history_comparison();
@@ -3563,7 +3587,14 @@ impl AppService {
         }
         let failure = self.snapshot.history.error.clone();
         self.retire_history_views();
+        let view = &self.snapshot.guidance;
+        let recover = view
+            .current
+            .as_ref()
+            .filter(|_| view.retained)
+            .map(|case| (case.session_id.clone(), case.at));
         self.forget_cleared_cases();
+        self.cases.recover = recover;
         // A listing the user asks for before this one answers replaces it,
         // and if this one is refused or fails, theirs is the first to be
         // applied. Either way that listing is the one that shows what
@@ -3581,36 +3612,12 @@ impl AppService {
         let failed_clear = self.history_recovering.take();
         let event = self.apply_history_listing(listing, verified);
         if failed_clear.is_some() {
-            self.adopt_clear_survivor();
             self.snapshot.history.error.clone_from(&failed_clear);
         }
         // Its own field, so a later failure of another kind cannot be read
         // as the reason these scans remain. The next listing replaces it.
         self.snapshot.history.clear_failure = failed_clear;
         event
-    }
-
-    /// The open session's own record can be the one a failed Clear left
-    /// behind. Its listing shows that, and the session is a saved one again:
-    /// later edits must reach the record instead of leaving it stale.
-    fn adopt_clear_survivor(&mut self) {
-        let listed = |id: &str| {
-            self.snapshot
-                .history
-                .summaries
-                .iter()
-                .any(|row| row.id == id)
-        };
-        let survives = self
-            .snapshot
-            .guidance
-            .current
-            .as_ref()
-            .is_some_and(|case| listed(&case.session_id));
-        if survives && !self.scan.snapshot().private && !self.snapshot.guidance.retained {
-            self.snapshot.guidance.retained = true;
-            self.queue.mark_changes(crate::SnapshotChanges::HISTORY);
-        }
     }
 
     fn drain_diagnostic_events(&mut self) {
@@ -3669,6 +3676,17 @@ impl AppService {
         let terminated = receiver.is_terminated();
         for event in events {
             if let UiEvent::SystemStats(stats) = event {
+                // A refresh can return the previously captured frame. Never
+                // append that to a graph or a newly started recording twice.
+                if self
+                    .snapshot
+                    .monitor
+                    .latest
+                    .as_ref()
+                    .is_some_and(|last| last.timestamp == stats.timestamp)
+                {
+                    continue;
+                }
                 self.snapshot.monitor.error = None;
                 self.accept_performance_sample(&stats);
                 self.snapshot.monitor.latest = Some(stats.clone());
@@ -3954,11 +3972,12 @@ impl AppService {
             } else {
                 newly_critical(&self.snapshot.issues, &completion.issues)
             };
+            let changed = self.snapshot.issues != completion.issues;
             self.snapshot.issues.clone_from(&completion.issues);
             self.project_case(&pending.session_id, completion.insights);
             self.snapshot.issue_error = None;
-            self.snapshot.derived_invalidated = Invalidation::on_issue_projection();
-            self.apply_derived_invalidation(Invalidation::on_issue_projection());
+            self.snapshot.derived_invalidated = Invalidation::on_issue_projection(changed);
+            self.apply_derived_invalidation(self.snapshot.derived_invalidated);
             self.advance_evidence_generation();
             self.reconcile_staged_reviews();
             self.queue.push(AppEvent::Issues(IssuesEvent::Updated {
@@ -4307,6 +4326,17 @@ mod performance_tests {
     use super::*;
 
     #[test]
+    fn an_issue_refresh_without_reviews_does_not_build_an_action_snapshot() {
+        let (mut app, _) = AppService::start(AppConfig::default(), AppPorts::mock()).unwrap();
+        app.advance_evidence_generation();
+        app.reconcile_staged_reviews();
+        assert!(app.action_snapshot_cache.is_none());
+        // The first real consumer still receives an authoritative fingerprint.
+        let _ = app.action_snapshot();
+        assert!(app.action_snapshot_cache.is_some());
+    }
+
+    #[test]
     fn optional_ai_workers_start_only_on_demand_and_are_retained() {
         let (mut service, _) = AppService::start(AppConfig::default(), AppPorts::mock()).unwrap();
         assert!(service.workers.report.is_none());
@@ -4521,6 +4551,7 @@ mod pending_death_tests {
         };
         let reads_again = |service: &mut AppService, rows: &[&str]| {
             service.snapshot.history.summaries = rows.iter().map(|id| row(id)).collect();
+            service.cases.unlisted_saves = 0;
             service.cases.reference = None;
             service.snapshot.guidance.reference_pending = false;
             service.begin_case("scan_saved", true);
@@ -4583,6 +4614,117 @@ mod pending_death_tests {
             HistoryPayload::Unit(Ok(())),
         );
         assert!(!service.snapshot.guidance.retained);
+    }
+
+    fn settle(s: &mut AppService, ready: fn(&AppService) -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            s.drain();
+            if ready(s) {
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn failed_clear_keeps_the_surviving_note_through_a_recheck() {
+        use wfdiag_native_issues::guidance::{Attempt, Outcome, RecordingNote};
+        let path =
+            std::env::temp_dir().join(format!("wfdiag_clear_recheck_{}", std::process::id()));
+        let config = AppConfig::default().with_history_dir(&path);
+        let (mut service, _) = AppService::start(config, AppPorts::mock()).unwrap();
+        service.dispatch(AppCommand::Start {
+            startup_scan: false,
+        });
+        settle(&mut service, |s| {
+            !s.snapshot.settings_loading && s.snapshot.system_info.is_some()
+        });
+        assert!(
+            service
+                .dispatch(AppCommand::StartScan {
+                    kind: ScanKind::Quick
+                })
+                .is_accepted()
+        );
+        settle(&mut service, |s| {
+            s.findings_current() && !s.snapshot.guidance.saving
+        });
+        let id = service.snapshot.scan.session_id.clone().unwrap();
+        let at = service.ports.environment.now();
+        let current = Arc::make_mut(service.snapshot.guidance.current.as_mut().unwrap());
+        current.log(Attempt {
+            at,
+            boot: None,
+            boot_started: None,
+            action_id: "open_disk_cleanup".into(),
+            issue_id: None,
+            outcome: Outcome::ToolOpened,
+        });
+        current.recording = Some(RecordingNote {
+            at,
+            summary: "a saved recording".into(),
+            marks: vec![at],
+            nearby: Vec::new(),
+            windows: Vec::new(),
+            app_leads: Vec::new(),
+            pressure: None,
+        });
+        assert!(
+            service
+                .dispatch(AppCommand::UpdateCase {
+                    session_id: id.clone(),
+                    note: "keep this note".into(),
+                    resolved: true,
+                })
+                .is_accepted()
+        );
+        settle(&mut service, |s| !s.snapshot.guidance.saving);
+
+        // Inject the worker outcome for an open file Windows could not unlink.
+        // Everything after this, including listing and persistence, is real.
+        let request = service.requests.issue().unwrap();
+        service
+            .history_latest
+            .insert(HistoryRequest::Clear, request);
+        service.apply_history_reply(
+            request,
+            HistoryRequest::Clear,
+            None,
+            HistoryPayload::Unit(Err("file in use".into())),
+        );
+        assert!(
+            !service
+                .dispatch(AppCommand::UpdateCase {
+                    session_id: id.clone(),
+                    note: "too early".into(),
+                    resolved: false,
+                })
+                .is_accepted()
+        );
+        settle(&mut service, |s| {
+            !s.snapshot.history.loading && s.snapshot.guidance.retained
+        });
+        let current = service.snapshot.guidance.current.as_ref().unwrap();
+        assert_eq!(current.note, "keep this note");
+        assert!(current.symptom_resolved);
+        assert!(service.dispatch(AppCommand::RecheckCase).is_accepted());
+        settle(&mut service, |s| {
+            s.findings_current() && !s.snapshot.guidance.saving
+        });
+        let _ = service.shutdown(Duration::from_secs(2));
+        let disk =
+            wfdiag_native_history::ScanStorage::new_in(path.clone(), || (true, 30), Vec::new)
+                .unwrap()
+                .load_scan(&id)
+                .unwrap()
+                .case
+                .unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+        assert_eq!(disk.note, "keep this note");
+        assert_eq!(disk.recording.unwrap().summary, "a saved recording");
+        assert_eq!(disk.attempts[0].outcome, Outcome::ToolOpened);
     }
 
     /// A case is written to History only when it changed since its last
@@ -4683,8 +4825,7 @@ mod pending_death_tests {
         }
         let listed = || {
             HistoryPayload::Summaries(Ok(Some(wfdiag_native_history::HistoryInventory {
-                summaries: Vec::new(),
-                unreadable: 0,
+                ..Default::default()
             })))
         };
         let directory =

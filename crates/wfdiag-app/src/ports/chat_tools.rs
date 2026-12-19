@@ -269,7 +269,7 @@ impl BoundedToolBackend for AppChatToolBackend {
                     if output.success {
                         Ok(bounded_readable_text(&output.output, self.max_result_chars))
                     } else {
-                        Ok(truncate_output(
+                        Err(truncate_output(
                             &format!(
                                 "Task {task_id} COLLECTION ERROR: {}",
                                 output.error.unwrap_or_else(|| "unknown error".to_string())

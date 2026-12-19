@@ -7,6 +7,9 @@
 
 #![deny(unsafe_code)]
 
+mod detail;
+mod hosts;
+pub use detail::{OutputPage, OutputSide, TaskDiffProjection};
 mod runtime;
 
 #[allow(unsafe_code)]

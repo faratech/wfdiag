@@ -128,11 +128,15 @@ Open **History** and check the available and unreadable counts. **Verify saved s
 
 If a scan still cannot be opened, try the Windows account that saved it. Verification cannot repair corrupted data or decrypt another account's scans. **Clear history** permanently removes both available and unreadable records. Check both counts before confirming. **Cancel** is the default.
 
+If Windows cannot delete every scan, let History refresh before editing your session. WFDiag reloads the saved details of an open session that survived. If the list still shows an error, close any program using the saved files and select **Refresh**.
+
 ## Compare with a working PC state
 
 When the PC is working well, save a scan. In **Sessions**, choose **Use original scan as known good**, or select an earlier scan in **History** and mark it there. This references the original measurements, even if the session was later rechecked. **Clear known-good reference** removes that choice without deleting the scan. The reference never extends the retention period.
 
 New assessments use the known-good reference or the most recent comparable scan. Resuming a specific session compares with that session, even when a different scan ran more recently. The comparison identifies both readings and reports missing coverage. A change in free space or a driver version is only an observation.
+
+To inspect a change, select an older scan in **History** and expand the changed check. The comparison shows the first 12 differences and counts any others. Long values have a shortened preview. Use **Back** and **Next** under **Previous** or **Current** to read the original output. Each side has its own page controls.
 
 **Timeline** shows typical startup times when there are six distinct measured boots. Battery trends compare daily readings with the same design capacity. Recurring pressure compares separate recordings for each measured resource. A recording carried across resumed sessions counts once. Select the symptom again if there is too little evidence.
 
@@ -179,6 +183,8 @@ Choose **Edit forum post** to enter a short title, optionally select when the pr
 **Reply to a thread.** Choose **Preview forum update**. **Latest results** includes the newest recheck and the steps that led to it, even on the first follow-up. In **Edit forum post**, choose **Since original scan** for this session or select a specific checkpoint for later changes only. **Since linked session** is available while the original linked session remains in History. Select **Update preview** to check the exact draft. Only selected public sections contribute new attempts, verified findings, limits on the evidence and your symptom feedback. Excluding Symptom also excludes the answer. The title, local note, private values and AI conversations stay out. **Copy forum update** puts the reviewed text on the clipboard. Paste it into the existing thread yourself. This action never posts or opens the browser.
 
 The preview shows the content prepared for the destination. For a package or email use **Next document** to inspect each part. Longer files have additional pages. The forum action copies the reviewed post and opens the new-thread page. Email opens a draft and copies the report for pasting. You still decide whether to post or send. Cancelling the review writes nothing.
+
+A support package creates JSON, TXT and HTML files. If any of those files already exist, the preview lists them. Choose **Replace listed files and save** only if you want to overwrite them. Otherwise, cancel and choose a different name. If a destination changes during review, check the folder and start the export again.
 
 ## Optional assistant
 

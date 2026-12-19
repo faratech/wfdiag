@@ -830,3 +830,107 @@ fn disabling_ai_stops_a_stream_once_without_erasing_received_text() {
     assert!(h.service.snapshot().ai.chat.text.contains("Useful"));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_large_driver_list_cannot_crowd_out_a_detected_storage_issue() {
+    use wfdiag_app::ports::mock::{ScriptedExecutor, TaskScript};
+    let mut mocks = ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["drivers_list", "logical_disk"]);
+    mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"2500"}]"#),
+    );
+    let drivers: Vec<_> = (0..100)
+        .map(|i| {
+            serde_json::json!({
+                "DeviceName": format!("Mock device {i}"),
+                "IsSigned": true,
+                "DriverProviderName": "Microsoft",
+            })
+        })
+        .collect();
+    mocks.executor.script(
+        "drivers_list",
+        TaskScript::ok(serde_json::to_string(&drivers).unwrap()),
+    );
+    let mut h = boot_ai_with("chat_ollama_disk", mocks);
+    h.mocks
+        .ai
+        .chat
+        .script(AIProvider::Ollama, vec![ScriptedTurn::text("done")]);
+    h.service.dispatch(AppCommand::StartScan {
+        kind: wfdiag_native_diagnostics::ScanKind::Full,
+    });
+    h.pump_until(|h, _| h.service.snapshot().scan_overview.is_some(), "scan");
+    assert!(
+        h.service
+            .snapshot()
+            .issues
+            .iter()
+            .any(|i| i.id == "low_disk_space" && i.detected)
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Is my disk too full?".into()
+            })
+            .is_accepted()
+    );
+    h.pump_for("answer", |e| {
+        matches!(e, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    let request = h.mocks.ai.chat.requests().pop().unwrap();
+    assert!(request.tools.is_empty());
+    let system = request.system.unwrap();
+    assert!(
+        system.contains("low_disk_space") && system.contains("2.50%"),
+        "{system}"
+    );
+    assert!(system.contains("SCAN_SCOPE kind=full") && system.contains("OMITTED"));
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_failed_collector_is_a_failed_tool_for_the_model_and_the_display() {
+    use wfdiag_native_ai_chat::ChatToolActivityState;
+    let mut h = boot_ai_with("chat_failed_collection", support::tool_ai_mocks());
+    h.commit_scan();
+    h.mocks.executor.script(
+        "os_info",
+        wfdiag_app::ports::mock::TaskScript::failed("unavailable"),
+    );
+    h.mocks.ai.chat.script(
+        AIProvider::CustomOpenAI,
+        vec![
+            ScriptedTurn::tool(
+                "failed-check",
+                "run_diagnostic",
+                serde_json::json!({"task_id":"os_info","reason":"read the current build"}),
+            ),
+            ScriptedTurn::text("I could not check this."),
+        ],
+    );
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "What build is running?".into()
+            })
+            .is_accepted()
+    );
+    h.pump_for("answer", |e| {
+        matches!(e, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    let request = h.mocks.ai.chat.requests().pop().unwrap();
+    let error = request
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("failed-check"))
+        .unwrap();
+    assert!(error.tool_result_is_error);
+    assert!(error.content.contains("unavailable"));
+    let activity = &h.service.snapshot().ai.chat.tools.activities()[0];
+    assert_eq!(activity.state, ChatToolActivityState::Failed);
+    assert_eq!(activity.model_error.as_ref(), Some(&error.content));
+    assert!(activity.model_output.is_none());
+    h.shutdown(Duration::from_secs(2));
+}

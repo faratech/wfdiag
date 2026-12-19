@@ -1,6 +1,6 @@
 use crate::{
     ComparisonResult, ComparisonSummary, DiagnosticTask, ScanRecord, ScanStorage, ScanSummary,
-    TaskDiffDetail, TaskTrend,
+    TaskDiffProjection, TaskTrend,
 };
 use std::io;
 use std::path::PathBuf;
@@ -82,6 +82,7 @@ enum HistoryCommand {
     },
     Inventory {
         verification: Option<crate::Verification>,
+        recover: Option<(String, crate::Timestamp)>,
         reply: oneshot::Sender<Result<Option<crate::HistoryInventory>, String>>,
     },
     List {
@@ -111,7 +112,7 @@ enum HistoryCommand {
         current_id: String,
         previous_id: String,
         task_id: String,
-        reply: oneshot::Sender<Result<TaskDiffDetail, String>>,
+        reply: oneshot::Sender<Result<TaskDiffProjection, String>>,
     },
     UpdateTags {
         scan_id: String,
@@ -412,13 +413,23 @@ impl NativeHistoryRuntime {
                             }
                             HistoryCommand::Inventory {
                                 verification,
+                                recover,
                                 reply,
                             } => {
                                 if !skipped(reply.is_closed(), &skips) {
-                                    let listing = match verification {
+                                    let mut listing = match verification {
                                         Some(token) => storage.verify(&token),
                                         None => storage.inventory().map(Some),
                                     };
+                                    if let (Ok(Some(view)), Some((id, at))) =
+                                        (&mut listing, recover)
+                                        && view
+                                            .summaries
+                                            .iter()
+                                            .any(|r| r.id == id && r.timestamp == at)
+                                    {
+                                        view.survivor = storage.recover_case(&id, at);
+                                    }
                                     let _ = reply.send(listing);
                                 }
                             }
@@ -466,11 +477,11 @@ impl NativeHistoryRuntime {
                                 reply,
                             } => {
                                 if !skipped(reply.is_closed(), &skips) {
-                                    let _ = reply.send(storage.scan_task_diff(
-                                        &current_id,
-                                        &previous_id,
-                                        &task_id,
-                                    ));
+                                    let detail =
+                                        storage.scan_task_diff(&current_id, &previous_id, &task_id);
+                                    if !reply.is_closed() {
+                                        let _ = reply.send(detail.map(TaskDiffProjection::from));
+                                    }
                                 }
                             }
                             HistoryCommand::UpdateTags {
@@ -606,9 +617,22 @@ impl NativeHistoryRuntime {
         &self,
         verification: Option<crate::Verification>,
     ) -> Result<HistoryReply<Option<crate::HistoryInventory>>, HistoryRuntimeError> {
+        self.request_inventory_with_case(verification, None)
+    }
+
+    /// Resolve the open case in the same queue turn as the surviving rows.
+    ///
+    /// # Errors
+    /// Returns an error when the worker has stopped.
+    pub fn request_inventory_with_case(
+        &self,
+        verification: Option<crate::Verification>,
+        recover: Option<(String, crate::Timestamp)>,
+    ) -> Result<HistoryReply<Option<crate::HistoryInventory>>, HistoryRuntimeError> {
         let (reply, receiver) = oneshot::channel();
         self.send(HistoryCommand::Inventory {
             verification,
+            recover,
             reply,
         })?;
         Ok(receiver)
@@ -691,7 +715,7 @@ impl NativeHistoryRuntime {
         current_id: impl Into<String>,
         previous_id: impl Into<String>,
         task_id: impl Into<String>,
-    ) -> Result<HistoryReply<TaskDiffDetail>, HistoryRuntimeError> {
+    ) -> Result<HistoryReply<TaskDiffProjection>, HistoryRuntimeError> {
         let (reply, receiver) = oneshot::channel();
         self.send(HistoryCommand::TaskDiff {
             current_id: current_id.into(),

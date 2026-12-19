@@ -47,6 +47,11 @@ pub(crate) enum HistoryMsg {
     FilterChanged(String),
     Select(String),
     ToggleTaskDetail(String),
+    OutputPage {
+        task_id: String,
+        side: wfdiag_native_history::OutputSide,
+        page: usize,
+    },
     ReviewDelete(Option<String>),
     ConfirmDelete(wfdiag_app::domain::history::DeleteReview),
     ToggleClearConfirm(bool),

@@ -16,7 +16,9 @@ use wfdiag_native_issues::{
     DetectCtx, detect_all_with,
     guidance::{Case, Insights},
 };
-use wfdiag_native_projection::json_diff::{JsonDifference, JsonDifferenceKind};
+use wfdiag_native_projection::json_diff::{
+    DifferenceCollector, JsonDifference, JsonDifferenceKind,
+};
 
 /// The encrypted pointer contains only an id. A recheck never edits the
 /// saved scan's original task results, which define the reference.
@@ -140,6 +142,8 @@ impl Verification {
 pub struct HistoryInventory {
     pub summaries: Vec<ScanSummary>,
     pub unreadable: usize,
+    /// Populated only for a matching open session during failed-clear recovery.
+    pub survivor: Option<Arc<Case>>,
 }
 
 // Simplified comparison result
@@ -226,10 +230,20 @@ impl TaskDiffDetail {
     /// Stored previous and current outputs remain byte-for-byte intact.
     #[must_use]
     pub fn differences(&self) -> Option<Vec<wfdiag_native_projection::json_diff::JsonDifference>> {
+        self.collect_differences(usize::MAX)
+            .map(DifferenceCollector::into_rows)
+    }
+
+    pub(crate) fn collect_differences(&self, limit: usize) -> Option<DifferenceCollector> {
         if self.current_error.is_some() || self.previous_error.is_some() {
             return None;
         }
-        task_differences(&self.task_id, &self.previous_output, &self.current_output)
+        task_differences(
+            &self.task_id,
+            &self.previous_output,
+            &self.current_output,
+            limit,
+        )
     }
 
     /// The reason and any partial output are both useful for a failed check.
@@ -271,6 +285,31 @@ fn result_changed(task: &str, current: &TaskResult, previous: &TaskResult) -> bo
     } else {
         current.output != previous.output || collection_error(current) != collection_error(previous)
     }
+}
+
+/// Count without constructing every changed leaf or parsing changed JSON twice.
+/// Volatile readings and the restart key have their own equivalence rules.
+fn summary_change(
+    task: &str,
+    current: &TaskResult,
+    previous: &TaskResult,
+) -> (bool, Option<usize>) {
+    if !current.success || !previous.success {
+        return (result_changed(task, current, previous), None);
+    }
+    if current.output == previous.output || matches!(task, "processes" | "performance") {
+        return (false, Some(0));
+    }
+    if task == "pending_reboot" && !result_changed(task, current, previous) {
+        return (false, Some(0));
+    }
+    if let Some(diffs) = task_differences(task, &previous.output, &current.output, 0) {
+        let count = diffs.total();
+        return (count != 0, Some(count));
+    }
+    let changed =
+        current.output.trim().replace("\r\n", "\n") != previous.output.trim().replace("\r\n", "\n");
+    (changed, (!changed).then_some(0))
 }
 
 /// What Windows reports about the moment it was asked, not about how the
@@ -330,7 +369,7 @@ fn align_rows(
     before: &mut serde_json::Value,
     after: &serde_json::Value,
     path: &mut String,
-    unmatched: &mut Vec<JsonDifference>,
+    unmatched: &mut DifferenceCollector,
 ) {
     use serde_json::Value;
     use std::fmt::Write as _;
@@ -365,7 +404,7 @@ fn match_rows(
     old: &mut Vec<serde_json::Value>,
     new: &[serde_json::Value],
     list: &str,
-    unmatched: &mut Vec<JsonDifference>,
+    unmatched: &mut DifferenceCollector,
 ) {
     let Some(old_keys) = row_identities(old) else {
         return;
@@ -385,7 +424,7 @@ fn match_rows(
             // An equal stand-in keeps the rows after it in step and gives the
             // leaf diff nothing to report here.
             old.push(row.clone());
-            unmatched.push(JsonDifference {
+            unmatched.record(|| JsonDifference {
                 path: format!("{list}[{index}]"),
                 kind: JsonDifferenceKind::Added,
                 old_value: None,
@@ -395,12 +434,14 @@ fn match_rows(
     }
     let mut removed: Vec<usize> = places.into_values().collect();
     removed.sort_unstable();
-    unmatched.extend(removed.into_iter().map(|place| JsonDifference {
-        path: format!("{list}[{place}]"),
-        kind: JsonDifferenceKind::Removed,
-        old_value: Some(previous[place].take()),
-        new_value: None,
-    }));
+    for place in removed {
+        unmatched.record(|| JsonDifference {
+            path: format!("{list}[{place}]"),
+            kind: JsonDifferenceKind::Removed,
+            old_value: Some(previous[place].take()),
+            new_value: None,
+        });
+    }
 }
 
 /// Each row's identity, when every row has one and no two rows share it.
@@ -416,16 +457,24 @@ fn row_identities(rows: &[serde_json::Value]) -> Option<Vec<String>> {
     (distinct == identities.len()).then_some(identities)
 }
 
-fn task_differences(task: &str, previous: &str, current: &str) -> Option<Vec<JsonDifference>> {
+fn task_differences(
+    task: &str,
+    previous: &str,
+    current: &str,
+    limit: usize,
+) -> Option<DifferenceCollector> {
+    if task == "hosts_file"
+        && let Some(diffs) = crate::hosts::differences(previous, current, limit)
+    {
+        return Some(diffs);
+    }
     let mut old = comparable_json(task, previous)?;
     let new = comparable_json(task, current)?;
     // Rows that came or went lead the list. What changed inside the rows
     // both scans have follows.
-    let mut differences = Vec::new();
+    let mut differences = DifferenceCollector::new(limit);
     align_rows(&mut old, &new, &mut String::new(), &mut differences);
-    differences.extend(wfdiag_native_projection::json_diff::compare_stored_values(
-        &old, &new,
-    ));
+    differences.compare_stored(&old, &new);
     Some(differences)
 }
 
@@ -469,8 +518,8 @@ fn task_field_count(
     if !output_changed {
         return Some(0);
     }
-    task_differences(task, previous, current)
-        .map(|differences| differences.len())
+    task_differences(task, previous, current, 0)
+        .map(|differences| differences.total())
         .filter(|count| *count > 0)
 }
 
@@ -788,22 +837,34 @@ impl ScanStorage {
         }
         let mut recent = Vec::new();
         for row in self.list_scans()?.into_iter().take(12) {
-            let Ok(mut scan) = self.load_scan(&row.id) else {
+            let Ok(scan) = self.load_scan(&row.id) else {
                 continue;
             };
-            if let Some(mut case) = scan.case.take().filter(|c| c.session_id == scan.id) {
-                case.recover_image_evidence(&DetectCtx {
-                    results: &scan.results,
-                    now: scan.timestamp,
-                    temp_file_count: None,
-                    parsed_cache: std::cell::RefCell::default(),
-                });
-                recent.push(*case);
-            } else {
-                recent.push(Self::original_case(scan));
-            }
+            recent.push(Self::stored_case(scan));
         }
         Ok(recent)
+    }
+
+    fn stored_case(mut scan: ScanRecord) -> Case {
+        if let Some(mut case) = scan.case.take().filter(|c| c.session_id == scan.id) {
+            case.recover_image_evidence(&DetectCtx {
+                results: &scan.results,
+                now: scan.timestamp,
+                temp_file_count: None,
+                parsed_cache: std::cell::RefCell::default(),
+            });
+            *case
+        } else {
+            Self::original_case(scan)
+        }
+    }
+
+    pub(crate) fn recover_case(&self, id: &str, at: Timestamp) -> Option<Arc<Case>> {
+        if !(self.retention_provider)().0 {
+            return None;
+        }
+        let scan = self.load_scan(id).ok()?;
+        (scan.timestamp == at).then(|| Arc::new(Self::stored_case(scan)))
     }
 
     pub fn list_scans(&self) -> Result<Vec<ScanSummary>, String> {
@@ -816,6 +877,7 @@ impl ScanStorage {
         Ok(HistoryInventory {
             summaries: rows.into_iter().map(|row| row.summary).collect(),
             unreadable,
+            survivor: None,
         })
     }
 
@@ -840,6 +902,7 @@ impl ScanStorage {
             .map(|(rows, unreadable)| HistoryInventory {
                 summaries: rows.into_iter().map(|row| row.summary).collect(),
                 unreadable,
+                survivor: None,
             }))
     }
 
@@ -1081,28 +1144,25 @@ impl ScanStorage {
                 DiagError::storage("scan_task_diff", "Cannot compare scan with itself").into(),
             );
         }
-        let current = self.load_scan(current_id)?;
-        let previous = self.load_scan(previous_id)?;
-        let current_result = current.results.get(task_id).ok_or_else(|| {
-            DiagError::storage(
-                "scan_task_diff",
-                format!("Task '{task_id}' is not present in the current scan"),
-            )
-            .to_string()
-        })?;
-        let previous_result = previous.results.get(task_id).ok_or_else(|| {
-            DiagError::storage(
-                "scan_task_diff",
-                format!("Task '{task_id}' is not present in the previous scan"),
-            )
-            .to_string()
-        })?;
+        // Only one task is opened. Free the rest of each scan immediately
+        // and transfer its output into the reply without another large copy.
+        let take = |id: &str, side: &str| -> Result<TaskResult, String> {
+            self.load_scan(id)?.results.remove(task_id).ok_or_else(|| {
+                DiagError::storage(
+                    "scan_task_diff",
+                    format!("Task '{task_id}' is not present in the {side} scan"),
+                )
+                .to_string()
+            })
+        };
+        let current = take(current_id, "current")?;
+        let previous = take(previous_id, "previous")?;
         Ok(TaskDiffDetail {
-            current_error: collection_error(current_result).map(str::to_owned),
-            previous_error: collection_error(previous_result).map(str::to_owned),
+            current_error: collection_error(&current).map(str::to_owned),
+            previous_error: collection_error(&previous).map(str::to_owned),
             task_id: task_id.to_string(),
-            current_output: current_result.output.clone(),
-            previous_output: previous_result.output.clone(),
+            current_output: Arc::unwrap_or_clone(current).output,
+            previous_output: Arc::unwrap_or_clone(previous).output,
         })
     }
 
@@ -1198,18 +1258,8 @@ impl ScanStorage {
             let task_name = task_info.map_or_else(|| task_id.clone(), |t| t.name.clone());
             let category = task_info.map_or_else(|| "Unknown".to_string(), |t| t.category.clone());
 
-            let output_changed = result_changed(task_id, current_result, previous_result);
-
-            let changed_fields = if current_result.success && previous_result.success {
-                task_field_count(
-                    task_id,
-                    output_changed,
-                    &previous_result.output,
-                    &current_result.output,
-                )
-            } else {
-                None
-            };
+            let (output_changed, changed_fields) =
+                summary_change(task_id, current_result, previous_result);
             let summary = TaskChangeSummary {
                 changed_fields,
                 task_id: task_id.clone(),
@@ -1286,6 +1336,12 @@ impl ScanStorage {
             )
         {
             return current == previous;
+        }
+
+        if task_id == "hosts_file"
+            && let Some(diffs) = crate::hosts::differences(output1, output2, 0)
+        {
+            return diffs.total() == 0;
         }
 
         // Try to parse both as JSON for deep comparison
@@ -1817,6 +1873,42 @@ mod tests {
         assert_eq!(removed[0].kind, JsonDifferenceKind::Removed);
         assert_eq!(removed[0].path, "[1]");
         assert_eq!(removed[0].old_value.as_ref(), Some(&row));
+    }
+
+    #[test]
+    fn one_hosts_insertion_is_one_mapping_change_even_with_a_full_text_copy() {
+        let make = |start: usize| {
+            let entries: Vec<_> = (start..=1000)
+                .map(|i| {
+                    serde_json::json!({
+                        "hostname":format!("host-{i}.test"), "ip":"0.0.0.0"
+                    })
+                })
+                .collect();
+            let content = (start..=1000)
+                .map(|i| format!("0.0.0.0 host-{i}.test"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            serde_json::json!({"entries": entries,"path":"hosts","content":content}).to_string()
+        };
+        let before = make(1);
+        let after = make(0);
+        let old = scan("old", vec![("hosts_file", result(true, &before))]);
+        let new = scan("new", vec![("hosts_file", result(true, &after))]);
+        let summary = ScanStorage::compute_comparison_summary_with_catalog(&new, &old, &[]);
+        assert_eq!(summary.status_unchanged[0].changed_fields, Some(1));
+        let detail = TaskDiffDetail {
+            task_id: "hosts_file".into(),
+            ..device_diff(&before, &after)
+        };
+        let rows = detail.differences().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, JsonDifferenceKind::Added);
+        assert_eq!(rows[0].path, "entries[0]");
+        assert_eq!(
+            rows[0].new_value.as_ref().unwrap()["hostname"],
+            "host-0.test"
+        );
     }
 
     #[test]
