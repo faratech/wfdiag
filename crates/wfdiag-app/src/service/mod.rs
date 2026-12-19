@@ -4484,7 +4484,8 @@ mod pending_death_tests {
 
     /// The host ends a History wait on that request's own failure, not on
     /// the generic timeout notice: requests queued behind it are still live.
-    /// So every kind of History request must fail under its own name.
+    /// So each kind of request the History screen waits for must fail under
+    /// its own name once its answer is an error.
     #[test]
     fn a_history_request_that_times_out_fails_under_its_own_kind() {
         fn timed_out<T>() -> Result<T, String> {

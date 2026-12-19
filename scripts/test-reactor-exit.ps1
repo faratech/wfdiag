@@ -20,7 +20,10 @@
 # never coming back to show itself and exit. A validation-only hold keeps the
 # first copy in that state long enough to start the second, so the test does
 # not depend on how long a teardown happens to take. The part passes only if
-# the two copies ran at once for at least a second.
+# the two copies ran at once for at least a second and the first had ended by
+# the time the second showed its window: the lock is let go only when the
+# process ends, so a second copy with a window beside a first that is still
+# running did not wait for it.
 
 param(
     [Parameter(Mandatory = $true)]
@@ -38,8 +41,9 @@ param(
     [ValidateRange(1, 30)]
     [int]$HoldSeconds = 3,
 
-    # How long the closing copy of Part 2 stays hidden before it stops.
-    [ValidateRange(2000, 10000)]
+    # How long the closing copy of Part 2 stays hidden before it stops. The
+    # new launch waits 20 seconds at most, so the hold is kept well below it.
+    [ValidateRange(2000, 6000)]
     [int]$CloseHoldMilliseconds = 4000
 )
 
@@ -55,7 +59,8 @@ $candidateVersion = Get-ReactorApplicationVersion -Executable $Executable `
 Write-Host "Candidate version: $candidateVersion"
 
 $started = Get-Date
-$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+$resolvedExecutable = (Resolve-Path -LiteralPath $Executable).ProviderPath
+$launched = [System.Collections.Generic.List[object]]::new()
 $null = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $profileDirectory = Join-Path ([IO.Path]::GetTempPath()) ("wfdiag-exit-" + [guid]::NewGuid().ToString("N"))
 $null = [IO.Directory]::CreateDirectory($profileDirectory)
@@ -68,6 +73,7 @@ $handoff = [ordered]@{
     hiddenMilliseconds = $null
     closingCopyAliveAtLaunch = $false
     secondLaunchGotWindow = $false
+    closingCopyEndedFirst = $false
     overlapMilliseconds = $null
     closingCopyExitCode = $null
     closingCopyRecord = $null
@@ -87,13 +93,28 @@ function Start-ExitCandidate([int]$Seconds = 20, [int]$CloseHold = 0) {
     if ($CloseHold -gt 0) {
         $variables.WFDIAG_REACTOR_CLOSE_HOLD_MS = [string]$CloseHold
     }
-    Start-ReactorCandidate -Executable $Executable -Seconds $Seconds -Variables $variables
+    $session = Start-ReactorCandidate -Executable $Executable -Seconds $Seconds -Variables $variables
+    $launched.Add($session.process)
+    return $session
 }
 
-# The launch helper throws without stopping a copy that never showed a
-# window, and that copy would keep the lock and the profile. Stop every copy
-# of this executable that this script started.
+# Stop every copy this script started and that is still running: a copy
+# left behind would keep the lock and the profile. The launch helper throws
+# without stopping a copy that never showed a window and without returning
+# it, so those are found by their executable as well.
 function Stop-Strays {
+    foreach ($process in @($launched)) {
+        try {
+            if (-not $process.HasExited) {
+                Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                $null = $process.WaitForExit(5000)
+            }
+        }
+        catch {
+            # It ended meanwhile.
+        }
+    }
+    $launched.Clear()
     $name = [IO.Path]::GetFileNameWithoutExtension($resolvedExecutable)
     foreach ($candidate in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
         try {
@@ -197,8 +218,12 @@ try {
             # No hold for this one: it is the copy that must take over.
             $second = (Start-ExitCandidate -Seconds 40).process
             $handoff.secondLaunchGotWindow = $true
-            if (-not $first.WaitForExit($ExitSeconds * 1000)) {
-                $failures.Add("the closing copy was still running after the new launch had its window")
+            # The lock is let go only when the closing copy's process ends.
+            # A window before that means the new launch did not wait for it.
+            $handoff.closingCopyEndedFirst = [bool]$first.HasExited
+            if (-not $handoff.closingCopyEndedFirst) {
+                $failures.Add("the new launch had its window while the closing copy was still running, so it did not wait for it")
+                $null = $first.WaitForExit($ExitSeconds * 1000)
             }
             else {
                 $handoff.overlapMilliseconds = [int]($first.ExitTime - $second.StartTime).TotalMilliseconds
@@ -208,8 +233,8 @@ try {
                 }
                 $handoff.closingCopyRecord = Test-ExitRecord "the closing copy"
                 # The new launch reaches its single-instance check in well
-                # under a second. Longer than that side by side means it
-                # found the closing copy, waited, and took over.
+                # under a second. Longer than that side by side means it was
+                # running while the closing copy still held the lock.
                 if ($handoff.overlapMilliseconds -lt 1000) {
                     $failures.Add("the two copies ran at once for only $($handoff.overlapMilliseconds) ms, so the hand-off was not tested")
                 }
@@ -217,6 +242,8 @@ try {
                     $handoff.exercised = $true
                 }
             }
+            # As in Part 1: let the engine finish starting before it is stopped.
+            Start-Sleep -Seconds $HoldSeconds
             $null = $second.CloseMainWindow()
             if (-not $second.WaitForExit($ExitSeconds * 1000)) {
                 $failures.Add("the relaunched copy did not exit within $ExitSeconds seconds of its close")
@@ -238,9 +265,14 @@ try {
         Stop-Strays
     }
 
-    $crashes = @(Get-CrashEvents -ExecutablePaths @($resolvedExecutable) -StartTime $started)
-    if ($crashes.Count -ne 0) {
-        $failures.Add("$($crashes.Count) crash event(s) were recorded for the candidate")
+    try {
+        $crashes = @(Get-CrashEvents -ExecutablePaths @($resolvedExecutable) -StartTime $started)
+        if ($crashes.Count -ne 0) {
+            $failures.Add("$($crashes.Count) crash event(s) were recorded for the candidate")
+        }
+    }
+    catch {
+        $failures.Add("crash events could not be read: $($_.Exception.Message)")
     }
 }
 finally {
@@ -265,8 +297,8 @@ foreach ($run in $runs) {
     Write-Host ("run {0}: exited={1} in {2} ms, engine stopped by: {3}, clean={4}" -f `
         $run.iteration, $run.exited, $run.exitMilliseconds, $trigger, $clean)
 }
-Write-Host ("launch during close: hidden after {0} ms, closing copy still running at launch={1}, got a window={2}, both ran at once for {3} ms" -f `
-    $handoff.hiddenMilliseconds, $handoff.closingCopyAliveAtLaunch, $handoff.secondLaunchGotWindow, $handoff.overlapMilliseconds)
+Write-Host ("launch during close: hidden after {0} ms, closing copy still running at launch={1}, got a window={2} after the closing copy ended={3}, both ran at once for {4} ms" -f `
+    $handoff.hiddenMilliseconds, $handoff.closingCopyAliveAtLaunch, $handoff.secondLaunchGotWindow, $handoff.closingCopyEndedFirst, $handoff.overlapMilliseconds)
 if ($failures.Count -ne 0) {
     $failures | ForEach-Object { Write-Host "FAIL: $_" }
     exit 1

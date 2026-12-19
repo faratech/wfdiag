@@ -210,19 +210,30 @@ enum HandoffStep {
     GiveUp,
 }
 
-/// The decision for one look at a lock that is still held. `withdrawn` counts
-/// the looks since the closing announcement was last seen.
-fn handoff_step(closing: bool, withdrawn: u32, timed_out: bool) -> HandoffStep {
-    if !closing {
-        if withdrawn >= POLLS_AFTER_WITHDRAWAL {
+/// A launch's wait for a closing copy, one look at a time.
+#[derive(Debug, Default)]
+struct Handoff {
+    /// Looks in a row at a lock that is held with no announcement beside it.
+    withdrawn: u32,
+}
+
+impl Handoff {
+    /// The decision for one look at a lock that is still held.
+    fn look(&mut self, closing: bool, timed_out: bool) -> HandoffStep {
+        if closing {
+            self.withdrawn = 0;
+            return if timed_out {
+                HandoffStep::GiveUp
+            } else {
+                HandoffStep::Wait
+            };
+        }
+        self.withdrawn += 1;
+        if self.withdrawn >= POLLS_AFTER_WITHDRAWAL {
             HandoffStep::AskRunningCopy
         } else {
             HandoffStep::Wait
         }
-    } else if timed_out {
-        HandoffStep::GiveUp
-    } else {
-        HandoffStep::Wait
     }
 }
 
@@ -234,7 +245,7 @@ fn handoff_step(closing: bool, withdrawn: u32, timed_out: bool) -> HandoffStep {
 /// over. That copy has a window, so it is asked to come forward as usual.
 fn take_over_from_closing(identifier: &str) -> SingleInstanceDecision {
     let deadline = std::time::Instant::now() + CLOSING_HANDOFF_WAIT;
-    let mut withdrawn = 0_u32;
+    let mut handoff = Handoff::default();
     loop {
         match try_claim_mutex(identifier) {
             MutexClaim::Acquired => return initialize_primary(identifier),
@@ -242,8 +253,7 @@ fn take_over_from_closing(identifier: &str) -> SingleInstanceDecision {
             MutexClaim::Occupied => {}
         }
         let closing = primary_is_closing(identifier);
-        withdrawn = if closing { 0 } else { withdrawn + 1 };
-        match handoff_step(closing, withdrawn, std::time::Instant::now() >= deadline) {
+        match handoff.look(closing, std::time::Instant::now() >= deadline) {
             HandoffStep::Wait => std::thread::sleep(HANDOFF_POLL),
             HandoffStep::AskRunningCopy => {
                 signal_primary(identifier);
@@ -857,26 +867,26 @@ mod tests {
     #[test]
     fn a_waiting_launch_stops_when_the_copy_it_waits_for_is_running_again() {
         // Still closing: wait, until the whole wait is used up.
-        assert_eq!(handoff_step(true, 0, false), HandoffStep::Wait);
-        assert_eq!(handoff_step(true, 0, true), HandoffStep::GiveUp);
-        // The announcement has just gone. A process that is exiting drops
-        // the lock a moment later, so a few more looks are not a timeout.
-        assert_eq!(handoff_step(false, 1, false), HandoffStep::Wait);
-        assert_eq!(handoff_step(false, 1, true), HandoffStep::Wait);
-        assert_eq!(
-            handoff_step(false, POLLS_AFTER_WITHDRAWAL - 1, false),
-            HandoffStep::Wait
-        );
-        // The lock is still held after that: a refused close, or another
-        // waiting launch that took over. Either has a window to bring forward.
-        assert_eq!(
-            handoff_step(false, POLLS_AFTER_WITHDRAWAL, false),
-            HandoffStep::AskRunningCopy
-        );
-        assert_eq!(
-            handoff_step(false, POLLS_AFTER_WITHDRAWAL, true),
-            HandoffStep::AskRunningCopy
-        );
+        let mut handoff = Handoff::default();
+        assert_eq!(handoff.look(true, false), HandoffStep::Wait);
+        assert_eq!(handoff.look(true, true), HandoffStep::GiveUp);
+
+        // The announcement has gone. A process that is exiting drops the
+        // lock a moment later, so the next few looks are not a timeout,
+        // even past the deadline.
+        let mut handoff = Handoff::default();
+        for _ in 1..POLLS_AFTER_WITHDRAWAL {
+            assert_eq!(handoff.look(false, true), HandoffStep::Wait);
+        }
+        // Seen again in between: the count starts over.
+        assert_eq!(handoff.look(true, false), HandoffStep::Wait);
+        for _ in 1..POLLS_AFTER_WITHDRAWAL {
+            assert_eq!(handoff.look(false, false), HandoffStep::Wait);
+        }
+        // The lock is still held after that many looks in a row: a refused
+        // close, or another waiting launch that took over. Either has a
+        // window to bring forward.
+        assert_eq!(handoff.look(false, false), HandoffStep::AskRunningCopy);
     }
 
     #[test]
