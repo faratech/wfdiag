@@ -172,6 +172,17 @@ impl NativeDiagnostics {
         Ok(Value::Array(json_results))
     }
 
+    /// Every property of a class except the ones named, as a JSON array.
+    pub fn run_wmi_query_without(&self, class_name: &str, excluded: &[&str]) -> Result<Value> {
+        let results = WmiConnection::new()?.query_class_without(class_name, excluded)?;
+        Ok(Value::Array(
+            results
+                .into_iter()
+                .map(|row| Value::Object(row.into_iter().collect()))
+                .collect(),
+        ))
+    }
+
     pub fn run_wmi_custom_query(&self, wql: &str, namespace: Option<&str>) -> Result<Value> {
         let wmi_con = if let Some(ns) = namespace {
             WmiConnection::with_namespace(ns)?
@@ -1442,6 +1453,16 @@ impl NativeDiagnostics {
             fn drop(&mut self) {
                 let _ = fs::remove_file(&self.0);
             }
+        }
+
+        // A PC with no battery has nothing to report, and powercfg took from
+        // 6 to 56 seconds to say so. A battery query that fails is not "no
+        // battery": the report then runs as before.
+        if let Ok(batteries) =
+            WmiConnection::new().and_then(|wmi| wmi.query("SELECT DeviceID FROM Win32_Battery"))
+            && batteries.is_empty()
+        {
+            return Ok(wfdiag_native_issues::issue_detector::battery_report_without_a_battery());
         }
 
         let temp_file = std::env::temp_dir().join(format!(

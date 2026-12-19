@@ -56,7 +56,7 @@ jobs:
         shell: powershell
         run: .\scripts\prepare-hosted-desktop.ps1
 
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.triple }}
 

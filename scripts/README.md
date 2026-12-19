@@ -42,7 +42,11 @@ Windows App Runtime framework name and minimum version, so the Store manifest ca
 from the pinned Reactor runtime. Never hand-edit those values in `AppxManifest.xml`.
 
 `check-version-sync.py` verifies every one of those files plus the `wfdiag` `Cargo.lock`
-entry and the native shell's version source (`apps/wfdiag/build.rs` → `main.rs`). CI and release builds run it before packaging, and Rust
+entry and the native shell's version source (`apps/wfdiag/build.rs` → `main.rs`). It also
+fails when a workflow installs a toolchain (`dtolnay/rust-toolchain@…`) other than the one
+`rust-toolchain.toml` pins: cargo builds with the pinned one anyway, so a stale workflow
+pin only costs a download and puts the requested components and targets on the wrong
+toolchain. Move the pin in `rust-toolchain.toml` and every workflow in the same change. CI and release builds run it before packaging, and Rust
 build commands use `--locked` so a release cannot silently resolve a different dependency
 graph.
 

@@ -204,9 +204,135 @@ fn reap_worker(worker: JoinHandle<()>, exited: Arc<Exited>) {
 /// application worker and their results marshalled through `DispatcherQueue`.
 pub struct NativeHistoryRuntime {
     commands: mpsc::UnboundedSender<HistoryCommand>,
+    /// Taking a place in the queue and sending happen together, so two
+    /// threads sending at once get the places their commands really have.
+    send_lock: std::sync::Mutex<()>,
     // Shared handles stop the one worker, so taking it needs no `&mut`.
     worker: std::sync::Mutex<Option<JoinHandle<()>>>,
     exited: Arc<Exited>,
+    skips: Arc<std::sync::atomic::AtomicUsize>,
+    progress: QueueProgress,
+}
+
+/// How far the worker has got through its queue. Requests run one at a time
+/// in the order sent, so a host can time each one from when the worker
+/// began it, not from when the one ahead was answered or given up on: a
+/// request ahead that ran past its own timeout is still running.
+#[derive(Clone, Debug)]
+pub struct QueueProgress(Arc<QueueCounters>);
+
+#[derive(Debug)]
+struct QueueCounters {
+    /// Tells this queue from any other, including one later made at the
+    /// same address.
+    id: u64,
+    sent: std::sync::atomic::AtomicU64,
+    begun: std::sync::Mutex<(u64, Option<std::time::Instant>)>,
+    /// Woken each time the worker begins a request, so the host starts that
+    /// request's clock when it begins, not at its next unrelated wake.
+    waker: std::sync::Mutex<Option<std::task::Waker>>,
+}
+
+impl Default for QueueProgress {
+    fn default() -> Self {
+        static NEXT_QUEUE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(Arc::new(QueueCounters {
+            id: NEXT_QUEUE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            sent: std::sync::atomic::AtomicU64::new(0),
+            begun: std::sync::Mutex::new((0, None)),
+            waker: std::sync::Mutex::new(None),
+        }))
+    }
+}
+
+thread_local! {
+    /// The queue and place of the last request this thread sent, so a host
+    /// learns its own request's place even when another thread sends too.
+    static LAST_SENT: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+impl QueueProgress {
+    /// The place in the queue of the last request this thread sent to this
+    /// worker. Read right after sending one, it is that request's place,
+    /// whatever other threads (an exit flush, a chat tool) send meanwhile.
+    #[must_use]
+    pub fn sent(&self) -> u64 {
+        let (queue, place) = LAST_SENT.with(std::cell::Cell::get);
+        if queue == self.key() {
+            place
+        } else {
+            self.0.sent.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    fn key(&self) -> u64 {
+        self.0.id
+    }
+
+    /// Wake `waker` each time the worker begins a request.
+    pub fn wake_on_begin(&self, waker: std::task::Waker) {
+        *self
+            .0
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(waker);
+    }
+
+    /// Count one request as sent, before it is sent, so the worker can never
+    /// have begun more requests than were sent.
+    fn record_send(&self) {
+        let place = self
+            .0
+            .sent
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        LAST_SENT.with(|last| last.set((self.key(), place)));
+    }
+
+    fn unsend(&self) {
+        self.0
+            .sent
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Requests the worker has begun, and when it began the last of them.
+    #[must_use]
+    pub fn begun(&self) -> (u64, Option<std::time::Instant>) {
+        *self
+            .0
+            .begun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begin(&self) {
+        {
+            let mut begun = self
+                .0
+                .begun
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *begun = (begun.0 + 1, Some(std::time::Instant::now()));
+        }
+        if let Some(waker) = self
+            .0
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+/// Whether a read is skipped because nobody waits for its answer any more,
+/// counting it if so.
+fn skipped(closed: bool, skips: &std::sync::atomic::AtomicUsize) -> bool {
+    if closed {
+        skips.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    closed
 }
 
 impl NativeHistoryRuntime {
@@ -220,6 +346,10 @@ impl NativeHistoryRuntime {
     pub fn start(config: HistoryRuntimeConfig) -> io::Result<Self> {
         let (commands, mut command_receiver) = mpsc::unbounded_channel();
         let (startup_sender, startup_receiver) = std_mpsc::sync_channel(1);
+        let skips = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_skips = Arc::clone(&skips);
+        let progress = QueueProgress::default();
+        let worker_progress = progress.clone();
 
         let worker = std::thread::Builder::new()
             .name("wfdiag-native-history".to_string())
@@ -250,14 +380,26 @@ impl NativeHistoryRuntime {
                 };
                 let _ = startup_sender.send(Ok::<(), String>(()));
 
+                let skips = worker_skips;
                 runtime.block_on(async move {
                     while let Some(command) = command_receiver.recv().await {
+                        worker_progress.begin();
                         match command {
                             HistoryCommand::KnownGood(action, reply) => {
-                                let _ = reply.send(storage.known_good(action));
+                                // Choosing or clearing the reference changes
+                                // it, so only a plain read can be skipped.
+                                let read = action == crate::KnownGood::Read;
+                                if !skipped(read && reply.is_closed(), &skips) {
+                                    let _ = reply.send(storage.known_good(action));
+                                }
                             }
+                            // A read whose requester stopped waiting (it was
+                            // replaced, or the app is closing) is skipped:
+                            // the writes queued behind it come sooner.
                             HistoryCommand::Cases(reply) => {
-                                let _ = reply.send(storage.recent_cases());
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply.send(storage.recent_cases());
+                                }
                             }
                             HistoryCommand::UpdateCase(case, reply) => {
                                 let _ = reply.send(storage.update_case(*case));
@@ -272,7 +414,7 @@ impl NativeHistoryRuntime {
                                 verification,
                                 reply,
                             } => {
-                                if !reply.is_closed() {
+                                if !skipped(reply.is_closed(), &skips) {
                                     let listing = match verification {
                                         Some(token) => storage.verify(&token),
                                         None => storage.inventory().map(Some),
@@ -281,30 +423,41 @@ impl NativeHistoryRuntime {
                                 }
                             }
                             HistoryCommand::List { reply } => {
-                                let _ = reply.send(storage.list_scans());
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply.send(storage.list_scans());
+                                }
                             }
                             HistoryCommand::Load { scan_id, reply } => {
-                                let _ = reply.send(storage.load_scan(&scan_id));
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply.send(storage.load_scan(&scan_id));
+                                }
                             }
                             HistoryCommand::Compare {
                                 current_id,
                                 previous_id,
                                 reply,
                             } => {
-                                let _ =
-                                    reply.send(storage.compare_scans(&current_id, &previous_id));
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply
+                                        .send(storage.compare_scans(&current_id, &previous_id));
+                                }
                             }
                             HistoryCommand::CompareCurrentToLatest { current, reply } => {
-                                let _ =
-                                    reply.send(storage.compare_current_to_latest_stored(current));
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply
+                                        .send(storage.compare_current_to_latest_stored(current));
+                                }
                             }
                             HistoryCommand::CompareSummary {
                                 current_id,
                                 previous_id,
                                 reply,
                             } => {
-                                let _ = reply
-                                    .send(storage.compare_scans_summary(&current_id, &previous_id));
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply.send(
+                                        storage.compare_scans_summary(&current_id, &previous_id),
+                                    );
+                                }
                             }
                             HistoryCommand::TaskDiff {
                                 current_id,
@@ -312,11 +465,13 @@ impl NativeHistoryRuntime {
                                 task_id,
                                 reply,
                             } => {
-                                let _ = reply.send(storage.scan_task_diff(
-                                    &current_id,
-                                    &previous_id,
-                                    &task_id,
-                                ));
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply.send(storage.scan_task_diff(
+                                        &current_id,
+                                        &previous_id,
+                                        &task_id,
+                                    ));
+                                }
                             }
                             HistoryCommand::UpdateTags {
                                 scan_id,
@@ -333,7 +488,9 @@ impl NativeHistoryRuntime {
                                 let _ = reply.send(storage.update_label(&scan_id, label));
                             }
                             HistoryCommand::Trends { limit, reply } => {
-                                let _ = reply.send(storage.task_failure_trends(limit));
+                                if !skipped(reply.is_closed(), &skips) {
+                                    let _ = reply.send(storage.task_failure_trends(limit));
+                                }
                             }
                             HistoryCommand::Delete { scan_id, at, reply } => {
                                 let _ = reply.send(storage.delete_scan(&scan_id, at));
@@ -353,8 +510,11 @@ impl NativeHistoryRuntime {
         match startup_receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(Self {
                 commands,
+                send_lock: std::sync::Mutex::new(()),
                 worker: std::sync::Mutex::new(Some(worker)),
                 exited: Arc::default(),
+                skips,
+                progress,
             }),
             Ok(Err(message)) => {
                 let _ = worker.join();
@@ -368,10 +528,25 @@ impl NativeHistoryRuntime {
         }
     }
 
+    /// Every command goes through here, including the flush barrier and the
+    /// shutdown, so the worker's count of begun requests matches what was
+    /// sent.
     fn send(&self, command: HistoryCommand) -> Result<(), HistoryRuntimeError> {
-        self.commands
-            .send(command)
-            .map_err(|_| HistoryRuntimeError::WorkerStopped)
+        let _sending = self
+            .send_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.progress.record_send();
+        self.commands.send(command).map_err(|_| {
+            self.progress.unsend();
+            HistoryRuntimeError::WorkerStopped
+        })
+    }
+
+    /// How far the worker has got through its queue.
+    #[must_use]
+    pub fn progress(&self) -> QueueProgress {
+        self.progress.clone()
     }
 
     /// Ask the serialized history worker to resolve or change the reference.
@@ -607,7 +782,7 @@ impl NativeHistoryRuntime {
     /// that ran out of budget waits again and is `true` only once the worker
     /// has exited.
     pub fn stop_and_join(&self, budget: Duration) -> bool {
-        let _ = self.commands.send(HistoryCommand::Shutdown);
+        let _ = self.send(HistoryCommand::Shutdown);
         let worker = self
             .worker
             .lock()
@@ -619,6 +794,13 @@ impl NativeHistoryRuntime {
         self.exited.wait(budget)
     }
 
+    /// How many reads the worker skipped because nobody was waiting for
+    /// their answer any more.
+    #[must_use]
+    pub fn skipped_reads(&self) -> usize {
+        self.skips.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Wait until every request queued so far has run, up to `budget`. The
     /// worker keeps running. Returns `true` when the queue was reached, or
     /// when the worker has already stopped and can run nothing more.
@@ -627,11 +809,7 @@ impl NativeHistoryRuntime {
     /// tear anything down in order.
     pub fn flush(&self, budget: Duration) -> bool {
         let (reached, done) = std_mpsc::channel();
-        if self
-            .commands
-            .send(HistoryCommand::Barrier(reached))
-            .is_err()
-        {
+        if self.send(HistoryCommand::Barrier(reached)).is_err() {
             return true;
         }
         // A worker that drops the barrier unanswered stopped first, which
@@ -647,7 +825,7 @@ impl Drop for NativeHistoryRuntime {
     fn drop(&mut self) {
         // Never join on the dropping thread: a queued DPAPI or file
         // operation would freeze the window that owns this runtime.
-        let _ = self.commands.send(HistoryCommand::Shutdown);
+        let _ = self.send(HistoryCommand::Shutdown);
         let worker = self
             .worker
             .get_mut()
@@ -836,6 +1014,104 @@ mod tests {
             .expect("answered")
             .expect("list");
         assert_eq!(listed.len(), 20);
+        assert!(runtime.stop_and_join(Duration::from_secs(30)));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Counts the wakes of the host.
+    struct Count(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The worker reports each request as it begins it, in the order sent.
+    #[test]
+    fn the_queue_progress_counts_what_was_sent_and_what_the_worker_began() {
+        let directory = temp_dir("progress");
+        let runtime = NativeHistoryRuntime::start(HistoryRuntimeConfig::new(
+            directory.clone(),
+            || (true, 100),
+            task_catalog,
+        ))
+        .expect("start runtime");
+        let progress = runtime.progress();
+        assert_eq!((progress.sent(), progress.begun().0), (0, 0));
+        let wakes = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        progress.wake_on_begin(std::task::Waker::from(Arc::clone(&wakes)));
+        let listed = runtime.request_list().expect("queue list");
+        let ticket = progress.sent();
+        assert_eq!(ticket, 1);
+        // Another thread's request does not change this thread's place.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                drop(runtime.request_cases().expect("queue cases"));
+                assert_eq!(runtime.progress().sent(), 2);
+            });
+        });
+        assert_eq!(progress.sent(), 1, "still this thread's own place");
+        listed.blocking_recv().expect("answered").expect("list");
+        let (begun, at) = progress.begun();
+        assert!(begun >= ticket && at.is_some());
+        let trends = runtime.request_trends(5).expect("queue trends");
+        assert_eq!(progress.sent(), 3);
+        assert!(runtime.flush(Duration::from_secs(30)));
+        assert_eq!(progress.sent(), 4, "the barrier is a request too");
+        assert_eq!(progress.begun().0, 4, "everything sent was begun");
+        assert_eq!(
+            wakes.0.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "the host is woken as each one begins"
+        );
+        drop(trends);
+        assert!(runtime.stop_and_join(Duration::from_secs(30)));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Reads nobody waits for any more are skipped, so the save queued
+    /// behind them is written without waiting for them. Reads still awaited
+    /// are answered.
+    #[test]
+    fn a_read_nobody_waits_for_is_skipped_and_the_rest_still_run() {
+        let directory = temp_dir("skip");
+        // The worker asks for the retention policy inside each save. Holding
+        // that answer holds the worker, so every read below is still queued
+        // when its requester stops waiting.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let runtime = NativeHistoryRuntime::start(HistoryRuntimeConfig::new(
+            directory.clone(),
+            move || {
+                let _ = held.lock().unwrap().recv();
+                (true, 100)
+            },
+            task_catalog,
+        ))
+        .expect("start runtime");
+        let saving = runtime
+            .request_save(scan("kept", "2026-06-12T10:00:00Z", true))
+            .expect("queue save");
+        for _ in 0..5 {
+            drop(runtime.request_load("kept").expect("queue load"));
+            drop(runtime.request_trends(10).expect("queue trends"));
+        }
+        drop(runtime.request_list().expect("queue list"));
+        let awaited = runtime.request_load("kept").expect("queue load");
+        // Let the save and every later question through.
+        drop(release);
+        saving.blocking_recv().expect("answered").expect("saved");
+        assert!(runtime.flush(Duration::from_secs(30)));
+        assert_eq!(runtime.skipped_reads(), 11);
+        assert_eq!(
+            awaited
+                .blocking_recv()
+                .expect("answered")
+                .expect("loaded")
+                .id,
+            "kept"
+        );
         assert!(runtime.stop_and_join(Duration::from_secs(30)));
         let _ = std::fs::remove_dir_all(directory);
     }

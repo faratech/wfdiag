@@ -55,6 +55,33 @@ def validate_reactor_version_source() -> None:
         )
 
 
+TOOLCHAIN_ACTION = re.compile(r"dtolnay/rust-toolchain@([^\s#]+)")
+
+
+def toolchain_pin_mismatches(root: Path = ROOT) -> list[str]:
+    """Workflow steps that install a toolchain other than `rust-toolchain.toml`'s.
+
+    Cargo builds with the pinned channel whatever a workflow installed, so a
+    stale workflow pin costs a wasted download and leaves the components and
+    targets it asked for on the wrong toolchain.
+    """
+    channel = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))[
+        "toolchain"
+    ]["channel"]
+    mismatches = []
+    for workflow in sorted((root / ".github" / "workflows").glob("*.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            for match in TOOLCHAIN_ACTION.finditer(line):
+                if match.group(1) != channel:
+                    relative = workflow.relative_to(root).as_posix()
+                    mismatches.append(
+                        f"{relative}:{line_number} installs {match.group(1)}, "
+                        f"rust-toolchain.toml pins {channel}"
+                    )
+    return mismatches
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--expected", help="Expected tag/manual release version")
@@ -136,6 +163,13 @@ def main() -> int:
         print(f"ERROR: expected every version source to equal {canonical}", file=sys.stderr)
         for name, value in mismatches.items():
             print(f"  {name}: {value}", file=sys.stderr)
+        return 1
+
+    toolchain_mismatches = toolchain_pin_mismatches()
+    if toolchain_mismatches:
+        print("ERROR: workflows must install the toolchain rust-toolchain.toml pins", file=sys.stderr)
+        for mismatch in toolchain_mismatches:
+            print(f"  {mismatch}", file=sys.stderr)
         return 1
 
     print(f"Version sources are synchronized at {canonical}")

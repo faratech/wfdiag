@@ -96,14 +96,9 @@ impl AiScreen {
             AiMsg::CancelChat => self.cancel_chat(cx),
             AiMsg::NewConversation => self.begin_new_conversation(cx),
             AiMsg::StreamTick => self.drain_stream_step(),
-            AiMsg::TranscriptScrolled(metrics) => {
-                // Keep auto-scroll pinned when the user is within 48 px of the
-                // bottom extent; pause it as soon as they scroll up to read.
-                self.pinned_to_bottom = metrics.vertical_offset + metrics.viewport_height
-                    >= metrics.extent_height - 48.0;
-            }
+            AiMsg::TranscriptScrolled(metrics) => self.set_pinned(transcript_pinned(&metrics)),
             AiMsg::JumpToLatest => {
-                self.pinned_to_bottom = true;
+                self.set_pinned(true);
                 self.request_scroll_to_bottom(true);
             }
             AiMsg::CopyMessage(turn) => {
@@ -389,7 +384,7 @@ impl AiScreen {
                 self.chat_input.clear();
                 self.preparing_label = None;
                 self.pending_stream_chars.clear();
-                self.pinned_to_bottom = true;
+                self.set_pinned(true);
                 if !self.turn_open {
                     self.turn_open = true;
                     self.push_turn(prompt);
@@ -700,7 +695,7 @@ impl AiScreen {
                 self.turn_open = false;
                 self.preparing_label = None;
                 self.pending_stream_chars.clear();
-                self.pinned_to_bottom = true;
+                self.set_pinned(true);
                 self.messages.clear();
                 self.answer = None;
                 cx.status("New AI conversation started".to_string());
@@ -744,8 +739,15 @@ impl AiScreen {
         }
     }
 
+    /// Whether auto-scroll follows the answer. The scroll observer sees the
+    /// same value, so it passes on only the scrolls that change it.
+    pub(crate) fn set_pinned(&mut self, pinned: bool) {
+        self.pinned_to_bottom = pinned;
+        self.pinned_seen.set(pinned);
+    }
+
     /// Flush all buffered typewriter text immediately into the active bubble.
-    fn flush_pending_stream(&mut self) {
+    pub(crate) fn flush_pending_stream(&mut self) {
         if self.pending_stream_chars.is_empty() {
             return;
         }
@@ -947,4 +949,10 @@ impl AiScreen {
             _ => {}
         }
     }
+}
+
+/// Auto-scroll stays pinned while the user is within 48 px of the bottom
+/// extent and pauses as soon as they scroll up to read.
+pub(crate) fn transcript_pinned(metrics: &windows_reactor::ScrollViewMetrics) -> bool {
+    metrics.vertical_offset + metrics.viewport_height >= metrics.extent_height - 48.0
 }
