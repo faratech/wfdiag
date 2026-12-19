@@ -407,16 +407,17 @@ passed on x64 and ARM64. The commit that adds this section changes no code.
 
 ## Wave 3: structural changes
 
-Each item was to be merged only if it met its gate. None did, so this wave changes no
-code. The measurements are on the same Windows 11 PC unless they say otherwise.
+Each item was to be merged only if it met its gate. None was merged, so this wave
+changes no code: S5 met its time gate but does not return the same data, and the others
+did not meet theirs or could not be measured here. The measurements are on the same Windows 11 PC unless they say otherwise.
 
 | Id | Proposed | Gate | Measured | Decision |
 | --- | --- | --- | --- | --- |
 | H4 | Keep the History index in memory in the worker; one write per change | Timing at 30 and 500 scans | Real encryption, 43 checks of about 6 KB each. At 30 scans: listing 1.9 ms, save 20 ms, label 11 ms. At 500: listing 18 ms, save 40 ms, label 14 ms. All on the History worker, not the window | Not merged: no operation is long enough to notice |
-| H5 | Cache recent records in the worker; capture trend rows at save | Load counter | Trends (10 records) take 71 ms at 30 scans and 84 ms at 500; a single load takes 1.2 to 1.4 ms | Not merged, as H4 |
-| H6 | Parse a comparison once and compute what is shown on the worker | 1 MB output | Two 1.2 MB outputs compare in 25 ms, two 120 KB outputs in 2.2 ms (Linux, release), once each time a comparison opens | Not merged: one frame or two, once |
+| H5 | Cache recent records in the worker; capture trend rows at save | Load counter | Trends (10 records) took 71 ms at 30 scans and 84 ms at 500. Loading one record five times in a row took 1.2 to 1.4 ms at best, so the ten different records of a trend cost more than ten repeated loads would; either way it is under 0.1 s on the worker | Not merged, as H4 |
+| H6 | Parse a comparison once and compute what is shown on the worker | 1 MB output | Two 1.2 MB outputs compare in 25 ms, two 120 KB outputs in 2.2 ms (Linux, release). The window does this each time a changed check's details are opened; the History worker does it once per changed check when the comparison is built | Not merged: one frame or two, each time |
 | S5 | A faster source for the hotfix list and the driver list | Saves 1 s or more | The servicing store in the registry lists installed packages in 0.9 s against 2.6 s for WMI, but only 3 of 5 updates match WMI's list. No driver-list alternative returns the same rows | Not merged: not the same data |
-| S6 | Read each event log channel once per scan | Cost follows queries, not rows | Not measured: the event-log checks take 0.2 to 1 s each, run in parallel and set no scan's length, so one pass cannot shorten a scan | Not merged |
+| S6 | Read each event log channel once per scan | Cost follows queries, not rows | Not measured: inside a scan the event-log checks took 0.2 to 1 s each (under 0.6 s each when run alone). They run in parallel and set no scan's length, so one pass cannot shorten a scan | Not merged |
 | I1 | Cache parsed results and projections by result identity | Micro-benchmark | Not measured | Not merged |
 | A1 | Show the last provider status and revalidate; one adapter per conversation | Time to first status and first delta | Not measured: needs live local and subscription providers, which this run did not use | Not merged |
 | U3-U5, U8 | Memoized History rows and paging, cached Details parsing, a shared report body, list virtualization | Render cost with 500 scans | Not measured: no render-cost harness on this PC | Not merged |
