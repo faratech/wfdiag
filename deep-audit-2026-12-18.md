@@ -14,9 +14,10 @@ A second pass on 2026-12-18 used a Windows 11 x64 PC (see "Hardware verification
 confirm the Windows premises, run the whole workspace natively, fix D4, and reproduce and
 fix the three candidates P1–P3. It also found one new false positive, H6.
 
-The fixes are commit `10452b1` on branch `audit-2026-12-18`, except H7. H7 was found while
-tracing a test failure on GitHub's Windows lane and is fixed by the follow-up commit that
-also records these results (see "GitHub runs").
+The work was done on branch `audit-2026-12-18` and reaches `main` as one squashed commit.
+The commit hashes in this report are that branch's: `10452b1` holds the first 29 fixes and
+`aba97ec` holds H7, which was found while tracing a test failure on GitHub's Windows lane
+(see "GitHub runs").
 
 ## Baseline battery at `69e2f97`
 
@@ -292,6 +293,8 @@ Dispatched on branch `audit-2026-12-18`.
 | `aba97ec` | `ci.yml` | ✅ all five jobs |
 | `aba97ec` | `reactor-validation.yml`, live providers off | ✅ `validate-x64` and `validate-arm64`, every requested suite |
 | `8b76d95` | `ci.yml` | ✅ all five jobs |
+| `9cbb3d5` | `ci.yml` | ✅ all five jobs, including the new Windows boot test |
+| `183f7c3` | `ci.yml` | ✅ all five jobs |
 
 - **The failed test** was `discarding_during_a_private_scan_still_removes_the_saved_recording`.
   It read History before the discard had been written: the private scan's commit clears the
