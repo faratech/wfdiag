@@ -136,6 +136,14 @@ impl<'a> ScreenCx<'a> {
         app.dispatch(command)
     }
 
+    /// Whether the engine currently offers a checklist review. A command
+    /// that returns a checklist case to its review opens one.
+    pub(crate) fn checklist_review_open(&self) -> bool {
+        self.app
+            .as_ref()
+            .is_some_and(|app| app.snapshot().checklist.review.is_some())
+    }
+
     /// Queue an effect for the root to perform after `update` returns.
     pub(crate) fn effect(&mut self, effect: Effect) {
         self.effects.push(effect);

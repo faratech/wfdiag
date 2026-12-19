@@ -1111,15 +1111,47 @@ fn log_phi_silica(msg: &str) {
     }
 }
 
+/// How often an inference request rechecks the model guard while another
+/// Windows AI request holds it.
+#[cfg(windows)]
+const MODEL_GUARD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Take a resource that another request may hold for a whole generation:
+/// wait for it, but stop as soon as `cancel` reports the request is gone.
+/// `None` means the request was cancelled while waiting.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn acquire_or_cancel<T>(
+    mut try_take: impl FnMut() -> Option<T>,
+    cancel: &dyn Fn() -> bool,
+    poll: std::time::Duration,
+) -> Option<T> {
+    loop {
+        if let Some(taken) = try_take() {
+            return Some(taken);
+        }
+        if cancel() {
+            return None;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn prepare_cached_phi(
     cancel: &dyn Fn() -> bool,
     setup: Option<&(dyn Fn(crate::PreparationStage) + Send + Sync)>,
 ) -> Result<(), String> {
     // A second download must never queue behind an ongoing request. Take
-    // the guard before rechecking the live readiness result.
-    let mut cached = try_cached_model_guard()
-        .ok_or("Windows AI is busy. Wait for the current request and try again.")?;
+    // the guard before rechecking the live readiness result. Inference, on
+    // the other hand, waits for the request ahead of it: failing at once
+    // would send Auto to another, possibly cloud, provider.
+    let mut cached = if setup.is_some() {
+        try_cached_model_guard()
+            .ok_or("Windows AI is busy. Wait for the current request and try again.")?
+    } else {
+        acquire_or_cancel(try_cached_model_guard, cancel, MODEL_GUARD_POLL)
+            .ok_or("Windows AI preparation cancelled.")?
+    };
     let _apartment = prepare_phi_runtime(cancel, setup)?;
     if cancel() {
         return Err("Windows AI preparation cancelled.".into());
@@ -1467,6 +1499,112 @@ pub async fn generate_response(
 /// Platform-neutral tests for the pure helpers behind the `WinRT` waits, the
 /// apartment bookkeeping, and the debug log location. These run on the Linux
 /// engine build as well as on Windows.
+#[cfg(test)]
+mod acquire_tests {
+    use super::acquire_or_cancel;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[test]
+    fn a_busy_resource_is_awaited_until_it_frees() {
+        let attempts = Cell::new(0);
+        let taken = acquire_or_cancel(
+            || {
+                attempts.set(attempts.get() + 1);
+                (attempts.get() == 3).then_some("model")
+            },
+            &|| false,
+            Duration::ZERO,
+        );
+        assert_eq!(taken, Some("model"));
+        assert_eq!(attempts.get(), 3, "busy is not a failure while waiting");
+    }
+
+    #[test]
+    fn cancelling_stops_the_wait() {
+        let attempts = Cell::new(0);
+        let cancelled = Cell::new(false);
+        let taken = acquire_or_cancel(
+            || {
+                attempts.set(attempts.get() + 1);
+                cancelled.set(attempts.get() == 2);
+                None::<()>
+            },
+            &|| cancelled.get(),
+            Duration::ZERO,
+        );
+        assert_eq!(taken, None);
+        assert_eq!(attempts.get(), 2);
+    }
+}
+
+/// The real model guard and the real preparation entry point. The guard is
+/// held for the whole test, so preparation never gets as far as the Windows
+/// AI runtime and the test needs no supported hardware.
+#[cfg(all(test, windows))]
+mod model_guard_tests {
+    use super::{
+        MODEL_GUARD_POLL, acquire_or_cancel, cached_model_guard, prepare_cached_phi,
+        try_cached_model_guard,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    #[test]
+    fn a_second_request_waits_for_the_model_while_setup_and_probes_do_not() {
+        let (held, is_held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let generation = std::thread::spawn(move || {
+            let _model = cached_model_guard();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_held.recv().unwrap();
+
+        // A status probe and a setup request still answer at once.
+        assert!(try_cached_model_guard().is_none());
+        let setup = prepare_cached_phi(&|| false, Some(&|_| {}));
+        assert_eq!(
+            setup,
+            Err("Windows AI is busy. Wait for the current request and try again.".into())
+        );
+
+        // A report or chat request waits behind the generation. It is not
+        // refused as busy, which would send Auto to another provider.
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancelled);
+        let (answered, answer) = mpsc::channel();
+        let request = std::thread::spawn(move || {
+            let result = prepare_cached_phi(&|| flag.load(Ordering::SeqCst), None);
+            answered.send(result).unwrap();
+        });
+        assert!(
+            answer.recv_timeout(MODEL_GUARD_POLL * 6).is_err(),
+            "the request must still be waiting for the model"
+        );
+        // Abandoning the request ends its wait without touching the model.
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Err("Windows AI preparation cancelled.".into())
+        );
+        request.join().unwrap();
+
+        // A request that keeps waiting gets the model when it is released.
+        let (taken, was_taken) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let model = acquire_or_cancel(try_cached_model_guard, &|| false, MODEL_GUARD_POLL);
+            taken.send(model.is_some()).unwrap();
+        });
+        assert!(was_taken.recv_timeout(MODEL_GUARD_POLL * 3).is_err());
+        release.send(()).unwrap();
+        assert!(was_taken.recv_timeout(Duration::from_secs(5)).unwrap());
+        waiter.join().unwrap();
+        generation.join().unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

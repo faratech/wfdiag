@@ -241,8 +241,9 @@ impl NativeDiagnostics {
 
     /// High-signal System-log event codes for issue detection, aggregated by
     /// (source, code) over the last 7 days. Deliberately separate from the
-    /// `event_logs` task (Error-type-only, 50-row cap): Kernel-Power 41 is a
-    /// Critical-level record, so no Type filter is used here. Time filtering
+    /// `event_logs` task (the newest 50 Critical and Error rows of each log,
+    /// then a few capped supplementary rows): every record of these sources
+    /// counts here, whatever its level, up to a higher cap. Time filtering
     /// happens in the Event Log query, which avoids the slow unbounded WMI
     /// `Win32_NTLogEvent` sweep.
     pub fn get_critical_event_codes(&self) -> Result<Value> {
@@ -251,13 +252,16 @@ impl NativeDiagnostics {
         let mut events: Vec<Value> = Vec::new();
         let mut incomplete_sources = Vec::new();
         for &(_, source, codes) in wfdiag_native_issues::evidence::CRITICAL_EVENTS {
-            let Ok(batch) =
-                Self::query_event_records("System", source, codes, WINDOW_DAYS, ROW_CAP)
+            // Ask for one more row than is kept: a full page means more rows
+            // exist, so the counts are lower bounds and the source is partial.
+            let Ok(mut batch) =
+                Self::query_event_records("System", source, codes, WINDOW_DAYS, ROW_CAP + 1)
             else {
                 incomplete_sources.push(source);
                 continue;
             };
-            if batch.incomplete {
+            let overflowed = crate::event_record::truncate_to_cap(&mut batch.records, ROW_CAP);
+            if batch.incomplete || overflowed {
                 incomplete_sources.push(source);
             }
             let records = batch.records;
@@ -329,6 +333,23 @@ impl NativeDiagnostics {
         ))
     }
 
+    /// The start time recorded by the newest "operating system started"
+    /// record. `None` when the System log no longer holds it or cannot be read.
+    #[must_use]
+    pub fn boot_started() -> Option<wfdiag_native_issues::Timestamp> {
+        // Any age: a long-running PC booted well before the usual windows.
+        const ANY_AGE_DAYS: i64 = 36_500;
+        let batch = Self::query_event_records(
+            "System",
+            "Microsoft-Windows-Kernel-General",
+            &[12],
+            ANY_AGE_DAYS,
+            1,
+        )
+        .ok()?;
+        crate::event_record::boot_started(batch.records.first()?)
+    }
+
     fn query_event_records(
         channel: &str,
         source: &str,
@@ -370,11 +391,18 @@ impl NativeDiagnostics {
         window_days: i64,
         row_cap: usize,
     ) -> Result<EventBatch> {
+        Self::query_channel_events_where(channel, system_predicates, None, window_days, row_cap)
+    }
+
+    fn query_channel_events_where(
+        channel: &str,
+        system_predicates: &[String],
+        data_predicate: Option<&str>,
+        window_days: i64,
+        row_cap: usize,
+    ) -> Result<EventBatch> {
         let window_ms = window_days * 24 * 60 * 60 * 1000;
-        let mut predicates = Vec::with_capacity(system_predicates.len() + 1);
-        predicates.push(format!("TimeCreated[timediff(@SystemTime) <= {window_ms}]"));
-        predicates.extend(system_predicates.iter().cloned());
-        let xpath = format!("*[System[{}]]", predicates.join(" and "));
+        let xpath = crate::event_record::event_xpath(window_ms, system_predicates, data_predicate);
 
         let channel_w = wide_null(channel);
         let xpath_w = wide_null(&xpath);
@@ -774,24 +802,55 @@ impl NativeDiagnostics {
             let records =
                 Self::query_recent_error_events(log_file, ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT)?
                     .complete()?;
-            for record in records {
-                all_events.push(json!({
-                    "LogFile": log_file,
-                    "TimeGenerated": record.time_iso,
-                    "Type": match record.level {
-                        Some(1) => "Critical",
-                        Some(2) => "Error",
-                        _ => "Unknown",
-                    },
-                    "SourceName": record.source,
-                    "EventCode": record.code,
-                    "Message": record.sample_message,
-                    "EventData": record.event_data,
-                }));
-            }
+            all_events.extend(
+                records
+                    .into_iter()
+                    .map(|record| crate::event_record::error_row(log_file, &record)),
+            );
         }
+        all_events.extend(Self::supplementary_events()?);
 
         Ok(Value::Array(all_events))
+    }
+
+    /// Display driver recoveries and application crash reports are logged
+    /// below Error level, so the query above never returns them. They follow
+    /// the error rows, which keeps the error page and its count unchanged.
+    fn supplementary_events() -> Result<Vec<Value>> {
+        use crate::event_record::{event_name_predicate, supplementary_row};
+        use wfdiag_native_issues::evidence::{
+            APPLICATION_REPORTS, DISPLAY_RECOVERY, ERROR_LOG_DAYS, ERROR_REPORT,
+            ERROR_REPORT_FIELDS, SUPPLEMENT_ROW_LIMIT,
+        };
+        let reports = event_name_predicate(APPLICATION_REPORTS);
+        let mut rows = Vec::new();
+        for (log_file, (source, code), data, keep) in [
+            ("System", DISPLAY_RECOVERY, None, &[][..]),
+            (
+                "Application",
+                ERROR_REPORT,
+                Some(reports.as_str()),
+                ERROR_REPORT_FIELDS,
+            ),
+        ] {
+            let records = Self::query_channel_events_where(
+                log_file,
+                &[
+                    format!("Provider[@Name='{source}']"),
+                    format!("(EventID={code})"),
+                ],
+                data,
+                ERROR_LOG_DAYS,
+                SUPPLEMENT_ROW_LIMIT,
+            )?
+            .complete()?;
+            rows.extend(
+                records
+                    .into_iter()
+                    .filter_map(|record| supplementary_row(log_file, &record, keep)),
+            );
+        }
+        Ok(rows)
     }
 
     pub fn get_installed_programs(&self) -> Result<Value> {
@@ -1513,6 +1572,7 @@ impl NativeDiagnostics {
                 self.extract_mwh_value(design_capacity),
             )
             && design_mwh > 0.0
+            && full_mwh > 0.0
         {
             let health_percentage = (full_mwh / design_mwh * 100.0).round();
             battery_info["battery_health_percentage"] = json!(health_percentage);

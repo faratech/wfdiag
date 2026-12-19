@@ -143,4 +143,94 @@ mod tests {
         );
         assert_eq!(report["failure_count"], 1);
     }
+
+    // Real records; see `fixtures/README.md` for how they were captured and
+    // scrubbed.
+    const CHECK_FAILED: &str = include_str!("fixtures/update_check_failed_25.xml");
+    const INSTALL_FAILED: &str = include_str!("fixtures/update_install_failed_20.xml");
+    const INSTALLED: &str = include_str!("fixtures/update_installed_19.xml");
+
+    fn failing(report: &Value) -> Option<String> {
+        use wfdiag_native_issues::{TaskResult, issue_catalog::DetectCtx, issue_detector};
+        let results = std::collections::HashMap::from([(
+            "windows_update_events".to_owned(),
+            TaskResult {
+                success: true,
+                output: report.to_string(),
+                error: None,
+                duration_ms: 1,
+            },
+        )]);
+        let ctx = DetectCtx {
+            results: &results,
+            now: Timestamp::from_iso_string("2026-12-18T12:00:00Z").unwrap(),
+            temp_file_count: None,
+            parsed_cache: std::cell::RefCell::default(),
+        };
+        issue_detector::detect_windows_update_failing(&ctx).map(|found| found.description)
+    }
+
+    #[test]
+    fn a_real_failed_check_names_no_update_and_any_later_install_clears_it() {
+        let check = EventRecord::parse(CHECK_FAILED).expect("event 25");
+        assert_eq!((check.code, check.level), (25, Some(2)));
+        assert_eq!(check.event_data["errorCode"], "0x8024402c");
+        assert!(
+            !check.event_data.contains_key("updateGuid")
+                && !check.event_data.contains_key("updateTitle"),
+            "Windows names no update on a failed check"
+        );
+        let installed = EventRecord::parse(INSTALLED).expect("event 19");
+        assert_eq!((installed.code, installed.level), (19, Some(4)));
+
+        let mut alone = UpdateEvents::default();
+        alone.add("Operational", vec![check], false, 100);
+        let report = alone.report().unwrap();
+        assert_eq!(report["failures"][0]["event_id"], 25);
+        assert_eq!(report["failures"][0]["update_guid"], "");
+        assert_eq!(report["failures"][0]["update_title"], "");
+        assert!(failing(&report).is_some(), "nothing succeeded afterwards");
+
+        let mut recovered = UpdateEvents::default();
+        recovered.add(
+            "Operational",
+            vec![EventRecord::parse(CHECK_FAILED).unwrap()],
+            false,
+            100,
+        );
+        recovered.add("System", vec![installed], false, 512);
+        assert_eq!(failing(&recovered.report().unwrap()), None);
+    }
+
+    #[test]
+    fn a_real_store_package_left_open_is_postponed_and_a_real_failure_is_not() {
+        // The captured record: the Store found the app running.
+        let failed = EventRecord::parse(INSTALL_FAILED).expect("event 20");
+        assert_eq!((failed.code, failed.level), (20, Some(2)));
+        assert_eq!(failed.event_data["errorCode"], "0x80073d02");
+        let report = |install_failed: &str| {
+            let mut input = UpdateEvents::default();
+            input.add(
+                "System",
+                vec![
+                    EventRecord::parse(INSTALLED).unwrap(),
+                    EventRecord::parse(install_failed).unwrap(),
+                ],
+                false,
+                512,
+            );
+            input.report().unwrap()
+        };
+        let postponed = report(INSTALL_FAILED);
+        assert_eq!(
+            postponed["failures"][0]["update_guid"],
+            "{11111111-2222-3333-4444-555555555555}"
+        );
+        assert_eq!(failing(&postponed), None);
+        // The same record with a component-store error is a failed update,
+        // and a different update installing later does not resolve it.
+        let text = failing(&report(&INSTALL_FAILED.replace("0x80073d02", "0x800f081f")))
+            .expect("no later success for this update");
+        assert!(text.contains("9NBLGGH4NNS1-Microsoft.DesktopAppInstaller"));
+    }
 }

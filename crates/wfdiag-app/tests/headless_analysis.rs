@@ -102,6 +102,69 @@ fn a_diagnostic_is_interpreted_without_reaching_the_network() {
 }
 
 #[test]
+fn a_streaming_result_cannot_be_interpreted_and_outlive_a_stopped_scan() {
+    let mut harness = boot_with_detected_issue("analysis_stopped_scan");
+    harness.mocks.ai.analysis.script_analysis(
+        "logical_disk",
+        ScriptedAnalysisOutcome::completed("Describes the discarded scan."),
+    );
+    let committed = harness.service.snapshot().scan.session_id.clone();
+    // Hold the last task so the replacement's `logical_disk` row streams in.
+    let _started = harness.mocks.executor.hold("disk_usage");
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::StartScan {
+                kind: wfdiag_native_diagnostics::ScanKind::Quick,
+            })
+            .is_accepted()
+    );
+    harness.pump_until(
+        |h, _| {
+            let scan = &h.service.snapshot().scan;
+            scan.session_id != committed
+                && scan.results.iter().any(|row| {
+                    row.task_id == "logical_disk"
+                        && scan.session_id.as_deref() == Some(row.session_id.as_str())
+                })
+        },
+        "the replacement row",
+    );
+    let outcome = harness.service.dispatch(AppCommand::AnalyzeDiagnostic {
+        task_id: "logical_disk".to_string(),
+        force_refresh: false,
+    });
+    // Let the analysis (if accepted) finish against the streamed row, then
+    // stop the scan. Release before asserting so a failure cannot hang.
+    harness.pump_briefly();
+    let stopped = harness.service.dispatch(AppCommand::CancelScan);
+    harness.mocks.executor.release();
+    assert!(stopped.is_accepted());
+    harness.pump_for("the stopped scan", |event| {
+        matches!(event, AppEvent::Scan(wfdiag_app::ScanEvent::Cancelled))
+    });
+    harness.pump_briefly();
+    assert!(
+        outcome.rejection().is_some(),
+        "evidence that is still streaming cannot be interpreted: {outcome:?}"
+    );
+    let snapshot = harness.service.snapshot();
+    assert_eq!(
+        snapshot.scan.session_id, committed,
+        "the committed scan is back"
+    );
+    assert!(
+        snapshot
+            .ai
+            .analyses
+            .get("logical_disk")
+            .is_none_or(|entry| entry.interpretation.is_none()),
+        "no interpretation of the discarded result survives"
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn analysis_and_prioritization_share_one_slot_and_prioritization_ranks_detected_issues() {
     let mut harness = boot_with_detected_issue("analysis_priority");
     harness

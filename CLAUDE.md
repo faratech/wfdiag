@@ -184,9 +184,8 @@ with `cargo xwin clippy` locally before pushing Windows-only changes):
 
 | Job | Runner | Runs on | What |
 | --- | --- | --- | --- |
-| `store-identity` | ubuntu | PR, push, dispatch | `check-version-sync.py`, `check-store-identity.py`, `check-variants.py`, Python tests |
-| `frontend` | ubuntu | PR, push, dispatch | `npm ci`, `tsc --noEmit`, `eslint`, `vitest run`, `npm audit --omit=dev` |
-| `rust-portable` | ubuntu | PR, push, dispatch | check / clippy `-D warnings` / **test** the workspace minus the two shells — the headless guarantee |
+| `store-identity` | ubuntu | PR, push, dispatch | `check-version-sync.py`, `check-store-identity.py`, `release_content.py check`, `check-variants.py`, `check-aion-bindings.py`, Python tests |
+| `rust-portable` | ubuntu | PR, push, dispatch | check / clippy `-D warnings` / **test** the workspace minus the native shell — the headless guarantee |
 | `rust` | windows | PR, dispatch | `cargo fmt --check`, then clippy + `cargo test` over the **whole** workspace with `--features wfdiag/validation`, then clippy again with no features and `cargo test -p wfdiag` with none — the release shape, and the only configuration in which the shell's `production_defaults` knob test compiles (#186, #212) |
 | `rust-arm64` | windows | weekly schedule, dispatch | check + clippy `-D warnings` for `aarch64-pc-windows-msvc`, `--features wfdiag/validation` |
 | `cargo-audit` | ubuntu | weekly schedule, dispatch | advisory (`continue-on-error`) |
@@ -305,10 +304,11 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   typed `ExportExternalAction` to one trusted HTTPS URL — a URL string never crosses the UI
   boundary.
 * **API keys never land in `settings.json`.** Every key field in `AppSettings` is
-  `#[serde(default, skip_serializing)]`; only `*_api_key_set` booleans persist. Storage is
+  `#[serde(skip)]` (never read from or written to the file); the `*_api_key_set` booleans
+  are `skip_deserializing`, so a hand-edited file cannot claim a key exists. Storage is
   one current-user DPAPI entry per provider via the closed `ProviderKeyId` set
   (`crates/wfdiag-native-settings/src/persistence.rs`).
-* **Follow-up checks** are scoped to the current offer. A one-time connectivity approval applies to `network_path` only and never reaches AI tool permissions or settings. Restart verdicts need a new boot observation and fresh sources. Resuming a case never replays an action.
+* **Follow-up checks** are scoped to the current offer. A one-time connectivity approval applies to `network_path` only and never reaches AI tool permissions or settings. Restart verdicts need a new boot observation and fresh sources. Windows moves its reported boot time with the clock, so an unchanged boot start record (`EnvironmentPort::boot_started`) always means the same boot. Resuming a case never replays an action.
 * **Checklist scans** enter through `service/checklist.rs`. The closed `WFDIAG/1` grammar in `domain/checklist.rs` accepts up to eight IDs. Revalidate the review, access and storage choice before dispatch. No general probe setting, elevation or after-scan automation can expand a checklist.
 * **Dropout recording** is an independent in-memory foreground operation. Only approval of the current disclosure enables repeated probes. The blocking collector checks its revocable permission at every network operation. No raw records enter the snapshot.
 * **Application troubleshooting** uses a process lifetime or a retained failure identity. Never combine unknown locations by name. Optional AI review sends a fresh counts-only question.

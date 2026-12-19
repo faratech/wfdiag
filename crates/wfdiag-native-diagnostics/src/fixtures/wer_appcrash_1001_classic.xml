@@ -1,0 +1,8 @@
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><Provider Name="Windows Error Reporting" /><EventID Qualifiers="0">1001</EventID><Level>4</Level><Task>0</Task><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime="2013-01-27T03:00:54.000000000Z" /><EventRecordID>1011</EventRecordID><Channel>Application</Channel><Computer>DESKTOP-FIXTURE</Computer><Security /></System><EventData><Data>10000001</Data><Data>4</Data><Data>APPCRASH</Data><Data>Not available</Data><Data>0</Data><Data>explorer.exe</Data><Data>6.2.9200.16433</Data><Data>50763312</Data><Data>DUser.dll</Data><Data>6.2.9200.16384</Data><Data>5010846e</Data><Data>c0000005</Data><Data>000000000001fbe5</Data><Data>
+    </Data><Data>
+    </Data><Data>
+C:\Users\fixture\AppData\Local\Temp\WER0001.tmp.appcompat.txt
+C:\Users\fixture\AppData\Local\Temp\WER0002.tmp.WERInternalMetadata.xml
+C:\Users\fixture\AppData\Local\Temp\WER0003.tmp.hdmp
+C:\Users\fixture\AppData\Local\Temp\WER0004.tmp.dmp</Data><Data>C:\Users\fixture\AppData\Local\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_0000000000000000000000000000000000000000_00000000</Data><Data>
+    </Data><Data>0</Data><Data>00000000-0000-0000-0000-000000000005</Data><Data>0</Data><Data>0123456789abcdef0123456789abcdef</Data></EventData></Event>

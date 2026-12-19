@@ -38,6 +38,38 @@ fn terminals(events: &[AppEvent]) -> usize {
 }
 
 #[test]
+fn a_second_message_cannot_silently_replace_one_still_waiting() {
+    // No provider status yet: the first message parks on provider discovery.
+    let mut harness = support::boot_with("chat_second_parked", ai_mocks());
+    harness
+        .mocks
+        .ai
+        .chat
+        .script(AIProvider::Ollama, vec![ScriptedTurn::text("first answer")]);
+    let first = harness.service.dispatch(AppCommand::ChatSend {
+        prompt: "What is a driver?".into(),
+    });
+    assert!(first.is_accepted(), "{first:?}");
+    assert!(harness.service.snapshot().ai.pending_intent.is_some());
+    let second = harness.service.dispatch(AppCommand::ChatSend {
+        prompt: "What is a service?".into(),
+    });
+    assert!(
+        second.rejection().is_some(),
+        "the waiting message must not be dropped without an answer: {second:?}"
+    );
+    harness.pump_for("the first answer", |event| {
+        matches!(event, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    let prompts = harness.mocks.ai.chat.prompts();
+    assert!(
+        prompts.iter().any(|p| p.contains("What is a driver?")),
+        "{prompts:?}"
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn a_long_conversation_survives_worker_history_eviction() {
     let mut harness = boot_ai("chat_history_eviction");
     harness.mocks.ai.chat.script(

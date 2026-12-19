@@ -8,6 +8,7 @@ use crate::{
 
 impl AppService {
     pub(super) fn review_saved_checklist(&mut self, ids: &[String]) -> DispatchOutcome {
+        self.cases.checklist_continuation = None;
         let text = format!("{PREFIX}{}", ids.join(","));
         self.snapshot.checklist = Checklist::default();
         self.snapshot.checklist.edit(&text);
@@ -34,11 +35,13 @@ impl AppService {
             Action::Toggle(id) => editor.toggle(&id),
             Action::Clear => {
                 *editor = Checklist::default();
+                self.cases.checklist_continuation = None;
                 Ok(())
             }
             Action::Review => editor.preview(&self.snapshot.catalog, admin, save),
             Action::Back => {
                 editor.review = None;
+                self.cases.checklist_continuation = None;
                 Ok(())
             }
             Action::Run(token, permission) => return self.run_checklist(&token, permission),
@@ -69,6 +72,19 @@ impl AppService {
         }
         let admin = self.snapshot.is_admin();
         let save = self.checklist_saves();
+        // Continue a case only when the user runs the very review it offered.
+        let reviewed = self
+            .snapshot
+            .checklist
+            .review
+            .as_ref()
+            .map(|r| r.code().to_owned());
+        let continuation = self
+            .cases
+            .checklist_continuation
+            .take()
+            .filter(|(code, _)| reviewed.as_deref() == Some(code.as_str()))
+            .map(|(_, case)| case);
         let tasks = match self.snapshot.checklist.take_tasks(
             token,
             permission,
@@ -79,11 +95,17 @@ impl AppService {
             Ok(tasks) => tasks,
             Err(error) => return self.checklist_error(error),
         };
-        self.start_scoped_scan(
+        let outcome = self.start_scoped_scan(
             ScanKind::Checklist,
             Some(tasks.allowed),
             permission == Permission::IncludeOneConnectionTest,
             tasks.skipped,
-        )
+        );
+        if outcome.is_accepted()
+            && let Some(case) = continuation
+        {
+            self.continue_case(case);
+        }
+        outcome
     }
 }

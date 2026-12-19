@@ -295,6 +295,89 @@ fn a_health_area_refresh_keeps_other_results_and_full_scan_scope() {
 }
 
 #[test]
+fn a_clock_change_while_the_app_is_closed_is_not_offered_as_a_restart() {
+    use wfdiag_native_issues::{
+        Timestamp,
+        guidance::{Attempt, Outcome},
+    };
+    let mut h = boot_with("before_clock_change", setup());
+    let id = scan(&mut h, start(Symptom::Update));
+    let mut saved = (*h.service.snapshot().guidance.current.clone().unwrap()).clone();
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    // The repair ran 8000 seconds into a boot whose start record says 990001.
+    saved.log(Attempt {
+        at: Timestamp::from_secs(1_749_998_000),
+        boot: Some(Timestamp::from_secs(1_749_990_000)),
+        boot_started: Some(Timestamp::from_secs(1_749_990_001)),
+        issue_id: Some("pending_reboot".into()),
+        action_id: "restart_system".into(),
+        outcome: Outcome::RestartNeeded,
+    });
+    let dir = h.directory.path();
+    wfdiag_native_history::ScanStorage::new_in(dir.to_owned(), || (true, 30), Vec::new)
+        .unwrap()
+        .update_case(saved)
+        .unwrap();
+    // The clock was then set 9000 seconds forward, so Windows reports that
+    // same boot as starting after the repair.
+    let reopen = |label, started: i64| {
+        let ports = setup();
+        ports
+            .environment
+            .set_boot_time(Some(Timestamp::from_secs(1_749_999_000)));
+        ports
+            .environment
+            .set_boot_started(Some(Timestamp::from_secs(started)));
+        let mut run = support::start_with(label, ports, |c| c.with_history_dir(dir));
+        run.service.dispatch(AppCommand::Start {
+            startup_scan: false,
+        });
+        run.pump_until(
+            |h, _| {
+                let s = h.service.snapshot();
+                !s.settings_loading
+                    && s.system_info.is_some()
+                    && s.guidance.recent.iter().any(|case| case.session_id == id)
+            },
+            "saved session restored",
+        );
+        run.pump_briefly();
+        run
+    };
+    let mut same_boot = reopen("after_clock_change", 1_749_990_001);
+    assert!(
+        same_boot
+            .service
+            .snapshot()
+            .guidance
+            .restart_offer
+            .is_none(),
+        "the boot record is unchanged, so Windows did not restart"
+    );
+    assert!(
+        !same_boot
+            .service
+            .dispatch(AppCommand::CheckAfterRestart {
+                session_id: id.clone(),
+            })
+            .is_accepted(),
+        "a restart check cannot be forced either"
+    );
+    same_boot.shutdown(Duration::from_secs(2));
+    // A real restart writes a new record, and the offer appears as before.
+    let restarted = reopen("after_real_restart", 1_749_999_001);
+    assert!(
+        restarted
+            .service
+            .snapshot()
+            .guidance
+            .restart_offer
+            .is_some()
+    );
+    restarted.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
     use wfdiag_native_issues::{
         Timestamp,
@@ -307,6 +390,7 @@ fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
     saved.log(Attempt {
         at: Timestamp::from_secs(1_749_998_000),
         boot: Some(Timestamp::from_secs(1_749_990_000)),
+        boot_started: None,
         issue_id: Some("pending_reboot".into()),
         action_id: "restart_system".into(),
         outcome: Outcome::RestartNeeded,
@@ -379,6 +463,98 @@ fn after_boot_only_offers_a_fresh_check_and_never_replays_the_repair() {
         "show only the latest verdict for the same action"
     );
     next.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_checklist_case_after_restart_returns_to_its_own_review() {
+    use wfdiag_native_issues::{
+        Timestamp,
+        guidance::{Attempt, Outcome},
+    };
+    let mut h = boot_with("checklist_before_boot", setup());
+    let id = scan(&mut h, start(Symptom::Update));
+    let mut saved = (*h.service.snapshot().guidance.current.clone().unwrap()).clone();
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    // Shape the saved session as a reviewed WindowsForum checklist.
+    saved.symptom = None;
+    saved.checklist = vec!["os_info".into(), "pending_reboot".into()];
+    saved.log(Attempt {
+        at: Timestamp::from_secs(1_749_998_000),
+        boot: Some(Timestamp::from_secs(1_749_990_000)),
+        boot_started: None,
+        issue_id: Some("pending_reboot".into()),
+        action_id: "restart_system".into(),
+        outcome: Outcome::RestartNeeded,
+    });
+    let dir = h.directory.path();
+    wfdiag_native_history::ScanStorage::new_in(dir.to_owned(), || (true, 30), Vec::new)
+        .unwrap()
+        .update_case(saved)
+        .unwrap();
+    let mut ports = setup();
+    ports
+        .environment
+        .set_boot_time(Some(Timestamp::from_secs(1_749_999_000)));
+    ports.executor = ScriptedExecutor::with_tasks(&["os_info", "pending_reboot", "logical_disk"]);
+    ports.executor.script(
+        "pending_reboot",
+        TaskScript::ok(r#"{"pending":false,"reasons":[]}"#),
+    );
+    let mut later = support::start_with("checklist_after_boot", ports, |c| c.with_history_dir(dir));
+    later.service.dispatch(AppCommand::Start {
+        startup_scan: false,
+    });
+    later.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            s.guidance.restart_offer.is_some() && !s.settings_loading && s.system_info.is_some()
+        },
+        "after-restart offer",
+    );
+    let outcome = later
+        .service
+        .dispatch(AppCommand::CheckAfterRestart { session_id: id });
+    assert!(outcome.is_accepted(), "{outcome:?}");
+    later.pump_briefly();
+    assert_eq!(
+        later.mocks.executor.executed(),
+        Vec::<String>::new(),
+        "a checklist session is never rescanned outside its own review"
+    );
+    let review = later
+        .service
+        .snapshot()
+        .checklist
+        .review
+        .clone()
+        .expect("the saved checks are offered for review");
+    // Running exactly that review records the restart verdict on the case.
+    assert!(
+        later
+            .service
+            .dispatch(AppCommand::Checklist(
+                review.run(wfdiag_app::domain::checklist::Permission::LocalOnly)
+            ))
+            .is_accepted()
+    );
+    later.pump_until(
+        |h, _| {
+            let s = h.service.snapshot();
+            !s.scan_busy() && s.scan_overview.is_some() && !s.guidance.saving
+        },
+        "the reviewed checklist",
+    );
+    let view = &later.service.snapshot().guidance;
+    assert!(view.restart_offer.is_none(), "the offer cannot loop");
+    let current = view.current.as_ref().unwrap();
+    assert!(!current.checklist.is_empty(), "still a checklist session");
+    assert_eq!(
+        current.attempts.last().map(|a| a.outcome),
+        Some(Outcome::Cleared),
+        "{:?}",
+        current.attempts
+    );
+    later.shutdown(Duration::from_secs(2));
 }
 
 #[test]
@@ -599,6 +775,60 @@ fn resume_compares_against_selected_disk_session_even_after_a_network_scan() {
     });
     let view = &h.service.snapshot().guidance;
     assert!(view.changes.is_empty() && view.comparison_label.is_none());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn clearing_history_during_a_scan_keeps_that_scan_linked_to_its_new_record() {
+    let mut h = boot_with("clear_mid_scan", setup());
+    let first = scan(&mut h, start(Symptom::Space));
+    // The next scan is still collecting when History is cleared.
+    let started = h.mocks.executor.hold("logical_disk");
+    assert!(h.service.dispatch(start(Symptom::Space)).is_accepted());
+    h.pump_until(|_, _| started.try_recv().is_ok(), "the second scan");
+    assert!(h.service.dispatch(AppCommand::ClearHistory).is_accepted());
+    h.pump_for("clear", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Cleared))
+    });
+    h.mocks.executor.release();
+    h.pump_for("the second scan saved after the clear", |e| {
+        matches!(
+            e,
+            AppEvent::Scan(ScanEvent::Finalized {
+                history: Some(Ok(())),
+                ..
+            })
+        )
+    });
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving,
+        "session details written",
+    );
+    h.pump_briefly();
+    let view = &h.service.snapshot().guidance;
+    let second = view.current.as_ref().unwrap().session_id.clone();
+    assert_ne!(second, first);
+    assert!(view.error.is_none(), "{:?}", view.error);
+    assert!(
+        view.retained,
+        "the record was written after the clear, so the session is saved"
+    );
+    // Its session details were written beside the scan, so it survives a relaunch.
+    let saved = wfdiag_native_history::ScanStorage::new_in(
+        h.directory.path().to_owned(),
+        || (true, 30),
+        Vec::new,
+    )
+    .unwrap()
+    .recent_cases()
+    .unwrap();
+    assert_eq!(
+        saved
+            .iter()
+            .map(|case| case.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [second.as_str()]
+    );
     h.shutdown(Duration::from_secs(2));
 }
 
@@ -890,6 +1120,7 @@ fn restart_follow_up_requires_fresh_permission_for_a_connection_test() {
     saved.log(Attempt {
         at: Timestamp::from_secs(1_749_998_000),
         boot: Some(Timestamp::from_secs(1_749_990_000)),
+        boot_started: None,
         issue_id: Some("no_internet".into()),
         action_id: "network_reset".into(),
         outcome: Outcome::RestartNeeded,
@@ -1858,6 +2089,47 @@ fn brief(h: &Harness) -> wfdiag_app::domain::health::HealthBrief<'_> {
             h.mocks.environment.now(),
         )
         .unwrap()
+}
+
+#[test]
+fn a_clean_printer_case_is_observed_and_a_failed_service_check_stays_visible() {
+    use wfdiag_native_issues::guidance::Confidence;
+    let mut mocks = MockPorts::new();
+    mocks.executor =
+        ScriptedExecutor::with_tasks(&["printer", "services", "device_errors", "media_devices"]);
+    mocks.executor.script(
+        "printer",
+        TaskScript::ok(r#"[{"Name":"Office","WorkOffline":false,"PrinterStatus":3}]"#),
+    );
+    mocks.executor.script("device_errors", TaskScript::ok("[]"));
+    let services: Vec<_> = ["Themes", "Spooler", "wuauserv", "Audiosrv", "BITS"]
+        .iter()
+        .map(|name| serde_json::json!({"Name":name, "StartMode":"Auto", "State":"Running"}))
+        .collect();
+    mocks.executor.script(
+        "services",
+        TaskScript::ok(serde_json::to_string(&services).unwrap()),
+    );
+    let mut h = boot_with("printer_health", mocks);
+    scan(&mut h, start(Symptom::Printer));
+    let clean = brief(&h);
+    assert_eq!(clean.confidence, Confidence::Observed, "{clean:?}");
+    assert_eq!(clean.title, "No matching finding in completed checks");
+
+    h.mocks
+        .executor
+        .script("services", TaskScript::failed("access denied"));
+    h.mocks.environment.advance(2000);
+    scan(&mut h, start(Symptom::Printer));
+    let view = &h.service.snapshot().guidance;
+    assert!(
+        view.conclusions.iter().any(|row| {
+            row.issue_id == "stopped_services" && row.confidence == Confidence::Missing
+        }),
+        "the unverified spooler check must stay visible: {:?}",
+        view.conclusions
+    );
+    h.shutdown(Duration::from_secs(2));
 }
 
 #[test]

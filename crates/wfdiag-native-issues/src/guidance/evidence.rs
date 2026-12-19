@@ -50,13 +50,13 @@ pub struct Insights {
     #[serde(default)]
     pub battery: Option<super::BatteryReading>,
     pub details: Vec<EvidenceDetail>,
-    /// Successful, structured System and Application error log collection.
     #[serde(default)]
     pub last_wake: Option<Timestamp>,
+    /// Successful, structured System and Application error log collection.
     #[serde(default)]
     pub error_log_checked: bool,
-    /// The oldest second for which both channels have complete coverage
-    /// when either reached its independent newest-first limit.
+    /// The oldest second with complete coverage when an error page, the
+    /// display recoveries or the crash reports reached their newest-first limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_log_floor: Option<Timestamp>,
     /// Local-only structured failures. Older cases have no reliable app identity.
@@ -163,8 +163,16 @@ impl Insights {
         out.software(ctx);
         out.applications
             .retain(|e| e.at.secs <= ctx.now.secs.saturating_add(300));
-        out.events
-            .retain(|e| e.at.secs <= ctx.now.secs.saturating_add(300));
+        // A date-only install is stored as UTC midnight of the local date,
+        // which is up to 14 hours ahead of UTC (UTC+14).
+        out.events.retain(|e| {
+            let skew = if e.source == TimelineSource::InstallDate {
+                14 * 3600
+            } else {
+                300
+            };
+            e.at.secs <= ctx.now.secs.saturating_add(skew)
+        });
         out.events.sort_by(|a, b| {
             b.at.cmp(&a.at)
                 .then(a.title.cmp(&b.title))
@@ -653,7 +661,11 @@ impl Insights {
             events["failures"].as_array(),
             events["successes"].as_array(),
         ) {
-            self.detail(Symptom::Update,"Installation events",format!("{} successful · {} failed in the last 30 days. A later installation of the same update resolves the earlier failure.",successes.len(),failures.len()));
+            let failed = failures
+                .iter()
+                .filter(|row| !crate::evidence::windows_update::postponed(row))
+                .count();
+            self.detail(Symptom::Update,"Installation events",format!("{} successful · {failed} failed in the last 30 days. A later installation of the same update resolves the earlier failure.",successes.len()));
         }
         for row in entries(&events["successes"]).iter().take(24) {
             if let Some(at) = time(&row["time_secs"]) {
@@ -666,6 +678,12 @@ impl Insights {
                 );
             }
         }
+        self.update_failures(&events);
+    }
+
+    /// One timeline row per failure, and one guide line per update that has
+    /// no matching later success.
+    fn update_failures(&mut self, events: &Value) {
         let mut by_update = BTreeMap::<String, (u32, i64, String, String)>::new();
         for row in entries(&events["failures"]).iter().take(100) {
             let Some(at) = time(&row["time_secs"]) else {
@@ -675,14 +693,29 @@ impl Insights {
                 string(&row["update_title"]).unwrap_or_else(|| "Unidentified update".into());
             let code = row["error_code"].as_str().and_then(parse_error_code);
             let status = code.map_or_else(|| "Code unavailable".into(), format_code);
-            let installed = crate::issue_detector::update_recovered(&events, row);
+            if crate::evidence::windows_update::postponed(row) {
+                self.event(
+                    TimelineSource::Update,
+                    at,
+                    "App update postponed",
+                    format!("{title} · the app was open, so Windows retries later"),
+                );
+                continue;
+            }
+            let installed = crate::issue_detector::update_recovered(events, row);
+            // Only a per-update match proves this update installed later. An
+            // older scan's aggregate count, or a failure that names no update
+            // (a failed check), says only that some later update succeeded.
+            let same_update = events.get("successes").is_some()
+                && (string(&row["update_guid"]).is_some()
+                    || string(&row["update_title"]).is_some());
             self.event(
                 TimelineSource::Update,
                 at,
-                if installed {
-                    "Update failed, later installed"
-                } else {
-                    "Update failed"
+                match (installed, same_update) {
+                    (true, true) => "Update failed, later installed",
+                    (true, false) => "Update failed, a later update succeeded",
+                    (false, _) => "Update failed",
                 },
                 format!("{title} · {status}"),
             );
@@ -823,16 +856,24 @@ impl Insights {
     }
 
     fn measure_log_coverage(&mut self, logs: &Value, now: Timestamp) {
-        use crate::evidence::ERROR_LOG_ROW_LIMIT;
+        use crate::evidence::{ERROR_LOG_ROW_LIMIT, SUPPLEMENT_ROW_LIMIT};
+        // The System and Application error pages, then the display-recovery
+        // and crash-report pages. Each is newest-first with its own cap.
+        const LIMITS: [usize; 4] = [
+            ERROR_LOG_ROW_LIMIT,
+            ERROR_LOG_ROW_LIMIT,
+            SUPPLEMENT_ROW_LIMIT,
+            SUPPLEMENT_ROW_LIMIT,
+        ];
         let Some(rows) = logs
             .as_array()
-            .filter(|rows| rows.len() <= 2 * ERROR_LOG_ROW_LIMIT)
+            .filter(|rows| rows.len() <= LIMITS.iter().sum())
         else {
             return;
         };
-        let mut channels = [(0, i64::MAX); 2];
+        let mut pages = [(0, i64::MAX); 4];
         for row in rows {
-            let index = match row["LogFile"].as_str() {
+            let channel = match row["LogFile"].as_str() {
                 Some("System") => 0,
                 Some("Application") => 1,
                 _ => return,
@@ -846,19 +887,27 @@ impl Insights {
             {
                 return;
             }
-            let (count, first) = &mut channels[index];
+            let index = if crate::evidence::is_error_log_row(row) {
+                channel
+            } else if let Some(page) = crate::evidence::supplement_page(row) {
+                2 + page
+            } else {
+                return;
+            };
+            let (count, first) = &mut pages[index];
             *count += 1;
-            if *count > ERROR_LOG_ROW_LIMIT {
+            if *count > LIMITS[index] {
                 return;
             }
             *first = (*first).min(at.secs);
         }
         // More records may share the oldest retained second. Claim only
-        // later seconds and use the shorter of the two channels' windows.
-        self.error_log_floor = channels
+        // later seconds and use the shortest window of any full page.
+        self.error_log_floor = pages
             .into_iter()
-            .filter(|(count, _)| *count == ERROR_LOG_ROW_LIMIT)
-            .map(|(_, oldest)| Timestamp::from_secs(oldest.saturating_add(1)))
+            .zip(LIMITS)
+            .filter(|((count, _), limit)| count == limit)
+            .map(|((_, oldest), _)| Timestamp::from_secs(oldest.saturating_add(1)))
             .max();
         self.error_log_checked = true;
     }
@@ -897,9 +946,11 @@ impl Insights {
     }
 
     fn application_log(&mut self, logs: &Value, grouped: &mut BTreeMap<String, (usize, String)>) {
+        use crate::evidence::{ERROR_LOG_ROW_LIMIT, SUPPLEMENT_ROW_LIMIT};
+        let mut recoveries: Vec<Timestamp> = Vec::new();
         for row in entries(logs)
             .iter()
-            .take(2 * crate::evidence::ERROR_LOG_ROW_LIMIT)
+            .take(2 * (ERROR_LOG_ROW_LIMIT + SUPPLEMENT_ROW_LIMIT))
         {
             let Some(at) = time(&row["TimeGenerated"]) else {
                 continue;
@@ -939,8 +990,25 @@ impl Insights {
                     "Display driver recovery",
                     "Windows reported a graphics timeout.".into(),
                 );
-                self.detail(Symptom::Gaming,"Display timeout",format!("Driver recovery recorded at {} UTC. Compare with game stutters and recent driver changes.",at.format("%Y-%m-%d %H:%M")));
+                recoveries.push(at);
             }
+        }
+        // One line for the guide. Every recovery keeps its own timeline row.
+        if let Some(latest) = recoveries.iter().max() {
+            let when = latest.format("%Y-%m-%d %H:%M");
+            let advice = "Compare with game stutters and recent driver changes.";
+            self.detail(
+                Symptom::Gaming,
+                "Display timeout",
+                if recoveries.len() == 1 {
+                    format!("Driver recovery recorded at {when} UTC. {advice}")
+                } else {
+                    format!(
+                        "{} driver recoveries recorded, the latest at {when} UTC. {advice}",
+                        recoveries.len()
+                    )
+                },
+            );
         }
     }
 

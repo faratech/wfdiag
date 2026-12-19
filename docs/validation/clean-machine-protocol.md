@@ -188,6 +188,17 @@ Use the same clean test PC and the same permissions for each 2.6.2 comparison. U
 
 Keep the signed installation and the paired validation build distinct. The latter has test-only timing and simulation support. Record each executable hash and the signed package identity separately.
 
+### Device checks from the 2026-12-18 audit
+
+The fixes are covered by automated tests and by the x64 and ARM64 validation workflow. Each row below needs hardware or a Windows state that those runs do not have. Report outcomes and counts only, without program names, paths or identifiers.
+
+| Open evidence | Required exercise | Acceptance |
+| --- | --- | --- |
+| [#656](https://github.com/faratech/wfdiag/issues/656) | On an eligible Copilot+ device with the signed, prepared app and the provider set to Auto, start a Windows AI report and send a chat message while it is generating. Repeat during issue prioritization. Cancel one waiting message. Open Settings during a generation. | The message waits and Windows AI then answers it. No busy error, no change of provider and no cloud consent prompt. The cancelled message ends at once. In Settings the Windows AI status reads busy without delay. |
+| [#661](https://github.com/faratech/wfdiag/issues/661) | Use a PC whose System log holds a Display event 4101 from the last seven days, and a PC with an application crash in the same period whose Windows Error Reporting event 1001 shows unnamed `Data` fields in Event Viewer's XML view. Run **Games or graphics** and **Crashes or freezing**, then compare with Event Viewer. | Each display recovery has its own timeline entry and the guide shows one Display timeout line. Each crash report names the same program as its Application Error record. The error count covers Critical and Error records only. No report file path appears in the scan, History or an export. |
+| [#653](https://github.com/faratech/wfdiag/issues/653) | Use a PC with a disk that Windows reports as failing or predicting failure. Run the disk health check. Repeat where the Storage management namespace is unavailable, if such a PC exists. | A predicted failure is Critical and says to back up. An error, lost or unreachable disk is Critical. A healthy disk produces no finding. |
+| [#659](https://github.com/faratech/wfdiag/issues/659) | Run a repair that needs a restart and close the app. As an administrator, set the clock several hours ahead and reopen the app. Restore the clock, then restart Windows. Separately, repeat the repair, shut down with Fast Startup on and power on again. | No restart offer after the clock change, and a restart check cannot be forced. The offer appears after the real restart and its recheck records a result. After the Fast Startup shutdown no restart offer appears. Record the boot type Event Viewer shows for that start. |
+
 ## 4. Visual and service evidence
 
 ### Signed reference capture

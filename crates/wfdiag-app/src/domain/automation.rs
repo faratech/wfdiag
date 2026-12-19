@@ -100,6 +100,10 @@ pub struct Automation {
     pub succeeded: usize,
     /// Per-action and per-issue totals for the completion notice.
     pub totals: SafeFixTotals,
+    /// The user pressed Stop during this session. Whatever the runtime made
+    /// of that (a cancelled run, or one that had already finished), no
+    /// further group is staged or approved.
+    pub stop_requested: bool,
 }
 
 impl Default for Automation {
@@ -113,6 +117,7 @@ impl Default for Automation {
             runs: 0,
             succeeded: 0,
             totals: SafeFixTotals::default(),
+            stop_requested: false,
         }
     }
 }

@@ -1,0 +1,10 @@
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Windows Error Reporting' Guid='{0ead09bd-2157-539a-8d6d-c87f95b64d70}'/><EventID>1001</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-14T22:16:06.1363067Z'/><EventRecordID>1006</EventRecordID><Correlation/><Execution ProcessID='1000' ThreadID='1000'/><Channel>Application</Channel><Computer>DESKTOP-FIXTURE</Computer><Security UserID='S-1-5-18'/></System><EventData><Data Name='Bucket'>1000000000000000001</Data><Data Name='BucketType'>5</Data><Data Name='EventName'>AppHangB1</Data><Data Name='Response'>Not available</Data><Data Name='CabId'>0</Data><Data Name='P1'>explorer.exe</Data><Data Name='P2'>10.0.26100.9711</Data><Data Name='P3'>bee7e13f</Data><Data Name='P4'>9b56</Data><Data Name='P5'>33554432</Data><Data Name='P6'>
+</Data><Data Name='P7'>
+</Data><Data Name='P8'>
+</Data><Data Name='P9'>
+</Data><Data Name='P10'>
+</Data><Data Name='AttachedFiles'>
+\\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WER.00000000-0000-0000-0000-000000000001.tmp.mdmp
+\\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WER.00000000-0000-0000-0000-000000000002.tmp.WERInternalMetadata.xml
+\\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WER.00000000-0000-0000-0000-000000000003.tmp.xml</Data><Data Name='StorePath'>\\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppHang_explorer.exe_0000000000000000000000000000000000000000_00000000_0b0b0b0b-1111-2222-3333-444444444444</Data><Data Name='AnalysisSymbol'>
+</Data><Data Name='Rechecking'>0</Data><Data Name='ReportId'>0b0b0b0b-1111-2222-3333-444444444444</Data><Data Name='ReportStatus'>268435456</Data><Data Name='HashedBucket'>0123456789abcdef0123456789abcdef</Data><Data Name='CabGuid'>0</Data></EventData></Event>

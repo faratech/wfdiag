@@ -407,6 +407,14 @@ pub struct TaskChange {
     pub output_changed: bool,
 }
 
+/// The number of scans History keeps for a configured limit. Trimming, the
+/// known-good reference and the Sessions list all use this one clamp, so a
+/// hand-edited `0` or an oversized value means the same thing everywhere.
+#[must_use]
+pub fn effective_history_limit(configured: u32) -> usize {
+    configured.clamp(1, 500) as usize
+}
+
 pub struct ScanStorage {
     storage_dir: PathBuf,
     encrypted_storage: EncryptedStorage,
@@ -525,28 +533,40 @@ impl ScanStorage {
     }
 
     pub fn load_scan(&self, scan_id: &str) -> Result<ScanRecord, String> {
+        self.read_scan(scan_id).map_err(|(_, error)| error)
+    }
+
+    /// The error also says whether the file itself could not be read. That
+    /// can pass by itself, unlike damaged or foreign contents.
+    fn read_scan(&self, scan_id: &str) -> Result<ScanRecord, (bool, String)> {
         if !self.encrypted_storage.exists(scan_id) {
-            return Err(DiagError::storage(
-                "load_scan",
-                format!("Encrypted scan '{scan_id}' not found"),
-            )
-            .into());
+            return Err((
+                false,
+                DiagError::storage("load_scan", format!("Encrypted scan '{scan_id}' not found"))
+                    .into(),
+            ));
         }
 
         println!("Loading encrypted scan {scan_id}");
 
-        let scan: ScanRecord = self
-            .encrypted_storage
-            .load(scan_id)
-            .map_err(|e| DiagError::storage("load_encrypted_scan", e.to_string()))?;
+        let scan: ScanRecord = self.encrypted_storage.load(scan_id).map_err(|e| {
+            (
+                e.downcast_ref::<crate::encrypted_storage::ReadInterrupted>()
+                    .is_some(),
+                DiagError::storage("load_encrypted_scan", e.to_string()).into(),
+            )
+        })?;
 
         // Validate loaded scan
         if scan.id != scan_id {
-            return Err(DiagError::SessionMismatch {
-                expected: scan_id.to_string(),
-                actual: scan.id.clone(),
-            }
-            .into());
+            return Err((
+                false,
+                DiagError::SessionMismatch {
+                    expected: scan_id.to_string(),
+                    actual: scan.id.clone(),
+                }
+                .into(),
+            ));
         }
 
         Ok(scan)
@@ -625,7 +645,12 @@ impl ScanStorage {
         if store.exists(&id) && !listed.iter().any(|row| row.id == id) {
             return Err("The reference could not be opened. Verify saved scans with the Windows account that saved it.".into());
         }
-        if !store.exists(&id) || !listed.iter().take(limit as usize).any(|scan| scan.id == id) {
+        if !store.exists(&id)
+            || !listed
+                .iter()
+                .take(effective_history_limit(limit))
+                .any(|scan| scan.id == id)
+        {
             if choosing {
                 return Err("Choose a scan that is still in your history.".into());
             }
@@ -770,8 +795,14 @@ impl ScanStorage {
             if verify.is_none() && stamp.is_some() && stamp == item.stamp {
                 unreadable.push(item);
             } else {
-                changed = true;
+                let readable = rows.len();
                 self.index_one(&item.id, stamp, &mut rows, &mut unreadable);
+                // A file that still cannot be read leaves the same entry, so
+                // retrying it on every listing rewrites nothing.
+                changed |= rows.len() != readable
+                    || unreadable
+                        .last()
+                        .is_none_or(|entry| entry.stamp != item.stamp);
             }
         }
         for id in stored {
@@ -803,14 +834,16 @@ impl ScanStorage {
         rows: &mut Vec<IndexedScan>,
         unreadable: &mut Vec<UnreadableScan>,
     ) {
-        match self.load_scan(id) {
+        match self.read_scan(id) {
             Ok(scan) => rows.push(IndexedScan {
                 summary: Self::summary_for(&scan),
                 stamp,
             }),
-            Err(_) => unreadable.push(UnreadableScan {
+            // A file that could not be read at all is tried again on the next
+            // listing: an entry without a stamp never matches the file.
+            Err((interrupted, _)) => unreadable.push(UnreadableScan {
                 id: id.to_owned(),
-                stamp,
+                stamp: stamp.filter(|_| !interrupted),
             }),
         }
     }
@@ -1346,7 +1379,7 @@ impl ScanStorage {
     fn cleanup_old_scans(&self) -> Result<(), String> {
         let (summaries, _) = self.indexed_scans()?;
         let (_, configured_limit) = (self.retention_provider)();
-        let max_scans = configured_limit.clamp(1, 500) as usize;
+        let max_scans = effective_history_limit(configured_limit);
 
         if summaries.len() > max_scans {
             println!(
@@ -1451,7 +1484,7 @@ impl ScanStorage {
 
         // Delete each scan - list_files returns the base filename (without .enc)
         for scan_file in scan_files {
-            match self.encrypted_storage.delete_internal(&scan_file) {
+            match self.encrypted_storage.delete_listed(&scan_file) {
                 Ok(()) => {
                     deleted_count += 1;
                     println!("Deleted scan: {scan_file}");
@@ -1462,6 +1495,8 @@ impl ScanStorage {
                 }
             }
         }
+
+        failed_count += self.encrypted_storage.remove_staging_files();
 
         println!("Clear history completed: {deleted_count} deleted, {failed_count} failed");
 
@@ -1876,6 +1911,178 @@ mod tests {
         (dir, storage)
     }
 
+    /// Make reads of `path` fail without changing its size or modified time,
+    /// as another program holding the file does. `None` where that cannot be
+    /// arranged: a Unix superuser reads through any file mode.
+    fn hold_exclusively(path: &std::path::Path) -> Option<impl Drop> {
+        struct Held {
+            #[cfg(windows)]
+            _file: fs::File,
+            #[cfg(unix)]
+            restore: (PathBuf, fs::Permissions),
+        }
+        impl Drop for Held {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                let _ = fs::set_permissions(&self.restore.0, self.restore.1.clone());
+            }
+        }
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            Held {
+                _file: fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                    .ok()?,
+            }
+        };
+        #[cfg(unix)]
+        let held = {
+            use std::os::unix::fs::PermissionsExt;
+            let restore = (path.to_owned(), fs::metadata(path).ok()?.permissions());
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).ok()?;
+            Held { restore }
+        };
+        fs::read(path).is_err().then_some(held)
+    }
+
+    #[test]
+    fn a_scan_whose_file_was_busy_during_a_check_returns_without_another_check() {
+        let (dir, storage) = index_fixture("busy_file", 30);
+        for name in ["held", "other"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        let path = dir.join("held.enc");
+        // A folder in the file's place fails the same way on every platform
+        // and user: the file cannot be read, so the entry keeps no stamp.
+        let contents = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let report = storage.verify(&Verification::default()).unwrap().unwrap();
+        assert_eq!((report.summaries.len(), report.unreadable), (1, 1));
+        let entry = &storage
+            .encrypted_storage
+            .load_internal::<Vec<UnreadableScan>>(UNREADABLE_INDEX_ID)
+            .unwrap()[0];
+        assert_eq!((entry.id.as_str(), entry.stamp), ("held", None));
+        // It is tried again on each listing, without rewriting the indexes
+        // while nothing about it changes.
+        let index = dir.join(format!("{UNREADABLE_INDEX_ID}.enc"));
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(24);
+        fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        assert_eq!(storage.inventory().unwrap().unreadable, 1);
+        assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), long_ago);
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, &contents).unwrap();
+        // Damaged contents are a lasting verdict and keep their stamp.
+        fs::write(dir.join("other.enc"), b"damaged").unwrap();
+        let report = storage.inventory().unwrap();
+        assert_eq!((report.summaries.len(), report.unreadable), (1, 1));
+        assert_eq!(report.summaries[0].id, "held");
+        let entry = &storage
+            .encrypted_storage
+            .load_internal::<Vec<UnreadableScan>>(UNREADABLE_INDEX_ID)
+            .unwrap()[0];
+        assert_eq!(entry.id, "other");
+        assert!(entry.stamp.is_some());
+
+        // The real case: another program holds the unchanged file open.
+        let held = hold_exclusively(&path);
+        #[cfg(windows)]
+        assert!(held.is_some(), "an exclusive handle blocks every reader");
+        if let Some(held) = held {
+            let busy = storage.verify(&Verification::default()).unwrap().unwrap();
+            assert_eq!((busy.summaries.len(), busy.unreadable), (0, 2));
+            drop(held);
+            let again = storage.inventory().unwrap();
+            assert_eq!(
+                again
+                    .summaries
+                    .iter()
+                    .map(|row| row.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["held"],
+                "nothing about the file changed, so only a retry can find it"
+            );
+            assert_eq!(again.unreadable, 1);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Another program holds one scan open for reading, so Windows refuses
+    /// to delete it. Clear reports the failure and that scan stays intact.
+    #[cfg(windows)]
+    #[test]
+    fn a_scan_open_elsewhere_survives_clear_and_can_still_be_loaded() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (dir, storage) = index_fixture("clear_survivor", 30);
+        for name in ["kept", "gone"] {
+            storage
+                .save_scan(&scan(name, vec![("os_info", result(true, "ok"))]))
+                .unwrap();
+        }
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join("kept.enc"))
+            .unwrap();
+        assert!(storage.clear_history().is_err());
+        assert!(!dir.join("gone.enc").exists());
+        let listed = storage.inventory().unwrap();
+        assert_eq!((listed.summaries.len(), listed.unreadable), (1, 0));
+        assert_eq!(listed.summaries[0].id, "kept");
+        assert!(storage.load_scan("kept").is_ok());
+        drop(reader);
+        assert!(storage.clear_history().is_ok());
+        assert!(storage.list_scans().unwrap().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_removes_stray_encrypted_names_it_cannot_load() {
+        let (dir, storage) = index_fixture("clear_stray", 30);
+        storage
+            .save_scan(&scan("kept", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        // An Explorer copy cannot pass the id grammar, but Clear promises
+        // that every saved scan is deleted.
+        fs::write(dir.join("kept - Copy.enc"), b"copy").unwrap();
+        storage.clear_history().unwrap();
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "enc"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_removes_staging_copies_left_by_an_interrupted_write() {
+        let (dir, storage) = index_fixture("clear_staging", 30);
+        storage
+            .save_scan(&scan("kept", vec![("os_info", result(true, "ok"))]))
+            .unwrap();
+        // `fs_atomic` stages `<name>.<pid>.<n>.tmp`; a killed write leaves it.
+        fs::write(dir.join("kept.enc.4242.7.tmp"), b"encrypted copy").unwrap();
+        fs::write(dir.join("notes.txt"), b"not ours").unwrap();
+        storage.clear_history().unwrap();
+        assert!(!dir.join("kept.enc.4242.7.tmp").exists());
+        assert!(dir.join("notes.txt").exists(), "only our staging files go");
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn recovery_keeps_tied_scan_order_and_retains_the_right_neighbor() {
         let (dir, storage) = index_fixture("same_second_recovery", 2);
@@ -2215,6 +2422,36 @@ mod tests {
         storage.clear_history().unwrap();
         assert!(storage.known_good(KnownGood::Read).unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn known_good_uses_the_same_retention_limit_as_trimming() {
+        // A hand-edited limit of 0 keeps one scan (trimming clamps to 1-500),
+        // so the reference to that one scan must stay usable too.
+        let (dir, storage) = index_fixture("known_good_limit", 0);
+        let record = scan(
+            "only",
+            vec![(
+                "logical_disk",
+                result(
+                    true,
+                    r#"[{"Name":"C:","Size":"100000","FreeSpace":"50000"}]"#,
+                ),
+            )],
+        );
+        storage.save_scan(&record).unwrap();
+        assert_eq!(storage.list_scans().unwrap().len(), 1);
+        assert!(
+            storage
+                .known_good(KnownGood::Choose("only".into()))
+                .unwrap()
+                .is_some()
+        );
+        assert!(storage.known_good(KnownGood::Read).unwrap().is_some());
+        assert_eq!(effective_history_limit(0), 1);
+        assert_eq!(effective_history_limit(30), 30);
+        assert_eq!(effective_history_limit(9_000), 500);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

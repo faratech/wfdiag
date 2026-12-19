@@ -95,18 +95,9 @@ impl ApplicationEvent {
                     .unwrap_or(&data["Data2"]),
             ),
             ("Windows Error Reporting", 1001)
-                if matches!(
-                    data["EventName"].as_str(),
-                    Some(
-                        "APPCRASH"
-                            | "BEX"
-                            | "BEX64"
-                            | "AppHangB1"
-                            | "AppHangXProcB1"
-                            | "MoAppCrash"
-                            | "MoAppHang"
-                    )
-                ) =>
+                if data["EventName"]
+                    .as_str()
+                    .is_some_and(|name| crate::evidence::APPLICATION_REPORTS.contains(&name)) =>
             {
                 (&data["P1"], &data["P2"])
             }

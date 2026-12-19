@@ -523,7 +523,7 @@ where
 
 fn forum_post(_: &ExportMetadata, content: &str) -> String {
     format!(
-        "[B]WindowsForum Diagnostic Report[/B]\\n[CODE]\\n{content}\\n[/CODE]\\n\\n[I]Generated using WindowsForum Diagnostics Tool[/I]"
+        "[B]WindowsForum Diagnostic Report[/B]\n[CODE]\n{content}\n[/CODE]\n\n[I]Generated using WindowsForum Diagnostics Tool[/I]"
     )
 }
 
@@ -556,7 +556,7 @@ where
 fn email_payload(_: &ExportMetadata, content: &str) -> EmailPayload {
     EmailPayload {
         subject: "WindowsForum Diagnostic Report".into(),
-        clipboard_body: format!("WindowsForum Diagnostic Report\\n\\n{content}"),
+        clipboard_body: format!("WindowsForum Diagnostic Report\n\n{content}"),
         mailto_body: "[Report copied to clipboard - paste here with Ctrl+V]".to_string(),
     }
 }
@@ -873,7 +873,17 @@ mod tests {
         let email = render_email(&metadata(), &results, &tasks());
         assert_eq!(email.subject, "WindowsForum Diagnostic Report");
         let post = render_windows_forum_post(&metadata(), &results, &tasks());
-        assert!(post.starts_with("[B]WindowsForum Diagnostic Report[/B]\\n[CODE]"));
+        assert!(post.starts_with("[B]WindowsForum Diagnostic Report[/B]\n[CODE]\n"));
+        assert!(
+            !post.contains("\\n"),
+            "real line breaks, not backslash-n text"
+        );
+        assert!(
+            email
+                .clipboard_body
+                .starts_with("WindowsForum Diagnostic Report\n\n")
+        );
+        assert!(!email.clipboard_body.contains("\\n"));
         assert!(post.contains("Status: Failed"));
         assert_eq!(
             post,

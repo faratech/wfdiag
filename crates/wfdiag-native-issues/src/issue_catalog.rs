@@ -105,6 +105,9 @@ pub struct Detection {
     /// anything else silently falls back to the spec's default, so a detector
     /// can never widen the closed remediation set.
     pub remediation_id: Option<&'static str>,
+    /// Positive evidence that is not complete enough to act on: the issue is
+    /// shown, but carries no remediation, so no automation can select it.
+    pub remediation_withheld: bool,
 }
 
 /// The result of evaluating one catalog rule. A detector may only report
@@ -122,6 +125,7 @@ impl Detection {
             severity: None,
             description: description.into(),
             remediation_id: None,
+            remediation_withheld: false,
         }
     }
 
@@ -130,6 +134,7 @@ impl Detection {
             severity: Some(severity),
             description: description.into(),
             remediation_id: None,
+            remediation_withheld: false,
         }
     }
 
@@ -137,6 +142,13 @@ impl Detection {
     #[must_use]
     pub fn with_remediation(mut self, remediation_id: &'static str) -> Self {
         self.remediation_id = Some(remediation_id);
+        self
+    }
+
+    /// Report the finding without offering any remediation for it.
+    #[must_use]
+    pub const fn withhold_remediation(mut self) -> Self {
+        self.remediation_withheld = true;
         self
     }
 }
@@ -729,8 +741,11 @@ fn project_verdict(
             recommendation: spec.recommendation.to_string(),
             detected: true,
             source_tasks: source_tasks_for_issue(spec),
-            remediation: chosen_remediation(spec, detection.remediation_id)
-                .and_then(remediation_summary),
+            remediation: if detection.remediation_withheld {
+                None
+            } else {
+                chosen_remediation(spec, detection.remediation_id).and_then(remediation_summary)
+            },
         },
         DetectionOutcome::Clear => Issue {
             id: spec.id.to_string(),
@@ -836,6 +851,13 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
                             .and_then(crate::timestamp::parse_wmi_datetime)
                             .is_some()
                 })
+            })
+        }),
+        "stopped_services" => ctx.cached_task_json("services").is_some_and(|rows| {
+            rows.as_array().is_some_and(|rows| {
+                det::CoreServices::inspect(rows.iter().map(det::service_row))
+                    .targets()
+                    .is_some()
             })
         }),
         "battery_degraded" => ctx
@@ -1048,11 +1070,12 @@ fn validate_evidence(spec: &IssueSpec, ctx: &DetectCtx) -> Result<(), String> {
         "event_log_errors" | "startup_bloat" => array(spec.source_tasks[0])?
             .iter()
             .all(serde_json::Value::is_object),
-        "stopped_services" => {
-            det::CoreServices::inspect(nonempty_array("services")?.iter().map(det::service_row))
-                .targets()
-                .is_some()
-        }
+        // Positive evidence counts even in a partial inventory; a clean
+        // verdict and any automatic start need the complete one (`can_clear`
+        // and `CoreServices::targets`).
+        "stopped_services" => nonempty_array("services")?
+            .iter()
+            .all(serde_json::Value::is_object),
         "high_cpu_usage" => object("performance")?
             .get("cpu_performance")
             .and_then(serde_json::Value::as_object)
@@ -1583,6 +1606,139 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_core_service_is_reported_from_a_partial_inventory_but_never_auto_started() {
+        use IssueStatus::{Detected, Unknown};
+        let row = |name: &str, state: &str| serde_json::json!({"Name":name,"StartMode":"Auto","State":state});
+        let issue = |rows: Vec<serde_json::Value>| {
+            let input = HashMap::from([(
+                "services".into(),
+                evidence_row(&serde_json::to_string(&rows).unwrap()),
+            )]);
+            issue_for(&input, "stopped_services")
+        };
+        // BITS is still starting, so the inventory is incomplete.
+        let transitional = issue(vec![
+            row("wuauserv", "Running"),
+            row("BITS", "Start Pending"),
+            row("Spooler", "Stopped"),
+            row("Themes", "Running"),
+            row("AudioSrv", "Running"),
+        ]);
+        // A Server SKU without Themes and AudioSrv.
+        let server = issue(vec![
+            row("wuauserv", "Running"),
+            row("BITS", "Running"),
+            row("Spooler", "Stopped"),
+        ]);
+        for partial in [&transitional, &server] {
+            assert_eq!(partial.status, Detected, "{}", partial.description);
+            assert!(partial.description.contains("Spooler"));
+            assert!(
+                partial.remediation.is_none(),
+                "never armed from a partial view"
+            );
+            let plan = crate::auto_fix::safe_fix_plan(std::slice::from_ref(partial), true, 5);
+            assert_eq!(plan.actions().count(), 0, "no automatic start");
+        }
+        let complete = issue(vec![
+            row("wuauserv", "Running"),
+            row("BITS", "Running"),
+            row("Spooler", "Stopped"),
+            row("Themes", "Running"),
+            row("AudioSrv", "Running"),
+        ]);
+        assert_eq!(complete.status, Detected);
+        assert_eq!(
+            complete.remediation.as_ref().map(|r| r.id.as_str()),
+            Some("start_critical_services")
+        );
+        // Nothing stopped, but the inventory is partial: not a clean verdict.
+        let unverified = issue(vec![
+            row("wuauserv", "Running"),
+            row("BITS", "Running"),
+            row("Spooler", "Running"),
+        ]);
+        assert_eq!(unverified.status, Unknown);
+    }
+
+    #[test]
+    fn the_win32_disk_fallback_vocabulary_keeps_its_severity() {
+        use IssueStatus::Detected;
+        let chkdsk = |disk: serde_json::Value| {
+            HashMap::from([(
+                "chkdsk".into(),
+                evidence_row(
+                    &serde_json::json!({"disks": [disk], "errors_found": true}).to_string(),
+                ),
+            )])
+        };
+        let predicted = chkdsk(serde_json::json!({"Model":"X","HealthStatusText":"Pred Fail"}));
+        let smart = issue_for(&predicted, "smart_failure_predicted");
+        assert_eq!(smart.status, Detected, "{}", smart.description);
+        assert_eq!(smart.severity, IssueSeverity::Critical);
+        for status in ["Error", "NonRecover"] {
+            let input = chkdsk(serde_json::json!({"Model":"X","HealthStatusText":status}));
+            let unhealthy = issue_for(&input, "disk_unhealthy");
+            assert_eq!(unhealthy.status, Detected);
+            assert_eq!(unhealthy.severity, IssueSeverity::Critical, "{status}");
+        }
+        let nonrecoverable = chkdsk(serde_json::json!({
+            "Model":"X","HealthStatus":1,"OperationalStatus":[7]
+        }));
+        let unhealthy = issue_for(&nonrecoverable, "disk_unhealthy");
+        assert_eq!(unhealthy.severity, IssueSeverity::Critical);
+    }
+
+    /// Every value Microsoft documents for `Win32_DiskDrive.Status`, in the
+    /// shape the collector's fallback writes: the status as `HealthStatusText`
+    /// and `errors_found` for anything but "OK" and "Unknown".
+    #[test]
+    fn every_documented_win32_disk_status_has_a_deliberate_verdict() {
+        use IssueSeverity::{Critical, Warning};
+        use IssueStatus::{Detected, Ok, Unknown};
+        for (status, unhealthy) in [
+            ("OK", (Ok, None)),
+            ("Pred Fail", (Detected, Some(Warning))),
+            ("Error", (Detected, Some(Critical))),
+            ("NonRecover", (Detected, Some(Critical))),
+            ("Lost Comm", (Detected, Some(Critical))),
+            ("No Contact", (Detected, Some(Critical))),
+            ("Degraded", (Detected, Some(Warning))),
+            ("Stressed", (Detected, Some(Warning))),
+            ("Starting", (Detected, Some(Warning))),
+            ("Stopping", (Detected, Some(Warning))),
+            ("Service", (Detected, Some(Warning))),
+            // No verdict either way: the disk is neither failing nor confirmed.
+            ("Unknown", (Unknown, None)),
+        ] {
+            let errors_found = !matches!(status, "OK" | "Unknown");
+            let input = HashMap::from([(
+                "chkdsk".into(),
+                evidence_row(
+                    &serde_json::json!({
+                        "disks": [{"Model":"X","Status":status,"HealthStatusText":status}],
+                        "errors_found": errors_found,
+                    })
+                    .to_string(),
+                ),
+            )]);
+            let issue = issue_for(&input, "disk_unhealthy");
+            assert_eq!(issue.status, unhealthy.0, "{status}: {}", issue.description);
+            if let Some(severity) = unhealthy.1 {
+                assert_eq!(issue.severity, severity, "{status}");
+            }
+            // A predicted failure is reported from this text alone. Clearing
+            // the rule still needs the operational status the fallback lacks.
+            let smart = issue_for(&input, "smart_failure_predicted");
+            if status == "Pred Fail" {
+                assert_eq!((smart.status, smart.severity), (Detected, Critical));
+            } else {
+                assert_eq!(smart.status, Unknown, "{status}: {}", smart.description);
+            }
+        }
+    }
+
+    #[test]
     fn pending_paused_and_unknown_services_cannot_trigger_automatic_start() {
         use IssueStatus::{Detected, Ok, Unknown};
         for (mode, state, expected) in [
@@ -1716,6 +1872,8 @@ mod tests {
             ("{}", "[]", Ok),
             ("{}", "null", Unknown),
             (r#"{"battery_health_percentage":200}"#, "[]", Unknown),
+            // powercfg reports 0 mWh when it has no full-charge reading.
+            (r#"{"battery_health_percentage":0}"#, "null", Unknown),
             (r#"{"battery_health_percentage":85.5}"#, "null", Ok),
             (r#"{"battery_health_percentage":42}"#, "null", Detected),
             (r#"{"battery_health_status":"Poor"}"#, "null", Detected),

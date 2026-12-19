@@ -36,7 +36,8 @@ use wfdiag_native_remediation::broker::{
 use wfdiag_native_remediation::remediation::{FixCompletionStatus, FixResult};
 use wfdiag_native_remediation::runtime::{
     ActionExecution, ActionExecutionItem, ActionItemStatus, ActionRunEvent, ActionRunSummary,
-    ActionWorkerEvent, completed_run_status, initial_run_summary, item_status_for,
+    ActionWorkerEvent, cancellation_applies, completed_run_status, initial_run_summary,
+    item_status_for,
 };
 use wfdiag_native_settings::SettingsService;
 
@@ -697,6 +698,7 @@ impl FixPlanPort for ScriptedFixPlan {
 pub struct RecordingExecutor {
     calls: Mutex<Vec<String>>,
     fail: Mutex<Option<String>>,
+    cancel: Mutex<Option<String>>,
 }
 
 impl RecordingExecutor {
@@ -710,6 +712,11 @@ impl RecordingExecutor {
     pub fn fail_on(&self, remediation_id: &str) {
         *lock(&self.fail) = Some(remediation_id.to_string());
     }
+
+    /// Make one remediation id end as if the user stopped it while it ran.
+    pub fn cancel_on(&self, remediation_id: &str) {
+        *lock(&self.cancel) = Some(remediation_id.to_string());
+    }
 }
 
 impl AuthorizedActionExecutor for RecordingExecutor {
@@ -721,8 +728,9 @@ impl AuthorizedActionExecutor for RecordingExecutor {
         let id = action.remediation_id().to_string();
         lock(&self.calls).push(id.clone());
         let failed = lock(&self.fail).as_deref() == Some(id.as_str());
+        let stopped = lock(&self.cancel).as_deref() == Some(id.as_str());
         Box::pin(async move {
-            if cancel.is_cancelled() {
+            if stopped || cancel.is_cancelled() {
                 return Ok(FixResult {
                     success: false,
                     message: "cancelled".to_string(),
@@ -858,15 +866,33 @@ impl MockActionHandle {
                     }
                 }
             }
+            let stop = summary
+                .actions
+                .get(index)
+                .is_some_and(|item| item.status == ActionItemStatus::Cancelled);
             items.push(ActionExecutionItem {
                 remediation,
                 issue_id,
                 result,
             });
+            // Mirror the native runtime: a cancelled item ends the run.
+            if stop {
+                break;
+            }
+        }
+        let was_cancelled = cancellation_applies(&summary.actions, false);
+        for item in &mut summary.actions {
+            if item.status == ActionItemStatus::Pending {
+                item.status = if was_cancelled {
+                    ActionItemStatus::Cancelled
+                } else {
+                    ActionItemStatus::Skipped
+                };
+            }
         }
         summary.current_index = None;
         summary.completed_at_ms = Some(self.mock.now());
-        summary.status = completed_run_status(&summary.actions, false);
+        summary.status = completed_run_status(&summary.actions, was_cancelled);
         lock(&self.mock.state).runs.insert(0, summary.clone());
         self.publish(request_id, &summary);
         self.emit(ActionWorkerEvent::Done {

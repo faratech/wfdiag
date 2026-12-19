@@ -8,6 +8,46 @@ pub const ERROR_LOG_ROW_LIMIT: usize = 50;
 /// The number of days requested for recent System and Application events.
 pub const ERROR_LOG_DAYS: i64 = 7;
 
+/// Display driver recoveries and application crash reports are logged below
+/// Error level, so the recent-error query never returns them. The collector
+/// reads at most this many of each and appends them after the error rows.
+pub const SUPPLEMENT_ROW_LIMIT: usize = 20;
+/// The System-log source and code of a display driver recovery.
+pub const DISPLAY_RECOVERY: (&str, u64) = ("Display", 4101);
+/// The Application-log source and code of a Windows Error Reporting entry.
+pub const ERROR_REPORT: (&str, u64) = ("Windows Error Reporting", 1001);
+/// Report types whose first parameter is an executable name. Packaged-app
+/// reports (`MoAppCrash`, `MoAppHang`) name a package there instead, and the
+/// many other types describe no application at all.
+pub const APPLICATION_REPORTS: &[&str] =
+    &["APPCRASH", "BEX", "BEX64", "AppHangB1", "AppHangXProcB1"];
+/// The only report fields kept, with their place in the unnamed list older
+/// Windows builds write (bucket, bucket type, event name, response, cab id,
+/// then P1 to P10). A raw report also lists attached files and its archive
+/// folder, which carry profile paths.
+pub const ERROR_REPORT_FIELDS: &[(&str, usize)] = &[("EventName", 3), ("P1", 6), ("P2", 7)];
+
+/// Whether an `event_logs` row came from the recent-error query. Supplementary
+/// rows carry their real, lower level. Every other row is an error row,
+/// including one saved before levels were recorded.
+#[must_use]
+pub fn is_error_log_row(row: &serde_json::Value) -> bool {
+    !matches!(row["Type"].as_str(), Some("Warning" | "Information"))
+}
+
+/// Which capped supplementary page a row belongs to, if any.
+#[must_use]
+pub fn supplement_page(row: &serde_json::Value) -> Option<usize> {
+    if is_error_log_row(row) {
+        return None;
+    }
+    let code = row["EventCode"].as_u64();
+    let source = row["SourceName"].as_str().unwrap_or_default();
+    [DISPLAY_RECOVERY, ERROR_REPORT]
+        .iter()
+        .position(|(name, id)| source.eq_ignore_ascii_case(name) && code == Some(*id))
+}
+
 /// Rule, System log provider and event codes. An empty set matches all
 /// events from that provider. Also identifies which rule a failed query affects.
 pub const CRITICAL_EVENTS: &[(&str, &str, &[u32])] = &[
@@ -301,6 +341,17 @@ pub mod windows_update {
             WuFamily::Network,
         ),
     ];
+
+    /// `ERROR_PACKAGES_IN_USE`. Windows logs it as a failed installation when
+    /// a Store app is open, then retries the package by itself once the app
+    /// closes. It says nothing about Windows Update being broken.
+    pub const PACKAGE_IN_USE: u32 = 0x8007_3D02;
+
+    /// Whether a failure row records a postponed package, not a failed update.
+    #[must_use]
+    pub fn postponed(failure: &serde_json::Value) -> bool {
+        failure["error_code"].as_str().and_then(parse_error_code) == Some(PACKAGE_IN_USE)
+    }
 
     /// Parse an event's error code as the client writes it: `0x80070422`,
     /// a signed decimal (`-2147023838`) or an unsigned decimal.

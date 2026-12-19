@@ -153,11 +153,16 @@ impl std::fmt::Display for HistoryRuntimeError {
 
 impl std::error::Error for HistoryRuntimeError {}
 
-fn reap_worker(worker: JoinHandle<()>) {
+/// Join a stopped worker on a detached thread so the caller never blocks.
+/// `done` (when supplied) receives one message once the join completes.
+fn reap_worker(worker: JoinHandle<()>, done: Option<std_mpsc::Sender<()>>) {
     let _ = std::thread::Builder::new()
         .name("wfdiag-history-reaper".to_string())
         .spawn(move || {
             let _ = worker.join();
+            if let Some(done) = done {
+                let _ = done.send(());
+            }
         });
 }
 
@@ -169,7 +174,8 @@ fn reap_worker(worker: JoinHandle<()>) {
 /// application worker and their results marshalled through `DispatcherQueue`.
 pub struct NativeHistoryRuntime {
     commands: mpsc::UnboundedSender<HistoryCommand>,
-    worker: Option<JoinHandle<()>>,
+    // Shared handles stop the one worker, so taking it needs no `&mut`.
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl NativeHistoryRuntime {
@@ -313,7 +319,7 @@ impl NativeHistoryRuntime {
         match startup_receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(Self {
                 commands,
-                worker: Some(worker),
+                worker: std::sync::Mutex::new(Some(worker)),
             }),
             Ok(Err(message)) => {
                 let _ = worker.join();
@@ -321,7 +327,7 @@ impl NativeHistoryRuntime {
             }
             Err(error) => {
                 let _ = commands.send(HistoryCommand::Shutdown);
-                reap_worker(worker);
+                reap_worker(worker, None);
                 Err(io::Error::new(io::ErrorKind::TimedOut, error.to_string()))
             }
         }
@@ -552,11 +558,43 @@ impl NativeHistoryRuntime {
     }
 }
 
+impl NativeHistoryRuntime {
+    /// Ask the worker to stop and wait at most `budget` for it to exit.
+    ///
+    /// Returns `true` when it exited within the budget. The worker is strict
+    /// FIFO, so the stop queues behind every save, session update and
+    /// deletion already requested, and those finish first. An application
+    /// that exits without waiting can lose them. A worker that is still busy
+    /// when the budget elapses is reaped on a detached thread, as `Drop` does
+    /// without waiting. Requests sent after this call are not answered.
+    pub fn stop_and_join(&self, budget: Duration) -> bool {
+        let _ = self.commands.send(HistoryCommand::Shutdown);
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(worker) = worker else {
+            return true;
+        };
+        let (done, finished) = std_mpsc::channel();
+        reap_worker(worker, Some(done));
+        finished.recv_timeout(budget).is_ok()
+    }
+}
+
 impl Drop for NativeHistoryRuntime {
     fn drop(&mut self) {
+        // Never join on the dropping thread: a queued DPAPI or file
+        // operation would freeze the window that owns this runtime.
         let _ = self.commands.send(HistoryCommand::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            reap_worker(worker);
+        let worker = self
+            .worker
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(worker) = worker {
+            reap_worker(worker, None);
         }
     }
 }
@@ -611,6 +649,58 @@ mod tests {
             category: "System".into(),
             admin_required: false,
         }]
+    }
+
+    #[test]
+    fn stopping_waits_for_the_writes_already_queued() {
+        let directory = temp_dir("stop_and_join");
+        let runtime = Arc::new(
+            NativeHistoryRuntime::start(HistoryRuntimeConfig::new(
+                directory.clone(),
+                || (true, 30),
+                task_catalog,
+            ))
+            .expect("start runtime"),
+        );
+        // Nothing waits for these replies: the application is closing.
+        let replies: Vec<_> = (0..12)
+            .map(|index| {
+                runtime
+                    .request_save(scan(
+                        &format!("queued_{index:02}"),
+                        &format!("2026-06-12T10:00:{index:02}Z"),
+                        true,
+                    ))
+                    .expect("queue save")
+            })
+            .collect();
+        let delete = runtime.request_clear().expect("queue clear");
+        let last = runtime
+            .request_save(scan("after_clear", "2026-06-12T11:00:00Z", true))
+            .expect("queue save");
+        // Another holder of the handle, as the chat tools have.
+        let reader = Arc::clone(&runtime);
+        assert!(runtime.stop_and_join(Duration::from_secs(30)));
+        // Every queued request ran, in order, before the worker stopped.
+        let storage = crate::ScanStorage::new_in(directory.clone(), || (true, 30), task_catalog)
+            .expect("reopen");
+        assert_eq!(
+            storage
+                .list_scans()
+                .expect("list")
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["after_clear"]
+        );
+        drop((replies, delete, last));
+        // A second stop has nothing left to wait for, and a later request is
+        // refused or left unanswered without blocking the caller.
+        assert!(reader.stop_and_join(Duration::ZERO));
+        if let Ok(reply) = reader.request_list() {
+            assert!(reply.blocking_recv().is_err());
+        }
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test(flavor = "current_thread")]

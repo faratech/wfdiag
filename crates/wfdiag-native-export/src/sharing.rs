@@ -352,7 +352,15 @@ fn finding_lines(case: Option<&Case>, overview: &ScanOverview) -> Vec<String> {
         ));
     }
     if lines.is_empty() {
-        lines.push("No findings in the completed checks.".into());
+        // Never present an unassessed PC as clean, even when Coverage is
+        // left out of the shared text.
+        let unknown = overview.counts.unknown;
+        lines.push(match (overview.counts.passed, unknown) {
+            (0, _) => "No checks were verified, so findings are unknown.".into(),
+            (_, 0) => "No findings in the completed checks.".into(),
+            (_, 1) => "No findings in the completed checks · 1 check unverified.".into(),
+            (_, n) => format!("No findings in the completed checks · {n} checks unverified."),
+        });
     }
     lines
 }
@@ -547,6 +555,7 @@ mod tests {
         case.insights.codes = vec!["0x80070002".into(), "0xPRIVATE!".into()];
         case.log(Attempt {
             boot: None,
+            boot_started: None,
             at: case.at,
             action_id: "PRIVATE".into(),
             issue_id: Some("PRIVATE".into()),
@@ -606,6 +615,42 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn findings_never_call_an_unverified_scan_clean() {
+        use wfdiag_native_issues::projection::IssueCounts;
+        let tasks = [ExportTask::new("os_info", "Operating system", "System")];
+        let results: HashMap<String, TaskResult> = HashMap::new();
+        let mut r = request(Destination::Forum, Privacy::Public);
+        r.selection.toggle(Section::Coverage);
+        let text = |counts: IssueCounts| {
+            let overview = ScanOverview {
+                counts,
+                ..ScanOverview::default()
+            };
+            format!("{:?}", r.render(&results, &tasks, &overview).unwrap())
+        };
+        let none = text(IssueCounts {
+            unknown: 3,
+            ..IssueCounts::default()
+        });
+        assert!(!none.contains("No findings"), "{none}");
+        assert!(none.contains("No checks were verified"), "{none}");
+        let partial = text(IssueCounts {
+            passed: 4,
+            unknown: 1,
+            ..IssueCounts::default()
+        });
+        assert!(partial.contains("1 check unverified"), "{partial}");
+        let clean = text(IssueCounts {
+            passed: 4,
+            ..IssueCounts::default()
+        });
+        assert!(
+            clean.contains("No findings in the completed checks."),
+            "{clean}"
+        );
+    }
+
     #[test]
     fn system_basics_use_only_bounded_numbers() {
         let raw = |output: &str| TaskResult {
@@ -698,6 +743,7 @@ mod tests {
         c.log(Attempt {
             at: c.at,
             boot: None,
+            boot_started: None,
             action_id: "open_disk_cleanup".into(),
             issue_id: Some("low_disk_space".into()),
             outcome: Outcome::Cleared,
@@ -774,6 +820,7 @@ mod tests {
                 case.log(Attempt {
                     at: case.at,
                     boot: None,
+                    boot_started: None,
                     action_id: "open_disk_cleanup".into(),
                     issue_id: Some("low_disk_space".into()),
                     outcome: Outcome::Cleared,
@@ -854,6 +901,7 @@ mod tests {
         c.log(Attempt {
             at: first,
             boot: None,
+            boot_started: None,
             action_id: "flush_dns".into(),
             issue_id: None,
             outcome: Outcome::Cleared,
@@ -935,6 +983,7 @@ mod tests {
         case.log(Attempt {
             at: case.at,
             boot: None,
+            boot_started: None,
             action_id: "flush_dns".into(),
             issue_id: None,
             outcome: Outcome::Cleared,

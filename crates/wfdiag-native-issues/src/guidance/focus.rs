@@ -169,6 +169,15 @@ impl Case {
         self.applies(id, &self.insights.focus, false)
     }
 
+    /// Whether a rule's clean or unverified result belongs to this case.
+    /// `relevant` needs positive evidence for the symptom or device, so it
+    /// can never accept a clean or missing device-scoped rule; a completed
+    /// or failed check is still in scope.
+    #[must_use]
+    pub fn in_scope(&self, id: &str) -> bool {
+        self.applies(id, &self.insights.focus, true)
+    }
+
     /// Compare both sides in the selected scope. A healthy inventory can
     /// establish a baseline without a warning, but a detected condition must
     /// belong to this symptom and device on the side where it was observed.
