@@ -601,11 +601,11 @@ pub fn windows_temp_dir() -> PathBuf {
     }
 }
 
+/// The Program Files folder, from the OS. The environment is never read: a
+/// same-user `ProgramFiles` override would redirect an elevated launch.
 #[cfg(windows)]
 fn program_files() -> PathBuf {
-    std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
+    crate::system_dirs::program_files_directory()
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
 }
 
@@ -613,11 +613,10 @@ fn program_files() -> PathBuf {
 #[cfg(windows)]
 #[must_use]
 pub fn windows_root() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("WINDIR"))
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+    // From the OS, never from `SystemRoot`/`WINDIR`: those are ordinary
+    // environment variables that code running as the same user can set, and
+    // every trusted program path starts here.
+    crate::system_dirs::windows_directory().unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
 }
 
 #[cfg(windows)]
@@ -693,6 +692,50 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn trusted_folders_come_from_the_os_and_hold_real_programs() {
+        // Asked of the OS, not of SystemRoot/WINDIR/ProgramFiles: those
+        // environment variables can be set by code running as the user.
+        let root = windows_root();
+        assert!(root.is_absolute());
+        assert!(root.join("System32").join("cmd.exe").exists(), "{root:?}");
+        assert!(trusted_system_program("cmd").unwrap().starts_with(&root));
+        assert!(program_files().is_absolute());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn trusted_folders_ignore_the_environment() {
+        // A same-user override of SystemRoot, WINDIR or ProgramFiles must not
+        // move a trusted program. The probe runs in a child process, because
+        // the environment of a running test cannot be changed safely.
+        const PROBE: &str = "WFDIAG_TRUSTED_FOLDER_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            let root = windows_root();
+            assert!(
+                !root.starts_with(r"C:\wfdiag-planted"),
+                "windows_root() followed the environment: {root:?}"
+            );
+            assert!(!program_files().starts_with(r"C:\wfdiag-planted"));
+            assert!(trusted_system_program("cmd").unwrap().starts_with(&root));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "security::tests::trusted_folders_ignore_the_environment",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .env("SystemRoot", r"C:\wfdiag-planted\windows")
+            .env("WINDIR", r"C:\wfdiag-planted\windows")
+            .env("ProgramFiles", r"C:\wfdiag-planted\programs")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the probe saw a planted folder");
+    }
 
     #[test]
     fn test_command_whitelist() {

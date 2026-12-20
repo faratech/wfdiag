@@ -305,6 +305,13 @@ struct RealInstallProcess;
 
 impl InstallProcess for RealInstallProcess {
     fn env_var(&self, name: &'static str) -> Option<OsString> {
+        // The Windows folder comes from the OS: `SystemRoot` is an ordinary
+        // variable that code running as the user can set, and `where.exe`
+        // and `winget.exe` are launched from under it.
+        #[cfg(windows)]
+        if name == "SystemRoot" {
+            return Some(wfdiag_native_core::security::windows_root().into_os_string());
+        }
         std::env::var_os(name)
     }
 

@@ -1111,16 +1111,59 @@ fn clear_windows_temp(cancel: &CancellationToken) -> anyhow::Result<FixResult> {
     clear_directory(&windows_temp_dir(), cancel)
 }
 
+/// Whether `dir` (already resolved) is a folder this cleanup may empty: one
+/// named `Temp` or `Tmp`, or a numeric session folder inside one (Remote
+/// Desktop gives each session `...\Temp\2`). A drive root has no name, so it
+/// never qualifies. `TEMP`/`TMP` are ordinary settings, and Windows falls back
+/// to the user profile when both are missing, so a person with `TEMP=D:\` (or
+/// none) must never have the top of that drive emptied.
+fn is_temp_style_directory(dir: &std::path::Path) -> bool {
+    let named = |path: &std::path::Path| {
+        path.file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp")
+            })
+    };
+    let session_folder = dir
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+    named(dir) || (session_folder && dir.parent().is_some_and(named))
+}
+
 /// Delete everything inside `temp` (never `temp` itself); items in use by
 /// running programs are expected and counted as skipped.
 fn clear_directory(
     temp: &std::path::Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<FixResult> {
+    // Resolve once: the check and every delete use the same folder, so a
+    // junction named Temp cannot point the cleanup somewhere else. A folder
+    // that cannot be resolved is not emptied.
+    let resolved = temp.canonicalize().map_err(|error| {
+        anyhow::anyhow!(
+            "Nothing was deleted: could not resolve {}: {error}",
+            temp.display()
+        )
+    })?;
+    // Windows resolves to the verbatim form (`\\?\C:\...`); show the plain path.
+    let shown = {
+        let text = resolved.display().to_string();
+        text.strip_prefix(r"\\?\")
+            .map_or(text.clone(), str::to_owned)
+    };
+    if !is_temp_style_directory(&resolved) {
+        anyhow::bail!(
+            "Nothing was deleted: {shown} is not a folder named Temp or Tmp. Point the TEMP and TMP \
+             settings at one, or empty it yourself."
+        );
+    }
+    let temp = resolved.as_path();
     let mut removed = 0u32;
     let mut skipped = 0u32;
     let entries = std::fs::read_dir(temp)
-        .map_err(|error| anyhow::anyhow!("Could not read {}: {}", temp.display(), error))?;
+        .map_err(|error| anyhow::anyhow!("Could not read {shown}: {error}"))?;
     for entry in entries {
         if cancel.is_cancelled() {
             return Ok(cancelled_result(&format!(
@@ -1146,7 +1189,7 @@ fn clear_directory(
         success: skipped == 0,
         message: format!("Removed {removed} temp item(s); {skipped} in use were skipped."),
         actions_taken: (removed > 0)
-            .then(|| format!("Removed {} item(s) from {}", removed, temp.display()))
+            .then(|| format!("Removed {removed} item(s) from {shown}"))
             .into_iter()
             .collect(),
         requires_restart: false,
@@ -1441,6 +1484,71 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::RecordingRunner;
     use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("wfdiag-clear-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn temp_cleanup_only_empties_folders_named_temp_or_tmp() {
+        let base = scratch("named");
+        let temp = base.join("Temp");
+        std::fs::create_dir_all(temp.join("inner")).unwrap();
+        std::fs::write(temp.join("a.tmp"), b"x").unwrap();
+        std::fs::write(temp.join("inner").join("b.tmp"), b"x").unwrap();
+        let result = clear_directory(&temp, &CancellationToken::new()).unwrap();
+        assert!(result.success);
+        assert!(temp.exists(), "the folder itself stays");
+        assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn temp_cleanup_refuses_a_folder_that_is_not_a_temp_folder() {
+        // `TEMP=D:\` or a missing TEMP (Windows then uses the profile folder)
+        // must never empty the top of a drive or a user's files.
+        let base = scratch("refused");
+        let documents = base.join("Documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::write(documents.join("thesis.docx"), b"keep").unwrap();
+        let error = clear_directory(&base, &CancellationToken::new()).unwrap_err();
+        assert!(error.to_string().contains("Nothing was deleted"), "{error}");
+        assert!(documents.join("thesis.docx").exists());
+        let root = base.ancestors().last().unwrap().to_path_buf();
+        assert!(!is_temp_style_directory(&root), "a drive root has no name");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn temp_cleanup_refuses_a_folder_it_cannot_resolve() {
+        let missing = std::env::temp_dir()
+            .join("wfdiag-no-such-folder")
+            .join("Temp");
+        let error = clear_directory(&missing, &CancellationToken::new()).unwrap_err();
+        assert!(error.to_string().contains("Nothing was deleted"), "{error}");
+    }
+
+    #[test]
+    fn temp_cleanup_accepts_numbered_session_folders_inside_temp() {
+        // Remote Desktop and Azure Virtual Desktop hosts: ...\Temp\2
+        assert!(is_temp_style_directory(std::path::Path::new(
+            "/u/AppData/Local/Temp/2"
+        )));
+        assert!(is_temp_style_directory(std::path::Path::new(
+            "/u/AppData/Local/TEMP"
+        )));
+        assert!(is_temp_style_directory(std::path::Path::new("/tmp")));
+        assert!(!is_temp_style_directory(std::path::Path::new(
+            "/u/Documents/2"
+        )));
+        assert!(!is_temp_style_directory(std::path::Path::new(
+            "/u/Temp/notes"
+        )));
+        assert!(!is_temp_style_directory(std::path::Path::new("/")));
+    }
 
     #[test]
     fn benign_service_states_are_recognized() {
