@@ -136,6 +136,9 @@ fn matches(row: &NetworkConnection, terms: &[&str]) -> bool {
     let state = row.status.to_ascii_lowercase();
     let local = local_address(row).to_ascii_lowercase();
     let remote = row.remote_addr.to_ascii_lowercase();
+    // The words the table shows, so "talking" or "secure web" find rows.
+    let shown = plain_status(row).to_lowercase();
+    let purpose = used_for(row).to_lowercase();
     terms.iter().all(|term| {
         let term = *term;
         if let Some(id) = term.strip_prefix("pid:") {
@@ -153,6 +156,8 @@ fn matches(row: &NetworkConnection, terms: &[&str]) -> bool {
             || remote.contains(term)
             || state.contains(term)
             || protocol.contains(term)
+            || shown.contains(term)
+            || purpose.contains(term)
     })
 }
 
@@ -261,6 +266,11 @@ mod tests {
             super::plain_status(&row("TCP", "a:1", "b:2", "DELETE_TCB")),
             "DELETE_TCB"
         );
+        // Search finds the words the table shows.
+        assert!(super::matches(&web, &["talking"]));
+        assert!(super::matches(&web, &["secure", "web"]));
+        assert!(super::matches(&share, &["shared folders"]));
+        assert!(!super::matches(&share, &["talking"]));
     }
 
     use super::*;

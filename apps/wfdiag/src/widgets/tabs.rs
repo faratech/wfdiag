@@ -13,6 +13,9 @@ pub(crate) struct TabItem {
     pub(crate) label: &'static str,
     pub(crate) selected: bool,
     pub(crate) on_click: Callback<()>,
+    /// The button to style, carrying a focus reference when Back returns
+    /// focus to this tab.
+    pub(crate) button: Button,
 }
 
 /// A row of tabs with an accent underline under the selected one.
@@ -20,7 +23,7 @@ pub(crate) fn tab_bar(p: Palette, tabs: Vec<TabItem>) -> View {
     let items: Vec<View> =
         tabs.into_iter()
             .map(|tab| {
-                Button::new()
+                tab.button
                     .tone(p, Tone::Ghost)
                     .padding(Thickness::xy(0., 0.))
                     .automation_name(tab.label)

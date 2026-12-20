@@ -22,6 +22,13 @@ pub(crate) fn performance_tabs(
             label: tab.label(),
             selected: tab == current,
             on_click: vc.message(Message::Shell(ShellMsg::Performance(tab))),
+            // Back from Network connections returns focus to its tab.
+            button: if tab == PerformanceTab::Network {
+                env.navigator
+                    .button(crate::app::navigation::Anchor::Connections)
+            } else {
+                windows_reactor::Button::new()
+            },
         })
         .collect();
     tab_bar(env.palette, tabs)
