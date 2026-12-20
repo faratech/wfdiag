@@ -405,9 +405,11 @@ fn an_unreadable_settings_file_neither_trims_history_nor_restores_opt_outs() {
             })
             .is_accepted()
     );
+    // `boot_with` also waits for the administrator check; a scan is refused
+    // until it answers, so wait for it here too.
     second.pump_until(
-        |h, _| !h.service.snapshot().settings_loading,
-        "the settings load to fail",
+        |h, _| !h.service.snapshot().settings_loading && h.service.snapshot().system_info.is_some(),
+        "the settings load to fail and the system probe to answer",
     );
     let snapshot = second.service.snapshot();
     assert!(snapshot.settings_error.is_some(), "the failure is shown");
@@ -453,4 +455,71 @@ fn a_settings_file_with_a_byte_order_mark_is_honoured() {
     assert!(!snapshot.settings.ai_enabled);
     assert!(!snapshot.settings.auto_save);
     harness.shutdown(Duration::from_secs(2));
+}
+
+/// An unreadable settings file is only repaired once the write is confirmed.
+/// If the repairing save fails, the file is still corrupt: the next change
+/// must repair it again instead of trying a field update against it.
+#[test]
+fn a_failed_repair_of_an_unreadable_settings_file_is_tried_again() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks
+        .settings_storage
+        .seed(br#"{"historyLimit":500,"aiEnabled":false,"#.to_vec());
+    mocks.settings_storage.fail_saves(true);
+    let storage = mocks.settings_storage.clone();
+    let mut h = support::start_with("settings_repair_retry", mocks, |config| config);
+    assert!(
+        h.service
+            .dispatch(AppCommand::Start {
+                startup_scan: false
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| !h.service.snapshot().settings_loading,
+        "the settings load to fail",
+    );
+
+    let original_notifications = h.service.snapshot().settings.show_notifications;
+    let edit = |h: &support::Harness| {
+        let before = h.service.snapshot().settings.clone();
+        let mut after = before.clone();
+        after.show_notifications = !before.show_notifications;
+        AppCommand::UpdateSetting(SettingsUpdate::Edit {
+            before: Box::new(before),
+            after: Box::new(after),
+        })
+    };
+
+    // The repairing save fails: the disk is full.
+    let command = edit(&h);
+    assert!(h.service.dispatch(command).is_accepted());
+    h.pump_for("the failed repair", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Failed { .. }))
+    });
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&storage.document().unwrap()).is_err(),
+        "the file is still the corrupt one"
+    );
+    assert_eq!(
+        h.service.snapshot().settings.show_notifications,
+        original_notifications,
+        "the change that was not saved is not shown as made"
+    );
+
+    // The disk has room again: the next change repairs the file.
+    storage.fail_saves(false);
+    let command = edit(&h);
+    assert!(h.service.dispatch(command).is_accepted());
+    h.pump_for("the repair", |event| {
+        matches!(
+            event,
+            AppEvent::Settings(SettingsEvent::Saved { .. } | SettingsEvent::Updated { .. })
+        )
+    });
+    let document: serde_json::Value =
+        serde_json::from_slice(&storage.document().unwrap()).expect("a readable document");
+    assert!(document.get("showNotifications").is_some(), "{document}");
+    h.shutdown(Duration::from_secs(2));
 }

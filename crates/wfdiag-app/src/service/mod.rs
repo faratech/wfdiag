@@ -394,6 +394,9 @@ pub struct AppService {
     system_info_request: Option<RequestId>,
     architecture_request: Option<RequestId>,
     settings_requests: HashMap<u64, SettingsRequestKind>,
+    /// The settings the read model held before the first repairing save of an
+    /// unreadable `settings.json`; restored if that save fails.
+    settings_repair_base: Option<Box<AppSettings>>,
     /// The settings document could not be parsed at start and has not been
     /// saved since.
     settings_unreadable: bool,
@@ -563,6 +566,7 @@ impl AppService {
             system_info_request: None,
             architecture_request: None,
             settings_requests: HashMap::new(),
+            settings_repair_base: None,
             settings_unreadable,
             export_requests: Vec::new(),
             history_verification: None,
@@ -2662,16 +2666,20 @@ impl AppService {
             && let SettingsUpdate::Edit { before, after } = &update
         {
             let mut next = self.snapshot.settings.clone();
+            let previous = Box::new(next.clone());
             next.apply_edit(before, after);
             let choosing = next.ai_enabled
                 && (!self.snapshot.settings.ai_enabled
                     || self.snapshot.settings.preferred_ai_provider != next.preferred_ai_provider);
             let outcome = self.settings_save(Box::new(next.clone()));
             if outcome.is_accepted() {
-                // The repaired document is the base from here: later edits
-                // are field updates on top of it (the worker writes this save
-                // first), and the read model shows it at once.
-                self.settings_unreadable = false;
+                // The read model shows the repaired document at once, and
+                // later edits build on it. The file counts as repaired only
+                // when the worker confirms the write (`SettingsOutcome::Saved`
+                // clears the flag): a failed save leaves it unreadable, so the
+                // next edit repairs it again instead of failing on a field
+                // update against a corrupt document.
+                self.settings_repair_base.get_or_insert(previous);
                 self.snapshot.settings = next.clone();
                 if choosing {
                     let _ = self.set_provider_preference(next.preferred_ai_provider);
@@ -4046,12 +4054,13 @@ impl AppService {
         }
         match fact {
             Ok(SettingsOutcome::Loaded(settings)) => {
+                self.note_settings_document_read_back();
                 self.apply_loaded_settings((*settings).clone());
                 self.queue
                     .push(AppEvent::Settings(SettingsFact::Loaded { settings }));
             }
             Ok(SettingsOutcome::Saved) => {
-                self.settings_unreadable = false;
+                self.note_settings_saved();
                 if let SettingsRequestKind::Save(settings) = kind {
                     self.apply_loaded_settings((*settings).clone());
                     self.queue
@@ -4089,12 +4098,45 @@ impl AppService {
                     }
                 };
                 self.snapshot.settings_error = Some(error.clone());
+                if matches!(failure_kind, crate::event::SettingsFailureKind::Save) {
+                    self.undo_failed_settings_repair();
+                }
                 self.queue.push(AppEvent::Settings(SettingsFact::Failed {
                     kind: failure_kind,
                     error,
                 }));
                 self.resolve_cloud_fallback_write(RequestId::from_raw(request_id), Err(()));
             }
+        }
+    }
+
+    /// A complete document was written: whatever was unreadable is repaired.
+    fn note_settings_saved(&mut self) {
+        self.settings_unreadable = false;
+        self.settings_repair_base = None;
+    }
+
+    /// The document read back, so it is not unreadable any more (for example
+    /// after the person fixed the file by hand). A load answered while a
+    /// repairing save is still pending says nothing yet: that save decides.
+    fn note_settings_document_read_back(&mut self) {
+        if !self
+            .settings_requests
+            .values()
+            .any(|pending| matches!(pending, SettingsRequestKind::Save(_)))
+        {
+            self.settings_unreadable = false;
+        }
+    }
+
+    /// A repairing save of an unreadable `settings.json` that failed leaves
+    /// the file corrupt: the read model must not keep showing the change as
+    /// made.
+    fn undo_failed_settings_repair(&mut self) {
+        if self.settings_unreadable
+            && let Some(base) = self.settings_repair_base.take()
+        {
+            self.snapshot.settings = *base;
         }
     }
 

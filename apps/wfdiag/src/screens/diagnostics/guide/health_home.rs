@@ -472,7 +472,7 @@ impl DiagnosticsScreen {
         let (glyph, ink, wash) = match health.tone {
             HealthTone::Attention => (Severity::Warning.glyph(), p.warn, p.warn_bg),
             HealthTone::Healthy => (Severity::Success.glyph(), p.ok, p.ok_bg),
-            HealthTone::Limited | HealthTone::NothingVerified => {
+            HealthTone::Limited | HealthTone::Notes | HealthTone::NothingVerified => {
                 (Severity::Info.glyph(), p.accent, p.info_bg)
             }
         };
