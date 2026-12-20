@@ -14,7 +14,7 @@ publish = false
 
 [workspace.dependencies]
 # Third-party (one version per dependency; members add their own `features`).
-agent-client-protocol = "5.6.1"
+agent-client-protocol = "5.9.0"
 anyhow = "1.0"
 async-openai = { version = "0.43", default-features = false }
 dirs = "7.0"
@@ -23,14 +23,14 @@ encoding_rs = "0.8"
 event-listener = "5.4.2"
 eventsource-stream = "0.2"
 futures = "0.3"
-process-wrap = { version = "11.0.0", default-features = false }
-quick-xml = { version = "0.41", features = ["serialize"] }
+process-wrap = { version = "11.1.0", default-features = false }
+quick-xml = { version = "0.43", features = ["serialize"] }
 reqwest = { version = "0.13", default-features = false }
 semver = "1"
 serde = "1.0.230"
 serde_json = "1.0.157"
 thiserror = "2.0"
-tokio = "1.54.1"
+tokio = "1.55.0"
 tokio-util = "0.7"
 url = "2.5"
 uuid = "1.29.3"

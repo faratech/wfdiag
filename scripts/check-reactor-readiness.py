@@ -67,7 +67,7 @@ WINDOWS_062_SHELL_DIRECTORIES = (
     "apps/wfdiag/src/platform/",
 )
 # Cargo.lock carries 0.101 for all workspace crates, plus 0.62 transitively
-# via third-party dependencies (process-wrap, iana-time-zone). Any family
+# via a third-party dependency (iana-time-zone). Any family
 # outside this set means an unexpected windows-core generation appeared.
 ALLOWED_WINDOWS_CORE_LOCK_FAMILIES = {
     "0.62",
@@ -626,9 +626,9 @@ def _check_windows_type_boundary(root: Path, report: ReadinessReport) -> None:
                 error=str(error),
             )
             return
-        # `windows_core` names the pinned 0.100.0 revision's crate; `windows`
-        # names the crates.io 0.62 crate. Their identifiers must stay in
-        # their own files so no typed value can cross the boundary.
+        # `windows_core` is the crate behind the focus projection; `windows`
+        # is the crate every other Win32 call uses. Their identifiers must
+        # stay in their own files so no typed value can cross the boundary.
         if "windows_core" in text and relative not in WINDOWS_CORE_0100_SHELL_FILES:
             core_hits.append(relative)
         if "windows::Win32" in text and not relative.startswith(

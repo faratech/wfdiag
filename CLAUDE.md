@@ -239,9 +239,12 @@ are **single-sourced** from `reactor-baselines/manifest.json` → `reactor_pin` 
 `windows`, `windows-core`, `windows-collections`, `windows-future`, `windows-link`,
 `windows-reactor`, and `windows-reactor-setup` are consumed from the **official crates.io
 0.101.0 release** (provenance commit `ac9f713f12ba61f08ad93636c7b5d602988b8320`, Windows
-App Runtime `2.6.4`, adopted 2026-12-03, superseding the 0.100.0 / 0.62 split).
-A branch, tag, floating git dependency, or any other version is prohibited. Moving the pin
-means updating, in one reviewed change: the workspace/shell Cargo dependencies,
+App Runtime `2.6.4`, adopted 2026-12-03, superseding the 0.100.0 / 0.62 split). On
+2026-12-20 every crate in that list was at its newest crates.io release, 0.101.0; update
+them only when `check-external-gates.py` reports something newer. Older `windows-sys` and
+`windows-link` copies stay in `Cargo.lock` through third-party crates (for example `socket2`
+and `chrono`); they are not ours to pin. A branch, tag, floating git dependency, or any other
+version is prohibited. Moving the pin means updating, in one reviewed change: the workspace/shell Cargo dependencies,
 `AppxManifest.xml` (if the Windows App Runtime floor moves), and
 `reactor-baselines/manifest.json` (`reactor_pin`) — the single source;
 `scripts/build-reactor-msix-probe.py` and `scripts/check-external-gates.py` read the pin
@@ -252,8 +255,9 @@ from the manifest and need no edit — plus the `EXPECTED_REACTOR_*` constants i
 **Type-system boundary (#213).** All first-party workspace crates are now consolidated onto
 the single `0.101.0` windows-rs type system (`windows`, `windows-core`, `windows-reactor`,
 and companion crates). `Cargo.lock` still carries `windows-core` 0.62 transitively via
-third-party dependencies (`process-wrap`, `iana-time-zone`), so `check-reactor-readiness.py`
-allowlists `{0.62, 0.101}` and fails on any other `windows-core` family in the lock. To keep
+a third-party dependency (`iana-time-zone`, through `chrono`; `process-wrap` 11.1 dropped it),
+so `check-reactor-readiness.py` allowlists `{0.62, 0.101}` and fails on any other
+`windows-core` family in the lock. To keep
 platform FFI isolated in `apps/wfdiag/src`, `windows_core` may appear only in
 `platform/focus.rs` and the generated `platform/winui_focus_bindings.rs`, and
 `windows::Win32` only under `platform/`. `check-reactor-readiness.py` (`types.boundary`)
@@ -464,8 +468,9 @@ Gotchas encoded in the clients — do not relearn these:
     `SubscriptionEvent::SignInRequired` / `SignInOffered` instead of a bare "set up a provider";
     installation still never signs in.
   * Claude speaks ACP over stdio to `npx -y @agentclientprotocol/claude-agent-acp` (pinned
-    adapter version; the `agent-client-protocol` crate is pinned at 1.x — 2.0 rewrites the
-    transport layer). Permission requests are rejected (Q&A only) and `CLAUDECODE` is
+    adapter version; the `agent-client-protocol` crate is a 5.x release whose version lives
+    only in the workspace `Cargo.toml` — a major bump changes the transport/handler layer and
+    needs a deliberate migration checked against the live adapter). Permission requests are rejected (Q&A only) and `CLAUDECODE` is
     scrubbed or the adapter refuses to start. `claude -p --output-format json --max-turns 2`
     is the fallback both when npx is missing and when ACP fails before any text streamed.
   * `bridge_workdir()` is async and *validated* by actually spawning `cmd.exe /d /c cd` in

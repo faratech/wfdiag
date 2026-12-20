@@ -110,8 +110,8 @@ approximating the source depth without a browser renderer.
 > and companion crates (Windows App Runtime `2.6.4`, provenance commit
 > `ac9f713f12ba61f08ad93636c7b5d602988b8320`). All first-party workspace crates
 > are now consolidated onto `0.101.0`; `windows-core` `0.62.2` remains in
-> `Cargo.lock` only transitively via third-party crates (`process-wrap`,
-> `iana-time-zone`). Historical notes from the `0.100.0` / `0.62` split follow.
+> `Cargo.lock` only transitively via a third-party crate (`iana-time-zone`;
+> `process-wrap` carried it until 11.1, updated 2026-12-20). Historical notes from the `0.100.0` / `0.62` split follow.
 
 > **2026-09-03 update:** crates.io publishes the real `0.100.0` for
 > `windows-reactor`, `windows-reactor-setup`, and `windows-core`; the
