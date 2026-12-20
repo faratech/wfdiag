@@ -25,6 +25,11 @@ pub mod fs_atomic;
 pub mod security;
 pub mod timestamp;
 
+// System folders from the OS, not the environment (see the module doc).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod system_dirs;
+
 // FFI-heavy module: `unsafe` stays scoped to it, the workspace denies
 // `unsafe_code` everywhere else.
 #[cfg(windows)]

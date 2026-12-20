@@ -2823,6 +2823,7 @@ dependencies = [
  "tokio-util",
  "wfdiag-native-ai-provider",
  "wfdiag-native-chatgpt",
+ "wfdiag-native-core",
  "wfdiag-native-settings",
  "windows",
 ]
@@ -2839,6 +2840,7 @@ dependencies = [
  "tokio-util",
  "url",
  "wfdiag-native-chatgpt",
+ "wfdiag-native-core",
  "wfdiag-native-settings",
 ]
 

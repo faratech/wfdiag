@@ -26,5 +26,9 @@ dirs = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+# The Windows folder comes from the OS, not the environment.
+wfdiag-native-core = { workspace = true }
+
 [lints]
 workspace = true

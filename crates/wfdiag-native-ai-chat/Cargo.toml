@@ -26,6 +26,8 @@ wfdiag-native-ai-provider = { workspace = true }
 wfdiag-native-settings = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+# The Windows folder comes from the OS, not the environment.
+wfdiag-native-core = { workspace = true }
 windows = { workspace = true, features = ["Win32_System_Threading"] }
 
 [dev-dependencies]

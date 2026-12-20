@@ -1559,8 +1559,7 @@ impl NativeDiagnostics {
         const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
         const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
-        let system_root = std::env::var_os("SystemRoot")
-            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let system_root = wfdiag_native_core::security::windows_root();
         let drive_root: PathBuf = system_root
             .ancestors()
             .last()
