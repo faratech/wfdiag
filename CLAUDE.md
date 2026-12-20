@@ -240,10 +240,11 @@ are **single-sourced** from `reactor-baselines/manifest.json` → `reactor_pin` 
 `windows-reactor`, and `windows-reactor-setup` are consumed from the **official crates.io
 0.101.0 release** (provenance commit `ac9f713f12ba61f08ad93636c7b5d602988b8320`, Windows
 App Runtime `2.6.4`, adopted 2026-12-03, superseding the 0.100.0 / 0.62 split). On
-2026-12-20 every crate in that list, `windows-sys` and `windows-numerics` were at their newest
-crates.io release, 0.101.0; update them only when `check-external-gates.py` reports
-something newer. A branch, tag, floating git dependency, or any other version is prohibited. Moving the pin
-means updating, in one reviewed change: the workspace/shell Cargo dependencies,
+2026-12-20 every crate in that list was at its newest crates.io release, 0.101.0; update
+them only when `check-external-gates.py` reports something newer. Older `windows-sys` and
+`windows-link` copies stay in `Cargo.lock` through third-party crates (for example `socket2`
+and `chrono`); they are not ours to pin. A branch, tag, floating git dependency, or any other
+version is prohibited. Moving the pin means updating, in one reviewed change: the workspace/shell Cargo dependencies,
 `AppxManifest.xml` (if the Windows App Runtime floor moves), and
 `reactor-baselines/manifest.json` (`reactor_pin`) — the single source;
 `scripts/build-reactor-msix-probe.py` and `scripts/check-external-gates.py` read the pin
