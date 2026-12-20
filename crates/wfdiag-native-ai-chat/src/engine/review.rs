@@ -4,16 +4,17 @@
 //! in full when the answer clearly contradicts the review. This is a narrow
 //! English-language quality check, not an action authorization mechanism.
 
-/// Words that put a letter and a colon in front of a list item ("Option A:"),
-/// which is a label, not a drive.
+/// Words that put a letter and a colon in front of a list item ("Option A:").
+/// Only words that name a list entry belong here: a word like "path" or "fix"
+/// can sit in front of a real drive ("the path C:\\Windows", "Fix C: first").
 const LABEL_WORDS: &[&str] = &[
-    "option", "choice", "step", "plan", "method", "approach", "case", "scenario", "solution",
-    "reason", "part", "point", "item", "tip", "fix", "idea", "path", "example", "section", "phase",
-    "stage", "question", "answer",
+    "option", "choice", "step", "plan", "method", "approach", "scenario", "solution", "idea",
+    "tip", "phase", "stage", "question", "answer",
 ];
 
 /// A lone letter and a colon ("C:", "(D:\\)"), other than a list label such
-/// as "Option A:" or a "Q:" / "A:" at the start of a line.
+/// as "Option A:" or a "Q:" / "A:" opening a line or a list item. A colon
+/// followed by a path separator is a drive whatever comes before it.
 fn mentions_drive_letter(reply: &str) -> bool {
     reply.match_indices(':').any(|(i, _)| {
         let head = &reply[..i];
@@ -24,8 +25,16 @@ fn mentions_drive_letter(reply: &str) -> bool {
         if before.next().is_some_and(char::is_alphanumeric) {
             return false;
         }
+        if reply[i + 1..].starts_with(['\\', '/']) {
+            return true;
+        }
         let words_before = head[..head.len() - 1].trim_end_matches([' ', '\t']);
-        let line_start = words_before.is_empty() || words_before.ends_with('\n');
+        // Markdown bullets, numbering and quote marks do not move a label off
+        // the start of its line.
+        let line = words_before.rsplit('\n').next().unwrap_or("");
+        let line_start = line
+            .chars()
+            .all(|c| c.is_whitespace() || c.is_ascii_digit() || "-*>#•.)".contains(c));
         if line_start && matches!(letter.to_ascii_uppercase(), 'A' | 'Q') {
             return false;
         }
@@ -110,6 +119,10 @@ mod tests {
             "You can safely DELETE those files.",
             "Check C: before proceeding.",
             "Open the drive (D:\\).",
+            "Free space on the path C:\\Users\\you.",
+            "Fix C: first, then restart.",
+            "In this case C: is full.",
+            "Example C: shows the problem.",
             "Try closing it to see if that helps.",
             "This proves the cause of the problem.",
             "This confirms the processor is the bottleneck.",
@@ -127,6 +140,8 @@ mod tests {
             "Option A: compare the readings in Live Monitor.",
             "Step B: record the slowdown, then Option C: ask for help.",
             "Q: What changed?\nA: Nothing in the scan.",
+            "- Q: Did the scan finish?\n- A: Yes.",
+            "1. A: Nothing changed.",
         ] {
             assert!(!needs_assessment(approved, useful), "{useful}");
         }

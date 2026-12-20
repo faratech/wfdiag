@@ -727,7 +727,9 @@ fn build_windows_update_query(label: &str, value: &Value) -> Option<GroundingQue
     ];
     // `Description` is the update's classification ("Security Update"). It is
     // not in `SAFE_QUERY_FIELDS` because it can hold free text, so only the
-    // closed set of classifications Windows reports may leave the machine.
+    // closed set of classifications Windows reports may leave the machine. A
+    // localized value ("Sicherheitsupdate") is dropped on purpose: the KB ids
+    // still find the article, and an unknown string is never sent.
     if let Some(description) =
         sanitized_string_field(value, "Description").filter(|text| is_known_update_kind(text))
     {
