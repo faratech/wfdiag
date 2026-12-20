@@ -93,7 +93,7 @@ impl AiScreen {
         }
         let ticket = review.ticket;
         let sharing = if ready {
-            let label = "Don’t ask again for this service";
+            let label = "Don’t ask again for this service at this address";
             StackPanel::new().spacing(3.).children((
                 CheckBox::new()
                     .content(TextBlock::new().text(label).text_wrapping(TextWrapping::Wrap))

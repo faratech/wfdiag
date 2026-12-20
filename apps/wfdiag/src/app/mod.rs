@@ -627,14 +627,24 @@ impl Component for WfdiagShell {
                 None
             },
         );
-        let usable_width = self.shell.window_size.width / preferences.text_scale;
-        // The assistant panel docks beside the page while it is open.
-        let assistant_width = if self.shell.assistant_open && self.shell.settings.ai_enabled {
+        // The assistant panel docks beside the page while it is open (it
+        // shows its own setup or "turned off" state). Below 900 px the page
+        // would be too narrow beside it, so the panel takes the content area.
+        let assistant_takes_over = self.shell.assistant_open && self.shell.window_size.width < 900.;
+        let assistant_width = if self.shell.assistant_open && !assistant_takes_over {
             crate::app::consts::ASSISTANT_PANEL_WIDTH
                 .min((self.shell.window_size.width / 2.).max(320.))
         } else {
             0.
         };
+        // Layout breakpoints follow the width the page actually gets.
+        let usable_width = (self.shell.window_size.width
+            - if assistant_width > 0. {
+                assistant_width + 8.
+            } else {
+                0.
+            })
+            / preferences.text_scale;
         let narrow = shell_uses_narrow_layout(usable_width);
         let diagnostics_compact = diagnostics_uses_compact_layout(usable_width);
         let rail_forced_collapsed = navigation_rail_forced_collapsed(usable_width);
@@ -937,10 +947,20 @@ impl Component for WfdiagShell {
         });
         self.navigator
             .restore_focus(context, &self.palette.button_reference);
-        let assistant_panel: View = if assistant_width > 0. {
+        let assistant_panel: View = if self.shell.assistant_open {
+            let panel_width = if assistant_takes_over {
+                env.page_width
+            } else {
+                assistant_width
+            };
+            // The panel's own title row comes off the height its workspace
+            // is sized from; the body also scrolls on short windows.
+            let mut panel_size = env.window_size;
+            panel_size.height = (panel_size.height - 52.).max(0.);
             let panel_env = ShellEnv {
-                page_width: assistant_width,
+                page_width: panel_width,
                 narrow: true,
+                window_size: panel_size,
                 ..env
             };
             Border::new()
@@ -955,17 +975,32 @@ impl Component for WfdiagShell {
                     Grid::new()
                         .rows([GridLength::Auto, GridLength::Star(1.)])
                         .children((
-                            crate::widgets::buttons::Toned::tone(
-                                Button::new(),
-                                palette,
-                                crate::widgets::buttons::Tone::Ghost,
-                            )
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .automation_name("Close the assistant")
-                            .on_click(context.message(Message::Shell(ShellMsg::CloseAssistant)))
-                            .content("Close"),
-                            Border::new()
+                            Grid::new()
+                                .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                                .columns([GridLength::Star(1.0), GridLength::Auto])
+                                .children((
+                                    TextBlock::new()
+                                        .text("Assistant")
+                                        .font_size(crate::widgets::typography::SECTION)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .vertical_alignment(VerticalAlignment::Center)
+                                        .automation_heading_level(AutomationHeadingLevel::Level2),
+                                    crate::widgets::buttons::Toned::tone(
+                                        Button::new(),
+                                        palette,
+                                        crate::widgets::buttons::Tone::Ghost,
+                                    )
+                                    .grid_column(1)
+                                    .automation_name("Close the assistant")
+                                    .on_click(
+                                        context.message(Message::Shell(ShellMsg::CloseAssistant)),
+                                    )
+                                    .content("Close"),
+                                )),
+                            ScrollViewer::new()
                                 .grid_row(1)
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                                 .content(self.ai.view(&panel_env, context)),
                         )),
                 )
@@ -981,11 +1016,28 @@ impl Component for WfdiagShell {
                 } else {
                     crate::app::consts::NAV_RAIL_COLLAPSED_WIDTH
                 }),
-                GridLength::Star(1.0),
-                GridLength::Pixel(assistant_width),
+                if assistant_takes_over {
+                    GridLength::Pixel(0.0)
+                } else {
+                    GridLength::Star(1.0)
+                },
+                if assistant_takes_over {
+                    GridLength::Star(1.0)
+                } else {
+                    GridLength::Pixel(assistant_width)
+                },
             ])
             .rows([GridLength::Star(1.0), GridLength::Auto])
-            .children((navigation_rail, content_panel, assistant_panel, status_bar));
+            .children((
+                navigation_rail,
+                if assistant_takes_over {
+                    Border::new().grid_column(1)
+                } else {
+                    content_panel
+                },
+                assistant_panel,
+                status_bar,
+            ));
 
         let (settings, subscription_install_dialog) = self.settings.view(
             &env,

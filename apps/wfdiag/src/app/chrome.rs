@@ -209,14 +209,9 @@ impl WfdiagShell {
                     None
                 },
                 Some(format!("Ctrl+{}", page.shortcut())),
-                if page == Page::Ai && self.shell.assistant_open {
-                    // The rail item toggles the panel.
-                    vc.message(Message::Shell(ShellMsg::CloseAssistant))
-                } else {
-                    vc.message(Message::Shell(ShellMsg::Navigate(Some(
-                        page.tag().to_string(),
-                    ))))
-                },
+                vc.message(Message::Shell(ShellMsg::Navigate(Some(
+                    page.tag().to_string(),
+                )))),
                 true,
                 (current == page).then_some(&self.navigator.rail),
             )

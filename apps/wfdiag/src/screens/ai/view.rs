@@ -213,6 +213,7 @@ impl AiScreen {
                     AiMsg::ChatInputChanged(value.to_string())
                 })
             }),
+            vc.callback(|focused: bool| Message::Ai(AiMsg::ComposerFocus(focused))),
             vc.callback(|value| Message::Ai(AiMsg::UsePrompt(value))),
             vc.message(Message::Ai(AiMsg::SendChat)),
             vc.message(Message::Ai(AiMsg::NewConversation)),
@@ -377,6 +378,7 @@ pub(crate) fn ai_page(
     assistant_mode: Callback<()>,
     report_mode: Callback<()>,
     input_changed: Callback<std::rc::Rc<str>>,
+    composer_focus: Callback<bool>,
     use_prompt: Callback<String>,
     send: Callback<()>,
     new_conversation: Callback<()>,
@@ -496,6 +498,7 @@ pub(crate) fn ai_page(
             cloud_fallback_consent,
             prompt_buttons,
             input_changed,
+            composer_focus,
             deterministic_visual,
             ai_enabled,
             provider_loading,
@@ -605,7 +608,24 @@ pub(crate) fn ai_page(
     StackPanel::new()
         .spacing(0.0)
         .children((
-            page_header_with(palette, Page::Ai, mode_switch, header_actions),
+            if narrow {
+                // In the panel: the panel's own title row names it, so the
+                // modes and actions get the full width.
+                Grid::new()
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        Border::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .content(mode_switch),
+                        Border::new().grid_column(1).content(header_actions),
+                    ))
+                    .into()
+            } else {
+                page_header_with(palette, Page::Ai, mode_switch, header_actions)
+            },
             Grid::new()
                 .height(workspace_height)
                 .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -1523,6 +1543,7 @@ pub(crate) fn ai_assistant_workspace(
     cloud_fallback_consent: Option<&CloudFallbackConsent>,
     prompt_buttons: Vec<(View, f64)>,
     input_changed: Callback<std::rc::Rc<str>>,
+    composer_focus: Callback<bool>,
     deterministic_visual: bool,
     ai_enabled: bool,
     provider_loading: bool,
@@ -2198,6 +2219,16 @@ pub(crate) fn ai_assistant_workspace(
     let composer = reading_column(
         StackPanel::new().spacing(6.0).children((
             Border::new()
+                // Focus events bubble: the keyboard hook claims Enter only
+                // while focus is inside the composer, never in another box.
+                .on_got_focus({
+                    let focus = composer_focus.clone();
+                    move |_| focus.call(true)
+                })
+                .on_lost_focus({
+                    let focus = composer_focus.clone();
+                    move |_| focus.call(false)
+                })
                 .background(palette.subtle_hover)
                 .border_brush(palette.border_strong)
                 .border_thickness(1.0)

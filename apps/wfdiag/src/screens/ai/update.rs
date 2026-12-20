@@ -25,6 +25,7 @@ const MAX_CHAT_DISPLAY_MESSAGES: usize = 200;
 impl AiScreen {
     pub(crate) fn update(&mut self, message: AiMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            AiMsg::ComposerFocus(focused) => self.composer_focused = focused,
             AiMsg::OpenAssistantSetup => {
                 if self.review.take().is_some() {
                     let _ = cx.dispatch(AppCommand::ReviewAiRequest { accepted: false });

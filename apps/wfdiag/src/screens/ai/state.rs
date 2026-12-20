@@ -30,6 +30,8 @@ pub(crate) struct AiScreen {
     // ---- assistant --------------------------------------------------------
     pub(crate) chat_input: String,
     pub(crate) composer_reference: ElementRef<TextBox>,
+    /// Focus is inside the composer; only then does Enter send.
+    pub(crate) composer_focused: bool,
     pub(crate) transcript_reference: ElementRef<ScrollView>,
     pub(crate) pinned_to_bottom: bool,
     /// `pinned_to_bottom` as the transcript's scroll observer last saw it,
@@ -96,6 +98,7 @@ impl Default for AiScreen {
             mode: AiMode::default(),
             chat_input: String::new(),
             composer_reference: ElementRef::new(),
+            composer_focused: false,
             transcript_reference: ElementRef::new(),
             pinned_to_bottom: true,
             pinned_seen: std::rc::Rc::new(std::cell::Cell::new(true)),
@@ -145,6 +148,8 @@ impl AiScreen {
 /// Everything the AI page can ask for.
 #[derive(Clone)]
 pub(crate) enum AiMsg {
+    /// Focus entered (true) or left (false) the chat composer.
+    ComposerFocus(bool),
     OpenAssistantSetup,
     CaseHelp(bool),
     ReviewRequest(wfdiag_app::snapshot_ai::ReviewTicket, bool),

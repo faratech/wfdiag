@@ -396,11 +396,12 @@ impl WfdiagShell {
     }
 
     /// Tell the keyboard hook whether a bare Enter belongs to the chat
-    /// composer: only on the Assistant page with no blocking overlay, so no
-    /// other editable in the app can lose its Enter key.
+    /// composer: only while focus is inside it, with the panel open and no
+    /// blocking overlay, so no other editable in the app loses its Enter.
     pub(crate) fn sync_composer_send_arming(&self) {
         window::set_composer_send_armed(
             self.shell.assistant_open
+                && self.ai.composer_focused
                 && self.ai.mode == AiMode::Assistant
                 && (self.ai.workflow.is_none() || self.ai.plan_tucked)
                 && !self.blocking_overlay_open(),
