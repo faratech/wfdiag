@@ -33,12 +33,10 @@ impl Page {
     ];
 
     /// Destinations shown in the main rail.
-    pub const PRIMARY: [Self; 4] = [
-        Self::Diagnostics,
-        Self::Monitor,
-        Self::Processes,
-        Self::History,
-    ];
+    /// The sidebar: PC health, Performance and History. Processes is the
+    /// Performance page's "All apps and processes" tab, Findings is part of
+    /// PC health and the assistant is a panel, so all six keep a shortcut.
+    pub const PRIMARY: [Self; 3] = [Self::Diagnostics, Self::Monitor, Self::History];
 
     /// Numeric shortcut from the original six-page shell.
     #[must_use]
@@ -55,6 +53,7 @@ impl Page {
     pub const fn section(self) -> Self {
         match self {
             Self::Issues => Self::Diagnostics,
+            Self::Processes => Self::Monitor,
             other => other,
         }
     }
@@ -77,8 +76,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::Diagnostics => "PC health",
-            Self::Monitor => "Live Monitor",
-            Self::Processes => "Processes",
+            Self::Monitor | Self::Processes => "Performance",
             Self::Ai => "Ask AI",
             Self::Issues => "Findings",
             Self::History => "History",
@@ -96,8 +94,8 @@ impl Page {
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::Diagnostics => "Check this PC for common problems",
-            Self::Monitor => "Real-time CPU, memory, storage, network, GPU and NPU",
-            Self::Processes => "Running processes with live resource usage",
+            Self::Monitor => "What your PC is doing right now",
+            Self::Processes => "The apps and processes behind it",
             Self::Ai => "Ask about this PC or turn the latest scan into a report",
             Self::Issues => "Results of the latest assessment",
             Self::History => "Saved scans and troubleshooting sessions",
@@ -110,6 +108,8 @@ impl Page {
         let tag = match tag {
             "pc-health" | "home" => "diagnostics",
             "findings" => "issues",
+            "performance" => "monitor",
+            "apps" => "processes",
             "assistant" => "ai",
             name => name,
         };
@@ -120,6 +120,45 @@ impl Page {
     #[must_use]
     pub const fn consumes_live_telemetry(self) -> bool {
         matches!(self, Self::Monitor | Self::Processes)
+    }
+}
+
+/// The three tabs of the Performance page. Each is reached by navigation:
+/// Overview is the monitor graphs, Apps is the process list, Network is the
+/// monitor's connections panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerformanceTab {
+    /// Live use of each resource.
+    Overview,
+    /// The apps and processes behind it.
+    Apps,
+    /// Network connections.
+    Network,
+}
+
+impl PerformanceTab {
+    /// Display order.
+    pub const ALL: [Self; 3] = [Self::Overview, Self::Apps, Self::Network];
+
+    /// The tab label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Apps => "All apps and processes",
+            Self::Network => "Network connections",
+        }
+    }
+
+    /// The tab showing for a page and its open panel, if any.
+    #[must_use]
+    pub fn current(page: Page, panel: Option<Panel>) -> Option<Self> {
+        match (page, panel) {
+            (Page::Monitor, Some(Panel::Connections)) => Some(Self::Network),
+            (Page::Monitor, _) => Some(Self::Overview),
+            (Page::Processes, _) => Some(Self::Apps),
+            _ => None,
+        }
     }
 }
 
@@ -577,12 +616,22 @@ mod tests {
     use wfdiag_native_issues::guidance::{GUIDES, Symptom, SymptomQuery};
 
     #[test]
-    fn four_main_entries_keep_every_shortcut_and_older_route() {
+    fn three_main_entries_keep_every_shortcut_and_older_route() {
         assert_eq!(
             Page::PRIMARY.map(Page::tag),
-            ["diagnostics", "monitor", "processes", "history"]
+            ["diagnostics", "monitor", "history"]
         );
-        assert_eq!(Page::PRIMARY.map(Page::shortcut), [1, 2, 3, 6]);
+        assert_eq!(Page::PRIMARY.map(Page::shortcut), [1, 2, 6]);
+        assert_eq!(Page::Processes.section(), Page::Monitor);
+        assert_eq!(Page::from_tag("performance"), Some(Page::Monitor));
+        assert_eq!(
+            PerformanceTab::current(Page::Processes, None),
+            Some(PerformanceTab::Apps)
+        );
+        assert_eq!(
+            PerformanceTab::current(Page::Monitor, Some(Panel::Connections)),
+            Some(PerformanceTab::Network)
+        );
         for (i, tag) in [
             "diagnostics",
             "monitor",

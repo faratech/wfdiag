@@ -869,10 +869,10 @@ function Invoke-CommandPaletteRegression {
         Wait-UiaElementAbsent -Root $Root -Deadline (Get-Date).AddSeconds(6) `
             -Name "Search tools" -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
         $monitorHeading = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-            -Name "Live Monitor" -ControlType ([Windows.Automation.ControlType]::Text)
+            -Name "Performance" -ControlType ([Windows.Automation.ControlType]::Text)
         $evidence.commandPalette.rapidDownEnter = [ordered]@{
             passed = $true
-            expectedDestination = "Live Monitor"
+            expectedDestination = "Performance"
             observedHeading = $monitorHeading.record
         }
     }
@@ -1117,7 +1117,7 @@ function Invoke-NetworkConnectionsRegression {
     )
 
     $monitorNav = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-        -Name "Live Monitor" -ControlType ([Windows.Automation.ControlType]::Button)
+        -Name "Performance" -ControlType ([Windows.Automation.ControlType]::Button)
     Invoke-UiaButtonElement -Element $monitorNav.element
     # The live table must be visible without selecting the Network graph.
     $open = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(10) `

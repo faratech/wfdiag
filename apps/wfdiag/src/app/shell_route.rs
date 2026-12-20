@@ -52,6 +52,21 @@ impl WfdiagShell {
                 }
             }
             ShellMsg::Navigate(None) => {}
+            ShellMsg::Performance(tab) => {
+                use wfdiag_app::domain::navigation::{Panel, PerformanceTab};
+                match tab {
+                    PerformanceTab::Overview => {
+                        self.navigate_to_page(Page::Monitor, context);
+                        self.navigator.panel = None;
+                    }
+                    PerformanceTab::Apps => self.navigate_to_page(Page::Processes, context),
+                    PerformanceTab::Network => {
+                        self.navigate_to_page(Page::Monitor, context);
+                        self.navigator.panel = Some(Panel::Connections);
+                        self.navigator.arrival = self.navigator.arrival.wrapping_add(1);
+                    }
+                }
+            }
             ShellMsg::TogglePane => self.toggle_navigation_rail(),
             ShellMsg::Refresh => self.refresh_current_page(context),
             ShellMsg::RestartAsAdmin => self.request_admin_relaunch(),

@@ -685,8 +685,8 @@ try {
     $null = Find-RoadmapButton "Enable pressure alerts"
     $report.features += "Opt-in and opt-out pressure alerts"
     Invoke-RoadmapButton "Back to PC health"
-    Invoke-RoadmapButton "Live Monitor"
-    Invoke-ReactorMenuChoice $root "Internet dropout"
+    Invoke-RoadmapButton "Performance"
+    Invoke-ReactorMenuChoice $root "The internet keeps dropping"
     Invoke-RoadmapButton "Review repeated tests"
     $disclosure = Wait-RoadmapText "For this recording only"
     if ($disclosure.Current.Name -notmatch '12 rounds.*1\.1\.1\.1:443.*8\.8\.8\.8:443.*www\.msftconnecttest\.com') {

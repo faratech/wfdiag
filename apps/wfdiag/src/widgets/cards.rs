@@ -947,7 +947,7 @@ pub(crate) fn telemetry(
         env.navigator
             .disclosure(
                 wfdiag_app::domain::navigation::Panel::Graphs,
-                "Graph tools",
+                "More graph options",
                 vc,
             )
             .content(flow_rows(extra, width - 72., 7., HorizontalAlignment::Left))

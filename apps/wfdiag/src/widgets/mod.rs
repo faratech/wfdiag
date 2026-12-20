@@ -12,4 +12,5 @@ pub(crate) mod markdown_render;
 pub(crate) mod palette_colors;
 pub(crate) mod receipt;
 pub(crate) mod table;
+pub(crate) mod tabs;
 pub(crate) mod typography;
