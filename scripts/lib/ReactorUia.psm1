@@ -634,6 +634,105 @@ public static class WfClickNative {
     [WfClickNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)  # LEFTUP
 }
 
+<#
+.SYNOPSIS
+Bring the validation window to the foreground and wait until Windows
+reports it there. Live process data only refreshes while the window is in
+front, and a hosted runner does not always hand focus to a new window.
+Same method as the About parity suite: attach to the current foreground
+thread and raise only the owned window. No keyboard or mouse input is sent.
+On a runner (GITHUB_ACTIONS=true) a refusal stops the suite with a clear
+message; on a developer's PC it is a warning, since Windows may rightly
+keep the window in use in front. The GitHub windows-11-arm runner refuses
+every method, a simulated key press included (2026-12-20).
+#>
+function Set-ReactorForeground {
+    param(
+        [Parameter(Mandatory = $true)][Diagnostics.Process]$Process,
+        # Longer than the step waits that follow, so a slow hand-off of focus
+        # on a busy runner is not mistaken for a refusal.
+        [int]$Seconds = 30
+    )
+
+    if (-not ("WfReactorFocus" -as [type])) {
+        Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class WfReactorFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool AttachThreadInput(uint source, uint target, [MarshalAs(UnmanagedType.Bool)] bool attach);
+    // Any window of the owned process counts: MainWindowHandle is only
+    // .NET's guess, and an owned popup can hold the foreground.
+    public static bool InFront(uint processId) {
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero) { return false; }
+        uint owner;
+        GetWindowThreadProcessId(foreground, out owner);
+        return owner == processId;
+    }
+    public static bool Raise(IntPtr hwnd) {
+        if (hwnd == IntPtr.Zero) { return false; }
+        uint ignored;
+        uint self = GetCurrentThreadId();
+        uint target = GetWindowThreadProcessId(hwnd, out ignored);
+        IntPtr foreground = GetForegroundWindow();
+        uint current = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignored);
+        bool attachedTarget = false, attachedCurrent = false;
+        try {
+            if (target != 0 && target != self) { attachedTarget = AttachThreadInput(self, target, true); }
+            if (current != 0 && current != self && current != target) { attachedCurrent = AttachThreadInput(self, current, true); }
+            // Restore only a minimized window; keep the size the suite chose.
+            if (IsIconic(hwnd)) { ShowWindow(hwnd, 9); }
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            return true;
+        } finally {
+            if (attachedCurrent) { AttachThreadInput(self, current, false); }
+            if (attachedTarget) { AttachThreadInput(self, target, false); }
+        }
+    }
+}
+'@
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $hosted = $env:GITHUB_ACTIONS -eq 'true'
+    $owner = [uint32]$Process.Id
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            throw "PID $($Process.Id) exited before it could be brought to the front."
+        }
+        if ([WfReactorFocus]::InFront($owner)) {
+            return
+        }
+        $hwnd = $Process.MainWindowHandle
+        [void]$shell.AppActivate([int]$Process.Id)
+        [void][WfReactorFocus]::Raise($hwnd)
+        # Activation can land a moment after the call returns.
+        Start-Sleep -Milliseconds 200
+        if ([WfReactorFocus]::InFront($owner)) {
+            return
+        }
+    } while ((Get-Date) -lt $deadline)
+    # Say only whether another window holds the foreground: no other
+    # process names go into the evidence.
+    $other = if ([WfReactorFocus]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'no window is' } else { 'another window is' }
+    $message = "The validation window (PID $($Process.Id)) could not be brought to the front; $other in front."
+    if ($hosted) {
+        throw $message
+    }
+    # On a developer's PC Windows may rightly keep the window you are using
+    # in front. Carry on as before; steps that need focus report it.
+    Write-Warning $message
+}
+
 function Find-UiaElementsByNamePrefix {
     param(
         [Parameter(Mandatory = $true)]$Root,
@@ -834,5 +933,6 @@ Export-ModuleMember -Function @(
     "New-CombinedImage",
     "Send-WheelScroll",
     "Invoke-UiaElementByMouseClick",
+    "Set-ReactorForeground",
     "Find-UiaElementsByNamePrefix"
 )

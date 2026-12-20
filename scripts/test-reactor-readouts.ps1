@@ -24,8 +24,39 @@ $cases = if ($Scenario -eq 'all') { 'clear','low','timeout','risk','denied','unc
 if ($CheckMeterColors -and 'clear' -notin $cases) { throw 'Meter colors require the clear scenario.' }
 if ($MeasureCursor -and 'replay' -notin $cases) { throw 'Cursor timing requires the replay scenario.' }
 
+# When a step cannot find its control, keep the window's own fixed status
+# texts with the evidence, so a runner-only failure can be read afterwards
+# (for example "0 of 0 processes, Waiting for process data"). Only those
+# fixed texts and counts are kept: never a row, a filter, an owner or
+# another app's name, and no screenshot.
+function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
+    try {
+        $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
+        $dot = "  $([char]0x00B7)  "
+        $ellipsis = [regex]::Escape([string][char]0x2026)
+        $fixed = "^(Reading running processes$ellipsis|Waiting for (process data|a fresh process capture\.|another sample|the first native telemetry sample$ellipsis)|Monitoring paused while the window is inactive\.|Live monitoring (paused|resumed)( while the window is inactive| and refreshed)?|Live monitoring is paused or unavailable\.|Process inventory unavailable\.)"
+        $names = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
+            Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix -AllowOffscreen | ForEach-Object { $_.record.name }
+        })
+        $lines = @($names | ForEach-Object {
+            if ($_ -match '^\d+ of \d+ processes') {
+                # Count and sampling state only; later parts can name an owner.
+                ($_ -split [regex]::Escape($dot))[0..1] -join $dot
+            } elseif ($_ -match $fixed) {
+                $Matches[0]
+            }
+        } | Select-Object -Unique)
+        [IO.File]::WriteAllLines((Join-Path $Folder "missing-$safe.txt"), [string[]]$lines)
+    } catch { }
+}
+
 function Invoke-ReadoutButton([string]$Name, [int]$Seconds = 15) {
-    $control = Wait-UniqueUiaButton -Root $root -Name $Name -AllowOffscreen -Deadline (Get-Date).AddSeconds($Seconds)
+    try {
+        $control = Wait-UniqueUiaButton -Root $root -Name $Name -AllowOffscreen -Deadline (Get-Date).AddSeconds($Seconds)
+    } catch {
+        Save-MissingControlEvidence $dir $Name
+        throw
+    }
     Invoke-UiaButtonElement -Element $control.element
     Start-Sleep -Milliseconds 350
 }
@@ -186,8 +217,7 @@ foreach ($case in $cases) {
         if ($case -eq 'live') {
             # The native demand policy suspends graphs in an inactive window.
             # Focus the owned instance. Never send input to the desktop.
-            $activate = New-Object -ComObject WScript.Shell
-            [void]$activate.AppActivate([int]$session.process.Id)
+            Set-ReactorForeground -Process $session.process
             # Any control of the owned window will do; the first-run home
             # always offers this one.
             $anchor = Wait-UniqueUiaButton -Root $root -Name 'Check my PC' -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
@@ -238,6 +268,8 @@ foreach ($case in $cases) {
         } elseif ($case -eq 'local') {
             # Select the owned validation process. Never open its path,
             # send keyboard input, or record other process names in evidence.
+            # The process list only reads while the window is in front.
+            Set-ReactorForeground -Process $session.process
             Invoke-ReadoutButton 'Performance'
             Invoke-ReadoutButton 'All apps and processes'
             $fileName = [IO.Path]::GetFileName($target.Executable)

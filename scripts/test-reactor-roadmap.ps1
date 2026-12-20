@@ -52,8 +52,39 @@ $report = [ordered]@{
 }
 $session = $null
 
+# When a step cannot find its control, keep the window's own fixed status
+# texts with the evidence, so a runner-only failure can be read afterwards
+# (for example "0 of 0 processes, Waiting for process data"). Only those
+# fixed texts and counts are kept: never a row, a filter, an owner or
+# another app's name, and no screenshot.
+function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
+    try {
+        $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
+        $dot = "  $([char]0x00B7)  "
+        $ellipsis = [regex]::Escape([string][char]0x2026)
+        $fixed = "^(Reading running processes$ellipsis|Waiting for (process data|a fresh process capture\.|another sample|the first native telemetry sample$ellipsis)|Monitoring paused while the window is inactive\.|Live monitoring (paused|resumed)( while the window is inactive| and refreshed)?|Live monitoring is paused or unavailable\.|Process inventory unavailable\.)"
+        $names = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
+            Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix -AllowOffscreen | ForEach-Object { $_.record.name }
+        })
+        $lines = @($names | ForEach-Object {
+            if ($_ -match '^\d+ of \d+ processes') {
+                # Count and sampling state only; later parts can name an owner.
+                ($_ -split [regex]::Escape($dot))[0..1] -join $dot
+            } elseif ($_ -match $fixed) {
+                $Matches[0]
+            }
+        } | Select-Object -Unique)
+        [IO.File]::WriteAllLines((Join-Path $Folder "missing-$safe.txt"), [string[]]$lines)
+    } catch { }
+}
+
 function Find-RoadmapButton([string]$Label, [int]$Seconds = 15) {
-    $found = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds($Seconds) -Name $Label -AllowOffscreen
+    try {
+        $found = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds($Seconds) -Name $Label -AllowOffscreen
+    } catch {
+        Save-MissingControlEvidence $directory $Label
+        throw
+    }
     return $found.element
 }
 function Invoke-RoadmapButton([string]$Label, [int]$Seconds = 15) {
@@ -374,10 +405,8 @@ function Test-IsolatedChecklists {
         # save a process listing or another application's identity.
         Invoke-RoadmapButton "Troubleshoot this app"
         $null = Find-RoadmapButton "Collect Windows application events"
-        # The process list only reads while the window is in front. Bring
-        # the owned window forward; never send input to the desktop.
-        $activate = New-Object -ComObject WScript.Shell
-        [void]$activate.AppActivate([int]$session.process.Id)
+        # The process list only reads while the window is in front.
+        Set-ReactorForeground -Process $session.process
         Invoke-RoadmapButton "Choose a running app in Processes"
         $image = [IO.Path]::GetFileName($target.Executable)
         $null = Set-UiaTextValue -Root $root -AutomationName "Filter processes" -Value $image -Deadline (Get-Date).AddSeconds(20)
