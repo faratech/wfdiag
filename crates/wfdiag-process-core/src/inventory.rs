@@ -59,9 +59,15 @@ impl State {
             Self::Unknown => "Unknown",
         }
     }
-    /// Running or ready beats a page wait. Suspension requires every thread.
+    /// Running or ready beats a page wait. Suspension requires every live
+    /// thread. Windows also lists threads that have ended but are still
+    /// referenced (state 4) and threads not yet started (state 0); neither says
+    /// anything about suspension, so a suspended process with one of them
+    /// still reads as suspended.
     pub fn threads(expected: u32, observations: impl IntoIterator<Item = (u32, u32)>) -> Self {
         let mut count = 0_u32;
+        let mut live = 0_u32;
+        let mut terminated = 0_u32;
         let mut runnable = false;
         let mut paging = false;
         let mut suspended = true;
@@ -70,13 +76,22 @@ impl State {
             count = count.saturating_add(1);
             runnable |= matches!(state, 1..=3 | 7);
             paging |= state == 5 && matches!(reason, 2 | 9);
-            suspended &= state == 5 && matches!(reason, 5 | 12);
+            match state {
+                4 => terminated = terminated.saturating_add(1),
+                0 => {}
+                _ => {
+                    live = live.saturating_add(1);
+                    suspended &= state == 5 && matches!(reason, 5 | 12);
+                }
+            }
             supported &= state <= 9;
         }
         if count != expected || !supported {
             Self::Unknown
-        } else if count == 0 {
+        } else if count == 0 || terminated == count {
             Self::Exiting
+        } else if live == 0 {
+            Self::Unknown
         } else if runnable {
             Self::Running
         } else if suspended {

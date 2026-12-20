@@ -215,6 +215,16 @@ impl Workspace {
         })
     }
 }
+/// Whether a lifetime the app suspended still needs the exit review. Only a
+/// lifetime that is gone, or one that visibly runs again, leaves the list.
+/// One reading that is not "Suspended" can come from a suspend that has not
+/// settled, and leaving an app frozen when this app exits cannot be undone. A
+/// verified Resume, Close or Force end removes it through `track`.
+#[must_use]
+pub(crate) const fn still_suspended(state: Option<core::State>) -> bool {
+    !matches!(state, None | Some(core::State::Running))
+}
+
 /// Compatibility projection for the existing evidence summary.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
@@ -242,5 +252,25 @@ pub fn legacy_row(r: &core::Row) -> ProcessRow {
         priority: p.priority,
         io_read_bytes: p.read,
         io_write_bytes: p.written,
+    }
+}
+
+#[cfg(test)]
+mod suspended_tests {
+    use super::{core::State, still_suspended};
+
+    #[test]
+    fn only_a_gone_or_running_lifetime_leaves_the_exit_review() {
+        assert!(!still_suspended(None));
+        assert!(!still_suspended(Some(State::Running)));
+        for state in [
+            State::Suspended,
+            State::Waiting,
+            State::IoWait,
+            State::Exiting,
+            State::Unknown,
+        ] {
+            assert!(still_suspended(Some(state)), "{state:?}");
+        }
     }
 }

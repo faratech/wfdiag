@@ -75,6 +75,12 @@ fn states_require_complete_thread_observations() {
         (vec![(5, 9), (5, 1)], State::IoWait),
         (vec![(5, 9), (2, 0)], State::Running),
         (vec![(124, 7)], State::Unknown),
+        // A thread that has ended but is still referenced, or one not yet
+        // started, does not stop a suspended process from reading suspended.
+        (vec![(5, 5), (4, 0)], State::Suspended),
+        (vec![(5, 12), (0, 0)], State::Suspended),
+        (vec![(4, 0), (4, 0)], State::Exiting),
+        (vec![(0, 0)], State::Unknown),
     ] {
         assert_eq!(
             State::threads(u32::try_from(threads.len()).unwrap(), threads),
