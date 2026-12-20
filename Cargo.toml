@@ -48,6 +48,7 @@ jsonwebtoken = { version = "12.0", default-features = false, features = ["rust_c
 sha2 = "0.11"
 
 # Workspace crates.
+wfdiag-process-core = { path = "crates/wfdiag-process-core" }
 wfdiag-app = { path = "crates/wfdiag-app" }
 wfdiag-native-ai-analysis = { path = "crates/wfdiag-native-ai-analysis" }
 wfdiag-native-ai-chat = { path = "crates/wfdiag-native-ai-chat" }
@@ -89,6 +90,10 @@ strip = true
 # ~2690 -> ~920 us/op and json_diff walks ~40%, so the pure-projection hot
 # paths build at opt-level 3 while the rest of the release keeps size opts.
 [profile.release.package.wfdiag-native-projection]
+opt-level = 3
+
+# Sorting, tree traversal and rate computation run on every visible refresh.
+[profile.release.package.wfdiag-process-core]
 opt-level = 3
 
 [profile.dev]

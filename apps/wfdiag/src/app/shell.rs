@@ -19,6 +19,7 @@ use windows_reactor::*;
 // Independent presentational facts, each read by a different surface.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct ShellState {
+    pub(crate) accessibility: crate::platform::accessibility::Preferences,
     // ---- chrome and layout --------------------------------------------
     pub(crate) page: Page,
     pub(crate) live_test_fixture: Option<LiveTestFixture>,
@@ -53,5 +54,12 @@ pub(crate) struct ShellState {
     pub(crate) window_hook_retry_task: Option<ComponentTask>,
     pub(crate) window_lifecycle_revision: u64,
     pub(crate) window_usable: bool,
+    pub(crate) telemetry_requested: bool,
     pub(crate) instance_wait: Option<ComponentTask>,
+}
+
+impl ShellState {
+    pub(crate) fn reduce_motion(&self) -> bool {
+        self.accessibility.reduce_motion || self.settings.display.reduce_motion
+    }
 }

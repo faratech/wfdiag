@@ -73,16 +73,112 @@ impl DiagnosticsScreen {
                     cx.report_rejection(&result);
                 }
             }
+            DiagnosticsMsg::Browse(id, choice) => {
+                if self.tab == GuideTab::Details
+                    && !self.raw_output
+                    && !self.busy()
+                    && self.effective_selected_task_id() == Some(id.as_str())
+                {
+                    if id != self.inspection.task {
+                        self.inspection = wfdiag_native_issues::guidance::inspect::Browse::new(&id);
+                    }
+                    self.inspection.apply(choice);
+                }
+            }
+            DiagnosticsMsg::OpenReading(id, choice) => {
+                if !self.busy()
+                    && self
+                        .active_case()
+                        .is_some_and(|c| c.insights.measurements.facts.contains_key(&id))
+                {
+                    self.inspection = wfdiag_native_issues::guidance::inspect::Browse::new(&id);
+                    self.inspection.apply(choice);
+                    self.update(DiagnosticsMsg::Inspect(id), cx);
+                }
+            }
             DiagnosticsMsg::Inspect(id) => {
                 if self.results.iter().any(|r| r.task_id == id) {
                     self.filter.clear();
+                    if self.inspection.task != id {
+                        self.inspection = wfdiag_native_issues::guidance::inspect::Browse::new(&id);
+                    }
                     self.selected_task_id = Some(id);
                     self.raw_output = false;
                     self.tab = GuideTab::Details;
                     cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
                 }
             }
+            DiagnosticsMsg::AllProblems(show) => self.all_problems = show,
+            DiagnosticsMsg::FullScope(full) => self.full_scope = full,
+            DiagnosticsMsg::ScopeCategory(category) => self.scope_category = Some(category),
+            DiagnosticsMsg::SectionChecks(area, topic, seen) => {
+                if self.tab != GuideTab::Area(area)
+                    || self.topic != topic
+                    || self.busy()
+                    || cx.scan.busy
+                    || seen.is_empty()
+                {
+                    return;
+                }
+                let restricted = self.scan_kind == Some(ScanKind::Checklist)
+                    || self.active_case().is_some_and(|c| !c.checklist.is_empty());
+                let now = wfdiag_app::domain::scan::Scope::section(
+                    &self.catalog,
+                    area,
+                    topic,
+                    cx.shell.is_admin,
+                    cx.shell.settings.network_tests_enabled,
+                    restricted,
+                );
+                if now.permitted() == seen {
+                    cx.effect(Effect::BeginTargetedScan(seen));
+                } else {
+                    cx.status("The available checks changed. Review this section again.");
+                }
+            }
+            DiagnosticsMsg::Topic(topic) => {
+                if let GuideTab::Area(area) = self.tab
+                    && wfdiag_app::domain::dashboard::Topic::options(area)
+                        .iter()
+                        .any(|(t, _)| *t == topic)
+                {
+                    self.topic = topic;
+                }
+            }
+            DiagnosticsMsg::SourceArea(id) => {
+                if let Some(s) = wfdiag_native_issues::guidance::inspect::spec(&id) {
+                    self.update(DiagnosticsMsg::Section(GuideTab::Area(s.area)), cx);
+                    self.topic = wfdiag_app::domain::dashboard::Topic::for_task(s.area, &id);
+                }
+            }
+            DiagnosticsMsg::RunCheck(id) => {
+                if self.tab == GuideTab::Check
+                    && self.guide_item.as_ref() == Some(&id)
+                    && !self.busy()
+                    && !cx.scan.busy
+                    && let Some(task) = self.catalog.iter().find(|task| task.id == id)
+                    && self
+                        .check_blocked(
+                            task,
+                            cx.shell.is_admin,
+                            cx.shell.settings.network_tests_enabled,
+                        )
+                        .is_none()
+                {
+                    cx.effect(Effect::BeginTargetedScan(vec![id]));
+                }
+            }
             DiagnosticsMsg::Section(tab) => {
+                self.guide_item = None;
+                if tab == GuideTab::Scope {
+                    self.full_scope = true;
+                    self.scope_category = None;
+                }
+                if tab == GuideTab::Problems && self.tab != tab {
+                    self.all_problems = false;
+                    self.symptom_query = Default::default();
+                }
+                self.topic = Default::default();
                 self.tab = tab;
                 self.more_timeline = false;
                 cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
@@ -143,10 +239,11 @@ impl DiagnosticsScreen {
                     .chain(&self.guidance.recent)
                     .any(|c| c.session_id == session_id && !c.checklist.is_empty());
                 let result = cx.dispatch(AppCommand::ResumeCase { session_id });
-                if checklist {
-                    self.tab = GuideTab::Checklist;
-                }
                 if result.is_accepted() {
+                    if checklist {
+                        self.tab = GuideTab::Checklist;
+                    }
+                    cx.effect(Effect::Transition(crate::app::state::Page::Diagnostics));
                     cx.status(if checklist {
                         "Review the saved checks before running them."
                     } else {
@@ -214,8 +311,24 @@ impl DiagnosticsScreen {
                     cx.effect(Effect::BeginTargetedScan(vec![id]));
                 }
             }
-            DiagnosticsMsg::SetRawOutput(raw) => self.raw_output = raw,
+            DiagnosticsMsg::RawPage(task, page) => {
+                if self.raw_output
+                    && !self.busy()
+                    && self.effective_selected_task_id() == Some(&task)
+                {
+                    self.raw_page = page;
+                }
+            }
+            DiagnosticsMsg::SetRawOutput(raw) => {
+                self.raw_page = 0;
+                self.inspection.conceal();
+                self.raw_output = raw;
+            }
             DiagnosticsMsg::SelectResult(task_id) => {
+                if self.inspection.task != task_id {
+                    self.inspection =
+                        wfdiag_native_issues::guidance::inspect::Browse::new(&task_id);
+                }
                 let name = self
                     .catalog
                     .iter()
@@ -246,6 +359,7 @@ impl DiagnosticsScreen {
             })
         });
         if !selected_visible {
+            self.inspection = Default::default();
             self.selected_task_id = self
                 .results
                 .iter()
@@ -323,6 +437,8 @@ impl DiagnosticsScreen {
     fn on_scan_event(&mut self, event: &ScanEvent, cx: &mut ScreenCx<'_>) {
         match event {
             ScanEvent::Started { kind, .. } => {
+                self.inspection.conceal();
+                self.raw_page = 0;
                 self.task_statuses.clear();
                 cx.status(format!("{} started", scan_kind_label(*kind)));
             }
@@ -368,10 +484,12 @@ impl DiagnosticsScreen {
                 auto_save,
                 ..
             } => {
-                if self.tab != GuideTab::Applications || self.scan_kind != Some(ScanKind::Targeted)
+                if !matches!(self.tab, GuideTab::Applications | GuideTab::Area(_))
+                    || self.scan_kind != Some(ScanKind::Targeted)
                 {
                     self.symptom_query = Default::default();
-                    self.tab = GuideTab::Health;
+                    self.guide_item = None;
+                    self.tab = GuideTab::Start;
                 }
                 self.note = None;
                 cx.status(if *auto_save {

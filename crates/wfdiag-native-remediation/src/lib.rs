@@ -31,3 +31,8 @@ pub mod runtime;
 /// Administrator relaunch via the `runas` verb.
 #[allow(unsafe_code)]
 pub mod elevation;
+
+/// Windows executor for one-use, reviewed task-manager grants.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod process_windows;

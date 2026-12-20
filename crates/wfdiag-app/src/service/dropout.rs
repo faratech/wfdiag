@@ -226,6 +226,7 @@ impl AppService {
         match reply {
             Reply::End => self.interrupt_dropout("Two minutes complete"),
             Reply::Sample(t, reading) if t < DURATION => {
+                self.snapshot.monitor.dropout.elapsed_seconds = active.window.elapsed();
                 active
                     .capture
                     .record(t, reading, &mut self.snapshot.monitor.dropout);

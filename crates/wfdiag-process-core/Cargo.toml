@@ -1,0 +1,18 @@
+[package]
+name = "wfdiag-process-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+description = "Portable process inventory, visual projections and control contracts for WFDiag"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

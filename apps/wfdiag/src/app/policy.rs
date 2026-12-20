@@ -908,16 +908,14 @@ pub(crate) fn settings_dialog_size(client_width: f64, client_height: f64) -> (f6
 
 /// Whether the shell's page host scrolls the open page (#193).
 ///
-/// The host owns the **one** `ScrollViewer` in the window and always shows its
-/// scrollbar when it has one. Pages return plain content: a viewer nested
-/// inside this one is measured with unbounded height, so it never scrolls and
-/// everything past the fold becomes unreachable by pointer, keyboard and UI
-/// Automation alike.
-///
-/// The single exception is the full-width Diagnostics layout, which sizes
-/// itself to the viewport and must not scroll at all; its compact layout does.
+/// Most pages have a single outer viewer. Processes needs a bounded
+/// viewport for lazy rows, and wide Diagnostics sizes itself to the window.
 pub(crate) const fn page_host_scrolls(page: Page, diagnostics_compact: bool) -> bool {
-    !matches!(page, Page::Diagnostics) || diagnostics_compact
+    match page {
+        Page::Processes => false,
+        Page::Diagnostics => diagnostics_compact,
+        _ => true,
+    }
 }
 
 pub(crate) fn process_layout_metrics(
@@ -1541,13 +1539,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_page_host_owns_scrolling_for_every_page_but_wide_diagnostics() {
-        // #193: the shell's page host is the ONE ScrollViewer, and it always
-        // shows its bar. Wide Diagnostics lays itself out inside the viewport
-        // and must not scroll; its compact layout must.
+    fn bounded_process_view_and_wide_diagnostics_are_never_in_an_unbounded_scroller() {
+        // #193: a nested viewer measured at infinite height cannot scroll.
         assert!(page_host_scrolls(Page::Issues, false));
         assert!(page_host_scrolls(Page::Monitor, false));
-        assert!(page_host_scrolls(Page::Processes, false));
+        assert!(!page_host_scrolls(Page::Processes, false));
+        assert!(!page_host_scrolls(Page::Processes, true));
         assert!(page_host_scrolls(Page::Ai, false));
         assert!(page_host_scrolls(Page::History, false));
         assert!(!page_host_scrolls(Page::Diagnostics, false));
@@ -2388,6 +2385,7 @@ pub(crate) mod tests {
             changed_fields: None,
         };
         let comparison = ComparisonSummary {
+            readings: vec![],
             current_scan: summary("latest"),
             previous_scan: summary("older"),
             total_changes: 3,

@@ -16,7 +16,13 @@ use windows_reactor::*;
 /// Everything the AI page renders: the assistant and the scan report.
 pub(crate) struct AiScreen {
     pub(crate) review: Option<wfdiag_app::snapshot_ai::AiReview>,
+    pub(crate) remember_sharing: bool,
     pub(crate) summary_only: bool,
+    pub(crate) workflow: Option<wfdiag_app::domain::workflow::Workflow>,
+    pub(crate) plan_turn: Option<u64>,
+    pub(crate) plan_tucked: bool,
+    pub(crate) retry_as_plan: bool,
+    pub(crate) source: Option<wfdiag_app::snapshot_ai::ScanSource>,
     pub(crate) local_setup: wfdiag_app::snapshot_ai::LocalSetup,
     pub(crate) chatgpt: wfdiag_native_chatgpt::AccountSnapshot,
     pub(crate) mode: AiMode,
@@ -50,6 +56,8 @@ pub(crate) struct AiScreen {
     pub(crate) stream_timer: Option<ComponentTimer>,
     pub(crate) last_prompt: Option<String>,
     pub(crate) full_scan_consent: Option<FullScanConsent>,
+    /// Never reuse a message typed before the offer as a decision.
+    pub(crate) scan_reply: String,
     pub(crate) cloud_fallback_consent: Option<CloudFallbackConsent>,
 
     // ---- scan report ------------------------------------------------------
@@ -76,7 +84,13 @@ impl Default for AiScreen {
     fn default() -> Self {
         Self {
             review: None,
+            remember_sharing: false,
             summary_only: false,
+            workflow: None,
+            plan_turn: None,
+            plan_tucked: false,
+            retry_as_plan: false,
+            source: None,
             local_setup: wfdiag_app::snapshot_ai::LocalSetup::Idle,
             chatgpt: wfdiag_native_chatgpt::AccountSnapshot::default(),
             mode: AiMode::default(),
@@ -98,6 +112,7 @@ impl Default for AiScreen {
             stream_timer: None,
             last_prompt: None,
             full_scan_consent: None,
+            scan_reply: String::new(),
             cloud_fallback_consent: None,
             report_text: None,
             report_provider: None,
@@ -120,6 +135,7 @@ impl AiScreen {
     /// Whether a consent surface is blocking the composer.
     pub(crate) const fn interaction_blocked(&self) -> bool {
         self.review.is_some()
+            || self.workflow.is_some() && !self.plan_tucked
             || self.pending_intent.is_some()
             || self.full_scan_consent.is_some()
             || self.cloud_fallback_consent.is_some()
@@ -131,7 +147,8 @@ impl AiScreen {
 pub(crate) enum AiMsg {
     OpenAssistantSetup,
     CaseHelp(bool),
-    ReviewRequest(bool),
+    ReviewRequest(wfdiag_app::snapshot_ai::ReviewTicket, bool),
+    RememberSharing(wfdiag_app::snapshot_ai::ReviewTicket, bool),
     PrepareLocal,
     ConfirmLocal,
     DeclineLocal,
@@ -141,6 +158,13 @@ pub(crate) enum AiMsg {
     ChatInputChanged(String),
     UsePrompt(String),
     SendChat,
+    Plan,
+    Workflow(
+        wfdiag_app::domain::workflow::Ticket,
+        wfdiag_app::domain::workflow::Decision,
+    ),
+    ReturnToPlan,
+    ViewPlanReadings(wfdiag_app::domain::workflow::Ticket),
     CancelChat,
     NewConversation,
     /// Reveal the next smooth typewriter slice of `pending_stream_chars`.
@@ -155,8 +179,8 @@ pub(crate) enum AiMsg {
     RetryLastPrompt,
     AllowCloudFallback,
     NeverCloudFallback,
-    ApproveFullScan,
-    DismissFullScan,
+    AnswerFullScan(FullScanConsent, bool),
+    ScanReplyChanged(FullScanConsent, String),
     GenerateReport,
     RegenerateReport,
     CancelReport,
@@ -193,11 +217,7 @@ mod tests {
     fn every_consent_surface_blocks_the_composer() {
         assert!(!AiScreen::default().interaction_blocked());
         let blocked = AiScreen {
-            full_scan_consent: Some(FullScanConsent {
-                source_scan_id: "session-1".to_string(),
-                reason: "more evidence".to_string(),
-                original_prompt: "why is it slow".to_string(),
-            }),
+            full_scan_consent: Some(FullScanConsent::default()),
             ..AiScreen::default()
         };
         assert!(blocked.interaction_blocked());

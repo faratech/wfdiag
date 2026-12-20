@@ -54,6 +54,29 @@ pub(super) fn start_access_review() -> Result<(AppService, AppEventReceiver), St
     Ok((app, events))
 }
 
+/// Exercise both approval stages against an in-memory recording executor.
+/// A missing or reused test path is fatal. There is no production fallback.
+#[cfg(feature = "validation")]
+pub(super) fn start_storage_review(
+    scenario: wfdiag_app::ports::access_review::StorageScenario,
+) -> Result<(AppService, AppEventReceiver), String> {
+    let marker = crate::fixtures::knobs::settings_test_path()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file() && p.ends_with("storage-review.json"))
+        .ok_or("The storage fixture requires its own isolated marker.")?;
+    let folder = marker.with_extension("history");
+    if folder.try_exists().map_err(|e| e.to_string())? {
+        return Err("A fresh storage test folder is required.".into());
+    }
+    let config = AppConfig::default().with_history_dir(folder);
+    let display = super::policy::load_live_test_settings()?;
+    AppService::start(
+        config,
+        wfdiag_app::ports::access_review::storage_ports(scenario, &display.theme, display.display),
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Relaunching this process elevated, as the engine's [`ElevationPort`].
 ///
 /// The UAC prompt and its COM call block; the facade already runs this on its

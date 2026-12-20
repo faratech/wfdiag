@@ -22,39 +22,46 @@ impl ActionReviewDialog {
             let presentation = action_review_presentation(proposal, env.is_admin);
             let mut review_children: Vec<View> = vec![
                 TextBlock::new()
-                    .text(format!(
-                        "Review the exact, catalog-backed action{}. This approval expires after 10 minutes and can be used only once.",
-                        if presentation.batch { "s" } else { "" }
-                    ))
+                    .text("Review the changes first. Approval is valid once and expires after 10 minutes.")
                     .font_size(crate::widgets::typography::CAPTION)
                     .foreground(env.palette.muted)
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
             ];
             for action in &proposal.actions {
-                let mut action_rows: Vec<View> = vec![
-                    TextBlock::new()
-                        .text(action.remediation.label.clone())
-                        .font_size(crate::widgets::typography::SECTION)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into(),
-                    TextBlock::new()
-                        .text(action.remediation.description.clone())
-                        .font_size(crate::widgets::typography::CAPTION)
-                        .foreground(env.palette.muted)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into(),
-                ];
+                let mut action_rows: Vec<View> = vec![];
+                if presentation.batch {
+                    action_rows.push(
+                        TextBlock::new()
+                            .text(action.remediation.label.clone())
+                            .font_size(crate::widgets::typography::SECTION)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                }
                 action_rows.push(
                     TextBlock::new()
-                        .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
+                        .text(action.remediation.description.clone())
                         .font_size(crate::widgets::typography::BODY)
                         .foreground(env.palette.text)
                         .text_wrapping(TextWrapping::Wrap)
+                        .is_text_selection_enabled(true)
                         .into(),
                 );
-                if !action.steps.is_empty() {
+                action_rows.push(
+                    TextBlock::new()
+                        .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
+                        .font_size(crate::widgets::typography::CAPTION)
+                        .foreground(env.palette.secondary)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                );
+                action_rows.extend(crate::widgets::receipt::preview(env, action));
+                if !action.steps.is_empty()
+                    && action.steps.as_slice()
+                        != std::slice::from_ref(&action.remediation.description)
+                {
                     let steps_text = action
                         .steps
                         .iter()
@@ -183,13 +190,14 @@ impl ActionReviewDialog {
             let presentation = action_review_presentation(proposal, env.is_admin);
             let mut repair_children: Vec<View> = vec![
                 TextBlock::new()
-                    .text("Confirm the exact repair steps below:")
+                    .text("Confirm these repair steps")
                     .font_size(crate::widgets::typography::BODY)
                     .font_weight(FontWeight::MEDIUM)
                     .into(),
             ];
             let mut steps_text = String::new();
             for action in &proposal.actions {
+                repair_children.extend(crate::widgets::receipt::preview(env, action));
                 for step in &action.steps {
                     if !steps_text.is_empty() {
                         steps_text.push('\n');
@@ -240,6 +248,12 @@ impl ActionReviewDialog {
                 "Schedule restart"
             } else {
                 "Run repair once"
+            };
+            #[cfg(feature = "validation")]
+            let confirm_label = if env.simulated_storage {
+                "Record simulated action"
+            } else {
+                confirm_label
             };
             let confirm = vc.message(Message::ActionReview(ActionReviewMsg::RepairClosed {
                 proposal_id: proposal.proposal_id.clone(),

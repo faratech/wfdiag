@@ -22,15 +22,19 @@
 mod ai;
 mod cases;
 mod checklist;
+mod connections;
 mod dropout;
 #[cfg(feature = "validation")]
 mod exit_record;
 mod local_setup;
 mod ondevice_setup;
 mod performance;
+mod processes;
 mod review;
+mod scan_offer;
 #[cfg(feature = "validation")]
 mod scan_timings;
+mod workflow;
 
 use crate::command::{
     AppCommand, DispatchOutcome, ProviderCredentialCommand, RejectReason, UpdateCheckReason,
@@ -62,7 +66,7 @@ use crate::event::{
 use crate::ids::{Epoch, Generation, Generations, RequestId, RequestIds};
 use crate::ports::AppPorts;
 use crate::ports::monitor::ProcessDetail;
-use crate::ports::monitor::{NetworkConnection, ProcessQuery, ProcessQueryOutcome};
+use crate::ports::monitor::{NetworkTable, ProcessQuery, ProcessQueryOutcome};
 use crate::replies::{PendingReplies, ReplyFailure, ReplyTimeout, ReplyWatcher};
 use crate::snapshot::AppSnapshot;
 use crate::workers::{AppWorkers, WorkerStopRecord};
@@ -241,6 +245,7 @@ enum HistoryPayload {
 /// A message produced by a worker reply or a background task, before any
 /// staleness guard has run.
 enum Internal {
+    Processes(RequestId, processes::Reply),
     ChatGptAccount {
         refresh_provider: bool,
         request: RequestId,
@@ -333,7 +338,7 @@ enum Internal {
     },
     NetworkConnections {
         request: RequestId,
-        connections: Result<Vec<NetworkConnection>, String>,
+        connections: Result<NetworkTable, String>,
     },
     ProcessDetail {
         request: RequestId,
@@ -375,6 +380,7 @@ pub struct AppService {
     internal_rx: mpsc::Receiver<Internal>,
     snapshot: AppSnapshot,
     monitor_demand: bool,
+    processes: processes::Runtime,
     dropout: Option<dropout::Active>,
     performance: performance::PerformanceState,
     scan: ScanState,
@@ -411,6 +417,7 @@ pub struct AppService {
     update_request: Option<(RequestId, UpdateCheckReason)>,
     process_page_request: Option<RequestId>,
     network_request_id: Option<RequestId>,
+    connection_watch: connections::Watch,
     process_detail_request: Option<RequestId>,
     /// The scan whose issues are currently projected; a projection for a
     /// different scan compares against the previous one for escalations.
@@ -433,6 +440,9 @@ pub struct AppService {
     chat_turn: Option<RequestId>,
     chat_pending: Option<RequestId>,
     chat_attempt: Option<ChatAttempt>,
+    /// The original question stays in the service and is retired with its evidence.
+    scan_question: Option<(RequestId, String)>,
+    workflow: workflow::Run,
     chat_consent: Option<PendingConsent>,
     chat_policy_write: Option<(RequestId, PendingPolicyWrite)>,
     pending_intent: Option<PendingAiIntent>,
@@ -533,6 +543,7 @@ impl AppService {
             internal_rx,
             snapshot,
             monitor_demand: true,
+            processes: processes::Runtime::default(),
             dropout: None,
             performance: performance::PerformanceState::default(),
             scan: ScanState::new(),
@@ -558,6 +569,7 @@ impl AppService {
             update_request: None,
             process_page_request: None,
             network_request_id: None,
+            connection_watch: connections::Watch::default(),
             process_detail_request: None,
             projected_issue_session: None,
             after_scan_pending: None,
@@ -572,6 +584,8 @@ impl AppService {
             chat_turn: None,
             chat_pending: None,
             chat_attempt: None,
+            scan_question: None,
+            workflow: workflow::Run::default(),
             chat_consent: None,
             chat_policy_write: None,
             pending_intent: None,
@@ -591,12 +605,16 @@ impl AppService {
             subscription_auth_pending: None,
             subscription_install_pending: None,
         };
-        service.follow_history_queue();
-        service.adopt_rehydrated_actions();
-        service.record_ai_worker_errors();
-        service.request_system_identity();
-        service.start_chatgpt_accounts();
+        service.initialize_workers();
         Ok((service, receiver))
+    }
+
+    fn initialize_workers(&mut self) {
+        self.follow_history_queue();
+        self.adopt_rehydrated_actions();
+        self.record_ai_worker_errors();
+        self.request_system_identity();
+        self.start_chatgpt_accounts();
     }
 
     /// The read model. Valid immediately after [`Self::drain`].
@@ -639,11 +657,13 @@ impl AppService {
         if matches!(
             command,
             AppCommand::ChatSend { .. }
+                | AppCommand::PrepareWorkflow { .. }
                 | AppCommand::GenerateReport { .. }
                 | AppCommand::AnalyzeDiagnostic { .. }
                 | AppCommand::PrioritizeIssues { .. }
                 | AppCommand::GenerateFixPlan
                 | AppCommand::ReviewAiRequest { accepted: true }
+                | AppCommand::RespondAiReview { accepted: true, .. }
         ) {
             if wfdiag_native_ai_provider::retired_preview(
                 &self.snapshot.settings.preferred_ai_provider,
@@ -660,6 +680,7 @@ impl AppService {
             }
         }
         self.queue.mark_changes(match &command {
+            AppCommand::Processes(_) => crate::SnapshotChanges::PROCESSES,
             AppCommand::Checklist(_) | AppCommand::KeepNextScanPrivate(_) => {
                 crate::SnapshotChanges::SCAN
             }
@@ -677,11 +698,16 @@ impl AppService {
             | AppCommand::SetMonitorPaused { .. }
             | AppCommand::WindowVisibility { .. }
             | AppCommand::RequestProcessPage(_)
+            | AppCommand::SetConnectionsVisible { .. }
             | AppCommand::RequestNetworkConnections
             | AppCommand::RequestProcessDetail { .. } => crate::SnapshotChanges::MONITOR,
             AppCommand::PrepareApplicationHelp
             | AppCommand::PrepareCaseHelp { .. }
             | AppCommand::ReviewAiRequest { .. }
+            | AppCommand::RespondAiReview { .. }
+            | AppCommand::Workflow { .. }
+            | AppCommand::PrepareWorkflow { .. }
+            | AppCommand::AnswerFullScan { .. }
             | AppCommand::ChatSend { .. }
             | AppCommand::ChatCancel
             | AppCommand::ChatReset
@@ -742,6 +768,7 @@ impl AppService {
             _ => crate::SnapshotChanges::ALL,
         });
         let outcome = match command {
+            AppCommand::Processes(action) => self.process_action(action),
             AppCommand::Start { startup_scan } => self.start_host(startup_scan),
             AppCommand::WindowVisibility { visible } => self.set_window_visible(visible),
             AppCommand::Shutdown => self.begin_shutdown(),
@@ -833,10 +860,14 @@ impl AppService {
             AppCommand::MonitorRefresh => self.monitor_refresh(),
             AppCommand::SetMonitorPaused { paused } => self.set_monitor_paused(paused),
             AppCommand::SetMonitorDemand { active } => {
-                self.monitor_demand = active;
+                if self.monitor_demand != active {
+                    self.monitor_demand = active;
+                    self.process_visibility();
+                }
                 self.apply_monitor_activity()
             }
             AppCommand::RequestProcessPage(query) => self.request_process_page(query),
+            AppCommand::SetConnectionsVisible { visible } => self.set_connections_visible(visible),
             AppCommand::RequestNetworkConnections => self.request_network_connections(),
             AppCommand::RequestProcessDetail { pid } => self.request_process_detail(pid),
 
@@ -870,12 +901,22 @@ impl AppService {
 
             // ---- AI, remediation, and provider setup ----------------------
             AppCommand::InspectApplication(selection) => {
-                if self
-                    .snapshot
-                    .guidance
-                    .select_app(selection, self.snapshot.monitor.process_page.as_ref())
-                    .is_some()
-                {
+                let observed = match &selection {
+                    crate::domain::applications::Selection::Running { pid, start_time } => self
+                        .snapshot
+                        .processes
+                        .observation(wfdiag_process_core::Key {
+                            pid: *pid,
+                            created: *start_time,
+                        }),
+                    crate::domain::applications::Selection::Recent(_) => None,
+                };
+                let page = if self.snapshot.processes.frame.data.serial == 0 {
+                    self.snapshot.monitor.process_page.as_ref()
+                } else {
+                    observed.as_ref()
+                };
+                if self.snapshot.guidance.select_app(selection, page).is_some() {
                     DispatchOutcome::accepted()
                 } else {
                     DispatchOutcome::Rejected(RejectReason::NotReady{detail:"This application is no longer available or its identity is unknown. Select a current process or a recent event.".into()})
@@ -883,7 +924,31 @@ impl AppService {
             }
             AppCommand::PrepareApplicationHelp => self.prepare_application_help(),
             AppCommand::PrepareCaseHelp { beginner } => self.prepare_case_help(beginner),
-            AppCommand::ReviewAiRequest { accepted } => self.decide_ai_request(accepted),
+            AppCommand::ReviewAiRequest { accepted } => self.decide_ai_request(accepted, false),
+            AppCommand::RespondAiReview {
+                ticket,
+                accepted,
+                remember,
+            } => {
+                if self
+                    .snapshot
+                    .ai
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| r.ticket == ticket)
+                {
+                    self.decide_ai_request(accepted, remember)
+                } else {
+                    DispatchOutcome::Ignored {
+                        detail: "That AI request is no longer pending.",
+                    }
+                }
+            }
+            AppCommand::PrepareWorkflow { prompt } => self.prepare_workflow(&prompt),
+            AppCommand::Workflow { ticket, decision } => self.decide_workflow(ticket, decision),
+            AppCommand::AnswerFullScan { request, approve } => {
+                self.answer_full_scan(&request, approve)
+            }
             AppCommand::ChatSend { prompt } => self.chat_send(&prompt),
             AppCommand::ChatCancel => self.chat_cancel(),
             AppCommand::ChatReset => self.chat_reset(),
@@ -952,6 +1017,7 @@ impl AppService {
             }
             AppCommand::CancelSubscriptionInstall => self.cancel_subscription_install(),
         };
+        self.sync_connection_watch();
         self.publish_pending_work();
         outcome
     }
@@ -959,6 +1025,7 @@ impl AppService {
     /// Read every worker, apply every staleness guard, update the snapshot,
     /// and return the resulting events.
     pub fn drain(&mut self) -> Vec<AppEvent> {
+        self.drain_processes();
         self.drain_internal();
         self.expire_dropout();
         self.drain_chatgpt_accounts();
@@ -973,6 +1040,7 @@ impl AppService {
         // A reply handled above can queue more internal work (a finished scan
         // starts its history save); take that in the same batch.
         self.drain_internal();
+        self.sync_connection_watch();
         self.maybe_start_delayed_update_check();
         self.maybe_start_startup_scan();
         self.maybe_run_after_scan_fixes();
@@ -994,8 +1062,11 @@ impl AppService {
         }
         self.sync_overview();
         self.sync_suggestion();
+        let mut events = self.queue.take();
+        self.advance_workflow(&events);
+        events.extend(self.queue.take());
         self.publish_pending_work();
-        self.queue.take()
+        events
     }
 
     /// Acknowledge changed rendering domains after dispatch/drain. Only the
@@ -1028,6 +1099,7 @@ impl AppService {
         self.stopped = true;
         let _ = self.cancel_history_verification();
         let started = Instant::now();
+        self.stop_processes();
         if let Some((_, cancel)) = &self.chatgpt_pending {
             cancel.cancel();
         }
@@ -1133,6 +1205,7 @@ impl AppService {
     }
 
     fn begin_shutdown(&mut self) -> DispatchOutcome {
+        self.stop_processes();
         if self.terminating {
             return DispatchOutcome::Ignored {
                 detail: "shutdown already began",
@@ -1219,6 +1292,23 @@ impl AppService {
         connectivity_once: bool,
         omitted: Vec<String>,
     ) -> DispatchOutcome {
+        self.start_scan_request(
+            kind,
+            task_ids,
+            connectivity_once,
+            omitted,
+            workflow::Origin::Manual,
+        )
+    }
+
+    fn start_scan_request(
+        &mut self,
+        kind: ScanKind,
+        task_ids: Option<Vec<String>>,
+        connectivity_once: bool,
+        omitted: Vec<String>,
+        origin: workflow::Origin,
+    ) -> DispatchOutcome {
         // A direct retry also updates the current case in place. Do not
         // acknowledge a checkpoint that recovery would immediately replace.
         if kind == ScanKind::Targeted
@@ -1274,6 +1364,7 @@ impl AppService {
         let policy = ScanPolicy {
             private: !targeted_rerun && self.snapshot.next_scan_private,
             after_scan_fixes: !targeted_rerun
+                && origin == workflow::Origin::Manual
                 && kind != ScanKind::Checklist
                 && self.snapshot.settings.auto_fix_safe_issues,
             auto_save: auto_save_allowed(
@@ -1283,6 +1374,15 @@ impl AppService {
             max_concurrent_tasks: scan_concurrency(self.snapshot.settings.max_concurrent_tasks),
             history_tag: scan_kind_history_tag(kind).to_string(),
         };
+        // Neither a replacement nor a later overlay may inherit an
+        // earlier scan's question while its assessment is still pending.
+        if matches!(
+            self.pending_intent,
+            Some(PendingAiIntent::AfterFullScan { .. })
+        ) {
+            self.finish_deferred_work(None);
+        }
+        self.interrupt_plan_checks(origin);
         self.retire_scan_reviews();
         self.snapshot.checklist.review = None;
         self.cases.checklist_continuation = None;
@@ -2221,6 +2321,7 @@ impl AppService {
     }
 
     fn set_monitor_paused(&mut self, paused: bool) -> DispatchOutcome {
+        self.process_pause(paused);
         let changed = self.snapshot.monitor.user_paused != paused;
         self.snapshot.monitor.user_paused = paused;
         if paused {
@@ -2288,32 +2389,6 @@ impl AppService {
                         Internal::ProcessPage {
                             request,
                             outcome: result.map_err(failure_text),
-                        }
-                    });
-                DispatchOutcome::accepted_request(request)
-            }
-            Err(error) => DispatchOutcome::Rejected(RejectReason::WorkerUnavailable {
-                worker: WorkerKind::Monitor,
-                detail: error,
-            }),
-        }
-    }
-
-    fn request_network_connections(&mut self) -> DispatchOutcome {
-        let Some(handle) = self.workers.monitor.as_ref() else {
-            return DispatchOutcome::Rejected(self.monitor_unavailable());
-        };
-        match handle.request_network_connections() {
-            Ok(reply) => {
-                let Some(request) = self.requests.issue() else {
-                    return DispatchOutcome::Rejected(RejectReason::IdentityExhausted);
-                };
-                self.network_request_id = Some(request);
-                self.replies
-                    .register(WorkerKind::Monitor, request, reply, move |result| {
-                        Internal::NetworkConnections {
-                            request,
-                            connections: result.map_err(failure_text),
                         }
                     });
                 DispatchOutcome::accepted_request(request)
@@ -2642,6 +2717,7 @@ impl AppService {
             self.retire_cloud_retry();
         }
         if !settings.ai_enabled && self.snapshot.settings.ai_enabled {
+            self.clear_workflow();
             self.retire_scan_reviews();
             let _ = self.chat_cancel();
             let _ = self.cancel_report();
@@ -2826,6 +2902,21 @@ impl AppService {
     }
 
     fn restart_as_admin(&mut self) -> DispatchOutcome {
+        if !self.prepare_relaunch() {
+            return DispatchOutcome::Ignored {
+                detail: "Review suspended applications before restarting.",
+            };
+        }
+        self.restart_after_review()
+    }
+
+    fn restart_after_review(&mut self) -> DispatchOutcome {
+        if self.processes.relaunch_pending {
+            return DispatchOutcome::Ignored {
+                detail: "An administrator restart is already pending.",
+            };
+        }
+        self.release_review();
         let elevation = Arc::clone(&self.ports.elevation);
         let sender = self.internal_tx.clone();
         let queue = Arc::clone(&self.queue);
@@ -2836,7 +2927,10 @@ impl AppService {
                 queue.wake();
             });
         match spawned {
-            Ok(_) => DispatchOutcome::accepted(),
+            Ok(_) => {
+                self.processes.relaunch_pending = true;
+                DispatchOutcome::accepted()
+            }
             Err(error) => DispatchOutcome::Rejected(RejectReason::Invalid {
                 detail: error.to_string(),
             }),
@@ -2942,6 +3036,7 @@ impl AppService {
                 }
             }
             Internal::Elevation(result) => {
+                self.processes.relaunch_pending = false;
                 let event = match result {
                     Ok(restarted) => SystemEvent::ElevationAttempted { restarted },
                     Err(error) => SystemEvent::Failed { error },
@@ -2957,6 +3052,7 @@ impl AppService {
             Internal::OnDeviceSetup(reply) => self.apply_ondevice_setup(reply),
             Internal::Setup(reply) => self.apply_local_setup(reply),
             Internal::Dropout(request, reply) => self.dropout_reply(request, reply),
+            Internal::Processes(request, reply) => self.process_reply(request, reply),
             Internal::RecordingExpired(request) => self.recording_expired(request),
             Internal::RecordingEvents { request, events } => self.recording_events(request, events),
             Internal::KnownGood {
@@ -3262,29 +3358,7 @@ impl AppService {
                 request,
                 connections,
             } => {
-                // A reply for a request this service never made, or already
-                // superseded: dropping it is the guard (#198). The monitor
-                // port answers each request on its own thread, so an older
-                // reply can land after a newer one was issued.
-                if self.network_request_id != Some(request) {
-                    return;
-                }
-                self.network_request_id = None;
-                match connections {
-                    Ok(connections) => {
-                        self.snapshot.monitor.connections = Some(connections.clone());
-                        self.queue
-                            .push(AppEvent::Monitor(MonitorEvent::NetworkConnections(
-                                connections,
-                            )));
-                    }
-                    Err(error) => {
-                        self.queue
-                            .push(AppEvent::Monitor(MonitorEvent::Unavailable {
-                                reason: error,
-                            }));
-                    }
-                }
+                self.finish_connections(request, connections);
             }
         }
     }
@@ -3419,9 +3493,19 @@ impl AppService {
     }
 
     fn publish_verification(&mut self, pending: &PendingVerification) {
-        let (resolved, unresolved, not_rechecked) =
+        let (mut resolved, unresolved, mut not_rechecked) =
             verification_result(pending, &self.snapshot.issues);
-        self.case_verdict(&resolved, &unresolved, &not_rechecked);
+        if let Some(case) = &self.snapshot.guidance.current {
+            resolved.retain(|id| {
+                if case.unverified_target(&pending.run_id, id) {
+                    not_rechecked.push(id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.case_verdict(&pending.run_id, &resolved, &unresolved, &not_rechecked);
         if self.automation.active() {
             let totals = &mut self.automation.totals;
             totals.resolved += resolved.len();
@@ -4269,8 +4353,14 @@ impl AppService {
         if expired(&self.process_detail_request) {
             self.process_detail_request = None;
         }
-        if expired(&self.network_request_id) {
-            self.network_request_id = None;
+        if let Some(request) = self
+            .network_request_id
+            .filter(|_| expired(&self.network_request_id))
+        {
+            self.finish_connections(
+                request,
+                Err("The connection table refresh timed out.".into()),
+            );
         }
     }
 
@@ -4307,6 +4397,7 @@ impl AppService {
             .next_deadline()
             .into_iter()
             .chain(self.update_startup_due)
+            .chain(self.connection_watch.deadline)
             .min();
         self.watcher.signal().set_schedule(outstanding, deadline);
     }

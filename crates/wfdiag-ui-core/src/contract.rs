@@ -198,6 +198,41 @@ pub struct DiskStats {
     pub utilization: f32,
     pub file_system: String,
     pub disk_type: String,
+    /// Local-only, exact values from the slower volume operation.
+    #[serde(skip)]
+    pub observed_at: i64,
+    #[serde(skip)]
+    pub capacity_bytes: u64,
+    #[serde(skip)]
+    pub free_bytes: u64,
+}
+
+/// Local-only graphics data for one contiguous adapter lifetime. The
+/// token is assigned by the monitor and never an external device ID.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AcceleratorSample {
+    /// Opaque token scoped to this running process.
+    pub token: u64,
+    /// The name is for display only. Never use it to join adapters.
+    pub name: String,
+    /// True for compute-only neural accelerators.
+    pub neural: bool,
+    /// Highest valid engine load over this interval.
+    pub utilization: Option<f32>,
+    /// Individual engine percentages in the native node order.
+    pub nodes: Vec<f32>,
+    /// Count before limiting the number of displayed engines.
+    pub node_count: u32,
+    /// Memory in the pool selected by the native measurement policy.
+    pub pool_used: u64,
+    /// Capacity in bytes. A zero limit means it was unavailable.
+    pub pool_total: u64,
+    /// Measured dedicated usage in bytes.
+    pub dedicated_used: u64,
+    /// Dedicated capacity in bytes.
+    pub dedicated_total: u64,
+    /// Shared usage in bytes.
+    pub shared_used: u64,
 }
 
 /// Latest live system-monitoring snapshot.
@@ -205,7 +240,11 @@ pub struct DiskStats {
 /// This is intentionally a UI projection: the backend-only full process list
 /// never enters the event contract.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent availability flags for unrelated counters.
 pub struct SystemStats {
+    /// Local graphs only. Never sent over the serialized event contract.
+    #[serde(skip)]
+    pub accelerators: std::sync::Arc<[AcceleratorSample]>,
     pub cpu_utilization: f32,
     pub per_cpu_utilization: Vec<f32>,
     pub cpu_frequency: u64,
@@ -225,6 +264,12 @@ pub struct SystemStats {
     /// Average seconds per physical disk transfer, converted to milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_latency_ms: Option<f32>,
+    /// System-wide transfer rates from the same PDH query as latency.
+    /// These local chart readings are independent of process I/O totals.
+    #[serde(skip)]
+    pub disk_read_bps: Option<f64>,
+    #[serde(skip)]
+    pub disk_write_bps: Option<f64>,
     pub disk_read_bytes: u64,
     pub disk_write_bytes: u64,
     pub disks: Vec<DiskStats>,
@@ -246,6 +291,14 @@ pub struct SystemStats {
     /// Zero denotes a producer without capture IDs.
     #[serde(skip)]
     pub capture_id: u64,
+    /// A counter without a usable baseline must not be rendered as zero.
+    #[serde(skip)]
+    pub network_unavailable: bool,
+    #[serde(skip)]
+    pub cpu_unavailable: bool,
+    /// True only when each logical processor has an independent measurement.
+    #[serde(skip)]
+    pub per_cpu_available: bool,
     pub timestamp: i64,
 }
 

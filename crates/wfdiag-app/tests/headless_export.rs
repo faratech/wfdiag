@@ -178,7 +178,13 @@ fn a_partial_scan_cannot_be_shared_and_failed_progress_is_preserved() {
 
 #[test]
 fn host_identity_and_architecture_are_probed_at_start() {
-    let harness = boot("system_identity");
+    let mut harness = boot("system_identity");
+    // Boot waits for host identity. The separate architecture reply can
+    // arrive on a later drain, even without another request.
+    harness.pump_until(
+        |h, _| h.service.snapshot().architecture.is_some(),
+        "the startup architecture probe",
+    );
     let snapshot = harness.service.snapshot();
     assert_eq!(
         snapshot

@@ -138,40 +138,6 @@ impl WfdiagShell {
         }
     }
 
-    pub(crate) fn begin_targeted_diagnostic_scan(&mut self, task_id: &str) {
-        if self.shell.deterministic_visual {
-            self.shell.status = "Visual fixture mode · live scanning disabled".to_string();
-            return;
-        }
-        let Some(task) = self
-            .diagnostics
-            .catalog
-            .iter()
-            .find(|task| task.id == task_id)
-        else {
-            self.shell.status = "That diagnostic task is no longer available".to_string();
-            return;
-        };
-        if task.admin_required && !self.shell.is_admin {
-            self.shell.status = format!("{} requires administrator access", task.name);
-            return;
-        }
-        let task_ids = vec![task.id.clone()];
-        match self.dispatch(AppCommand::StartTargetedScan { task_ids }) {
-            DispatchOutcome::Accepted { .. } => {
-                self.shell.status = format!("Starting {}…", scan_kind_label(ScanKind::Targeted));
-            }
-            outcome => self.report_rejection(&outcome),
-        }
-    }
-
-    pub(crate) fn request_diagnostic_cancel(&mut self) {
-        let outcome = self.dispatch(AppCommand::CancelScan);
-        if let DispatchOutcome::Rejected(_) = &outcome {
-            self.report_rejection(&outcome);
-        }
-    }
-
     pub(crate) fn request_admin_relaunch(&mut self) {
         if self.shell.deterministic_visual
             && self.shell.live_test_fixture != Some(LiveTestFixture::AdminRelaunch)
@@ -179,7 +145,22 @@ impl WfdiagShell {
             self.shell.status = "Visual fixture mode · elevation is disabled".to_string();
             return;
         }
-        match self.dispatch(AppCommand::RestartAsAdmin) {
+        self.sync_task_exit_state();
+        if self
+            .processes
+            .exit_review(crate::screens::processes::state::Exit::Elevate)
+        {
+            return;
+        }
+        let parked = &self.processes.workspace.suspended;
+        let command = if parked.is_empty() {
+            AppCommand::RestartAsAdmin
+        } else {
+            AppCommand::Processes(wfdiag_app::domain::processes::Command::RelaunchLeaving(
+                parked.iter().map(|r| r.key).collect(),
+            ))
+        };
+        match self.dispatch(command) {
             DispatchOutcome::Accepted { .. } => {
                 self.shell.status = "Restarting with administrator rights…".to_string();
             }

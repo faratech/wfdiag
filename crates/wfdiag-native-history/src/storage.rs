@@ -176,6 +176,9 @@ pub struct ComparisonResult {
 /// outputs are fetched only when the user expands one task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComparisonSummary {
+    /// Local-only paired measurements, derived once on the history worker.
+    #[serde(skip)]
+    pub readings: Vec<wfdiag_native_issues::guidance::facts::Datum>,
     pub current_scan: ScanSummary,
     pub previous_scan: ScanSummary,
     pub total_changes: usize,
@@ -805,6 +808,8 @@ impl ScanStorage {
             &issues,
             Insights::collect(&ctx),
         );
+        case.insights.measurements.scope =
+            wfdiag_native_issues::guidance::inspect::Scope::new(&scan.computer_name, scan.is_admin);
         if scan.tags.iter().any(|t| t == "WindowsForum checklist") {
             case.checklist = scan.results.keys().cloned().collect();
             case.checklist.sort();
@@ -859,7 +864,7 @@ impl ScanStorage {
         }
         let case = Self::original_case(self.load_scan(&id)?);
         if choosing {
-            if case.shared_readings(&case) == 0 {
+            if !case.has_reference_readings() {
                 return Err(
                     "This scan has no comparable measurements. Choose another scan.".into(),
                 );
@@ -888,12 +893,14 @@ impl ScanStorage {
 
     fn stored_case(mut scan: ScanRecord) -> Case {
         if let Some(mut case) = scan.case.take().filter(|c| c.session_id == scan.id) {
-            case.recover_image_evidence(&DetectCtx {
+            let ctx = DetectCtx {
                 results: &scan.results,
                 now: scan.timestamp,
                 temp_file_count: None,
                 parsed_cache: std::cell::RefCell::default(),
-            });
+            };
+            case.recover_image_evidence(&ctx);
+            case.restore_inspection(&ctx, &scan.computer_name, scan.is_admin);
             *case
         } else {
             Self::original_case(scan)
@@ -1349,7 +1356,45 @@ impl ScanStorage {
             + new_successes.len()
             + status_unchanged.iter().filter(|c| c.output_changed).count();
 
+        let mut readings = Vec::new();
+        if !current.computer_name.trim().is_empty()
+            && !current.computer_name.eq_ignore_ascii_case("unknown")
+            && current
+                .computer_name
+                .eq_ignore_ascii_case(&previous.computer_name)
+        {
+            for id in [
+                "logical_disk",
+                "performance",
+                "battery_report",
+                "startup_command",
+            ]
+            .into_iter()
+            .chain(
+                wfdiag_native_issues::guidance::inspect::SPECS
+                    .iter()
+                    .filter(|spec| {
+                        spec.change
+                            && spec.id != "startup_command"
+                            && current.is_admin == previous.is_admin
+                    })
+                    .map(|spec| spec.id),
+            ) {
+                if let Some((old, new)) = previous.results.get(id).zip(current.results.get(id))
+                    && old.collected_for(id)
+                    && new.collected_for(id)
+                    && old.output != new.output
+                {
+                    readings.extend(wfdiag_native_issues::guidance::facts::comparison(
+                        id,
+                        &old.output,
+                        &new.output,
+                    ));
+                }
+            }
+        }
         ComparisonSummary {
+            readings,
             current_scan: Self::summary_for(current),
             previous_scan: Self::summary_for(previous),
             total_changes,

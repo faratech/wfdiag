@@ -86,3 +86,56 @@ impl RecordingLink {
         }
     }
 }
+
+/// The selected panel is display state only. A live recording remains
+/// stoppable across workspace changes even when its panel is not shown.
+#[must_use]
+pub fn panel(
+    visit: Option<&RecordingLink>,
+    selected: Option<Recorder>,
+    performance: bool,
+    connection: bool,
+    awaiting_consent: bool,
+) -> Option<Recorder> {
+    if awaiting_consent {
+        return Some(Recorder::Connection);
+    }
+    visit.map(RecordingLink::recorder).or(selected).or({
+        if performance {
+            Some(Recorder::Performance)
+        } else if connection {
+            Some(Recorder::Connection)
+        } else {
+            None
+        }
+    })
+}
+
+/// Stable timer value with the recorder's own two-minute limit.
+#[must_use]
+pub fn elapsed_label(seconds: u64) -> String {
+    let t = seconds.min(120);
+    format!("{}:{:02}", t / 60, t % 60)
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+    #[test]
+    fn the_idle_monitor_never_opens_both_recorders_or_hides_consent() {
+        use Recorder::{Connection, Performance};
+        assert_eq!(panel(None, None, false, false, false), None);
+        for choice in [Some(Connection), Some(Performance)] {
+            assert_eq!(panel(None, choice, false, false, false), choice);
+            assert_eq!(panel(None, choice, false, false, true), Some(Connection));
+        }
+        assert_eq!(panel(None, None, true, false, false), Some(Performance));
+        assert_eq!(panel(None, None, false, true, false), Some(Connection));
+    }
+    #[test]
+    fn timer_does_not_use_the_number_of_successful_samples() {
+        assert_eq!(elapsed_label(0), "0:00");
+        assert_eq!(elapsed_label(79), "1:19");
+        assert_eq!(elapsed_label(u64::MAX), "2:00");
+    }
+}

@@ -15,7 +15,7 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 ### **Core Capabilities**
 - **53 diagnostic tasks** across system, hardware, storage, network, security, software, logs, graphics, drivers, performance and debugging. <!-- wfdiag-tasks -->
 - **Guided checks** for 12 common symptoms, plus a complete inventory. <!-- wfdiag-guides -->
-- **PC health** with seven areas, simplified and advanced views, confidence labels and a suggested next check
+- **PC health** with seven areas, a suggested next check and technical details on demand
 - **Live Monitor** with two-minute recordings, optional capture while minimized, comparisons around each slowdown mark and optional pressure alerts
 - **Encrypted Scan History** protected for the current Windows user with DPAPI
 - **37 deterministic issue rules** with explicit verified, detected and unknown outcomes. <!-- wfdiag-rules -->
@@ -24,22 +24,22 @@ The UI is a **native WinUI 3 shell** (`apps/wfdiag`, binary `wfdiag.exe`, built 
 - **Optional assistant actions** can run eligible safe fixes with your permission. Each issue recheck reports whether the issue cleared, is still detected, or could not be verified.
 - **Root cause first**: symptoms rank below the issue they follow from and say so; unverified checks can be re-collected with one click; every action and automation decision lands in an audit trail (`%LOCALAPPDATA%\WFDiag\logs\actions.jsonl`)
 - **Scan History & Comparison** with a known-good reference and boot, battery and recurring pressure trends
-- **Process Explorer** with backend filtering, sorting, pagination, pause, and detail lookup
+- **[Processes](docs/TROUBLESHOOTING.md#manage-running-apps)** with live graphs, a continuously scrolling table, Tree and I/O views, and reviewed changes for individual apps, tagged sets or a process tree
 - **Multiple Export Formats** (JSON, text, HTML, and forum-friendly text)
 
 ### Troubleshoot your PC without setting up AI
 
-1. Choose a symptom in **Diagnostics**, run **Quick Scan** for a general check, or choose **Check everything** for a full scan. Your administrator permissions and connectivity preferences apply throughout.
-2. Open **PC health** to see what needs attention. Switch between Simplified and Advanced. Each area shows how many checks have evidence. Select an area to recheck it. **Results** shows the underlying task output.
-3. Use **Sessions** to record what you tried and whether the symptom went away. A recheck verifies a specific finding. The app distinguishes a successful command, a tool handoff, a required restart and a verified result.
-4. For an intermittent problem, choose **Record a slowdown** or **Record while minimized** in **Live Monitor**. Mark the moment you notice the delay, then open that mark on the timeline. You can also look up an incident by local time or UTC.
-5. Use **Review sharing** to prepare a forum post. Edit the forum title, timing and attempted steps, then review the exact report before copying or opening a draft. Public and Support summaries exclude raw output and local notes. **Private file** includes raw diagnostic data and should stay on your device.
+Select **All tools** below History or press **Ctrl+K** to [find a tool](docs/TROUBLESHOOTING.md#find-any-tool). Browse by task or type a phrase such as “my PC is slow”. Selecting a search result opens the controls for that task.
 
-For one program, choose **Troubleshoot this app** from its process details or from Diagnostics. For a call that keeps dropping, choose **Record locally** under **Record an internet dropout** in Live Monitor. Repeated connection tests require a separate review.
+1. In **PC health**, select **Run quick scan**. Use **Scan options** for a full scan or to choose individual checks. Turn off **Save this scan to History** to keep one scan and its rechecks out of History.
+2. For a specific problem, select **Troubleshoot a problem**. Search for a symptom, browse **All problems**, or review a helper’s WindowsForum checklist. Opening a checklist never runs it.
+3. Choose **Explore PC details** to inspect performance, hardware, network, storage, stability, updates or security. Select **Storage** to inspect drive conditions without starting a scan.
+4. After a scan, follow the recommended step. Expand **Scan details** for the other tools. **Assessment details** shows the evidence, and **Share or save** lets you review a report before sharing it.
+5. Use **Live Monitor → Connections** for a live, searchable netstat table with owning apps and process IDs. Use **Live Monitor → Record** for intermittent slowdowns or internet dropouts. **Processes** shows which apps are active. **History** lets you open and compare saved sessions.
 
-A helper can send you a **WindowsForum checklist** such as `WFDIAG/1 os_info,performance`. Review the requested checks and choose what to run. **Keep the next scan out of History** also covers its rechecks. You decide separately whether to share the results.
+For one program, choose **Troubleshoot this app** from its process details. For a connection issue, **Record locally** reads local network state. Repeated tests require separate approval.
 
-If a scan seems stuck, check the elapsed time and the longest running check. After it finishes, retry incomplete checks without repeating successful ones. If a restored scan is missing, open **History** and choose **Verify saved scans** to refresh the list without changing the files.
+If a scan seems stuck, check the elapsed time and longest running check. After it finishes, retry incomplete checks without repeating successful ones. Find **Verify saved scans** in **History → History tools**.
 
 See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy details and limitations.
 
@@ -51,7 +51,9 @@ See the [troubleshooting guide](docs/TROUBLESHOOTING.md) for examples, privacy d
 - **Privacy controls:** WindowsForum network grounding is opt-in, and local-to-cloud fallback follows the saved Ask/Allow/Never policy
 - **Explain simply** shows the built-in answer offline. **Review AI question** and **Investigate** let you review a separate summary before sending it. Only sending starts a new conversation, with no diagnostic tools, raw evidence or previous messages.
 - **Set up Ollama** checks resources, asks before installation or download and tests a small local model before selecting it. Switching back leaves installed files intact.
-- **Review before sending** shows the provider and data categories for remote chat, reports, task analysis, issue ranking and fix plans.
+- **Ask AI** accepts direct requests such as “Run a Full Scan.” Reply **Yes** to a Full Scan offer to continue your original question with the new evidence.
+- **Plan** turns a task into up to eight steps to review. Consecutive approved checks run together. WFDiag pauses for permissions, repairs and hands-on controls, then shows the outcome of each step.
+- **Review before sending** shows the provider and data categories. Choose **Don’t ask again for this provider and destination** to remember one approval. Turn off **Settings → Assistant → Remember AI sharing approval** to forget it. Cloud fallback and actions have separate controls. See [Ask AI and plans](docs/TROUBLESHOOTING.md#optional-assistant).
 
 ### **Security Architecture** 🔒
 - Diagnostic subprocesses use a closed command allowlist, validated arguments, hidden windows, and timeouts
@@ -147,12 +149,12 @@ listed below for reference.
 ### **Data Management**
 - `save_current_scan(results)` - Store encrypted scan results
 - `compare_scans_summary(...)` / `get_scan_task_diff(...)` - Lazy scan comparison
-- `list_processes(query)` - Paginated and sortable process data
+- `AppCommand::Processes` - Live process views, private local inspection and reviewed actions through the native service
 - `export_results(format)` - Export as JSON/Text/HTML
 
 ## 🧠 AI Capabilities
 
-For on-device inference, open **Settings → Providers → Windows AI (on device)**.
+For on-device inference, open **Settings → Assistant → Set up a provider → Windows AI (on device)**.
 If components are missing, select **Prepare on-device AI** and review the possible download.
 You can cancel and retry. Preparation leaves your preferred provider unchanged.
 When Windows reports readiness, choose **Use as active provider** and save.
@@ -163,7 +165,7 @@ completion times without sending a scan or using cloud fallback.
 
 **Auto** tries Windows AI, Foundry Local, Ollama, ChatGPT plan, the custom endpoint,
 Codex CLI, Claude Code, OpenAI, Anthropic, Gemini and DeepSeek in that order.
-For reports, analysis, ranking and plans, Auto can choose a different provider if
+For reports, analysis, ranking and issue fix plans, Auto can choose a different provider if
 the Windows model has a small or unmeasured context. Select Windows AI explicitly
 to keep inference on this provider. Disable web grounding for offline use. A
 policy or moderation refusal ends the request.

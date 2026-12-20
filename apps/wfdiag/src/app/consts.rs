@@ -4,7 +4,6 @@
 #![deny(unsafe_code)]
 
 use std::time::Duration;
-use wfdiag_native_ai_provider::AIProvider;
 
 pub(crate) const APP_VERSION: &str = env!("WFDIAG_APP_VERSION");
 
@@ -39,17 +38,6 @@ pub(crate) const ISSUE_SHIELD_DARK: &[u8] =
 // The default Quick Scan set is single-sourced in the facade; the Settings
 // dialog reads it to show which tasks a customised Quick Scan starts from.
 pub(crate) use wfdiag_app::domain::scan::QUICK_SCAN_TASK_IDS;
-
-pub(crate) const PROCESS_PAGE_SIZE: usize =
-    wfdiag_native_projection::render::PROCESS_REPEATER_SLOTS;
-
-pub(crate) const PROCESS_FILTER_DEBOUNCE: Duration = Duration::from_millis(180);
-
-/// How often the Processes page re-reads the table while telemetry is live.
-///
-/// Telemetry itself ticks every second; enumerating processes that often is
-/// wasteful, so the page rides every other sample.
-pub(crate) const PROCESS_LIVE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Below this client width the pages use their narrow arrangement: stacked
 /// History and Monitor panes, a two-column metric grid, the trimmed AI
@@ -189,30 +177,4 @@ pub(crate) const AI_PROVIDER_IDS: [&str; AI_PROVIDER_COUNT] = [
 
 pub(crate) const CODEX_MODEL_IDS: [&str; 3] = ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.5"];
 
-pub(crate) const PROVIDER_SETUP_LABELS: [&str; 11] = [
-    "Windows AI (on device)",
-    "Foundry Local (local server)",
-    "Ollama (local server)",
-    "ChatGPT via Codex CLI",
-    "Claude via Claude Code CLI",
-    "OpenAI",
-    "Anthropic Claude",
-    "Google Gemini",
-    "DeepSeek",
-    "Custom OpenAI-compatible endpoint",
-    "ChatGPT plan (Continue with ChatGPT)",
-];
-
-pub(crate) const PROVIDER_SETUP_PROVIDERS: [AIProvider; 11] = [
-    AIProvider::PhiSilica,
-    AIProvider::FoundryLocal,
-    AIProvider::Ollama,
-    AIProvider::CodexCli,
-    AIProvider::ClaudeCode,
-    AIProvider::OpenAI,
-    AIProvider::Anthropic,
-    AIProvider::Gemini,
-    AIProvider::DeepSeek,
-    AIProvider::CustomOpenAI,
-    AIProvider::ChatGPT,
-];
+pub(crate) use wfdiag_app::domain::providers::{PROVIDER_SETUP_LABELS, PROVIDER_SETUP_PROVIDERS};

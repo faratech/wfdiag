@@ -100,7 +100,7 @@ class ValidationHarnessContractTest(unittest.TestCase):
 
     def test_local_finder_and_explanation_have_real_desktop_checks(self):
         guide = _source("test-reactor-roadmap.ps1")
-        for label in ("Find a symptom", "Search commands", "Clear symptom search",
+        for label in ("Find a symptom", "Search tools", "Clear symptom search",
                       "Built-in explanation", "Back to PC health", "YOUR ASSESSMENT"):
             self.assertIn(label, guide)
         mock = _source("test-reactor-ai-flows.ps1")
@@ -167,12 +167,44 @@ class ValidationHarnessContractTest(unittest.TestCase):
                 "about",
                 "flows",
                 "roadmap",
+                "readouts",
                 "visual",
                 "x64",
                 "readiness",
                 "gates",
             },
         )
+
+    def test_readout_validation_requires_both_live_and_recording_only_evidence(self):
+        runner = _source("validate-reactor.ps1")
+        checks = _source("test-reactor-readouts.ps1")
+        validator = _source("lib/ReactorEvidence.psm1")
+        workflow = (SCRIPTS.parent / ".github/workflows/reactor-validation.yml").read_text()
+        self.assertIn('if ($Suite -contains "readouts")', runner)
+        self.assertIn("Assert-WfdiagReadoutEvidence -Path $path", runner)
+        self.assertIn("steps.readouts.outcome", workflow)
+        self.assertIn("readouts = $env:READOUTS", workflow)
+        self.assertIn("-Suite readouts -Executable", workflow)
+        for scenario in ("clear", "low", "timeout", "risk", "denied", "replaced",
+                         "otherlow", "unchanged", "replay", "local", "live"):
+            self.assertIn(f'"{scenario}"', validator)
+            self.assertIn(f"'{scenario}'", checks)
+        self.assertIn("RangeValuePattern", checks)
+        self.assertIn("Invoke-ReadoutButton 'Record simulated action'", checks)
+        self.assertNotIn("Invoke-ReadoutButton 'Run repair once'", checks)
+        self.assertNotIn("Invoke-ReadoutButton 'Run once'", checks)
+        self.assertNotIn("SendKeys", checks)
+        self.assertIn("FocusedElement.Current.ProcessId -ne $session.process.Id", checks)
+
+    def test_performance_samples_require_both_activation_and_window_state(self):
+        script = _source("test-reactor-performance.ps1")
+        loop = script[script.index("for ($index = 0;"):script.index("$samples.Add(")]
+        self.assertIn("[WfdiagPerfWindow]::GetForegroundWindow() -eq $window", loop)
+        self.assertIn("[WfdiagPerfWindow]::IsIconic($window)", loop)
+        self.assertIn("$phase -eq 'foreground' -and -not $foreground", loop)
+        self.assertIn("$minimized -ne ($phase -eq 'minimized')", loop)
+        self.assertNotIn("SetForegroundWindow", loop)
+        self.assertNotIn("SendKeys", script)
 
     def test_guided_layouts_are_checked_and_required_by_the_hosted_summary(self):
         runner = _source("validate-reactor.ps1")
@@ -264,10 +296,74 @@ class ValidationHarnessContractTest(unittest.TestCase):
                 self.assertIn("[IO.Path]::IsPathRooted($Path)", source)
                 self.assertIn("Get-AbsolutePath -Path $VariantsJson", source)
 
+    def test_all_tools_input_paths_cannot_send_action_commands(self):
+        # The renderer is Windows-only. Keep its boundary under test in the
+        # portable lane as well as exercising the typed directory in Rust.
+        app = SCRIPTS.parent / "apps" / "wfdiag" / "src"
+        directory = app / "dialogs" / "palette"
+        source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(directory.glob("*.rs")))
+        for action in ("AppCommand::", ".dispatch(", "begin_diagnostic_scan(", "begin_targeted_checks(",
+                       "request_export_to_file(", "request_diagnostic_cancel(", "persist_shell_settings(",
+                       "Ui::Submit", "SettingsMsg::ChatGptUsage", "ReviewAiRequest"):
+            self.assertNotIn(action, source)
+        lifecycle = (app / "app" / "orchestration" / "lifecycle.rs").read_text(encoding="utf-8")
+        keyboard = lifecycle.split("GlobalShortcutCommand::PaletteExecute =>", 1)[1].split(
+            "GlobalShortcutCommand::PaletteClose", 1)[0]
+        self.assertIn("self.select_tool(&row.choice, context)", keyboard)
+        self.assertIn("self.select_tool(&choice, context)", source)
+        self.assertIn("target.unavailable(self.tool_availability())", source)
+        self.assertIn("self.begin_diagnostic_scan(ScanKind::Quick)", lifecycle)
+        self.assertIn("self.begin_diagnostic_scan(ScanKind::Full)", lifecycle)
+
+    def test_all_tools_discloses_each_group_and_requires_an_explicit_save(self):
+        palette = _source("test-reactor-ui-regressions.ps1")
+        for group in ("check", "fix", "explore", "activity", "review", "settings"):
+            self.assertIn(f'palette-item-group-{group}', palette)
+        self.assertIn("palette-item-slowdown", palette)
+        self.assertIn("postArrowFocus", palette)
+        actions = _source("test-reactor-action-regressions.ps1")
+        start = actions.index('-AutomationName "Search tools"')
+        stage = actions.index('-Name "Share or save"', start)
+        self.assertLess(stage, actions.index('Invoke-UiaButtonElement -Element $save.element', stage))
+        self.assertIn("before the explicit save action", actions)
+        for name in ("ai-flows", "readouts", "remediation", "roadmap"):
+            self.assertIn('Expand-ReactorSection $root "Scan details"', _source(f"test-reactor-{name}.ps1"))
+        self.assertIn('Expand-ReactorSection $root "Checks and session tools"', _source("test-reactor-roadmap.ps1"))
+
+    def test_simplified_navigation_uses_the_actual_paths_without_skipping_review(self):
+        roadmap = _source("test-reactor-roadmap.ps1")
+        self.assertIn('Invoke-RoadmapButton "Troubleshoot a problem"', roadmap)
+        self.assertIn('Invoke-RoadmapButton "All problems"', roadmap)
+        self.assertIn('Invoke-RoadmapButton "Scan options"', roadmap)
+        self.assertIn('Invoke-RoadmapButton "Assessment details"', roadmap)
+        self.assertIn('Expand-ReactorSection $root "History tools"', roadmap)
+        self.assertIn('Expand-ReactorSection $root "Session options"', roadmap)
+        self.assertIn('Invoke-ReactorMenuChoice $root "Share to WindowsForum"', roadmap)
+        self.assertIn('Invoke-RoadmapButton "Cancel report"', roadmap)
+        self.assertIn('Save this scan to History', roadmap)
+        self.assertIn('Private scan unexpectedly selected', roadmap)
+        self.assertIn('Saving is still enabled for this private scan', roadmap)
+        self.assertIn('The private scan or its recheck was saved', roadmap)
+        self.assertIn('The report leaked an excluded section or local note', roadmap)
+        self.assertIn('Invoke-RoadmapButton "Cancel review"', roadmap)
+        readouts = _source("test-reactor-readouts.ps1")
+        for group in ["Graph tools", "Live disk activity", "View included and skipped checks"]:
+            self.assertIn(f"Expand-ReactorSection $root '{group}'", readouts)
+        self.assertIn("Invoke-ReadoutButton 'Return to live'", readouts)
+        helpers = _source("lib/ReactorUia.psm1")
+        section = helpers.split("function Expand-ReactorSection", 1)[1].split("Export-ModuleMember", 1)[0]
+        self.assertEqual(section.count("Current.ProcessId -eq $Root.Current.ProcessId"), 2)
+        self.assertIn("$controls.Count -eq 1", section)
+        self.assertIn("$items.Count -eq 1", section)
+
     def test_ai_flow_uses_the_wire_exact_provider_key_and_scan_free_prompts(self):
         source = _source("test-reactor-ai-flows.ps1")
         self.assertIn('WFDIAG_REACTOR_PAGE = "diagnostics"', source)
-        self.assertIn('-Name "AI Analysis"', source)
+        self.assertIn('-Name "Ask AI"', source)
+        self.assertIn('-Name "PC health"', source)
+        self.assertIn('-Name "Run quick scan"', source)
+        self.assertIn('-Name "Assessment details"', source)
+        self.assertNotIn('-Name "AI Analysis"', source)
         self.assertIn('-Prefix "AI provider: Custom endpoint" -RequiredSubstring "mock-model"', source)
         self.assertIn('-Prefix "Generating AI report"', source)
         self.assertIn("autoSave = $false", source)

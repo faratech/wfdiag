@@ -58,6 +58,7 @@ impl AppService {
     ) -> DispatchOutcome {
         self.performance.window = window;
         self.snapshot.window_visible = window == MonitorWindow::Visible;
+        self.process_visibility();
         let view = &mut self.snapshot.monitor.performance;
         view.minimized = match (tray_controls, view.minimized) {
             (false, _) => MinimizedRecording::Unavailable,
@@ -165,8 +166,10 @@ impl AppService {
             timer,
         });
         let view = &mut self.snapshot.monitor.performance;
+        view.elapsed_seconds = 0;
         view.samples = 0;
         view.marks = 0;
+        view.mark_times.clear();
         view.report = None;
         view.attached = false;
         view.checking_events = false;
@@ -208,6 +211,11 @@ impl AppService {
             && stats.timestamp >= active.started.secs
         {
             active.recorder.ingest(stats);
+            view.elapsed_seconds =
+                u64::try_from(stats.timestamp.saturating_sub(active.started.secs))
+                    .unwrap_or_default()
+                    .min(RECORD_SECONDS as u64)
+                    .max(view.elapsed_seconds);
             view.samples = active.recorder.count();
             if view.samples >= RECORD_SECONDS {
                 self.finish_recording();
@@ -227,13 +235,15 @@ impl AppService {
                 detail: "Resume sampling before adding a mark.".into(),
             });
         }
-        if !active.recorder.mark(self.ports.environment.now()) {
+        let at = self.ports.environment.now();
+        if !active.recorder.mark(at) {
             return DispatchOutcome::Ignored {
                 detail: "Mark once per second, up to twelve times.",
             };
         }
-        let marks = &mut self.snapshot.monitor.performance.marks;
-        *marks = (*marks + 1).min(MAX_MARKS);
+        let view = &mut self.snapshot.monitor.performance;
+        view.mark_times.push(at);
+        view.marks = view.mark_times.len().min(MAX_MARKS);
         DispatchOutcome::accepted()
     }
 
@@ -444,6 +454,7 @@ impl AppService {
         view.report = None;
         view.samples = 0;
         view.marks = 0;
+        view.mark_times.clear();
         DispatchOutcome::accepted()
     }
 }

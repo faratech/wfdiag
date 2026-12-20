@@ -334,3 +334,52 @@ mod tests {
         assert!(record.label.is_none());
     }
 }
+
+/// Read-only timeline for one selected History entry. Never convert this
+/// selection into an active case, a rescan, a repair or a sharing request.
+#[derive(Debug)]
+pub struct SavedTimeline {
+    id: String,
+    timestamp: Timestamp,
+    /// A completed read may legitimately contain no events.
+    pub rows: Option<Vec<wfdiag_native_issues::guidance::TimelineItem>>,
+    /// The record was unavailable or the selection changed.
+    pub unavailable: bool,
+}
+impl SavedTimeline {
+    /// Start a read for the exact entry shown to the user.
+    #[must_use]
+    pub fn new(id: String, timestamp: Timestamp) -> Self {
+        Self {
+            id,
+            timestamp,
+            rows: None,
+            unavailable: false,
+        }
+    }
+    /// Ignore another lifetime even if an old identifier is recycled.
+    #[must_use]
+    pub fn matches(&self, id: &str, at: Timestamp) -> bool {
+        self.id == id && self.timestamp == at
+    }
+    /// Keep only the timeline projection. Raw diagnostic output is never
+    /// copied into the navigation stack or stored in the screen state.
+    pub fn accept(&mut self, record: &ScanRecord) {
+        if record.id != self.id || self.rows.is_some() {
+            return;
+        }
+        if !self.matches(&record.id, record.timestamp) {
+            self.unavailable = true;
+            return;
+        }
+        let Some(case) = record.case.as_deref() else {
+            self.rows = Some(Vec::new());
+            return;
+        };
+        if !self.matches(&case.session_id, case.at) {
+            self.unavailable = true;
+            return;
+        }
+        self.rows = Some(wfdiag_native_issues::guidance::timeline(&[case]));
+    }
+}

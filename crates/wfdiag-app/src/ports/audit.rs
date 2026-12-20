@@ -15,6 +15,8 @@ use wfdiag_native_issues::Timestamp;
 /// What an entry records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditKind {
+    /// Reviewed local operation with no command lines, paths or account names.
+    ProcessOperation,
     /// A remediation run reached a terminal state (`detail.run` is the
     /// run summary, per action).
     RunFinished,
@@ -33,6 +35,7 @@ impl AuditKind {
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
+            Self::ProcessOperation => "process_operation",
             Self::RunFinished => "run_finished",
             Self::RunUnconfirmed => "run_unconfirmed",
             Self::SafeFixesPlanned => "safe_fixes_planned",

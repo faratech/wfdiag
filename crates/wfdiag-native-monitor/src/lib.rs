@@ -20,7 +20,20 @@ pub mod adapter_monitor;
 #[allow(unsafe_code)]
 pub mod monitor;
 
+#[allow(unsafe_code)]
+mod inventory;
+
 mod runtime;
 
 pub use monitor::*;
 pub use runtime::{NativeMonitorRuntime, ProcessQueryOutcome};
+#[allow(unsafe_code)]
+mod image;
+#[allow(unsafe_code)]
+pub mod verified;
+
+mod explorer;
+pub use explorer::WindowsProcesses;
+
+#[allow(unsafe_code)]
+mod local_details;

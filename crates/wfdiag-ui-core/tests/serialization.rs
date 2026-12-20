@@ -290,6 +290,7 @@ fn nested_action_status_keeps_fix_result_fields_in_snake_case() {
 #[test]
 fn system_stats_round_trip_without_backend_only_process_data() {
     let event = UiEvent::SystemStats(SystemStats {
+        accelerators: std::sync::Arc::default(),
         cpu_utilization: 12.5,
         per_cpu_utilization: vec![10.0, 15.0],
         cpu_frequency: 4_200,
@@ -304,6 +305,8 @@ fn system_stats_round_trip_without_backend_only_process_data() {
         disk_utilization: 40.0,
         disk_busy_percent: None,
         disk_latency_ms: None,
+        disk_read_bps: None,
+        disk_write_bps: None,
         disk_read_bytes: 100,
         disk_write_bytes: 200,
         disks: Vec::new(),
@@ -321,6 +324,9 @@ fn system_stats_round_trip_without_backend_only_process_data() {
         npu_memory_total_mb: 0.0,
         top_processes: Vec::new(),
         capture_id: 0,
+        cpu_unavailable: false,
+        per_cpu_available: false,
+        network_unavailable: false,
         timestamp: 123,
     });
 
@@ -352,4 +358,28 @@ fn report_terminal_wire_shape_round_trips_provider_metadata() {
         "phi_silica"
     );
     assert_eq!(serde_json::from_value::<UiEvent>(value).unwrap(), event);
+}
+
+#[test]
+fn accelerator_lifetime_and_engine_samples_remain_local() {
+    let frame = SystemStats {
+        accelerators: vec![wfdiag_ui_core::AcceleratorSample {
+            name: "PRIVATE-GRAPH-SOURCE".into(),
+            token: 299,
+            nodes: vec![7., 23.],
+            node_count: 2,
+            ..Default::default()
+        }]
+        .into(),
+        ..SystemStats::default()
+    };
+    let body = serde_json::to_string(&frame).unwrap();
+    assert!(!body.contains("PRIVATE-GRAPH-SOURCE") && !body.contains("accelerators"));
+    assert_eq!(
+        serde_json::from_str::<SystemStats>(&body)
+            .unwrap()
+            .accelerators
+            .len(),
+        0
+    );
 }

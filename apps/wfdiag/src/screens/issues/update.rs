@@ -297,9 +297,13 @@ impl IssuesScreen {
                     format!("{count} new critical issues since your last scan")
                 };
                 let detail = if count == 1 {
-                    format!("{} — open Issues to fix it", first.title)
+                    format!("{} · review the finding in PC health", first.title)
                 } else {
-                    format!("{} and {} more — open Issues", first.title, count - 1)
+                    format!(
+                        "{} and {} more · review findings in PC health",
+                        first.title,
+                        count - 1
+                    )
                 };
                 cx.notice(NoticeKind::Error, title, detail);
                 cx.new_critical_toast(first.title.clone(), count);

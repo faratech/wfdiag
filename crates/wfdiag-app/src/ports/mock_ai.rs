@@ -59,6 +59,8 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One scripted provider response.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptedTurn {
+    /// Mock plan selections resolved only against the submitted catalog.
+    pub plan_choices: Vec<String>,
     /// Text fragments streamed before the turn completes.
     pub deltas: Vec<String>,
     /// Tool calls the model asks for.
@@ -70,6 +72,37 @@ pub struct ScriptedTurn {
 }
 
 impl ScriptedTurn {
+    /// Choose the requested labels from the exact planning menu on the wire.
+    #[must_use]
+    pub fn plan(rows: &[&str]) -> Self {
+        Self {
+            plan_choices: rows.iter().map(|s| (*s).to_owned()).collect(),
+            finished: Some(FinishReason::Stop),
+            ..Self::default()
+        }
+    }
+
+    fn resolve_plan(&mut self, request: &ChatRequest) -> Result<(), String> {
+        if self.plan_choices.is_empty() {
+            return Ok(());
+        }
+        let system = request.system.as_deref().ok_or("No planning prompt")?;
+        let mut ids = Vec::new();
+        for label in &self.plan_choices {
+            let id = system
+                .lines()
+                .filter_map(|row| row.split_once(' '))
+                .find_map(|(number, item)| {
+                    (item.split(" | ").next() == Some(label)).then_some(number)
+                })
+                .and_then(|number| number.parse::<usize>().ok())
+                .ok_or_else(|| format!("Missing menu choice {label}"))?;
+            ids.push(id);
+        }
+        self.deltas = vec![serde_json::json!({"steps":ids}).to_string()];
+        Ok(())
+    }
+
     /// A turn that streams `text` and stops.
     #[must_use]
     pub fn text(text: &str) -> Self {
@@ -211,7 +244,8 @@ impl ChatProvider for ScriptedChatProvider {
                 lock(&self.script.state).prompts.push(last.content.clone());
             }
             let hold = lock(&self.script.state).hold.clone();
-            let turn = self.script.next_turn(self.provider);
+            let mut turn = self.script.next_turn(self.provider);
+            turn.resolve_plan(request)?;
             if let Some(error) = turn.error {
                 return Err(error);
             }

@@ -114,6 +114,18 @@ fn next_step(issue: &Issue, detected: &[&Issue]) -> NextStep {
 /// order (the projection's order).
 #[must_use]
 pub fn do_this_first(projection: &IssueProjection<'_>, limit: usize) -> Vec<NextStep> {
+    ranked_issues(projection)
+        .into_iter()
+        .take(limit)
+        .map(|issue| next_step(issue, &projection.detected))
+        .collect()
+}
+
+/// The Findings list and the summary must agree on priority. Return the
+/// original records so the UI can present evidence and the reviewed action
+/// once, in the same order used by the shorter recommendation.
+#[must_use]
+pub fn ranked_issues<'a>(projection: &IssueProjection<'a>) -> Vec<&'a Issue> {
     let mut ranked: Vec<(usize, &Issue)> =
         projection.detected.iter().copied().enumerate().collect();
     ranked.sort_by_key(|(position, issue)| {
@@ -128,11 +140,7 @@ pub fn do_this_first(projection: &IssueProjection<'_>, limit: usize) -> Vec<Next
             *position,
         )
     });
-    ranked
-        .into_iter()
-        .take(limit)
-        .map(|(_, issue)| next_step(issue, &projection.detected))
-        .collect()
+    ranked.into_iter().map(|(_, issue)| issue).collect()
 }
 
 #[cfg(test)]

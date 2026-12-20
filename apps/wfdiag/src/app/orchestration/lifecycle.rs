@@ -7,26 +7,19 @@ use crate::app::consts::WINDOW_COMMAND_POLL;
 use crate::app::message::Message;
 use crate::app::native_msg::NativeMsg;
 use crate::app::policy::{
-    MonitoringTransition, effective_window_theme, global_shortcut_is_allowed,
-    monitoring_lifecycle_transition, onboarding_probe_wanted, window_hook_retry_delay,
-    window_is_usable, window_theme_setting,
+    MonitoringTransition, global_shortcut_is_allowed, monitoring_lifecycle_transition,
+    onboarding_probe_wanted, window_hook_retry_delay, window_is_usable,
 };
 use crate::app::state::{AiMode, Page, PageTransition};
 use crate::app::tasks::{spawn_instance_watch, spawn_palette_focus_delay, spawn_window_hook_retry};
 use crate::dialogs::export::msg::ExportMsg;
 use crate::dialogs::export::msg::ExportPickerKind;
 use crate::dialogs::palette::msg::PaletteFocusAction;
-use crate::dialogs::palette::view::{
-    PALETTE_APP_TEMPLATES, PALETTE_NAVIGATION_TEMPLATES, PALETTE_REPORT_TEMPLATES,
-    PALETTE_SCAN_TEMPLATES, PALETTE_STOP_SCAN_TEMPLATE, PaletteCommandSpec,
-    diagnostic_palette_icon, palette_visible_matches, symptom_commands,
-};
 use crate::fixtures::knobs::tray_enabled;
 use crate::platform::{focus, instance, ui_wake, window};
 use crate::screens::ai::state::AiMsg;
-use crate::widgets::icons::FaIcon;
-use std::borrow::Cow;
 use wfdiag_app::AppCommand;
+use wfdiag_app::domain::tools::{Browser, Directory};
 use wfdiag_native_diagnostics::ScanKind;
 use windows_reactor::*;
 
@@ -47,6 +40,9 @@ impl WfdiagShell {
     /// per-worker receivers and their `spawn_*_wait` tasks are gone.
     pub(crate) fn drain_native_messages(&mut self) -> Vec<Message> {
         let mut messages = Vec::new();
+        if window::take_display_change() {
+            self.shell.accessibility = crate::platform::accessibility::read();
+        }
 
         if let Some(snapshot) =
             window::lifecycle_snapshot_if_changed(self.shell.window_lifecycle_revision)
@@ -236,10 +232,8 @@ impl WfdiagShell {
             window,
             tray_controls: snapshot.recording_controls,
         });
-        self.dispatch(AppCommand::SetMonitorDemand {
-            active: self.shell.window_usable && self.shell.page.consumes_live_telemetry(),
-        });
-        if !self.shell.page.consumes_live_telemetry() {
+        self.sync_telemetry_demand();
+        if !self.shell.telemetry_requested && !self.shell.page.consumes_live_telemetry() {
             return;
         }
         let paused = self
@@ -251,12 +245,11 @@ impl WfdiagShell {
             MonitoringTransition::Resume => {
                 let _ = self.dispatch(AppCommand::MonitorRefresh);
                 if self.shell.page == Page::Processes {
-                    self.request_process_page(context, false);
+                    self.open_processes(context);
                 }
                 self.shell.status = "Live monitoring resumed and refreshed".to_string();
             }
             MonitoringTransition::PausedWhileUnusable => {
-                self.processes.loading = false;
                 self.shell.status =
                     "Live monitoring paused while the window is inactive".to_string();
             }
@@ -265,13 +258,12 @@ impl WfdiagShell {
         self.monitor.paused = paused;
     }
 
-    pub(crate) fn blocking_overlay_open(&self) -> bool {
-        self.settings.open
-            || self.about.open
+    /// WinUI permits one ContentDialog per window. An exit review waits
+    /// for a native dialog already on screen, preserving both decisions.
+    pub(crate) fn other_dialog_open(&self) -> bool {
+        self.about.open
             || self.palette.open
             || self.shortcuts.open
-            || self.ai.full_scan_consent.is_some()
-            || self.ai.cloud_fallback_consent.is_some()
             || self.action_review.open()
             || self.export.review.is_some()
             || self.ai.review.is_some()
@@ -280,6 +272,19 @@ impl WfdiagShell {
                 wfdiag_app::snapshot_ai::LocalSetup::Review(_)
             )
             || self.settings.subscription_install_prompt.is_some()
+    }
+    pub(crate) fn sync_task_exit_state(&mut self) {
+        if let Some(app) = &self.app {
+            self.processes.sync(&app.snapshot().processes);
+        }
+    }
+
+    pub(crate) fn blocking_overlay_open(&self) -> bool {
+        self.settings.open
+            || self.other_dialog_open()
+            || self.ai.full_scan_consent.is_some()
+            || self.ai.cloud_fallback_consent.is_some()
+            || self.processes.modal_open()
             || self.history.clear_confirm
             || self.update_notice.visible
     }
@@ -294,11 +299,13 @@ impl WfdiagShell {
         if open {
             focus::capture_pre_palette_focus();
         }
-        self.palette.focus_guide = false;
+        self.palette.pending = None;
         self.palette.open = open;
+        self.palette.close_focused = false;
         window::set_palette_open(open);
-        self.palette.query.clear();
-        self.palette.active_index = 0;
+        self.palette.browser = Browser::default();
+        self.palette.directory =
+            open.then(|| Directory::new(&self.diagnostics.catalog, &self.issues.maintenance));
         self.palette.epoch = self.palette.epoch.wrapping_add(1);
         let action = if open {
             PaletteFocusAction::FocusQuery
@@ -336,32 +343,26 @@ impl WfdiagShell {
             window::GlobalShortcutCommand::TogglePalette => {
                 self.set_palette_visibility(!self.palette.open, context);
             }
-            window::GlobalShortcutCommand::PalettePrevious => {
-                self.palette.active_index = self.palette.active_index.saturating_sub(1);
+            window::GlobalShortcutCommand::PalettePrevious
+            | window::GlobalShortcutCommand::PaletteNext => {
+                let rows = self.palette_rows();
+                let next = event.command == window::GlobalShortcutCommand::PaletteNext;
+                self.palette.browser.step(next, &rows);
+                self.palette.close_focused = false;
+                self.palette.focus_active();
+                if let Some(row) = rows.get(self.palette.browser.active(&rows)) {
+                    let _ = self.palette.query_reference.request_notification(
+                        AutomationNotification::new(format!("{} · {}", row.label, row.hint)),
+                    );
+                }
             }
-            window::GlobalShortcutCommand::PaletteNext => {
-                let match_count =
-                    palette_visible_matches(self.palette_command_specs(), &self.palette.query)
-                        .len();
-                self.palette.active_index = self
-                    .palette
-                    .active_index
-                    .saturating_add(1)
-                    .min(match_count.saturating_sub(1));
+            window::GlobalShortcutCommand::PaletteExecute if self.palette.close_focused => {
+                self.set_palette_visibility(false, context);
             }
             window::GlobalShortcutCommand::PaletteExecute => {
-                let matches =
-                    palette_visible_matches(self.palette_command_specs(), &self.palette.query);
-                let index = self
-                    .palette
-                    .active_index
-                    .min(matches.len().saturating_sub(1));
-                if let Some(matched) = matches.get(index) {
-                    let tag = matched.command.tag.to_string();
-                    if matched.command.enabled {
-                        self.set_palette_visibility(false, context);
-                        self.handle_palette_command(tag, context);
-                    }
+                let rows = self.palette_rows();
+                if let Some(row) = rows.get(self.palette.browser.active(&rows)) {
+                    self.select_tool(&row.choice, context);
                 }
             }
             window::GlobalShortcutCommand::PaletteClose => {
@@ -375,7 +376,7 @@ impl WfdiagShell {
                 else {
                     return;
                 };
-                self.handle_palette_command(page.tag().to_string(), context);
+                self.navigate_to_page(page, context);
             }
             window::GlobalShortcutCommand::ShowHelp => {
                 self.shortcuts.open = true;
@@ -401,136 +402,9 @@ impl WfdiagShell {
         window::set_composer_send_armed(
             self.shell.page == Page::Ai
                 && self.ai.mode == AiMode::Assistant
+                && (self.ai.workflow.is_none() || self.ai.plan_tucked)
                 && !self.blocking_overlay_open(),
         );
-    }
-
-    pub(crate) fn palette_command_specs(&self) -> Vec<PaletteCommandSpec> {
-        let mut commands = Vec::with_capacity(
-            PALETTE_NAVIGATION_TEMPLATES.len()
-                + PALETTE_SCAN_TEMPLATES.len()
-                + PALETTE_REPORT_TEMPLATES.len()
-                + PALETTE_APP_TEMPLATES.len()
-                + self.diagnostics.results.len()
-                + self.diagnostics.catalog.len()
-                + 4,
-        );
-        commands.extend(
-            PALETTE_NAVIGATION_TEMPLATES
-                .into_iter()
-                .map(|template| template.command(true)),
-        );
-        let scan_idle = !self.diagnostics.busy();
-        commands.extend(
-            PALETTE_SCAN_TEMPLATES
-                .into_iter()
-                .map(|template| template.command(scan_idle)),
-        );
-        if !scan_idle {
-            commands.push(PALETTE_STOP_SCAN_TEMPLATE.command(!self.diagnostics.cancelling()));
-        }
-
-        let report_ready = self.export_ready();
-        commands.extend(
-            PALETTE_REPORT_TEMPLATES
-                .into_iter()
-                .map(|template| template.command(report_ready)),
-        );
-
-        let dark = effective_window_theme(self.shell.theme, self.shell.effective_color_scheme)
-            == WindowTheme::Dark;
-        commands.push(PaletteCommandSpec {
-            section: "App",
-            label: Cow::Borrowed(if dark {
-                "Switch to Light Theme"
-            } else {
-                "Switch to Dark Theme"
-            }),
-            tag: Cow::Borrowed("toggle-theme"),
-            keywords: Cow::Borrowed("theme dark light appearance"),
-            enabled: !self.settings.saving,
-            icon: if dark { FaIcon::Sun } else { FaIcon::Moon },
-            shortcut: None,
-        });
-        commands.extend(
-            PALETTE_APP_TEMPLATES
-                .into_iter()
-                .map(|template| template.command(true)),
-        );
-        commands.push(PaletteCommandSpec {
-            section: "App",
-            label: Cow::Borrowed(if self.shell.pane_open {
-                "Collapse Navigation Rail"
-            } else {
-                "Expand Navigation Rail"
-            }),
-            tag: Cow::Borrowed("toggle-pane"),
-            keywords: Cow::Borrowed("sidebar navigation rail collapse expand"),
-            enabled: true,
-            icon: if self.shell.pane_open {
-                FaIcon::AnglesLeft
-            } else {
-                FaIcon::AnglesRight
-            },
-            shortcut: None,
-        });
-
-        // The Processes table dropped its Status column (every row said
-        // Running); the status sort stays reachable from here.
-        commands.push(PaletteCommandSpec {
-            // Its own section: the empty-query list shows only Navigate and
-            // Scan, so this stays a search result.
-            section: "Processes",
-            label: Cow::Borrowed("Sort Processes by Status"),
-            tag: Cow::Borrowed("sort-processes-status"),
-            keywords: Cow::Borrowed("processes status suspended not responding sort"),
-            enabled: true,
-            icon: FaIcon::Processes,
-            shortcut: None,
-        });
-
-        for result in &self.diagnostics.results {
-            let name = self
-                .diagnostics
-                .catalog
-                .iter()
-                .find(|task| task.id == result.task_id)
-                .map_or(result.task_id.as_str(), |task| task.name.as_str());
-            commands.push(PaletteCommandSpec {
-                section: "Diagnostics",
-                label: Cow::Owned(format!("View Result: {name}")),
-                tag: Cow::Owned(format!("view:{}", result.task_id)),
-                keywords: Cow::Owned(format!("result diagnostic {}", result.task_id)),
-                enabled: true,
-                icon: self
-                    .diagnostics
-                    .catalog
-                    .iter()
-                    .find(|task| task.id == result.task_id)
-                    .map_or(FaIcon::Diagnostics, |task| {
-                        diagnostic_palette_icon(&task.category)
-                    }),
-                shortcut: None,
-            });
-        }
-        for task in &self.diagnostics.catalog {
-            commands.push(PaletteCommandSpec {
-                section: "Diagnostics",
-                label: Cow::Owned(format!("Run: {}", task.name)),
-                tag: Cow::Owned(format!("run:{}", task.id)),
-                keywords: Cow::Owned(format!("task diagnostic {} {}", task.id, task.category)),
-                enabled: scan_idle && (self.shell.is_admin || !task.admin_required),
-                icon: diagnostic_palette_icon(&task.category),
-                shortcut: None,
-            });
-        }
-        if self.palette.open {
-            commands.extend(symptom_commands(
-                &self.palette.query,
-                scan_idle && !self.shell.deterministic_visual,
-            ));
-        }
-        commands
     }
 
     pub(crate) fn toggle_navigation_rail(&mut self) {
@@ -548,6 +422,47 @@ impl WfdiagShell {
         }
     }
 
+    /// Keep idle pages quiet. Summary charts use the same system-only
+    /// profile as Monitor without requesting any process inventory.
+    pub(crate) fn sync_telemetry_demand(&mut self) {
+        use crate::screens::diagnostics::state::GuideTab;
+        let page = self.shell.page;
+        let chart = page == Page::Diagnostics
+            && !self.diagnostics.busy()
+            && match self.diagnostics.tab {
+                GuideTab::Health | GuideTab::Areas => true,
+                GuideTab::Area(area) => self.diagnostics.topic.metric(area).is_some(),
+                _ => false,
+            };
+        let active = self.shell.window_usable && (page.consumes_live_telemetry() || chart);
+        if active != self.shell.telemetry_requested {
+            self.shell.telemetry_requested = active;
+            if !active {
+                self.monitor.history.interrupt();
+            } else if self.shell.settings.display.reduce_motion && !self.monitor.cursor.pinned() {
+                self.monitor.pin_next_sample = true;
+            }
+            self.dispatch(AppCommand::SetMonitorDemand { active });
+        }
+        let table = page == Page::Monitor
+            && self.navigator.panel == Some(wfdiag_app::domain::navigation::Panel::Connections);
+        let visible = table && self.shell.window_usable && !self.shell.deterministic_visual;
+        if visible != self.monitor.watching_connections {
+            self.monitor.watching_connections = visible;
+            self.dispatch(AppCommand::SetConnectionsVisible { visible });
+            if !visible {
+                self.monitor.connections.update(None);
+                self.monitor.connection_status = Default::default();
+            }
+        }
+        if !table
+            && (!self.monitor.connections.query().is_empty()
+                || self.monitor.connections.filter() != Default::default())
+        {
+            self.monitor.connections = Default::default();
+        }
+    }
+
     /// The only path that mutates the active page. Keeping the exit lifecycle
     /// here prevents direct actions (AI, scans, tray), navigation, and command
     /// palette commands from leaving a process query alive behind another page.
@@ -559,12 +474,17 @@ impl WfdiagShell {
             self.monitor.visit = None;
         }
         if transition.leaves_processes() {
-            self.processes.invalidate_request();
+            self.processes.leave();
+            let _ = self.dispatch(AppCommand::Processes(
+                wfdiag_app::domain::processes::Command::Leave,
+            ));
         }
-        self.dispatch(AppCommand::SetMonitorDemand {
-            active: self.shell.window_usable && transition.next.consumes_live_telemetry(),
-        });
+        if !self.monitor.cursor.pinned() {
+            self.monitor.cursor.metric = None;
+        }
+        self.navigator.panel = None;
         self.shell.page = transition.next;
+        self.sync_telemetry_demand();
         true
     }
 
@@ -572,6 +492,12 @@ impl WfdiagShell {
     /// Direct workflow transitions use `transition_to_page` so they retain
     /// their existing provider/scan sequencing while sharing the exit guard.
     pub(crate) fn navigate_to_page(&mut self, page: Page, context: &ComponentContext<Self>) {
+        if page == Page::Diagnostics {
+            self.navigator.panel = None;
+            self.diagnostics.guide_item = None;
+            self.diagnostics.tab = crate::screens::diagnostics::state::GuideTab::Start;
+            self.diagnostics.topic = Default::default();
+        }
         if !self.transition_to_page(page) {
             return;
         }
@@ -579,9 +505,9 @@ impl WfdiagShell {
             Page::Processes | Page::Monitor => {
                 self.resume_live_monitoring();
                 if page == Page::Processes {
-                    self.processes.offset = 0;
-                    self.processes.selected = None;
-                    self.request_process_page(context, false);
+                    // Saved filters and selection are reconciled against
+                    // the next complete inventory by exact creation time.
+                    self.open_processes(context);
                 }
             }
             Page::History => self.request_history_list(context),
@@ -606,103 +532,6 @@ impl WfdiagShell {
             .is_some_and(|app| !app.snapshot().monitor.paused)
         {
             let _ = self.dispatch(AppCommand::MonitorRefresh);
-        }
-    }
-
-    /// Execute one command-palette entry. Page tags reuse the navigation
-    /// path; action tags mirror their titlebar/nav equivalents.
-    pub(crate) fn handle_palette_command(&mut self, tag: String, context: &ComponentContext<Self>) {
-        if let Some(page) = Page::from_tag(&tag) {
-            self.navigate_to_page(page, context);
-            return;
-        }
-        if let Some(guide) = wfdiag_native_issues::guidance::guide_from_tag(&tag) {
-            if !self.diagnostics.busy() && !self.shell.deterministic_visual {
-                self.diagnostics.tab = crate::screens::diagnostics::state::GuideTab::Start;
-                self.diagnostics.symptom_query =
-                    wfdiag_native_issues::guidance::SymptomQuery::new(guide.label);
-                self.transition_to_page(Page::Diagnostics);
-                self.palette.focus_guide = true;
-                self.shell.status = "Choose the guide to run its checks.".into();
-            }
-            return;
-        }
-        if let Some(task_id) = tag.strip_prefix("view:") {
-            if let Some(result) = self
-                .diagnostics
-                .results
-                .iter()
-                .find(|result| result.task_id == task_id)
-            {
-                if !crate::screens::diagnostics::view::diagnostic_matches_filter(
-                    result,
-                    &self.diagnostics.catalog,
-                    &self.diagnostics.filter,
-                ) {
-                    self.diagnostics.filter.clear();
-                }
-                self.diagnostics.raw_output = false;
-                self.diagnostics.selected_task_id = Some(task_id.to_string());
-                self.diagnostics.tab = crate::screens::diagnostics::state::GuideTab::Details;
-                self.transition_to_page(Page::Diagnostics);
-                let name = self
-                    .diagnostics
-                    .catalog
-                    .iter()
-                    .find(|task| task.id == task_id)
-                    .map_or(task_id, |task| task.name.as_str());
-                self.shell.status = format!("Selected diagnostic: {name}");
-            }
-            return;
-        }
-        if let Some(task_id) = tag.strip_prefix("run:").map(str::to_string) {
-            self.transition_to_page(Page::Diagnostics);
-            self.begin_targeted_diagnostic_scan(&task_id);
-            return;
-        }
-        match tag.as_str() {
-            "quick-scan" => {
-                self.transition_to_page(Page::Diagnostics);
-                self.begin_diagnostic_scan(ScanKind::Quick);
-            }
-            "full-scan" => {
-                self.transition_to_page(Page::Diagnostics);
-                self.begin_diagnostic_scan(ScanKind::Full);
-            }
-            "stop-scan" => self.request_diagnostic_cancel(),
-            "export" => self.request_export_to_file(),
-            "copy-diagnostic-report" => self.request_copy_diagnostic_report(),
-            "support-package" => self.request_support_package(),
-            "share" => self.request_share_to_windowsforum(),
-            "email" => self.request_email_report(),
-            "toggle-pane" => self.toggle_navigation_rail(),
-            "sort-processes-status" => {
-                self.transition_to_page(Page::Processes);
-                self.route_processes(
-                    crate::screens::processes::state::ProcessesMsg::SortByStatus,
-                    context,
-                );
-            }
-            "settings" => self.open_settings(),
-            "about" => self.open_about(),
-            "shortcut-help" => self.shortcuts.open = true,
-            "toggle-theme" => {
-                let next_theme = match effective_window_theme(
-                    self.shell.theme,
-                    self.shell.effective_color_scheme,
-                ) {
-                    WindowTheme::Dark => WindowTheme::Light,
-                    _ => WindowTheme::Dark,
-                };
-                let mut submitted = self.shell.settings.clone();
-                submitted.theme = window_theme_setting(next_theme).to_string();
-                if self.persist_shell_settings(submitted) {
-                    self.shell.theme = next_theme;
-                    self.shell.status =
-                        format!("{} theme selected", window_theme_setting(next_theme));
-                }
-            }
-            _ => (),
         }
     }
 
@@ -750,10 +579,18 @@ impl WfdiagShell {
                     "Run Quick Scan or Full Scan to refresh diagnostic results".to_string()
                 };
             }
+            Page::Monitor if self.monitor.watching_connections => {
+                self.route_monitor(
+                    crate::screens::monitor::state::MonitorMsg::RequestNetworkConnections,
+                    context,
+                );
+            }
             Page::Monitor | Page::Processes => {
                 let accepted = self.dispatch(AppCommand::MonitorRefresh).is_accepted();
-                if self.shell.page == Page::Processes && accepted {
-                    self.request_process_page(context, false);
+                if self.shell.page == Page::Processes {
+                    let _ = self.dispatch(AppCommand::Processes(
+                        wfdiag_app::domain::processes::Command::Refresh,
+                    ));
                 }
                 self.shell.status = if accepted {
                     format!("{} refresh requested", self.shell.page.nav_label())
@@ -823,6 +660,18 @@ impl WfdiagShell {
         context: &ComponentContext<Self>,
         successor: Successor,
     ) -> bool {
+        self.sync_task_exit_state();
+        if successor == Successor::NextLaunch
+            && self
+                .processes
+                .exit_review(crate::screens::processes::state::Exit::Close)
+        {
+            window::abandon_close_request();
+            if let Some(target) = instance::main_window_hwnd() {
+                window::restore(target);
+            }
+            return true;
+        }
         // From here until the process exits this copy has no window but
         // still holds the single-instance lock. A launch in that time waits
         // for it and takes over, instead of asking it to come forward. The

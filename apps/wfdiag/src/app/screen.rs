@@ -16,7 +16,6 @@
 
 #![deny(unsafe_code)]
 
-use crate::app::WfdiagShell;
 use crate::app::policy::rejection_text;
 use crate::app::shell::ShellState;
 use crate::app::state::Page;
@@ -40,6 +39,8 @@ pub(crate) enum Effect {
     /// immediately and hands back the outcome; this variant exists for the
     /// cases where ordering against another effect is what matters.
     Dispatch(AppCommand),
+    /// A reviewed handoff uses the same navigation as All tools.
+    OpenWorkflowControl(wfdiag_app::domain::tools::Target),
     /// Replace the status line.
     Status(String),
     /// Raise a transient outcome notice (the Store shell's toast).
@@ -91,15 +92,9 @@ pub(crate) struct ScreenCx<'a> {
     /// The chrome's state, read-only. A screen that needs to change it emits
     /// an [`Effect`].
     pub(crate) shell: &'a ShellState,
-    /// Whether live telemetry is currently paused. Owned by the Monitor
-    /// screen; copied here because the Processes screen rides the same tick.
-    pub(crate) live_paused: bool,
     /// The scan facts other screens read. Copied rather than borrowed so the
     /// Diagnostics screen can still be updated through the same handle.
     pub(crate) scan: ScanFacts,
-    /// The Reactor context, for the one UI-owned debounce that still needs a
-    /// background task.
-    pub(crate) context: &'a ComponentContext<'a, WfdiagShell>,
     app: Option<&'a mut AppService>,
     effects: &'a mut Vec<Effect>,
 }
@@ -107,17 +102,13 @@ pub(crate) struct ScreenCx<'a> {
 impl<'a> ScreenCx<'a> {
     pub(crate) fn new(
         shell: &'a ShellState,
-        live_paused: bool,
         scan: ScanFacts,
         app: Option<&'a mut AppService>,
         effects: &'a mut Vec<Effect>,
-        context: &'a ComponentContext<WfdiagShell>,
     ) -> Self {
         Self {
             shell,
-            live_paused,
             scan,
-            context,
             app,
             effects,
         }
@@ -134,6 +125,13 @@ impl<'a> ScreenCx<'a> {
             });
         };
         app.dispatch(command)
+    }
+
+    /// User intent, independent of the previous page's lifecycle pause.
+    pub(crate) fn user_paused(&self) -> bool {
+        self.app
+            .as_ref()
+            .is_some_and(|app| app.snapshot().monitor.user_paused)
     }
 
     /// Why the last Clear failed, when the current listing is the one that
@@ -223,6 +221,7 @@ pub(crate) struct ScanFacts {
 /// The scan facts other screens read without owning them.
 #[derive(Clone, Copy)]
 pub(crate) struct ScanEnv<'a> {
+    pub(crate) assistant_source: Option<wfdiag_app::snapshot_ai::ScanSource>,
     pub(crate) overview: Option<&'a wfdiag_native_issues::overview::ScanOverview>,
     pub(crate) first_message: Option<&'a str>,
     pub(crate) busy: bool,
@@ -240,6 +239,10 @@ pub(crate) struct ScanEnv<'a> {
 /// The chrome facts a page needs to paint itself.
 #[derive(Clone, Copy)]
 pub(crate) struct ShellEnv<'a> {
+    pub(crate) text_scale: f64,
+    pub(crate) navigator: &'a super::navigation::Navigator,
+    #[cfg(feature = "validation")]
+    pub(crate) simulated_storage: bool,
     pub(crate) palette: Palette,
     /// The theme actually in effect, with `System` already resolved.
     pub(crate) theme: WindowTheme,
@@ -252,8 +255,28 @@ pub(crate) struct ShellEnv<'a> {
     pub(crate) visual_state: VisualState,
     pub(crate) is_admin: bool,
     pub(crate) monitoring_paused: bool,
+    pub(crate) telemetry: &'a crate::screens::monitor::state::MonitorScreen,
+    pub(crate) findings: &'a [wfdiag_native_issues::Issue],
+    pub(crate) issues: &'a crate::screens::issues::state::IssuesScreen,
+    pub(crate) guidance: &'a wfdiag_app::domain::cases::CaseSnapshot,
     pub(crate) settings: &'a AppSettings,
     pub(crate) scan: ScanEnv<'a>,
+}
+
+impl ShellEnv<'_> {
+    pub(crate) fn example_samples(&self) -> bool {
+        #[cfg(feature = "validation")]
+        if self.simulated_storage {
+            return true;
+        }
+        self.deterministic_visual
+    }
+    /// WinUI scales the fonts. Adapt the available columns once, without
+    /// multiplying font sizes a second time.
+    pub(crate) fn readout_width(&self) -> f64 {
+        ((self.window_size.width - if self.pane_expanded { 300. } else { 132. }) / self.text_scale)
+            .max(240.)
+    }
 }
 
 /// Run one screen or dialog update inside a [`ScreenCx`], then apply the
@@ -268,15 +291,12 @@ macro_rules! route_screen {
         let root = &mut *$root;
         let mut effects = ::std::vec::Vec::new();
         {
-            let live_paused = root.monitor.paused;
             let scan = root.scan_facts();
             let mut cx = $crate::app::screen::ScreenCx::new(
                 &root.shell,
-                live_paused,
                 scan,
                 root.app.as_mut(),
                 &mut effects,
-                $context,
             );
             root.$field.$call($($arg,)* &mut cx);
         }

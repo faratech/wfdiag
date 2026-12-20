@@ -66,6 +66,8 @@ pub struct CaseSnapshot {
     pub(crate) resumed: Option<Arc<Case>>,
     /// Differences between comparable checks.
     pub changes: Vec<Change>,
+    /// Visual comparisons of compatible inventories and settings.
+    pub source_differences: Arc<[SourceDifference]>,
     /// Trends over distinct boots, daily battery readings and recording times.
     pub trends: Vec<wfdiag_native_issues::guidance::Trend>,
     /// A single scoped, optional next measurement.
@@ -91,7 +93,113 @@ fn comparison_result(shared: usize, changes: usize) -> String {
     }
 }
 
+/// A small index of comparable sources. Rebuilt with case projection, never
+/// from an event-loop telemetry tick. It never retains local field content.
+#[derive(Clone, Debug)]
+pub struct SourceDifference {
+    /// Source and human title from the presentation catalog.
+    pub source: &'static wfdiag_native_issues::guidance::inspect::Spec,
+    /// Independently dated reference and current sample.
+    pub reference: &'static str,
+    /// Reference date.
+    pub earlier: wfdiag_native_issues::Timestamp,
+    /// Current date.
+    pub latest: wfdiag_native_issues::Timestamp,
+    /// Counts and a few local examples.
+    pub delta: wfdiag_native_issues::guidance::inspect::Difference,
+}
+
 impl CaseSnapshot {
+    fn source_differences(&self) -> Vec<SourceDifference> {
+        use wfdiag_native_issues::guidance::inspect::{Difference, SPECS};
+        let Some(current) = self.current.as_ref() else {
+            return Vec::new();
+        };
+        SPECS
+            .iter()
+            .filter(|s| s.change)
+            .filter_map(|source| {
+                let prior = self.inspection_reference(source.id)?;
+                let now = current.insights.measurements.facts.get(source.id)?;
+                if Arc::ptr_eq(&now.dataset, prior.data) {
+                    return None;
+                }
+                let delta = Difference::between(source.id, &now.dataset, prior.data);
+                if delta.count() == 0 {
+                    return None;
+                }
+                Some(SourceDifference {
+                    source,
+                    reference: prior.label,
+                    earlier: prior.at,
+                    latest: now.at,
+                    delta,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The exact original observation named by the comparison controls.
+pub struct InspectionReference<'a> {
+    /// Source of this reference.
+    pub label: &'static str,
+    /// Measurement time, independent of later session edits.
+    pub at: wfdiag_native_issues::Timestamp,
+    /// Immutable, local comparison data.
+    pub data: &'a Arc<wfdiag_native_issues::guidance::inspect::Dataset>,
+}
+
+impl CaseSnapshot {
+    /// The selected baseline for an individual readout. A lost, pending or
+    /// incompatible explicit choice must not turn into a silent fallback.
+    #[must_use]
+    pub fn inspection_reference(&self, id: &str) -> Option<InspectionReference<'_>> {
+        use wfdiag_native_issues::guidance::inspect;
+        let current = self.current.as_deref()?;
+        let values = &current.insights.measurements;
+        let fact = values.facts.get(id)?;
+        if !inspect::spec(id)?.change || fact.historical {
+            return None;
+        }
+        let matching = |other: &Case| {
+            let before = &other.insights.measurements;
+            values.scope.is_some()
+                && values.scope == before.scope
+                && (current.session_id != other.session_id || fact.earlier.is_some())
+                && before.facts.get(id).is_some_and(|f| !f.historical)
+        };
+        let (origin, case) = if current.resumed_from.is_some() {
+            ("Resumed session", self.linked_case()?)
+        } else if self.reference_pending {
+            return None;
+        } else if let Some(old) = self.known_good.as_deref() {
+            ("Known-good scan", old)
+        } else if self.reference_error.is_some() {
+            return None;
+        } else if let Some((at, data)) = &fact.earlier {
+            return Some(InspectionReference {
+                label: "Before recheck",
+                at: *at,
+                data,
+            });
+        } else {
+            (
+                "Previous comparable scan",
+                self.recent.iter().find(|c| matching(c))?.as_ref(),
+            )
+        };
+        if !matching(case) {
+            return None;
+        }
+        let source = case.insights.measurements.facts.get(id)?;
+        Some(InspectionReference {
+            label: origin,
+            at: source.at,
+            data: &source.dataset,
+        })
+    }
+
     /// Only a still-retained parent can supply an earlier forum comparison.
     #[must_use]
     pub fn linked_case(&self) -> Option<&Case> {
@@ -169,6 +277,7 @@ impl CaseSnapshot {
 
     pub(crate) fn project(&mut self) {
         self.project_comparison();
+        self.source_differences = self.source_differences().into();
         let records: Vec<_> = self
             .current
             .iter()
@@ -204,6 +313,52 @@ impl CaseSnapshot {
             .map_or_else(Vec::new, |case| health(&case.rules));
         self.trends = wfdiag_native_issues::guidance::trends(&records);
         self.timeline = Arc::new(timeline_entries(&records));
+    }
+}
+
+impl CaseSnapshot {
+    /// Comparison for a specific volume. An explicit reference is never
+    /// silently replaced with a better-looking previous measurement.
+    #[must_use]
+    pub fn volume_reference<'a>(
+        &'a self,
+        volume: &wfdiag_native_issues::guidance::readings::Volume,
+    ) -> Option<(
+        &'static str,
+        &'a wfdiag_native_issues::guidance::readings::Volume,
+        wfdiag_native_issues::Timestamp,
+    )> {
+        let current = self.current.as_ref()?;
+        if current.insights.measurements.historical || current.insights.measurements.incomplete {
+            return None;
+        }
+        let matching = |reference: &'a Case| {
+            let readings = &reference.insights.measurements;
+            let old = readings.volume(&volume.name)?;
+            if readings.historical
+                || readings.incomplete
+                || !volume.same_volume(old)
+                || reference.session_id == current.session_id
+            {
+                return None;
+            }
+            Some((old, readings.volume_time?))
+        };
+        let (label, (old, at)) = if current.resumed_from.is_some() {
+            ("Resumed session", matching(self.linked_case()?)?)
+        } else if self.reference_pending {
+            return None;
+        } else if let Some(reference) = self.known_good.as_deref() {
+            ("Known-good scan", matching(reference)?)
+        } else if self.reference_error.is_some() {
+            return None;
+        } else {
+            (
+                "Previous comparable scan",
+                self.recent.iter().find_map(|c| matching(c))?,
+            )
+        };
+        Some((label, old, at))
     }
 }
 

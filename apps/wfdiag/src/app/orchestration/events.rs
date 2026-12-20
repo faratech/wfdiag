@@ -58,6 +58,13 @@ impl WfdiagShell {
             }
             match event {
                 AppEvent::Started { .. } | AppEvent::Terminated => {}
+                AppEvent::Processes(wfdiag_app::domain::processes::Notice::ReviewRelaunch) => {
+                    self.processes
+                        .exit_review(crate::screens::processes::state::Exit::Elevate);
+                }
+                AppEvent::Processes(wfdiag_app::domain::processes::Notice::ExitReady(true)) => {
+                    self.resolve_task_exit(None, context);
+                }
                 AppEvent::Scan(event) => self.apply_scan_event(&event, context),
                 AppEvent::ChatGptAccount(wfdiag_native_chatgpt::AccountEvent::Notice(message)) => {
                     self.shell.status = message;
@@ -107,6 +114,18 @@ impl WfdiagShell {
 
             // ---- settings ---------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::SETTINGS) {
+                let old = self.shell.settings.display;
+                let new = snapshot.settings.display;
+                if old.favorite != new.favorite {
+                    self.monitor.cursor.metric = None;
+                }
+                if old.exact_values != new.exact_values {
+                    self.monitor.cursor.detailed = None;
+                    self.monitor.exact_volume = None;
+                }
+                if old.reduce_motion != new.reduce_motion {
+                    self.monitor.set_motion_preference(new.reduce_motion);
+                }
                 self.shell.settings = snapshot.settings.clone();
                 self.settings.loading = snapshot.settings_loading;
                 self.settings.error = snapshot.settings_error.clone();
@@ -123,6 +142,28 @@ impl WfdiagShell {
             }
 
             if changes.contains(wfdiag_app::SnapshotChanges::HISTORY) {
+                let old_session = self
+                    .diagnostics
+                    .guidance
+                    .current
+                    .as_ref()
+                    .map(|case| (&case.session_id, case.at));
+                let new_session = snapshot
+                    .guidance
+                    .current
+                    .as_ref()
+                    .map(|case| (&case.session_id, case.at));
+                if old_session != new_session {
+                    self.navigator.clear();
+                    self.diagnostics.inspection = Default::default();
+
+                    self.processes.clear_pins();
+                    self.monitor.selected_volume = None;
+                    self.monitor.scan_volumes = None;
+                    self.monitor.compare_locations = false;
+                    self.monitor.hardware_details = false;
+                    self.monitor.exact_volume = None;
+                }
                 self.diagnostics.guidance.clone_from(&snapshot.guidance);
                 if !snapshot.scan_busy()
                     && self
@@ -146,6 +187,12 @@ impl WfdiagShell {
             if changes.contains(wfdiag_app::SnapshotChanges::SCAN) {
                 if self.diagnostics.catalog.is_empty() && !snapshot.catalog.is_empty() {
                     self.diagnostics.catalog.clone_from(&snapshot.catalog);
+                    if self.palette.open {
+                        self.palette.directory = Some(wfdiag_app::domain::tools::Directory::new(
+                            &self.diagnostics.catalog,
+                            &self.issues.maintenance,
+                        ));
+                    }
                 }
                 self.diagnostics.checklist.clone_from(&snapshot.checklist);
                 self.diagnostics.next_scan_private = snapshot.next_scan_private;
@@ -177,10 +224,16 @@ impl WfdiagShell {
                 self.issues.cached_nav_badge_count =
                     wfdiag_native_issues::projection::project_issues(&self.issues.issues)
                         .counts
-                        .nav_badge_count();
+                        .attention();
                 self.issues.error = snapshot.issue_error.clone();
                 if self.issues.maintenance.is_empty() {
                     self.issues.maintenance = snapshot.maintenance_remediations();
+                    if self.palette.open {
+                        self.palette.directory = Some(wfdiag_app::domain::tools::Directory::new(
+                            &self.diagnostics.catalog,
+                            &self.issues.maintenance,
+                        ));
+                    }
                 }
             }
 
@@ -215,6 +268,9 @@ impl WfdiagShell {
                 };
             }
 
+            if changes.contains(wfdiag_app::SnapshotChanges::PROCESSES) {
+                self.processes.sync(&snapshot.processes);
+            }
             // ---- monitoring ---------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::MONITOR) {
                 self.diagnostics
@@ -225,16 +281,20 @@ impl WfdiagShell {
                     snapshot.monitor.paused,
                 );
                 self.monitor.dropout.clone_from(&snapshot.monitor.dropout);
+                if snapshot.monitor.paused && !self.monitor.paused {
+                    self.monitor.history.interrupt();
+                }
                 self.monitor.paused = snapshot.monitor.paused;
                 self.monitor
                     .performance
                     .clone_from(&snapshot.monitor.performance);
                 self.monitor.user_paused = snapshot.monitor.user_paused;
-                // #194: adopting the page here (not in `view`) is what lets an
-                // unchanged row keep its `Arc` and be skipped by reconciliation.
-                self.processes
-                    .set_page(snapshot.monitor.process_page.as_ref());
-                self.monitor.network_connections = snapshot.monitor.connections.clone();
+                self.monitor
+                    .connections
+                    .update(snapshot.monitor.connections.as_ref());
+                self.monitor
+                    .connection_status
+                    .clone_from(&snapshot.monitor.connection_status);
                 if let Some(error) = snapshot.monitor.error.as_ref() {
                     self.monitor.error = Some(error.clone());
                 }
@@ -285,9 +345,35 @@ impl WfdiagShell {
 
             // ---- AI -------------------------------------------------------
             if changes.contains(wfdiag_app::SnapshotChanges::AI_CHAT) {
-                self.ai.review.clone_from(&snapshot.ai.review);
+                if self.ai.review.as_ref().map(|r| r.ticket)
+                    != snapshot.ai.review.as_ref().map(|r| r.ticket)
+                {
+                    self.ai.remember_sharing =
+                        snapshot.ai.review.as_ref().is_some_and(|r| r.remember_next);
+                    self.ai.review.clone_from(&snapshot.ai.review);
+                }
+                if self.ai.workflow.is_none() && snapshot.ai.workflow.is_some() {
+                    self.ai.plan_turn = Some(self.ai.turn);
+                    self.ai.plan_tucked = false;
+                    self.ai.mode = crate::app::state::AiMode::Assistant;
+                }
+                if snapshot.ai.workflow.is_none() {
+                    self.ai.plan_tucked = false;
+                    self.ai.plan_turn = None;
+                }
+                self.ai.workflow.clone_from(&snapshot.ai.workflow);
                 self.ai.summary_only = snapshot.ai.summary_only;
                 self.ai.streaming = snapshot.ai.chat.streaming;
+                self.ai.source = snapshot.ai.chat.source;
+                if self.ai.full_scan_consent != snapshot.ai.chat.full_scan_request {
+                    self.ai.scan_reply.clear();
+                    self.ai
+                        .full_scan_consent
+                        .clone_from(&snapshot.ai.chat.full_scan_request);
+                    if self.ai.full_scan_consent.is_some() {
+                        self.ai.focus_revision = self.ai.focus_revision.wrapping_add(1);
+                    }
+                }
                 self.ai.cloud_fallback_consent =
                     snapshot
                         .ai
@@ -414,10 +500,9 @@ impl WfdiagShell {
             // the request that replaced it, or ended with the deletion,
             // Clear or listing that retired it.
             WorkerKind::History => {}
-            WorkerKind::Monitor => {
-                self.processes.loading = false;
-                self.monitor.network_loading = false;
-            }
+            // Socket state is owned by the facade. A timeout for a
+            // different monitor request must not clear its loading flag.
+            WorkerKind::Monitor => {}
             WorkerKind::Issues => self.issues.refreshing = false,
             WorkerKind::Settings => self.settings.saving = false,
             WorkerKind::Export => self.export.pending = None,

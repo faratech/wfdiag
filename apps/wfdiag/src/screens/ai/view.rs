@@ -135,31 +135,12 @@ impl AiScreen {
     /// Paint the page from the screen's own state plus the chrome's env.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn view(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
-        // Hidden at narrow widths, where they would squeeze the Assistant |
-        // Scan Report switch out of the header; both stay reachable in
-        // Settings › Providers (ChatGPT plan account).
-        let chatgpt_controls = if env.deterministic_visual || env.narrow {
-            empty_view()
-        } else {
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    Button::new()
-                        .tone(env.palette, Tone::Ghost)
-                        .on_click(vc.message(Message::Settings(SettingsMsg::OpenChatGpt)))
-                        .content(if self.chatgpt.connected() {
-                            "ChatGPT account"
-                        } else {
-                            "Continue with ChatGPT"
-                        }),
-                    Button::new()
-                        .tone(env.palette, Tone::Ghost)
-                        .on_click(vc.message(Message::Settings(SettingsMsg::ChatGptUsage)))
-                        .content("Manage usage"),
-                ))
-                .into()
-        };
+        if let Some(plan) = self.workflow.as_ref()
+            && self.mode == AiMode::Assistant
+            && !self.plan_tucked
+        {
+            return super::workflow::workspace(env, plan, vc);
+        }
         let provider_menu_items = build_provider_chip_menu_items(
             env.settings,
             self.provider_status.as_ref(),
@@ -175,6 +156,8 @@ impl AiScreen {
                 ))
             }),
         );
+        let offer = self.full_scan_consent.clone().unwrap_or_default();
+        let reply_to = self.full_scan_consent.clone();
         ai_page(
             &env.settings.preferred_ai_provider,
             env.palette,
@@ -185,7 +168,11 @@ impl AiScreen {
             env.deterministic_visual,
             env.settings.ai_enabled,
             self.mode,
-            &self.chat_input,
+            if reply_to.is_some() {
+                &self.scan_reply
+            } else {
+                &self.chat_input
+            },
             &self.composer_reference,
             self.answer.as_deref(),
             &self.messages,
@@ -204,6 +191,8 @@ impl AiScreen {
                 current_task: env.scan.current_task,
             },
             AiStreamUi {
+                plan: (!self.summary_only && self.workflow.is_none() && !env.deterministic_visual)
+                    .then(|| vc.message(Message::Ai(AiMsg::Plan))),
                 transcript_reference: &self.transcript_reference,
                 pinned_to_bottom: self.pinned_to_bottom,
                 preparing_label: self.preparing_label.as_deref(),
@@ -215,16 +204,20 @@ impl AiScreen {
             },
             vc.message(Message::Ai(AiMsg::SetMode(AiMode::Assistant))),
             vc.message(Message::Ai(AiMsg::SetMode(AiMode::ScanReport))),
-            vc.callback(|value: std::rc::Rc<str>| {
-                Message::Ai(AiMsg::ChatInputChanged(value.to_string()))
+            vc.callback(move |value: std::rc::Rc<str>| {
+                Message::Ai(if let Some(request) = &reply_to {
+                    AiMsg::ScanReplyChanged(request.clone(), value.to_string())
+                } else {
+                    AiMsg::ChatInputChanged(value.to_string())
+                })
             }),
             vc.callback(|value| Message::Ai(AiMsg::UsePrompt(value))),
             vc.message(Message::Ai(AiMsg::SendChat)),
             vc.message(Message::Ai(AiMsg::NewConversation)),
             vc.message(Message::Ai(AiMsg::AllowCloudFallback)),
             vc.message(Message::Ai(AiMsg::NeverCloudFallback)),
-            vc.message(Message::Ai(AiMsg::ApproveFullScan)),
-            vc.message(Message::Ai(AiMsg::DismissFullScan)),
+            vc.message(Message::Ai(AiMsg::AnswerFullScan(offer.clone(), true))),
+            vc.message(Message::Ai(AiMsg::AnswerFullScan(offer, false))),
             vc.message(Message::Settings(SettingsMsg::OpenSection(
                 SettingsSection::AiAssistant,
             ))),
@@ -252,13 +245,100 @@ impl AiScreen {
             ),
             vc.callback(|action| Message::Ai(AiMsg::SignInBannerAction(action))),
             vc.message(Message::Ai(AiMsg::DismissSignInBanner)),
-            chatgpt_controls,
-            self.local_setup_strip(env, vc),
+            StackPanel::new()
+                .children((
+                    self.local_setup_strip(env, vc),
+                    pinned_reference(env, vc),
+                    local_evidence(env, vc),
+                ))
+                .into(),
         )
     }
 }
 
+/// Pinning a chart never changes the evidence sent to a provider.
+fn pinned_reference(env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
+    use crate::{
+        app::{shell_msg::ShellMsg, state::Page},
+        widgets::cards,
+    };
+    let c = &env.telemetry.cursor;
+    if !c.pinned() || env.scan.busy {
+        return empty_view();
+    }
+    let Some(when) = c.selected_time(&env.telemetry.history) else {
+        return empty_view();
+    };
+    let stamp = wfdiag_native_issues::Timestamp::from_secs(when).format("%Y-%m-%d %H:%M:%S");
+    let route = if env.navigator.back_to_graph() {
+        ShellMsg::Back
+    } else {
+        ShellMsg::Navigate(Some(Page::Monitor.tag().into()))
+    };
+    let p = env.palette;
+    Button::new().tone(p,Tone::Secondary)
+        .automation_name("Return to pinned graph")
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .margin(Thickness::new(0.,0.,0.,8.))
+        .padding(Thickness::xy(12.,8.))
+        .content(cards::caption(p,format!("Pinned locally · {stamp} UTC. The pin stays here. Live requests use a separate current sample. Return to the graph.")))
+        .on_click(vc.message(Message::Shell(route))).into()
+}
+
+/// A local route back to the readings. This never stages a provider call.
+fn local_evidence(env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> View {
+    use crate::screens::diagnostics::state::{DiagnosticsMsg, GuideTab};
+    use crate::widgets::cards;
+    let p = env.palette;
+    if env.scan.busy {
+        return cards::caption(
+            p,
+            "Checking the PC · New readings will be available after assessment.",
+        )
+        .margin(Thickness::new(0., 0., 0., 8.))
+        .into();
+    }
+    let Some(source) = env.scan.assistant_source else {
+        return empty_view();
+    };
+    let route = |tab| Message::Diagnostics(DiagnosticsMsg::Section(tab));
+    let open = |name: &'static str, cb: Callback<()>| {
+        Button::new()
+            .tone(p, Tone::Secondary)
+            .automation_name(name)
+            .content(name)
+            .on_click(cb)
+    };
+    let links = StackPanel::new()
+        .grid_column(1)
+        .orientation(Orientation::Horizontal)
+        .spacing(6.)
+        .children((
+            open("Explain locally", vc.message(route(GuideTab::Explanation))),
+            open("See readings", vc.message(route(GuideTab::Details))),
+        ));
+    Border::new()
+        .margin(Thickness::new(0., 0., 0., 8.))
+        .content(
+            Grid::new()
+                .columns([GridLength::Star(1.), GridLength::Auto])
+                .column_spacing(10.)
+                .children((
+                    cards::caption(
+                        p,
+                        format!("{} · {} local results", source.label(), source.results),
+                    )
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .is_text_selection_enabled(true),
+                    links,
+                )),
+        )
+        .into()
+}
+
 pub(crate) struct AiStreamUi<'a> {
+    pub(crate) plan: Option<Callback<()>>,
     pub(crate) transcript_reference: &'a ElementRef<ScrollView>,
     pub(crate) pinned_to_bottom: bool,
     pub(crate) preparing_label: Option<&'a str>,
@@ -323,7 +403,6 @@ pub(crate) fn ai_page(
     sign_in_banner: Option<SignInBanner>,
     sign_in_banner_action: Callback<SignInBannerAction>,
     dismiss_sign_in_banner: Callback<()>,
-    chatgpt_controls: View,
     local_setup_strip: View,
 ) -> View {
     // #32: the one-time connect offer, derived from the probed rows. It only
@@ -479,7 +558,7 @@ pub(crate) fn ai_page(
             ),
         ],
     );
-    let new_conversation_button: View = if mode == AiMode::Assistant {
+    let new_conversation_button: View = if mode == AiMode::Assistant && conversation_active {
         Button::new()
             .tone(palette, Tone::Secondary)
             .is_enabled(conversation_active && !chat_pending && !chat_interaction_blocked)
@@ -506,10 +585,7 @@ pub(crate) fn ai_page(
     } else {
         empty_view()
     };
-    let header_actions = StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(8.0)
-        .children((chatgpt_controls, new_conversation_button));
+    let header_actions = new_conversation_button;
 
     // The sign-in banner shares the workspace's fixed height (an Auto row
     // above it), so it can never push the composer below the viewport.
@@ -573,7 +649,6 @@ pub(crate) fn build_provider_chip_menu_items(
         ];
     }
 
-    const INLINE_MODEL_LIMIT: usize = 8;
     let mut items = Vec::new();
     let preferred = parse_provider_preference(&settings.preferred_ai_provider);
     let active = provider_status.map_or(AIProvider::None, |status| {
@@ -599,16 +674,11 @@ pub(crate) fn build_provider_chip_menu_items(
                 })
                 .collect();
             model_items.push(MenuItem::item("refresh_models", "Refresh models"));
-            if account.models.len() > INLINE_MODEL_LIMIT {
-                let current = account
-                    .model
-                    .as_deref()
-                    .map_or_else(|| "Model".to_string(), |slug| format!("Model ({slug})"));
-                items.push(MenuItem::submenu("submenu:models", current, model_items));
-            } else {
-                items.push(MenuItem::disabled("header:models", "Model (ChatGPT plan)"));
-                items.extend(model_items);
-            }
+            let current = account
+                .model
+                .as_deref()
+                .map_or_else(|| "Model".to_string(), |slug| format!("Model ({slug})"));
+            items.push(MenuItem::submenu("submenu:models", current, model_items));
             items.push(MenuItem::separator("sep:models"));
         }
     } else if !matches!(
@@ -631,59 +701,45 @@ pub(crate) fn build_provider_chip_menu_items(
             default_label
         };
         let mut model_items = vec![MenuItem::item(format!("model:{wire}:"), default_text)];
-        let model_count =
-            if let Some(catalog) = catalog_state.and_then(|state| state.catalog.as_ref()) {
-                for model in &catalog.models {
-                    let checked = current_model == Some(model.id.as_str());
-                    let base = model
-                        .label
-                        .as_deref()
-                        .filter(|label| *label != model.id.as_str())
-                        .map_or_else(
-                            || model.id.clone(),
-                            |label| format!("{label} · {}", model.id),
-                        );
-                    let label = if checked { format!("✓ {base}") } else { base };
-                    model_items.push(MenuItem::item(format!("model:{wire}:{}", model.id), label));
-                }
-                catalog.models.len()
-            } else if active == AIProvider::CodexCli {
-                for model_id in CODEX_MODEL_IDS {
-                    let checked = current_model == Some(model_id);
-                    let label = if checked {
-                        format!("✓ {model_id}")
-                    } else {
-                        model_id.to_string()
-                    };
-                    model_items.push(MenuItem::item(format!("model:{wire}:{model_id}"), label));
-                }
-                CODEX_MODEL_IDS.len()
-            } else {
-                if catalog_state.is_some_and(|state| state.loading) {
-                    model_items.push(MenuItem::disabled("models:loading", "Loading models…"));
-                }
-                0
-            };
-        model_items.push(MenuItem::item("refresh_models", "Refresh models"));
-        if model_count > INLINE_MODEL_LIMIT {
-            let current_summary = current_model.unwrap_or("Default");
-            items.push(MenuItem::submenu(
-                "submenu:models",
-                format!("Model ({current_summary})"),
-                model_items,
-            ));
-        } else {
-            items.push(MenuItem::disabled(
-                "header:models",
-                format!("Model ({})", provider_display_name(active)),
-            ));
-            items.extend(model_items);
+        if let Some(catalog) = catalog_state.and_then(|state| state.catalog.as_ref()) {
+            for model in &catalog.models {
+                let checked = current_model == Some(model.id.as_str());
+                let base = model
+                    .label
+                    .as_deref()
+                    .filter(|label| *label != model.id.as_str())
+                    .map_or_else(
+                        || model.id.clone(),
+                        |label| format!("{label} · {}", model.id),
+                    );
+                let label = if checked { format!("✓ {base}") } else { base };
+                model_items.push(MenuItem::item(format!("model:{wire}:{}", model.id), label));
+            }
+        } else if active == AIProvider::CodexCli {
+            for model_id in CODEX_MODEL_IDS {
+                let checked = current_model == Some(model_id);
+                let label = if checked {
+                    format!("✓ {model_id}")
+                } else {
+                    model_id.to_string()
+                };
+                model_items.push(MenuItem::item(format!("model:{wire}:{model_id}"), label));
+            }
+        } else if catalog_state.is_some_and(|state| state.loading) {
+            model_items.push(MenuItem::disabled("models:loading", "Loading models…"));
         }
+        model_items.push(MenuItem::item("refresh_models", "Refresh models"));
+        let current_summary = current_model.unwrap_or("Default");
+        items.push(MenuItem::submenu(
+            "submenu:models",
+            format!("Model ({current_summary})"),
+            model_items,
+        ));
         items.push(MenuItem::separator("sep:models"));
     }
 
     // ---- Provider switcher ------------------------------------------------
-    items.push(MenuItem::disabled("header:providers", "AI provider"));
+    let mut providers = Vec::new();
     let labels = provider_selector_labels(provider_status, provider_loading);
     let selected_wire = match preferred {
         AIProviderPreference::Auto => "auto",
@@ -712,21 +768,47 @@ pub(crate) fn build_provider_chip_menu_items(
                 .validate()
                 .is_err();
         if blocked {
-            items.push(MenuItem::disabled(format!("provider:{id}"), display));
+            providers.push(MenuItem::disabled(format!("provider:{id}"), display));
         } else {
-            items.push(MenuItem::item(format!("provider:{id}"), display));
+            providers.push(MenuItem::item(format!("provider:{id}"), display));
         }
     }
 
-    // ---- Settings shortcuts -----------------------------------------------
+    items.push(MenuItem::submenu(
+        "submenu:providers",
+        "Change provider",
+        providers,
+    ));
+    items.push(MenuItem::submenu(
+        "submenu:setup",
+        "Accounts and setup",
+        [
+            MenuItem::item("settings:providers", "Configure providers…"),
+            MenuItem::separator("sep:account"),
+            MenuItem::item(
+                "settings:chatgpt",
+                if chatgpt.connected() {
+                    "Manage ChatGPT account"
+                } else {
+                    "Continue with ChatGPT"
+                },
+            ),
+            MenuItem::item("settings:usage", "ChatGPT usage"),
+        ],
+    ));
     items.push(MenuItem::separator("sep:settings"));
     items.push(MenuItem::item("settings:ai", "AI settings…"));
-    items.push(MenuItem::item("settings:providers", "Configure providers…"));
     items
 }
 
 pub(crate) fn provider_chip_menu_message(key: &Key) -> Option<Message> {
     let raw = key.as_str()?;
+    if raw == "settings:chatgpt" {
+        return Some(Message::Settings(SettingsMsg::OpenChatGpt));
+    }
+    if raw == "settings:usage" {
+        return Some(Message::Settings(SettingsMsg::ChatGptUsage));
+    }
     if raw == "settings:ai" {
         return Some(Message::Settings(SettingsMsg::OpenSection(
             SettingsSection::AiAssistant,
@@ -1000,6 +1082,10 @@ pub(crate) fn ai_preparation_panel(
     cancel: Callback<()>,
     retry: Callback<()>,
 ) -> View {
+    let full_scan = matches!(
+        preparation.intent,
+        Some(wfdiag_app::domain::ai_intent::PendingAiIntent::AfterFullScan { .. })
+    );
     let progress = if preparation.total == 0 {
         0.0
     } else {
@@ -1042,11 +1128,13 @@ pub(crate) fn ai_preparation_panel(
                 || "Starting the prerequisite scan…".to_string(),
                 |task| format!("Scanning · {task}"),
             )
+        } else if full_scan {
+            "Waiting for the Full Scan assessment…".to_string()
         } else {
             "Waiting to start the prerequisite scan…".to_string()
         };
         let mut action_buttons: Vec<View> = Vec::with_capacity(2);
-        if !preparation.scan_busy {
+        if !preparation.scan_busy && !full_scan {
             action_buttons.push(
                 Button::new()
                     .tone(palette, Tone::Secondary)
@@ -1441,6 +1529,11 @@ pub(crate) fn ai_assistant_workspace(
     let interaction_blocked = preparation.intent.is_some()
         || full_scan_consent.is_some()
         || cloud_fallback_consent.is_some();
+    let answering_scan = full_scan_consent.is_some()
+        && cloud_fallback_consent.is_none()
+        && preparation.intent.is_none()
+        && !preparation.scan_busy
+        && !chat_pending;
     let prose_max = if narrow { 620.0 } else { READING_WIDTH };
 
     // A decision the assistant is waiting on sits above the composer as a
@@ -1478,8 +1571,8 @@ pub(crate) fn ai_assistant_workspace(
             decision_card(
                 palette,
                 "Run a Full Scan for more evidence?".to_string(),
-                vec![consent.reason.clone()],
-                "The assistant can only ask. Nothing runs until you approve.",
+                vec![consent.reason.clone(), consent.scope.clone()],
+                "Reply Yes to run a new Full Scan and continue this question, or No to dismiss. No automatic repairs will run.",
                 vec![
                     Button::new()
                         .tone(palette, Tone::Ghost)
@@ -1500,10 +1593,22 @@ pub(crate) fn ai_assistant_workspace(
     };
 
     let body: View = if preparation.is_chat() {
+        let full = matches!(
+            preparation.intent,
+            Some(wfdiag_app::domain::ai_intent::PendingAiIntent::AfterFullScan { .. })
+        );
         ai_preparation_panel(
             palette,
-            "Preparing diagnostic context",
-            "Your question will be sent automatically after the prerequisite scan completes.",
+            if full {
+                "Running your Full Scan"
+            } else {
+                "Preparing diagnostic context"
+            },
+            if full {
+                "Your original question will continue with the new results. Cancel AI request stops the follow-up. You can stop the scan from PC health."
+            } else {
+                "Your question will continue once the scan and assessment finish."
+            },
             preparation,
             cancel_preparation,
             retry_preparation,
@@ -1636,6 +1741,17 @@ pub(crate) fn ai_assistant_workspace(
 
                 let mut reply_children: Vec<View> =
                     vec![assistant_attribution(palette, &provider), message_content];
+                if let Some(source) = message.source {
+                    reply_children.insert(
+                        1,
+                        crate::widgets::cards::caption(
+                            palette,
+                            format!("Available context · {}", source.label()),
+                        )
+                        .is_text_selection_enabled(true)
+                        .into(),
+                    );
+                }
                 if !message.tools.activities().is_empty() {
                     reply_children.push(chat_tool_history_view(palette, &message.tools));
                 }
@@ -1969,7 +2085,9 @@ pub(crate) fn ai_assistant_workspace(
             .into()
     });
 
-    let composer_placeholder = if preparation.intent.is_some() {
+    let composer_placeholder = if answering_scan {
+        "Reply Yes or No…"
+    } else if preparation.intent.is_some() {
         "Preparing scan evidence…"
     } else if !deterministic_visual && (provider_loading && !provider_ready) {
         "Checking AI provider…"
@@ -2012,7 +2130,10 @@ pub(crate) fn ai_assistant_workspace(
                 // Icon-only: the Primary/Secondary tones pad 11 px a side,
                 // which leaves 8 px for a 16 px glyph in this 30 px button.
                 .padding(Thickness::uniform(0.0))
-                .is_enabled(provider_ready && !interaction_blocked && !input.trim().is_empty())
+                .is_enabled(
+                    (answering_scan || (provider_ready && !interaction_blocked))
+                        && !input.trim().is_empty(),
+                )
                 .on_click(send)
                 .automation_name("Send chat message")
                 .content(icons::path(FaIcon::PaperPlane)),
@@ -2020,7 +2141,32 @@ pub(crate) fn ai_assistant_workspace(
         .tooltip("Send")
     };
 
-    let hint = if chat_pending {
+    let plan_button = if !answering_scan
+        && !chat_pending
+        && let Some(plan) = stream_ui.plan
+    {
+        View::from(
+            Button::new()
+                .tone_sized(palette, Tone::Secondary, 28.0)
+                .automation_name("Prepare a plan")
+                .content("Plan")
+                .is_enabled(
+                    provider_ready
+                        && ai_enabled
+                        && !provider_loading
+                        && !interaction_blocked
+                        && !input.trim().is_empty(),
+                )
+                .on_click(plan),
+        )
+        .tooltip("Turn this message into steps you can review before anything runs")
+    } else {
+        empty_view()
+    };
+
+    let hint = if answering_scan {
+        "Yes runs the Full Scan · No dismisses it · Your reply stays on this PC"
+    } else if chat_pending {
         if chat_messages.last().is_some_and(|m| m.text.is_empty()) {
             "Waiting for response… · click Stop to cancel"
         } else {
@@ -2061,6 +2207,7 @@ pub(crate) fn ai_assistant_workspace(
                             .padding(Thickness::new(10.0, 7.0, 10.0, 6.0))
                             .is_enabled(
                                 deterministic_visual
+                                    || answering_scan
                                     || (ai_enabled
                                         && provider_ready
                                         && !provider_loading
@@ -2070,14 +2217,15 @@ pub(crate) fn ai_assistant_workspace(
                             .element_ref(composer_reference)
                             .automation_name("Chat message"),
                         Grid::new()
-                            .columns([GridLength::Star(1.0), GridLength::Auto])
-                            .column_spacing(10.0)
+                            .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+                            .column_spacing(8.0)
                             .margin(Thickness::new(2.0, 0.0, 0.0, 0.0))
                             .children((
                                 Border::new()
                                     .horizontal_alignment(HorizontalAlignment::Left)
                                     .content(provider_chip),
-                                send_button,
+                                Border::new().grid_column(1).content(plan_button),
+                                Border::new().grid_column(2).content(send_button),
                             )),
                     )),
                 ),
@@ -2166,7 +2314,7 @@ pub(crate) fn ai_response_message(palette: Palette) -> View {
                 palette,
                 "Run a Full Scan for more evidence?".to_string(),
                 Vec::new(),
-                "The assistant can only ask. Nothing runs until you approve.",
+                "Reply Yes to run a new Full Scan with your current scan settings and continue this question, or No to dismiss.",
                 vec![
                     Button::new()
                         .tone(palette, Tone::Ghost)
@@ -2687,12 +2835,24 @@ mod tests {
             &catalogs,
             &wfdiag_native_chatgpt::AccountSnapshot::default(),
         );
-        assert!(items.iter().any(|item| matches!(
+        let submenu = |id: &str| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MenuItem::Submenu { key, items, .. } if key.as_str() == Some(id) => {
+                        Some(items.as_ref())
+                    }
+                    _ => None,
+                })
+                .expect("group is present")
+        };
+        assert!(items.len() <= 7);
+        assert!(submenu("submenu:models").iter().any(|item| matches!(
             item,
             MenuItem::Item { key, label, .. }
                 if key.as_str() == Some("model:openai:gpt-5.4") && label.starts_with("✓ ")
         )));
-        assert!(items.iter().any(|item| matches!(
+        assert!(submenu("submenu:providers").iter().any(|item| matches!(
             item,
             MenuItem::Item { key, label, .. }
                 if key.as_str() == Some("provider:openai") && label.starts_with("✓ ")

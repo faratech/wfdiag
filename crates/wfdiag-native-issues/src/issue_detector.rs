@@ -56,30 +56,75 @@ pub(crate) fn json_u64(v: &Value) -> Option<u64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-pub(crate) fn disk_free_percent(disk: &Value) -> Option<(&str, f64)> {
-    let name = disk["Name"].as_str()?.trim();
-    let free = json_u64(&disk["FreeSpace"])?;
-    let size = json_u64(&disk["Size"])?;
-    if name.is_empty() || size == 0 || free > size {
-        return None;
+/// Inclusive minimum for fixed volumes. Classification uses bytes before rounding.
+pub const MIN_FREE_PERCENT: u8 = 10;
+
+/// Shared by the rule, evidence and capacity meter. Compare the original
+/// integers, including when the last few bytes are below f64 precision.
+#[derive(Clone, Copy)]
+pub(crate) struct DiskSpace<'a> {
+    pub name: &'a str,
+    pub free: u64,
+    pub capacity: u64,
+}
+
+impl<'a> DiskSpace<'a> {
+    pub fn read(disk: &'a Value) -> Option<Self> {
+        let name = disk["Name"].as_str()?.trim();
+        let free = json_u64(&disk["FreeSpace"])?;
+        let capacity = json_u64(&disk["Size"])?;
+        (!name.is_empty() && capacity > 0 && free <= capacity).then_some(Self {
+            name,
+            free,
+            capacity,
+        })
     }
-    Some((name, (free as f64 / size as f64) * 100.0))
+
+    pub fn minimum_free(self) -> u64 {
+        let whole = u128::from(self.capacity) * u128::from(MIN_FREE_PERCENT);
+        u64::try_from(whole.div_ceil(100)).unwrap_or(self.capacity)
+    }
+
+    pub fn cmp_free(&self, other: &Self) -> std::cmp::Ordering {
+        let lhs = u128::from(self.free) * u128::from(other.capacity);
+        let rhs = u128::from(other.free) * u128::from(self.capacity);
+        lhs.cmp(&rhs).then_with(|| self.name.cmp(other.name))
+    }
+
+    /// Never print a percentage suggesting the threshold has been met
+    /// when the space needed to reach it is less than a rounding unit.
+    pub fn percentage(self) -> String {
+        let capacity = u128::from(self.capacity);
+        let hundredths = (u128::from(self.free) * 10_000 + capacity / 2).checked_div(capacity);
+        let Some(n) = hundredths else {
+            return "unknown".into();
+        };
+        if self.free < self.minimum_free() && n >= u128::from(MIN_FREE_PERCENT) * 100 {
+            return format!("below {MIN_FREE_PERCENT}%");
+        }
+        format!("{}.{:02}%", n / 100, n % 100)
+    }
 }
 
 pub fn detect_low_disk_space(ctx: &DetectCtx) -> Option<Detection> {
     let disks = task_array(ctx, "logical_disk")?;
-    let (drive, percent) = disks
+    let disk = disks
         .iter()
-        .filter_map(disk_free_percent)
-        .filter(|(_, percent)| *percent < 10.0)
-        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(b.0)))?;
-    let description = format!("The disk '{drive}' is running low on space ({percent:.2}% free).");
+        .filter_map(DiskSpace::read)
+        .filter(|d| d.free < d.minimum_free())
+        .min_by(DiskSpace::cmp_free)?;
+    let drive = disk.name;
+    let description = format!(
+        "The disk '{drive}' is running low on space ({} free).",
+        disk.percentage()
+    );
     // A breakdown covers a single volume. With missing or unrelated evidence,
     // leave the default action (Storage settings) in place.
     if let Some(report) = task_object(ctx, "disk_usage")
         && report["drive"]
             .as_str()
             .is_some_and(|name| name.eq_ignore_ascii_case(drive))
+        && json_u64(&report["total_bytes"]) == Some(disk.capacity)
         && let Some((items, action)) = space_guidance(&report)
     {
         return Some(
@@ -90,10 +135,15 @@ pub fn detect_low_disk_space(ctx: &DetectCtx) -> Option<Detection> {
     Some(Detection::new(description))
 }
 
+/// Apply the same minimum size to local findings and reviewed summaries.
+pub(crate) fn large_item_threshold(total: u64) -> u64 {
+    const MIN_BYTES: u64 = 1024 * 1024 * 1024;
+    MIN_BYTES.min((total / 100).saturating_mul(2).max(1))
+}
+
 /// Rank fully measured items at or above 1 GiB or 2% of the volume.
 /// The advice and the chosen action always describe the same measurements.
 fn space_guidance(usage: &Value) -> Option<(String, &'static str)> {
-    const MIN_BYTES: u64 = 1024 * 1024 * 1024;
     if usage["error"]
         .as_str()
         .is_some_and(|error| !error.trim().is_empty())
@@ -101,7 +151,7 @@ fn space_guidance(usage: &Value) -> Option<(String, &'static str)> {
         return None;
     }
     let total = json_u64(&usage["total_bytes"]).filter(|total| *total > 0)?;
-    let threshold = MIN_BYTES.min((total / 100).saturating_mul(2).max(1));
+    let threshold = large_item_threshold(total);
     let mut consumers: Vec<_> = usage["consumers"]
         .as_array()?
         .iter()
@@ -166,10 +216,12 @@ pub(crate) fn fragmentation(row: &Value) -> Option<u64> {
     json_u64(&row["fragmentation_percent"]).filter(|percent| *percent <= 100)
 }
 
+pub(crate) const MAX_FRAGMENTATION_PERCENT: u64 = 20;
+
 pub fn detect_disk_fragmentation(ctx: &DetectCtx) -> Option<Detection> {
     for disk in &task_array(ctx, "disk_fragmentation")? {
         if let Some(fragmentation) = fragmentation(disk)
-            && fragmentation > 20
+            && fragmentation > MAX_FRAGMENTATION_PERCENT
         {
             return Some(Detection::new(format!(
                 "The disk '{}' has {}% fragmentation.",
@@ -237,7 +289,7 @@ pub fn detect_event_log_errors(ctx: &DetectCtx) -> Option<Detection> {
     )))
 }
 
-const CORE_SERVICES: [&str; 5] = ["wuauserv", "BITS", "Spooler", "Themes", "AudioSrv"];
+pub(crate) const CORE_SERVICES: [&str; 5] = ["wuauserv", "BITS", "Spooler", "Themes", "AudioSrv"];
 
 pub(crate) fn service_row(row: &Value) -> (&str, &str, &str) {
     (
@@ -504,7 +556,7 @@ pub(crate) enum FirewallVerdict {
     Unknown,
 }
 
-const FIREWALL_PROFILES: [&str; 3] = ["Domain", "Private", "Public"];
+pub(crate) const FIREWALL_PROFILES: [&str; 3] = ["Domain", "Private", "Public"];
 
 /// The firewalls Security Center lists. Windows Firewall is not one of them.
 struct RegisteredFirewalls<'a> {
@@ -538,7 +590,7 @@ fn registered_firewalls(products: &[Value]) -> RegisteredFirewalls<'_> {
 /// One Windows Firewall profile: on, off, or `None` when Windows did not
 /// say. `Enabled` is 1 or 0; a policy store reports 2 for "not configured",
 /// which is no statement about the effective state.
-fn firewall_profile(profiles: &Value, profile: &str) -> Option<bool> {
+pub(crate) fn firewall_profile(profiles: &Value, profile: &str) -> Option<bool> {
     let mut states = profiles
         .as_array()?
         .iter()
@@ -765,23 +817,26 @@ pub fn disk_reports_healthy(disk: &Value) -> bool {
     })
 }
 
-pub fn detect_smart_failure_predicted(ctx: &DetectCtx) -> Option<Detection> {
-    let health = task_object(ctx, "chkdsk")?;
-    for disk in health["disks"].as_array()? {
-        // MSFT_PhysicalDisk.OperationalStatus is a UInt16[] array (CIM), not a
-        // scalar — WMI renders it as a JSON array. 5 = Predictive Failure (SMART).
-        let predictive = match &disk["OperationalStatus"] {
+pub(crate) fn predictive_failure(disk: &Value) -> bool {
+    // MSFT_PhysicalDisk.OperationalStatus is a UInt16[] array (CIM), not a
+    // scalar — WMI renders it as a JSON array. 5 = Predictive Failure (SMART).
+    (match &disk["OperationalStatus"] {
             Value::Array(states) => states.iter().any(|s| json_u64(s) == Some(5)),
             other => json_u64(other) == Some(5),
-        } || disk["OperationalStatusText"]
+        }) || disk["OperationalStatusText"]
             .as_str()
             .is_some_and(|status| status.trim().eq_ignore_ascii_case("predictive failure"))
             // The Win32_DiskDrive fallback reports SMART prediction as its
             // `Status` text, carried here as `HealthStatusText`.
             || disk["HealthStatusText"]
                 .as_str()
-                .is_some_and(|status| status.trim().eq_ignore_ascii_case("pred fail"));
-        if predictive {
+                .is_some_and(|status| status.trim().eq_ignore_ascii_case("pred fail"))
+}
+
+pub fn detect_smart_failure_predicted(ctx: &DetectCtx) -> Option<Detection> {
+    let health = task_object(ctx, "chkdsk")?;
+    for disk in health["disks"].as_array()? {
+        if predictive_failure(disk) {
             return Some(Detection::new(format!(
                 "Disk '{}' is predicting imminent failure (SMART). Back up your data NOW.",
                 disk["Model"].as_str().unwrap_or("Unknown")
@@ -791,103 +846,108 @@ pub fn detect_smart_failure_predicted(ctx: &DetectCtx) -> Option<Detection> {
     None
 }
 
-pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
-    let health = task_object(ctx, "chkdsk")?;
+pub(crate) fn disk_warning(disk: &Value) -> Option<Detection> {
     let mut warning: Option<Detection> = None;
-    for disk in health["disks"].as_array()? {
-        let model = disk["Model"].as_str().unwrap_or("Unknown");
-        // MSFT_PhysicalDisk HealthStatus: 0 Healthy, 1 Warning, 2 Unhealthy
-        match json_u64(&disk["HealthStatus"]) {
-            Some(2) => {
-                return Some(Detection::with_severity(
-                    format!(
-                        "Disk '{model}' reports UNHEALTHY status. Back up your data immediately."
-                    ),
-                    IssueSeverity::Critical,
-                ));
-            }
-            Some(1) => {
-                warning.get_or_insert_with(|| {
-                    Detection::new(format!("Disk '{model}' reports degraded health."))
-                });
-            }
-            _ => {}
-        }
-
-        let health_text = disk["HealthStatusText"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if health_text == "unhealthy" {
+    let model = disk["Model"].as_str().unwrap_or("Unknown");
+    // MSFT_PhysicalDisk HealthStatus: 0 Healthy, 1 Warning, 2 Unhealthy
+    match json_u64(&disk["HealthStatus"]) {
+        Some(2) => {
             return Some(Detection::with_severity(
                 format!("Disk '{model}' reports UNHEALTHY status. Back up your data immediately."),
                 IssueSeverity::Critical,
             ));
         }
-        // Win32_DiskDrive fallback vocabulary (CIM_ManagedSystemElement.Status).
-        // `Win32_DiskDrive.Status`: the disk failed, or Windows can no longer
-        // reach a disk it lists.
-        if matches!(
-            health_text.as_str(),
-            "error" | "nonrecover" | "lost comm" | "no contact"
-        ) {
-            return Some(Detection::with_severity(
-                format!("Disk '{model}' reports an error status. Back up your data immediately."),
-                IssueSeverity::Critical,
-            ));
-        }
-        if matches!(health_text.as_str(), "degraded" | "stressed" | "pred fail") {
+        Some(1) => {
             warning.get_or_insert_with(|| {
                 Detection::new(format!("Disk '{model}' reports degraded health."))
             });
         }
-        if health_text == "warning" {
-            warning.get_or_insert_with(|| {
-                Detection::new(format!("Disk '{model}' reports degraded health."))
-            });
-        }
+        _ => {}
+    }
 
-        let operational_codes: Vec<u64> = match &disk["OperationalStatus"] {
-            Value::Array(states) => states.iter().filter_map(json_u64).collect(),
-            other => json_u64(other).into_iter().collect(),
-        };
-        // 6 Error, 7 Non-Recoverable Error.
-        if operational_codes.iter().any(|code| matches!(*code, 6 | 7)) {
-            return Some(Detection::with_severity(
-                format!(
-                    "Disk '{model}' reports an operational error. Back up your data immediately."
-                ),
-                IssueSeverity::Critical,
-            ));
-        }
-        if operational_codes.iter().any(|code| matches!(*code, 3 | 4)) {
-            warning.get_or_insert_with(|| {
-                Detection::new(format!(
-                    "Disk '{model}' reports degraded operational status."
-                ))
-            });
-        }
+    let health_text = disk["HealthStatusText"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if health_text == "unhealthy" {
+        return Some(Detection::with_severity(
+            format!("Disk '{model}' reports UNHEALTHY status. Back up your data immediately."),
+            IssueSeverity::Critical,
+        ));
+    }
+    // Win32_DiskDrive fallback vocabulary (CIM_ManagedSystemElement.Status).
+    // `Win32_DiskDrive.Status`: the disk failed, or Windows can no longer
+    // reach a disk it lists.
+    if matches!(
+        health_text.as_str(),
+        "error" | "nonrecover" | "lost comm" | "no contact"
+    ) {
+        return Some(Detection::with_severity(
+            format!("Disk '{model}' reports an error status. Back up your data immediately."),
+            IssueSeverity::Critical,
+        ));
+    }
+    if matches!(health_text.as_str(), "degraded" | "stressed" | "pred fail") {
+        warning.get_or_insert_with(|| {
+            Detection::new(format!("Disk '{model}' reports degraded health."))
+        });
+    }
+    if health_text == "warning" {
+        warning.get_or_insert_with(|| {
+            Detection::new(format!("Disk '{model}' reports degraded health."))
+        });
+    }
 
-        let operational_text = disk["OperationalStatusText"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if matches!(operational_text.as_str(), "error" | "non-recoverable error") {
-            return Some(Detection::with_severity(
-                format!(
-                    "Disk '{model}' reports an operational error. Back up your data immediately."
-                ),
-                IssueSeverity::Critical,
-            ));
-        }
-        if matches!(operational_text.as_str(), "degraded" | "stressed") {
-            warning.get_or_insert_with(|| {
-                Detection::new(format!(
-                    "Disk '{model}' reports degraded operational status."
-                ))
-            });
+    let operational_codes: Vec<u64> = match &disk["OperationalStatus"] {
+        Value::Array(states) => states.iter().filter_map(json_u64).collect(),
+        other => json_u64(other).into_iter().collect(),
+    };
+    // 6 Error, 7 Non-Recoverable Error.
+    if operational_codes.iter().any(|code| matches!(*code, 6 | 7)) {
+        return Some(Detection::with_severity(
+            format!("Disk '{model}' reports an operational error. Back up your data immediately."),
+            IssueSeverity::Critical,
+        ));
+    }
+    if operational_codes.iter().any(|code| matches!(*code, 3 | 4)) {
+        warning.get_or_insert_with(|| {
+            Detection::new(format!(
+                "Disk '{model}' reports degraded operational status."
+            ))
+        });
+    }
+
+    let operational_text = disk["OperationalStatusText"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(operational_text.as_str(), "error" | "non-recoverable error") {
+        return Some(Detection::with_severity(
+            format!("Disk '{model}' reports an operational error. Back up your data immediately."),
+            IssueSeverity::Critical,
+        ));
+    }
+    if matches!(operational_text.as_str(), "degraded" | "stressed") {
+        warning.get_or_insert_with(|| {
+            Detection::new(format!(
+                "Disk '{model}' reports degraded operational status."
+            ))
+        });
+    }
+    warning
+}
+
+pub fn detect_disk_unhealthy(ctx: &DetectCtx) -> Option<Detection> {
+    let health = task_object(ctx, "chkdsk")?;
+    let mut warning = None;
+    for disk in health["disks"].as_array()? {
+        if let Some(result) = disk_warning(disk) {
+            if result.severity == Some(IssueSeverity::Critical) {
+                return Some(result);
+            }
+            warning.get_or_insert(result);
         }
     }
     if let Some(warning) = warning {
@@ -1166,7 +1226,8 @@ pub(crate) fn definition_age(defender: &Value) -> Option<DefenderAge> {
     }
 }
 
-const SCAN_AGE_DAYS: u64 = 30;
+pub(crate) const SCAN_AGE_DAYS: u64 = 30;
+pub(crate) const SIGNATURE_AGE_DAYS: u64 = 7;
 
 pub(crate) fn last_defender_scan(defender: &Value) -> Option<DefenderAge> {
     let age = |field: &str| {
@@ -1214,7 +1275,6 @@ pub fn detect_realtime_protection_off(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 pub fn detect_defender_definitions_stale(ctx: &DetectCtx) -> Option<Detection> {
-    const MAX_AGE_DAYS: u64 = 7;
     let defender = defender_row(ctx)?;
     if !defender_is_active(&defender) {
         return None;
@@ -1224,7 +1284,7 @@ pub fn detect_defender_definitions_stale(ctx: &DetectCtx) -> Option<Detection> {
             "Microsoft Defender reports no previous security intelligence update.",
         ));
     };
-    (age > MAX_AGE_DAYS).then(|| {
+    (age > SIGNATURE_AGE_DAYS).then(|| {
         Detection::new(format!(
             "Microsoft Defender's security intelligence is {age} days old. Check Windows Security for updates."
         ))
@@ -1615,6 +1675,45 @@ mod tests {
         );
         let detection = detect_low_disk_space(&ctx(&results)).expect("should detect");
         assert!(detection.description.contains("C:"));
+    }
+
+    #[test]
+    fn the_last_byte_below_the_free_space_limit_never_rounds_into_a_pass() {
+        for size in [1_000_000_u64, 10_000_000_000_000_000_000] {
+            let at = size / 10;
+            for free in [at - 1, at, at + 1] {
+                let rows = serde_json::json!([
+                    {"Name":"C:","Size":size,"FreeSpace":at},
+                    {"Name":"D:","Size":size.to_string(),"FreeSpace":free.to_string()}
+                ]);
+                let results = results_with("logical_disk", &rows.to_string());
+                let detection = detect_low_disk_space(&ctx(&results));
+                if free < at {
+                    let text = detection.expect("one byte short").description;
+                    assert!(
+                        text.contains("D:") && text.contains("below 10% free"),
+                        "{text}"
+                    );
+                } else {
+                    assert!(detection.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_different_capacity_at_the_same_letter_cannot_suggest_cleanup() {
+        let mut results = results_with(
+            "logical_disk",
+            r#"[{"Name":"C:","FreeSpace":5,"Size":100}]"#,
+        );
+        results.insert(
+            "disk_usage".into(),
+            ok_result(r#"{"drive":"C:","total_bytes":200,"consumers":[{"label":"Previous temp","bytes":120,"remediation":"clear_temp_files"}]}"#),
+        );
+        let finding = detect_low_disk_space(&ctx(&results)).unwrap();
+        assert!(!finding.description.contains("Previous temp"));
+        assert_eq!(finding.remediation_id, None);
     }
 
     #[test]

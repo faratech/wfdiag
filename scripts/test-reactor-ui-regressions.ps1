@@ -692,14 +692,12 @@ function Invoke-CommandPaletteRegression {
     )
 
     $defaultIds = @(
-        "palette-item-diagnostics",
-        "palette-item-monitor",
-        "palette-item-processes",
-        "palette-item-ai",
-        "palette-item-issues",
-        "palette-item-history",
-        "palette-item-quick-scan",
-        "palette-item-full-scan"
+        "palette-item-group-check",
+        "palette-item-group-fix",
+        "palette-item-group-explore",
+        "palette-item-group-activity",
+        "palette-item-group-review",
+        "palette-item-group-settings"
     )
     try {
         $preFocus = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
@@ -715,19 +713,19 @@ function Invoke-CommandPaletteRegression {
 
         Send-ReactorKeys -Process $Process -Keys "^k"
         $query = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-            -Name "Search commands" -ControlType ([Windows.Automation.ControlType]::Edit)
+            -Name "Search tools" -ControlType ([Windows.Automation.ControlType]::Edit)
         $openFocus = Wait-UiaFocusRecord -Expected $query.record `
             -Deadline (Get-Date).AddSeconds(3)
         $evidence.commandPalette.openFocus = $openFocus
         if (-not $openFocus.passed) {
-            $failures.Add("Command Palette did not move focus into Search commands on open.")
+            $failures.Add("Command Palette did not move focus into Search tools on open.")
         }
 
         $defaultItems = Wait-PaletteItems -Root $Root -RequiredAutomationIds $defaultIds `
             -Deadline (Get-Date).AddSeconds(8)
-        if ($defaultItems.Count -notin @(8, 9)) {
+        if ($defaultItems.Count -ne $defaultIds.Count) {
             $failures.Add(
-                "Command Palette default list exposed $($defaultItems.Count) rows; expected 8 idle rows or 9 while a scan is active.")
+                "Command Palette default list exposed $($defaultItems.Count) rows; expected the six closed All tools groups.")
         }
         $defaultLayout = Get-PaletteLayoutMeasurement -Root $Root -Items $defaultItems
         $evidence.commandPalette.defaultResults = [ordered]@{
@@ -742,7 +740,7 @@ function Invoke-CommandPaletteRegression {
 
         Send-ReactorKeys -Process $Process -Keys "{ESC}"
         Wait-UiaElementAbsent -Root $Root -Deadline (Get-Date).AddSeconds(5) `
-            -Name "Search commands" -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
+            -Name "Search tools" -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
         $restored = Wait-UiaFocusRecord -Expected $preFocus.record `
             -Deadline (Get-Date).AddSeconds(3)
         $evidence.commandPalette.restoredFocus = $restored
@@ -752,7 +750,7 @@ function Invoke-CommandPaletteRegression {
 
         Send-ReactorKeys -Process $Process -Keys "^k"
         $query = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-            -Name "Search commands" -ControlType ([Windows.Automation.ControlType]::Edit)
+            -Name "Search tools" -ControlType ([Windows.Automation.ControlType]::Edit)
         $queryFocus = Wait-UiaFocusRecord -Expected $query.record `
             -Deadline (Get-Date).AddSeconds(3)
         if (-not $queryFocus.passed) {
@@ -765,8 +763,8 @@ function Invoke-CommandPaletteRegression {
         $fuzzyItems = Wait-PaletteItems -Root $Root -RequiredAutomationIds @(
             "palette-item-processes", "palette-item-settings") `
             -Deadline (Get-Date).AddSeconds(8)
-        if ($fuzzyItems.Count -gt 14) {
-            $failures.Add("Command Palette fuzzy search returned $($fuzzyItems.Count) rows; maximum is 14.")
+        if ($fuzzyItems.Count -gt 9) {
+            $failures.Add("Command Palette fuzzy search returned $($fuzzyItems.Count) rows; expected up to eight matches plus Show more.")
         }
         $fuzzyLayout = Get-PaletteLayoutMeasurement -Root $Root -Items $fuzzyItems
         Register-UiaLayoutResult -Surface "Command Palette fuzzy list" `
@@ -801,10 +799,10 @@ function Invoke-CommandPaletteRegression {
             throw "Open Settings fuzzy result was not visibly realized."
         }
         $rowText = @(Get-VisibleTextDescendants -Root $settingsItem[0].element)
-        $labelCandidates = @($rowText | Where-Object { $_.name -ceq "Open Settings" })
+        $labelCandidates = @($rowText | Where-Object { $_.name -ceq "Settings" })
         if ($labelCandidates.Count -ne 1) {
             $failures.Add(
-                "Command Palette Open Settings result exposed $($labelCandidates.Count) exact visible label nodes; expected one ellipsized label node.")
+                "Command Palette Open Settings result exposed $($labelCandidates.Count) exact visible label nodes; expected one label node.")
         }
         $rowTextLayout = Measure-UiaNonOverlappingLayout -Items @(
             $rowText | ForEach-Object {
@@ -850,7 +848,7 @@ function Invoke-CommandPaletteRegression {
             -DurationMilliseconds $FocusObservationMilliseconds
         $evidence.commandPalette.postArrowFocus = $postArrowFocus
         if (-not $postArrowFocus.passed) {
-            $failures.Add("Command Palette arrow navigation did not retain Search commands focus.")
+            $failures.Add("Command Palette arrow navigation did not retain Search tools focus.")
         }
 
         Set-UiaValue -Element $query.element -Value ""
@@ -859,11 +857,17 @@ function Invoke-CommandPaletteRegression {
         Wait-PaletteItems -Root $Root -RequiredAutomationIds $defaultIds `
             -Deadline (Get-Date).AddSeconds(5) | Out-Null
 
-        # Send one compound sequence so the native FIFO must preserve Down
-        # before Enter. From the default list this executes Live Monitor.
+        # Opening a group stays in All tools. Down and Enter must then
+        # move to and open Live Monitor, in FIFO order.
+        Send-ReactorKeys -Process $Process -Keys "{DOWN}{DOWN}{DOWN}{ENTER}" -WaitMilliseconds 100
+        $activity = Wait-PaletteItems -Root $Root -RequiredAutomationIds @(
+            "palette-item-monitor", "palette-item-processes", "palette-item-slowdown") -Deadline (Get-Date).AddSeconds(5)
+        if (@($activity | Where-Object { $_.record.automationId -eq "palette-item-quick-scan" }).Count -ne 0) {
+            throw "An unrelated tool group expanded with View activity."
+        }
         Send-ReactorKeys -Process $Process -Keys "{DOWN}{ENTER}" -WaitMilliseconds 100
         Wait-UiaElementAbsent -Root $Root -Deadline (Get-Date).AddSeconds(6) `
-            -Name "Search commands" -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
+            -Name "Search tools" -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
         $monitorHeading = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
             -Name "Live Monitor" -ControlType ([Windows.Automation.ControlType]::Text)
         $evidence.commandPalette.rapidDownEnter = [ordered]@{
@@ -873,13 +877,13 @@ function Invoke-CommandPaletteRegression {
         }
     }
     finally {
-        $openQueries = @(Get-UiaElementCandidates -Root $Root -Name "Search commands" `
+        $openQueries = @(Get-UiaElementCandidates -Root $Root -Name "Search tools" `
             -ControlType ([Windows.Automation.ControlType]::Edit))
         if ($openQueries.Count -gt 0) {
             try {
                 Send-ReactorKeys -Process $Process -Keys "{ESC}"
                 Wait-UiaElementAbsent -Root $Root -Deadline (Get-Date).AddSeconds(3) `
-                    -Name "Search commands" `
+                    -Name "Search tools" `
                     -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
             }
             catch {
@@ -923,7 +927,7 @@ function Invoke-KeyboardShortcutsRegression {
     )
 
     $pairs = @(
-        @("Open the command palette", "Ctrl+K"),
+        @("Search or browse All tools", "Ctrl+K"),
         # Windows PowerShell 5.1 reads UTF-8-without-BOM scripts through the
         # active ANSI code page. Construct the ellipsis so the UIA expectation
         # matches the UTF-8 Rust label instead of a mojibaited three-byte string.
@@ -936,6 +940,7 @@ function Invoke-KeyboardShortcutsRegression {
     )
     $closeButton = $null
     try {
+        $null = Invoke-UiaButtonByName -Root $Root -Name "Open Settings" -Deadline (Get-Date).AddSeconds(8)
         $openButton = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
             -Name "Keyboard shortcuts" `
             -ControlType ([Windows.Automation.ControlType]::Button)
@@ -1019,6 +1024,7 @@ function Invoke-KeyboardShortcutsRegression {
             }
         }
     }
+    $null = Invoke-UiaButtonByName -Root $Root -Name "Close Settings" -Deadline (Get-Date).AddSeconds(8)
 }
 
 function Get-NetworkProtocolCandidates {
@@ -1113,38 +1119,28 @@ function Invoke-NetworkConnectionsRegression {
     $monitorNav = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
         -Name "Live Monitor" -ControlType ([Windows.Automation.ControlType]::Button)
     Invoke-UiaButtonElement -Element $monitorNav.element
+    # The live table must be visible without selecting the Network graph.
+    $open = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(10) `
+        -Name "Network connections" -ControlType ([Windows.Automation.ControlType]::Button)
+    Invoke-UiaButtonElement -Element $open.element
     $header = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "NETWORK CONNECTIONS" `
-        -ControlType ([Windows.Automation.ControlType]::Text)
-
-    $loadButtons = @(Get-UiaElementCandidates -Root $Root -Name "Load" `
-        -ControlType ([Windows.Automation.ControlType]::Button))
-    $loadMethod = $null
-    $loadRecord = $null
-    if ($loadButtons.Count -eq 1) {
-        Invoke-UiaButtonElement -Element $loadButtons[0].element
-        $loadMethod = "InvokePattern"
-        $loadRecord = $loadButtons[0].record
-    }
-    else {
-        $loadText = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-            -Name "Load" -ControlType ([Windows.Automation.ControlType]::Text)
-        if (-not $script:ReactorUiRegressionShell.AppActivate([int]$Process.Id)) {
-            throw "Could not activate the candidate before clicking Network Connections Load."
-        }
-        Start-Sleep -Milliseconds 75
-        Invoke-UiaElementByMouseClick -Record $loadText.record
-        $loadMethod = "physical-click-on-text"
-        $loadRecord = $loadText.record
-    }
-    $evidence.networkConnections.load = [ordered]@{
-        method = $loadMethod
-        control = $loadRecord
-    }
-
+        -Name "NETWORK CONNECTIONS" -ControlType ([Windows.Automation.ControlType]::Text)
+    # Verify automatic capture before using a refresh control.
     $protocols = Wait-NetworkProtocols -Root $Root -HeaderRecord $header.record `
-        -MinimumRows $MinimumNetworkRows `
-        -Deadline (Get-Date).AddSeconds($NetworkWaitSeconds)
+        -MinimumRows $MinimumNetworkRows -Deadline (Get-Date).AddSeconds($NetworkWaitSeconds)
+    $evidence.networkConnections.load = [ordered]@{
+        method = "Automatic"
+        control = $open.record
+        initialRows = $protocols.Count
+    }
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Pause' -Deadline (Get-Date).AddSeconds(8)
+    $null = Wait-UniqueUiaElement -Root $Root -Name 'Resume' -Deadline (Get-Date).AddSeconds(8) `
+        -ControlType ([Windows.Automation.ControlType]::Button)
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Refresh connections' -Deadline (Get-Date).AddSeconds(8)
+    $null = Wait-UniqueUiaElement -Root $Root -Name 'Filter network connections' `
+        -ControlType ([Windows.Automation.ControlType]::Edit) -Deadline (Get-Date).AddSeconds(8)
+    $protocols = Wait-NetworkProtocols -Root $Root -HeaderRecord $header.record `
+        -MinimumRows $MinimumNetworkRows -Deadline (Get-Date).AddSeconds($NetworkWaitSeconds)
     $allTexts = @(Get-VisibleTextDescendants -Root $Root | Where-Object {
         $_.bounds.y -gt $header.record.bounds.y
     })
@@ -1162,9 +1158,9 @@ function Invoke-NetworkConnectionsRegression {
             -TolerancePixels $OverlapTolerancePixels
         Register-UiaLayoutResult -Surface "Network Connections row $identity" `
             -Measurement $cellLayout
-        if ($cells.Count -ne 4) {
+        if ($cells.Count -ne 5) {
             $failures.Add(
-                "Network Connections row $identity exposed $($cells.Count) vertically aligned text cells; expected exactly 4.")
+                "Network Connections row $identity exposed $($cells.Count) vertically aligned text cells; expected exactly 5.")
         }
 
         $ordered = $true
@@ -1199,6 +1195,12 @@ function Invoke-NetworkConnectionsRegression {
     $evidence.networkConnections.visibleProtocolCount = $protocols.Count
     $evidence.networkConnections.rows = $rowEvidence
     $evidence.networkConnections.rowsLayout = $rowsLayout
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Resume' -Deadline (Get-Date).AddSeconds(8)
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Back to monitor graphs' -Deadline (Get-Date).AddSeconds(10)
+    Expand-ReactorSection $Root 'Graph tools'
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Show resource overview' -Deadline (Get-Date).AddSeconds(12)
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Inspect Network' -Deadline (Get-Date).AddSeconds(12)
+    $null = Wait-UniqueUiaElement -Root $Root -Name 'Network connections' -ControlType ([Windows.Automation.ControlType]::Button) -Deadline (Get-Date).AddSeconds(8)
 }
 
 $session = $null

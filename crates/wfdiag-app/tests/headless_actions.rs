@@ -454,3 +454,308 @@ fn shutdown_records_completed_actions_once_with_or_without_a_final_drain() {
         assert_eq!(case.attempts[0].action_id, AUTO_SAFE);
     }
 }
+
+fn numeric_space_report(free_gib: u64, key: &str) -> TaskScript {
+    TaskScript::ok(
+        serde_json::json!([{
+            "Name":"C:","SystemName":"Example","FileSystem":"NTFS","VolumeSerialNumber":key,
+            "Size":"549755813888","FreeSpace":(free_gib<<30).to_string()
+        }])
+        .to_string(),
+    )
+}
+
+fn measured_cleanup(label: &str, after: TaskScript) -> Harness {
+    let mut mocks = ai_mocks();
+    mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
+    mocks
+        .executor
+        .script("logical_disk", numeric_space_report(24, "0011ABCD"));
+    mocks.executor.script("disk_usage",TaskScript::ok(serde_json::json!({
+        "drive":"C:","total_bytes":512_u64<<30,"free_bytes":24_u64<<30,
+        "consumers":[{"id":"user_temp","label":"Temporary files","bytes":44_u64<<30,
+           "remediation":"clear_temp_files","reclaimable":true,"truncated":false,"missing":false,"access_denied":false}]
+    }).to_string()));
+    let mut h = boot_ai_with(label, mocks);
+    h.commit_scan();
+    assert!(
+        h.service
+            .dispatch(AppCommand::PrepareRemediation {
+                remediation_id: REPAIR.into(),
+                issue_id: Some("low_disk_space".into())
+            })
+            .is_accepted()
+    );
+    h.pump_for("review low space", |e| {
+        matches!(e, AppEvent::Action(ActionEvent::Proposal { .. }))
+    });
+    let proposal_id = h
+        .service
+        .snapshot()
+        .actions
+        .review
+        .as_ref()
+        .unwrap()
+        .proposal_id
+        .clone();
+    assert!(
+        h.service
+            .dispatch(AppCommand::ApproveAction {
+                proposal_id: proposal_id.clone(),
+                confirm_repair: false
+            })
+            .is_accepted()
+    );
+    h.pump_for("explicit Repair gate", |e| {
+        matches!(
+            e,
+            AppEvent::Action(ActionEvent::RepairConfirmationRequired { .. })
+        )
+    });
+    assert_eq!(
+        h.mocks.ai.actions.executed(),
+        [] as [std::string::String; 0]
+    );
+    h.mocks.executor.script("logical_disk", after);
+    assert!(
+        h.service
+            .dispatch(AppCommand::ApproveAction {
+                proposal_id,
+                confirm_repair: true
+            })
+            .is_accepted()
+    );
+    h.pump_for("low space verification", |e| {
+        matches!(e, AppEvent::Action(ActionEvent::Verified { .. }))
+    });
+    assert_eq!(h.mocks.ai.actions.executed(), [REPAIR]);
+    h
+}
+
+#[test]
+fn receipt_survives_reopen_with_exact_values_and_keeps_symptoms_independent() {
+    use wfdiag_native_issues::guidance::{Outcome, SymptomAnswer};
+    let mut h = measured_cleanup("space_pair", numeric_space_report(64, "0011ABCD"));
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    let id = case.session_id.clone();
+    let r = case.receipt(0).unwrap();
+    assert_eq!(r.before.as_ref().unwrap().volume.free, 24 << 30);
+    assert_eq!(r.after.as_ref().unwrap().volume.free, 64 << 30);
+    assert_eq!(r.delta().as_deref(), Some("40.0 GiB more free"));
+    assert_eq!(case.measured_outcome(0), Some(Outcome::Cleared));
+    let mut check = case.as_ref().clone();
+    let checkpoint = check.latest_checkpoint().unwrap();
+    assert!(check.rate_recheck(&checkpoint, SymptomAnswer::Same, checkpoint.at));
+    assert_eq!(
+        check.feedback_for_attempt(0).unwrap().answer,
+        SymptomAnswer::Same
+    );
+    assert_eq!(check.measured_outcome(0), Some(Outcome::Cleared));
+    h.pump_until(
+        |h, _| !h.service.snapshot().guidance.saving && h.service.snapshot().guidance.retained,
+        "retained result",
+    );
+    let _ = h.service.shutdown(Duration::from_secs(2));
+    let record = wfdiag_native_history::ScanStorage::new_in(
+        h.directory.path().to_owned(),
+        || (true, 30),
+        Vec::new,
+    )
+    .unwrap()
+    .load_scan(&id)
+    .unwrap();
+    let case = record.case.unwrap();
+    assert_eq!(
+        case.receipt(0).unwrap().delta().as_deref(),
+        Some("40.0 GiB more free")
+    );
+}
+
+#[test]
+fn a_partial_improvement_is_not_a_verified_clear() {
+    let h = measured_cleanup("space_still_low", numeric_space_report(36, "0011ABCD"));
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert_eq!(
+        case.measured_outcome(0),
+        Some(wfdiag_native_issues::guidance::Outcome::StillDetected)
+    );
+    assert_eq!(
+        case.receipt(0).unwrap().delta().as_deref(),
+        Some("12.0 GiB more free")
+    );
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_new_device_or_timeout_never_produces_a_delta_or_verified_repair() {
+    for after in [
+        numeric_space_report(64, "11223344"),
+        TaskScript::failed("Timed out"),
+    ] {
+        let h = measured_cleanup("reused_letter", after);
+        let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+        assert_eq!(
+            case.measured_outcome(0),
+            Some(wfdiag_native_issues::guidance::Outcome::Unverified)
+        );
+        let receipt = case.receipt(0).unwrap();
+        assert!(receipt.after.is_none() && receipt.delta().is_none());
+        h.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn later_rechecks_keep_the_original_pair_and_cannot_replay_or_retarget_a_repair() {
+    use wfdiag_native_issues::guidance::Outcome;
+    let mut h = measured_cleanup("later_space_evidence", numeric_space_report(36, "0011ABCD"));
+    let rerun = |h: &mut Harness, source: &str| {
+        h.mocks.environment.advance(5_000);
+        assert!(
+            h.service
+                .dispatch(AppCommand::StartTargetedScan {
+                    task_ids: vec![source.into()]
+                })
+                .is_accepted()
+        );
+        h.pump_for("fresh source", |e| {
+            matches!(e, AppEvent::Issues(IssuesEvent::Updated { .. }))
+        });
+    };
+    let receipt = h
+        .service
+        .snapshot()
+        .guidance
+        .current
+        .as_ref()
+        .unwrap()
+        .receipt(0)
+        .unwrap()
+        .clone();
+    assert_eq!(receipt.initial_verdict, Some(Outcome::StillDetected));
+    rerun(&mut h, "disk_usage");
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert!(case.action_checkpoint(0).is_none());
+    assert_eq!(case.receipt(0).unwrap(), &receipt);
+    h.mocks
+        .executor
+        .script("logical_disk", numeric_space_report(64, "0011ABCD"));
+    rerun(&mut h, "logical_disk");
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert_eq!(case.measured_outcome(0), Some(Outcome::Cleared));
+    assert!(case.action_checkpoint(0).is_some());
+    assert_eq!(case.receipt(0).unwrap(), &receipt);
+    h.mocks
+        .executor
+        .script("logical_disk", numeric_space_report(64, "12345678"));
+    rerun(&mut h, "logical_disk");
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert_eq!(case.measured_outcome(0), Some(Outcome::Unverified));
+    assert_eq!(case.current_outcome(&case.attempts[0]), Outcome::Unverified);
+    assert_eq!(case.receipt(0).unwrap(), &receipt);
+    assert_eq!(h.mocks.ai.actions.executed(), [REPAIR]);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn no_space_change_is_a_measurement_and_future_failures_do_not_become_zeroes() {
+    let h = measured_cleanup(
+        "unchanged_space_evidence",
+        numeric_space_report(24, "0011ABCD"),
+    );
+    let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+    assert_eq!(
+        case.receipt(0).unwrap().delta().as_deref(),
+        Some("Free space unchanged")
+    );
+    assert_eq!(
+        case.measured_outcome(0),
+        Some(wfdiag_native_issues::guidance::Outcome::StillDetected)
+    );
+    assert_eq!(case.attempts.len(), 1);
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn identified_location_verification_requires_a_fresh_matching_volume() {
+    use wfdiag_native_issues::guidance::{Outcome, receipts::LocationPair};
+    for serial in ["0011ABCD", "7890ABCD"] {
+        let mut mocks = ai_mocks();
+        mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
+        let usage = |n: u64| {
+            TaskScript::ok(
+                serde_json::json!({
+                    "drive":"C:","total_bytes":512_u64<<30,"free_bytes":24_u64<<30,
+                    "measured_at":"2025-06-15T15:06:40Z",
+                    "consumers":[{"id":"user_temp","label":"Temporary files","bytes":n,
+                       "remediation":"clear_temp_files","reclaimable":true,"truncated":false,
+                       "missing":false,"access_denied":false}]
+                })
+                .to_string(),
+            )
+        };
+        mocks
+            .executor
+            .script("logical_disk", numeric_space_report(24, "0011ABCD"));
+        mocks.executor.script("disk_usage", usage(44_u64 << 30));
+        let mut h = boot_ai_with("identified_folder", mocks);
+        h.commit_scan();
+        let issue = Some("space_consumers");
+        let baseline = h.service.snapshot().guidance.current.as_ref().unwrap();
+        let source = LocationPair::capture(baseline, issue, REPAIR).unwrap();
+        assert_eq!(source.before, 44_u64 << 30);
+        assert!(LocationPair::capture(baseline, issue, "clear_windows_temp").is_none());
+        assert!(
+            h.service
+                .dispatch(AppCommand::PrepareRemediation {
+                    remediation_id: REPAIR.into(),
+                    issue_id: issue.map(str::to_owned),
+                })
+                .is_accepted()
+        );
+        h.pump_for("location proposal", |e| {
+            matches!(e, AppEvent::Action(ActionEvent::Proposal { .. }))
+        });
+        let id = h
+            .service
+            .snapshot()
+            .actions
+            .review
+            .as_ref()
+            .unwrap()
+            .proposal_id
+            .clone();
+        let approve = |confirm_repair| AppCommand::ApproveAction {
+            proposal_id: id.clone(),
+            confirm_repair,
+        };
+        assert!(h.service.dispatch(approve(false)).is_accepted());
+        h.pump_for("second decision", |e| {
+            matches!(
+                e,
+                AppEvent::Action(ActionEvent::RepairConfirmationRequired { .. })
+            )
+        });
+        assert_eq!(h.mocks.ai.actions.executed().len(), 0);
+        h.mocks.executor.script("disk_usage", usage(0));
+        h.mocks
+            .executor
+            .script("logical_disk", numeric_space_report(68, serial));
+        assert!(h.service.dispatch(approve(true)).is_accepted());
+        let events = h.pump_for("location check", |e| {
+            matches!(e, AppEvent::Action(ActionEvent::Verified { .. }))
+        });
+        assert!(events.iter().any(|e|matches!(e,AppEvent::Scan(ScanEvent::TargetedCommitted{task_ids,..}) if
+            task_ids.len()==2 && task_ids.iter().any(|v|v=="logical_disk") && task_ids.iter().any(|v|v=="disk_usage"))));
+        let state = h.service.snapshot().guidance.current.as_ref().unwrap();
+        let receipt = state.receipt(0).unwrap();
+        if serial == "0011ABCD" {
+            assert_eq!(receipt.location.as_ref().unwrap().after, Some(0));
+            assert_eq!(state.measured_outcome(0), Some(Outcome::Cleared));
+        } else {
+            assert!(receipt.changed_target && receipt.location.as_ref().unwrap().after.is_none());
+            assert_eq!(state.measured_outcome(0), Some(Outcome::Unverified));
+        }
+        assert_eq!(h.mocks.ai.actions.executed(), [REPAIR]);
+        h.shutdown(Duration::from_secs(2));
+    }
+}

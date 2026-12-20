@@ -99,7 +99,7 @@ try {
 
     # --- Live Quick Scan (issue detection needs committed evidence) --------
     $scanButton = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Quick Scan"
+        -Name "Run quick scan"
     Invoke-UiaButtonElement -Element $scanButton.element
     $scanStatus = Find-StatusText -Root $root -Deadline (Get-Date).AddSeconds($ScanWaitSeconds) `
         -AcceptedPrefix "Quick Scan complete"
@@ -107,9 +107,12 @@ try {
     Write-Host $scanStatus
 
     # --- Issues page --------------------------------------------------------
+    Expand-ReactorSection $root "Scan details"
     $issuesNav = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Issues"
+        -Name "Explore PC details" -AllowOffscreen
     Invoke-UiaButtonElement -Element $issuesNav.element
+    $tools = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) -Name "Maintenance" -AllowOffscreen
+    Invoke-UiaButtonElement -Element $tools.element
     Start-Sleep -Seconds 2
 
     # --- Repair confirmation gate ------------------------------------------
@@ -150,7 +153,7 @@ try {
 
     $deadline = (Get-Date).AddSeconds(10)
     $action = Wait-StatusText -Root $root -Deadline $deadline `
-        -Accepted @("Administrator rights required", "Run repair once")
+        -Accepted @("Administrator rights required", "Continue to confirmation")
     $evidence.reviewAction = $action.matched
     $cancelButton = Wait-UniqueUiaButton -Root $root -Deadline $deadline -Name "Cancel"
     Invoke-UiaButtonElement -Element $cancelButton.element

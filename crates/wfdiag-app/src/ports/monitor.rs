@@ -149,7 +149,11 @@ pub struct ProcessPage {
 /// One active or listening network connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkConnection {
-    /// TCP or UDP.
+    /// Process ID reported by Windows. Zero means no current owner.
+    pub pid: u32,
+    /// An optional local display label, never authority for a process action.
+    pub process_name: Option<std::sync::Arc<str>>,
+    /// TCP or UDP, with a v6 suffix for IPv6.
     pub protocol: String,
     /// Local address and port.
     pub local_addr: String,
@@ -204,8 +208,17 @@ pub enum ProcessQueryOutcome {
 
 /// Reply handle for a process page.
 pub type ProcessPageReply = oneshot::Receiver<ProcessQueryOutcome>;
+/// Individual IP Helper tables may be unavailable even when others succeed.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkTable {
+    /// All rows returned by the readable tables.
+    pub rows: Vec<NetworkConnection>,
+    /// Product-defined names of any unreadable protocol families.
+    pub missing: Vec<&'static str>,
+}
+
 /// Reply handle for the network-connection list.
-pub type NetworkConnectionsReply = oneshot::Receiver<Vec<NetworkConnection>>;
+pub type NetworkConnectionsReply = oneshot::Receiver<Result<NetworkTable, String>>;
 
 /// A running collector.
 pub trait MonitorHandle: Send + Sync {

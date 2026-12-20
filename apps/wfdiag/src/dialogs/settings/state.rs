@@ -13,36 +13,7 @@ use wfdiag_app::domain::subscriptions::{AccountState, InstallPrompt};
 use wfdiag_native_ai_chat::workers::subscription_install::SubscriptionInstallProgress;
 use wfdiag_native_settings::{AppSettings, ProviderKeyDrafts};
 
-/// The Settings dialog's sections, shown one at a time beside a section rail.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum SettingsSection {
-    #[default]
-    General,
-    AiAssistant,
-    Providers,
-    Automation,
-    QuickScanTasks,
-}
-
-impl SettingsSection {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::General,
-        Self::AiAssistant,
-        Self::Providers,
-        Self::Automation,
-        Self::QuickScanTasks,
-    ];
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::AiAssistant => "AI assistant",
-            Self::Providers => "Providers",
-            Self::Automation => "Automation",
-            Self::QuickScanTasks => "Quick Scan tasks",
-        }
-    }
-}
+pub(crate) use wfdiag_app::domain::navigation::SettingsSection;
 
 /// Everything the Settings dialog renders.
 #[allow(clippy::struct_excessive_bools)]

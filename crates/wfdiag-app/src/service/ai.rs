@@ -50,7 +50,7 @@ use crate::event::{
 use crate::ids::{Generation, RequestId};
 use crate::ports::audit::{AuditEntry, AuditKind};
 use crate::ports::chat_tools::{ChatScanSnapshot, ChatToolSnapshot};
-use crate::snapshot_ai::{CloudFallbackPrompt, FullScanRequest, StagedProposalRequest};
+use crate::snapshot_ai::{CloudFallbackPrompt, StagedProposalRequest};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
@@ -219,6 +219,7 @@ impl AppService {
 
     /// Version the committed evidence every derived projection is bound to.
     pub(super) fn advance_evidence_generation(&mut self) {
+        self.retire_scan_offer();
         if let Some(generation) = self.evidence_generations.issue() {
             self.evidence_generation = generation;
         }
@@ -392,7 +393,7 @@ impl AppService {
             PendingAiIntent::Chat { prompt } => {
                 !self.snapshot.ai.summary_only && requires_scan_data(prompt)
             }
-            PendingAiIntent::Report { .. } => true,
+            PendingAiIntent::Report { .. } | PendingAiIntent::AfterFullScan { .. } => true,
         };
         needs_scan
             && (self.scan.is_busy() || self.issues.pending().is_some())
@@ -406,30 +407,46 @@ impl AppService {
             )
     }
 
+    /// A request for evidence can never opt into after-scan repairs.
+    fn start_ai_prerequisite(&mut self) -> DispatchOutcome {
+        self.start_assistant_scan(wfdiag_native_diagnostics::ScanKind::Quick, None, false)
+    }
+
     /// Launch or wait for a prerequisite Quick Scan when a parked AI intent
     /// still lacks scan evidence. Returns `true` if the intent remains parked
     /// (or failed) and should not run yet.
     fn ensure_pending_intent_scan(&mut self, intent: &PendingAiIntent) -> bool {
+        if matches!(intent, PendingAiIntent::AfterFullScan { .. }) {
+            let scan = self.scan.committed_snapshot();
+            if self.findings_current()
+                && scan.scan_kind == Some(wfdiag_native_diagnostics::ScanKind::Full)
+                && !scan.results.is_empty()
+            {
+                return false;
+            }
+            self.finish_deferred_work(Some("The Full Scan did not finish with a current assessment. Ask again after a completed scan.".into()));
+            return true;
+        }
         let needs_scan = self.scan.snapshot().results.is_empty()
             && match intent {
                 PendingAiIntent::Chat { prompt } => {
                     !self.snapshot.ai.summary_only && requires_scan_data(prompt)
                 }
-                PendingAiIntent::Report { .. } => true,
+                PendingAiIntent::Report { .. } | PendingAiIntent::AfterFullScan { .. } => true,
             };
         if !needs_scan {
             return false;
         }
         let scan_busy = self.scan.is_busy();
         if !scan_busy {
-            let outcome = self.start_scan(wfdiag_native_diagnostics::ScanKind::Quick, None);
+            let outcome = self.start_ai_prerequisite();
             if let Some(message) = dropped_request_text(&outcome) {
                 self.finish_deferred_work(Some(message));
                 return true;
             }
         }
         let reason = match intent {
-            PendingAiIntent::Chat { .. } => {
+            PendingAiIntent::Chat { .. } | PendingAiIntent::AfterFullScan { .. } => {
                 if scan_busy {
                     "Waiting for the active scan before asking the AI assistant…"
                 } else {
@@ -445,7 +462,7 @@ impl AppService {
             }
         };
         match intent {
-            PendingAiIntent::Chat { .. } => {
+            PendingAiIntent::Chat { .. } | PendingAiIntent::AfterFullScan { .. } => {
                 self.queue.push(AppEvent::Chat(ChatEvent::Deferred {
                     reason: reason.to_string(),
                 }));
@@ -477,8 +494,11 @@ impl AppService {
                 self.snapshot.ai.pending_intent = None;
                 self.snapshot.ai.preparation_error = None;
                 match intent {
-                    PendingAiIntent::Chat { prompt } => {
-                        if let Some(message) = dropped_request_text(&self.begin_chat_turn(prompt)) {
+                    PendingAiIntent::Chat { prompt }
+                    | PendingAiIntent::AfterFullScan { prompt } => {
+                        if let Some(message) =
+                            dropped_request_text(&self.begin_chat_turn(prompt, None, false))
+                        {
                             // A resumed turn can still be refused (a dead
                             // chat worker, exhausted identities); emitting
                             // the failure keeps the request from vanishing
@@ -520,7 +540,11 @@ impl AppService {
         }
     }
 
-    fn park_intent(&mut self, intent: &PendingAiIntent, reason: &str) -> DispatchOutcome {
+    pub(super) fn park_intent(
+        &mut self,
+        intent: &PendingAiIntent,
+        reason: &str,
+    ) -> DispatchOutcome {
         // A message already waiting would otherwise be replaced without an
         // answer or a terminal event. Ask the user to wait or cancel it.
         if intent.is_chat()
@@ -537,7 +561,7 @@ impl AppService {
             && std::mem::discriminant(&previous) != std::mem::discriminant(intent)
         {
             match previous {
-                PendingAiIntent::Chat { .. } => {
+                PendingAiIntent::Chat { .. } | PendingAiIntent::AfterFullScan { .. } => {
                     self.queue.push(AppEvent::Chat(ChatEvent::Cancelled));
                 }
                 PendingAiIntent::Report { .. } => {
@@ -548,9 +572,11 @@ impl AppService {
         self.snapshot.ai.pending_intent = Some(intent.clone());
         self.snapshot.ai.preparation_error = None;
         match *intent {
-            PendingAiIntent::Chat { .. } => self.queue.push(AppEvent::Chat(ChatEvent::Deferred {
-                reason: reason.to_string(),
-            })),
+            PendingAiIntent::Chat { .. } | PendingAiIntent::AfterFullScan { .. } => {
+                self.queue.push(AppEvent::Chat(ChatEvent::Deferred {
+                    reason: reason.to_string(),
+                }));
+            }
             PendingAiIntent::Report { .. } => {
                 self.queue.push(AppEvent::Report(ReportEvent::Deferred {
                     reason: reason.to_string(),
@@ -727,6 +753,32 @@ impl AppService {
     // ---- chat -------------------------------------------------------------
 
     pub(super) fn chat_send(&mut self, prompt: &str) -> DispatchOutcome {
+        if let Some(request) = self.snapshot.ai.chat.full_scan_request.clone() {
+            return match crate::domain::ai_intent::full_scan_answer(prompt) {
+                Some(approve) => self.answer_full_scan(&request, approve),
+                None => DispatchOutcome::Rejected(RejectReason::Busy {
+                    detail: "Please answer the Full Scan request with Yes or No first.".into(),
+                }),
+            };
+        }
+        if matches!(
+            self.pending_intent,
+            Some(PendingAiIntent::AfterFullScan { .. })
+        ) {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "The original question is waiting for the Full Scan.".into(),
+            });
+        }
+        if self.snapshot.ai.workflow.as_ref().is_some_and(|plan| {
+            !plan.phase.finished() && plan.phase != crate::domain::workflow::Phase::AtControl
+        }) {
+            return DispatchOutcome::Rejected(RejectReason::Busy {
+                detail: "Finish or stop your current plan before asking another question.".into(),
+            });
+        }
+        if !self.snapshot.ai.summary_only && crate::domain::workflow::requests_plan(prompt) {
+            return self.prepare_workflow(prompt);
+        }
         let prompt = prompt.trim().to_string();
         if prompt.is_empty() {
             return DispatchOutcome::Ignored {
@@ -796,14 +848,19 @@ impl AppService {
                 },
             );
             if !scan_busy {
-                let _ = self.start_scan(wfdiag_native_diagnostics::ScanKind::Quick, None);
+                let _ = self.start_ai_prerequisite();
             }
             return outcome;
         }
-        self.begin_chat_turn(prompt)
+        self.begin_chat_turn(prompt, None, false)
     }
 
-    pub(super) fn begin_chat_turn(&mut self, prompt: String) -> DispatchOutcome {
+    pub(super) fn begin_chat_turn(
+        &mut self,
+        prompt: String,
+        assessment: Option<String>,
+        planning: bool,
+    ) -> DispatchOutcome {
         let Some(status) = self.provider_status().cloned() else {
             let reason = self.provider_not_ready("sending");
             return DispatchOutcome::Rejected(reason);
@@ -818,19 +875,39 @@ impl AppService {
             let reason = self.provider_not_ready("sending");
             return DispatchOutcome::Rejected(reason);
         };
-        if let Some(outcome) = self.review_request(
-            super::review::Work::Chat(attempt.prompt.clone()),
-            attempt.current_provider,
-        ) {
+        let work = if planning {
+            super::review::Work::Workflow(attempt.prompt.clone())
+        } else {
+            super::review::Work::Chat(attempt.prompt.clone())
+        };
+        if let Some(outcome) = self.review_request(work, attempt.current_provider) {
             return outcome;
         }
         // The prompt and the tool evidence are captured once, when the turn
         // is first sent (domain/consent.rs): every fallback retry answers
         // the same question against the same evidence.
-        if self.snapshot.ai.summary_only {
+        if planning {
+            let menu = match crate::domain::workflow::menu::Menu::new(
+                &self.snapshot.catalog,
+                &self.snapshot.remediations,
+                &attempt.prompt,
+                wfdiag_native_ai_provider::compat_caps(attempt.current_provider)
+                    .context_budget_chars,
+            ) {
+                Ok(menu) => menu,
+                Err(detail) => return DispatchOutcome::Rejected(RejectReason::Invalid { detail }),
+            };
+            self.workflow.reply = None;
+            attempt.preference = parse_provider_preference(&attempt.current_provider.to_string());
+            attempt.evidence = ChatToolSnapshot {
+                planning: Some(Arc::new(menu)),
+                ..ChatToolSnapshot::default()
+            };
+        } else if self.snapshot.ai.summary_only {
             attempt.preference = parse_provider_preference(&attempt.current_provider.to_string());
             attempt.evidence = ChatToolSnapshot {
                 mode: crate::ports::chat_tools::EvidenceMode::SummaryOnly,
+                reviewed_assessment: assessment,
                 ..ChatToolSnapshot::default()
             };
         } else {
@@ -838,7 +915,20 @@ impl AppService {
         }
         self.classify_local_endpoints(&mut attempt);
         self.chat_turn = Some(turn);
-        self.snapshot.ai.chat = crate::snapshot_ai::ChatSnapshot::default();
+        self.scan_question = attempt
+            .evidence
+            .scan
+            .as_ref()
+            .filter(|scan| scan.scan_kind != wfdiag_native_diagnostics::ScanKind::Full)
+            .map(|_| (turn, attempt.prompt.clone()));
+        self.snapshot.ai.chat = crate::snapshot_ai::ChatSnapshot {
+            source: attempt
+                .evidence
+                .scan
+                .as_ref()
+                .and_then(|_| self.scan_source()),
+            ..Default::default()
+        };
         if self.dispatch_chat_attempt(None, attempt) {
             DispatchOutcome::accepted()
         } else {
@@ -897,6 +987,12 @@ impl AppService {
     }
 
     pub(super) fn chat_cancel(&mut self) -> DispatchOutcome {
+        let dismiss =
+            self.snapshot.ai.chat.full_scan_request.is_some() && self.chat_pending.is_none();
+        self.retire_scan_offer();
+        if dismiss {
+            return DispatchOutcome::accepted();
+        }
         if self.retire_chat_review() {
             return DispatchOutcome::accepted();
         }
@@ -946,6 +1042,8 @@ impl AppService {
             return DispatchOutcome::Rejected(unavailable("chat", self.workers.ai_error("chat")));
         }
         self.retire_chat_review();
+        self.clear_workflow();
+        self.retire_scan_offer();
         self.chat_pending = None;
         self.chat_attempt = None;
         self.chat_consent = None;
@@ -1065,6 +1163,8 @@ impl AppService {
     }
 
     fn finish_chat_error(&mut self, message: String, refused: bool) {
+        self.workflow.reply = None;
+        self.retire_scan_offer();
         self.chat_pending = None;
         self.chat_attempt = None;
         self.chat_consent = None;
@@ -1078,6 +1178,8 @@ impl AppService {
     }
 
     fn finish_chat_cancelled(&mut self) {
+        self.workflow.reply = None;
+        self.retire_scan_offer();
         self.chat_pending = None;
         self.chat_attempt = None;
         self.chat_consent = None;
@@ -1088,6 +1190,30 @@ impl AppService {
     }
 
     /// Capture everything one turn may read, once.
+    /// Read-only reference for the local evidence view. Apply the same
+    /// committed-generation guard as the provider's tool snapshot.
+    #[must_use]
+    pub fn scan_source(&self) -> Option<crate::snapshot_ai::ScanSource> {
+        if !self.findings_current() {
+            return None;
+        }
+        let scan = self.scan.committed_snapshot();
+        let session = scan.effective_session_id()?;
+        let rechecked = self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .filter(|case| case.session_id == session)
+            .and_then(|case| case.rechecks.last())
+            .map(|check| check.at);
+        Some(crate::snapshot_ai::ScanSource {
+            scanned: scan.captured_at?,
+            rechecked,
+            results: scan.results.len(),
+        })
+    }
+
     fn chat_tool_snapshot(&self) -> ChatToolSnapshot {
         let architecture = self.snapshot.architecture.as_ref().map_or_else(
             || "Unknown".to_string(),
@@ -1141,6 +1267,8 @@ impl AppService {
         });
         ChatToolSnapshot {
             mode: crate::ports::chat_tools::EvidenceMode::Diagnostic,
+            reviewed_assessment: None,
+            planning: None,
             system_overview,
             scan: chat_scan,
             current_history_scan,
@@ -1237,7 +1365,7 @@ impl AppService {
                 },
             );
             if !scan_busy {
-                let _ = self.start_scan(wfdiag_native_diagnostics::ScanKind::Quick, None);
+                let _ = self.start_ai_prerequisite();
             }
             return outcome;
         }
@@ -1832,7 +1960,10 @@ impl AppService {
         {
             return DispatchOutcome::Rejected(reason);
         }
-        if self.action_pending.is_some() {
+        if self.action_pending.is_some()
+            || self.snapshot.processes.busy.is_some()
+            || self.snapshot.processes.review.is_some()
+        {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "a remediation request is already active".to_string(),
             });
@@ -1872,7 +2003,10 @@ impl AppService {
         proposal_id: &str,
         confirm_repair: bool,
     ) -> DispatchOutcome {
-        if self.action_pending.is_some() {
+        if self.action_pending.is_some()
+            || self.snapshot.processes.busy.is_some()
+            || self.snapshot.processes.review.is_some()
+        {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "a remediation request is already active".to_string(),
             });
@@ -1963,6 +2097,12 @@ impl AppService {
             });
         }
         self.action_pending = Some(request);
+        self.cases.action_source = self
+            .snapshot
+            .guidance
+            .current
+            .as_ref()
+            .map(|case| (proposal.proposal_id.clone(), Arc::clone(case)));
         self.action_pending_review = Some(StagedReview { proposal, surface });
         DispatchOutcome::accepted_request(request)
     }
@@ -1979,7 +2119,10 @@ impl AppService {
                 detail: "safe fixes are already running".to_string(),
             });
         }
-        if self.action_pending.is_some() {
+        if self.action_pending.is_some()
+            || self.snapshot.processes.busy.is_some()
+            || self.snapshot.processes.review.is_some()
+        {
             return DispatchOutcome::Rejected(RejectReason::Busy {
                 detail: "a remediation request is already active".to_string(),
             });
@@ -2159,6 +2302,27 @@ impl AppService {
         {
             rerun_tasks.push("disk_usage".into());
         }
+        // Verify the original folder's volume with the breakdown only
+        // when both checks previously produced an identified subject.
+        // A checklist cannot acquire a new task through this path.
+        if issue_ids.iter().any(|id| id == "space_consumers")
+            && rerun_tasks.iter().any(|id| id == "disk_usage")
+            && !rerun_tasks.iter().any(|id| id == "logical_disk")
+            && self.snapshot.guidance.current.as_ref().is_some_and(|case| {
+                case.checklist.is_empty()
+                    && case.insights.storage.as_ref().is_some_and(|reading| {
+                        !reading.historical()
+                            && case
+                                .insights
+                                .measurements
+                                .volumes
+                                .iter()
+                                .any(|volume| reading.belongs_to(volume))
+                    })
+            })
+        {
+            rerun_tasks.push("logical_disk".into());
+        }
         if !rerun_tasks.is_empty()
             && self
                 .start_scan(
@@ -2294,7 +2458,7 @@ impl AppService {
         }
     }
 
-    fn enqueue_audit(&self, entry: AuditEntry) {
+    pub(super) fn enqueue_audit(&self, entry: AuditEntry) {
         if let Some(executor) = self.executor.as_ref() {
             self.audit_queue.submit(executor, entry);
         }
@@ -3292,7 +3456,13 @@ impl AppService {
                 self.queue
                     .push(AppEvent::Chat(ChatEvent::Deferred { reason: message }));
             }
-            ChatWorkerEvent::Delta { text, .. } => delta.push_str(&text),
+            ChatWorkerEvent::Delta { text, .. } => {
+                if self.planning_chat() {
+                    self.workflow.reply = Some(text);
+                } else {
+                    delta.push_str(&text);
+                }
+            }
             ChatWorkerEvent::ToolActivity {
                 activity, history, ..
             } => {
@@ -3323,16 +3493,7 @@ impl AppService {
                 reason,
                 ..
             } => {
-                // A request, never a start: the user confirms a Full Scan.
-                self.snapshot.ai.chat.full_scan_request = Some(FullScanRequest {
-                    source_scan_id: source_scan_id.clone(),
-                    reason: reason.clone(),
-                });
-                self.queue
-                    .push(AppEvent::Chat(ChatEvent::FullScanRequested {
-                        source_scan_id,
-                        reason,
-                    }));
+                self.offer_full_scan(source_scan_id, reason);
             }
             ChatWorkerEvent::Done {
                 provider,
@@ -3341,8 +3502,14 @@ impl AppService {
                 tool_history,
                 ..
             } => {
+                if self.planning_chat() {
+                    delta.push_str(&self.finish_workflow_plan(&finish_reason));
+                }
                 self.chat_pending = None;
                 self.chat_attempt = None;
+                if self.snapshot.ai.chat.full_scan_request.is_none() {
+                    self.scan_question = None;
+                }
                 self.snapshot.ai.chat.streaming = false;
                 self.snapshot.ai.chat.provider = Some(provider.clone());
                 self.snapshot.ai.chat.provider_use = Some(provider_use.clone());
@@ -3808,6 +3975,9 @@ impl AppService {
             return;
         }
         let automated = self.automation.active() && self.automation.pending;
+        if !matches!(&event, ActionWorkerEvent::Done { .. }) {
+            self.cases.action_source = None;
+        }
         match event {
             ActionWorkerEvent::Prepared { proposal, .. } if automated => {
                 self.action_pending = None;
@@ -3817,6 +3987,15 @@ impl AppService {
             ActionWorkerEvent::Prepared { proposal, .. } => {
                 self.action_pending = None;
                 self.action_pending_review = None;
+                if self.workflow.abandoned_review == Some(pending) {
+                    self.workflow.abandoned_review = None;
+                    let _ = self.discard_proposal(&proposal.proposal_id);
+                    return;
+                }
+                if self.workflow.preparing == Some(pending) {
+                    self.workflow.preparing = None;
+                    self.workflow.proposal = Some(proposal.proposal_id.clone());
+                }
                 if proposal_matches(&proposal, &self.action_snapshot()) {
                     self.snapshot.actions.review = Some(proposal.clone());
                     self.snapshot.actions.error = None;

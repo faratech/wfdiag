@@ -400,6 +400,7 @@ try {
     # 2. Repeatedly refresh and sample both row count and RuntimeId. RuntimeId
     #    is the UIA identity of the native row control; broad simultaneous
     #    changes distinguish collection replacement from ordinary row moves.
+    $null = Invoke-UiaButtonByName -Root $root -Name "View" -Deadline (Get-Date).AddSeconds(10)
     $mid = $null
     $sampleIndex = 0
     for ($cycle = 1; $cycle -le $RefreshCycles; $cycle++) {

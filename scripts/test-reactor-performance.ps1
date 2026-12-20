@@ -2,8 +2,9 @@
 .SYNOPSIS
 Measure foreground and minimized native-shell resources without fixtures.
 .DESCRIPTION
-Foreground ownership is asserted on every sample: an inactive/paused window
-cannot silently pass as a live-monitor CPU measurement. Only the exact process
+Window state is checked on every sample. A paused window cannot silently
+pass as a live-monitor measurement, and an ignored minimize request cannot
+supply an idle measurement. Only the exact process
 launched by this script is closed, through the shared ownership-checking helper.
 Use identical release-feature builds for before/after comparisons. Results are
 measurements of this machine, not universal CPU/RAM guarantees.
@@ -35,6 +36,7 @@ public static class WfdiagPerfWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 }
 '@
@@ -67,6 +69,12 @@ foreach ($page in $Pages) {
         [void][WfdiagPerfWindow]::SetForegroundWindow($window)
         $activation = New-Object -ComObject WScript.Shell
         [void]$activation.AppActivate($session.process.Id)
+        # Give the owned WinUI window a real focus target before settling.
+        # Keep the foreground assertion on every sample. Never inject keys
+        # or reacquire focus in the middle of a measurement.
+        $root = Get-ReactorUiaRoot -Process $session.process
+        $search = Wait-UniqueUiaButton -Root $root -Name 'All tools' -Deadline (Get-Date).AddSeconds(10)
+        $search.element.SetFocus()
         Start-Sleep -Seconds $SettleSeconds
         $samples = [Collections.Generic.List[object]]::new()
         foreach ($phase in @('foreground', 'minimized')) {
@@ -79,14 +87,19 @@ foreach ($page in $Pages) {
                 $session.process.Refresh()
                 if ($session.process.HasExited) { throw 'Candidate exited during sampling' }
                 $foreground = [WfdiagPerfWindow]::GetForegroundWindow() -eq $window
+                $minimized = [WfdiagPerfWindow]::IsIconic($window)
                 if ($phase -eq 'foreground' -and -not $foreground) {
                     [uint32]$foregroundProcess = 0
                     [void][WfdiagPerfWindow]::GetWindowThreadProcessId([WfdiagPerfWindow]::GetForegroundWindow(), [ref]$foregroundProcess)
                     throw "Candidate PID $($session.process.Id) lost foreground ownership to PID $foregroundProcess; live CPU measurement is invalid"
                 }
+                if ($minimized -ne ($phase -eq 'minimized') -or ($minimized -and $foreground)) {
+                    throw "The window did not stay in the requested $phase state. Discarding this measurement."
+                }
                 $samples.Add([pscustomobject]@{
                     phase = $phase; elapsedMs = $watch.Elapsed.TotalMilliseconds
-                    foreground = $foreground; cpuMs = $session.process.TotalProcessorTime.TotalMilliseconds
+                    foreground = $foreground; minimized = $minimized
+                    cpuMs = $session.process.TotalProcessorTime.TotalMilliseconds
                     privateMiB = $session.process.PrivateMemorySize64 / 1MB
                     workingSetMiB = $session.process.WorkingSet64 / 1MB
                     threads = $session.process.Threads.Count; handles = $session.process.HandleCount

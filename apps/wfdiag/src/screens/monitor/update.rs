@@ -9,6 +9,68 @@ use wfdiag_app::{AppCommand, AppEvent, DispatchOutcome, MonitorEvent};
 impl MonitorScreen {
     pub(crate) fn update(&mut self, message: MonitorMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            MonitorMsg::RecorderPanel(selection) => {
+                if self.visit.is_none() && self.dropout.review.is_none() {
+                    self.recorder = selection;
+                }
+            }
+            MonitorMsg::ProcessorGroup(n) => {
+                self.processor_group = n;
+                self.selected_processor = None;
+            }
+            MonitorMsg::InspectEngine(token, node) => {
+                if self
+                    .cursor
+                    .accelerator_trace(&self.history, token, node)
+                    .is_some()
+                {
+                    self.accelerator = Some((token, node));
+                }
+            }
+            MonitorMsg::InspectProcessor(index) => self.selected_processor = index,
+            MonitorMsg::ResourceOverview(enabled) => self.show_overview = enabled,
+            MonitorMsg::CompareGraphs(enabled) => self.compare_graphs = Some(enabled),
+            MonitorMsg::SelectMetric(metric) => self.cursor.metric = Some(metric),
+            MonitorMsg::NextObservation => {
+                self.motion_pin = false;
+                self.cursor.next_observation(&self.history);
+            }
+            MonitorMsg::OpenFavorite => {
+                self.cursor.metric = None;
+                cx.effect(crate::app::screen::Effect::Transition(
+                    crate::app::state::Page::Monitor,
+                ));
+            }
+            MonitorMsg::SetRange(range) => self.cursor.select_range(range),
+            MonitorMsg::Pin(moment) => {
+                self.motion_pin = false;
+                self.cursor.pin_moment(&self.history, moment);
+            }
+            MonitorMsg::ReleasePin => {
+                self.motion_pin = false;
+                self.pin_next_sample = false;
+                self.cursor.release();
+            }
+            MonitorMsg::ShowNumbers(active) => self.cursor.detailed = Some(active),
+            MonitorMsg::Favorite(metric) => {
+                let mut display = cx.shell.settings.display;
+                display.favorite = metric;
+                Self::request(
+                    cx,
+                    AppCommand::UpdateSetting(wfdiag_native_settings::SettingsUpdate::Display(
+                        display,
+                    )),
+                    "Updating favorite graph",
+                );
+            }
+            MonitorMsg::SelectVolume(name) => {
+                self.selected_volume = Some(name);
+                self.exact_volume = None;
+            }
+            MonitorMsg::ScanVolumes(enabled) => self.scan_volumes = Some(enabled),
+            MonitorMsg::CompareLocations(enabled) => self.compare_locations = enabled,
+            MonitorMsg::ToggleVolumeValues(enabled) => self.exact_volume = Some(enabled),
+            MonitorMsg::ToggleHardware => self.hardware_details = !self.hardware_details,
             MonitorMsg::ReturnToCase(link) => {
                 cx.effect(crate::app::screen::Effect::ReturnFromRecorder(link));
             }
@@ -16,6 +78,10 @@ impl MonitorScreen {
                 self.interruption = index
             }
             MonitorMsg::Interruption(_) => {}
+            MonitorMsg::InspectPeriod(period) => {
+                self.dropout_period = period
+                    .filter(|&index| self.dropout.periods.get(index).is_some_and(|p| p.present()));
+            }
             MonitorMsg::Dropout(action) => {
                 use wfdiag_app::domain::dropout::Action;
                 if cx.shell.deterministic_visual {
@@ -32,6 +98,7 @@ impl MonitorScreen {
                 };
                 if matches!(action, Action::Local | Action::Approve(_) | Action::Discard) {
                     self.interruption = 0;
+                    self.dropout_period = None;
                 }
                 Self::request(cx, AppCommand::Dropout(action), status);
             }
@@ -76,14 +143,31 @@ impl MonitorScreen {
                 ),
                 "Updating pressure alerts…",
             ),
+            MonitorMsg::FilterConnections(filter) => {
+                if self.watching_connections && self.connections.filter() != filter {
+                    let query = self.connections.query().to_owned();
+                    self.connections.select(filter, &query);
+                    let _ = self
+                        .connections_scroll
+                        .request_scroll_to(0., 0., false, |_| {});
+                }
+            }
+            MonitorMsg::SearchConnections(query) => {
+                if self.watching_connections && self.connections.query() != query {
+                    self.connections.select(self.connections.filter(), &query);
+                    let _ = self
+                        .connections_scroll
+                        .request_scroll_to(0., 0., false, |_| {});
+                }
+            }
             MonitorMsg::RequestNetworkConnections => {
-                if cx.shell.deterministic_visual || self.network_loading {
+                if !self.watching_connections || self.connection_status.loading {
                     return;
                 }
                 // #198: the request goes through the engine, which drops a
                 // reply that a newer request has already superseded.
                 match cx.dispatch(AppCommand::RequestNetworkConnections) {
-                    DispatchOutcome::Accepted { .. } => self.network_loading = true,
+                    DispatchOutcome::Accepted { .. } => self.connection_status.loading = true,
                     outcome => cx.report_rejection(&outcome),
                 }
             }
@@ -126,13 +210,19 @@ impl MonitorScreen {
         match event {
             MonitorEvent::Stats(stats) => {
                 self.error = None;
-                if !self.paused && cx.shell.page.consumes_live_telemetry() {
-                    cx.status(format!(
-                        "Live sample · CPU {:.0}% · memory {:.0}%",
-                        stats.cpu_utilization, stats.memory_utilization
-                    ));
-                }
+                let first = self.history.samples.is_empty();
                 self.history.push_stats(stats);
+                // Windows controls honor the system animation preference.
+                // Only an explicit graph preference holds the time cursor.
+                if (first || self.pin_next_sample) && cx.shell.settings.display.reduce_motion {
+                    self.pin_next_sample = false;
+                    self.pin_current();
+                }
+                if first && !self.paused && cx.shell.page.consumes_live_telemetry() {
+                    // The visible graph owns the changing numbers. Keep the
+                    // global status stable while a user inspects or copies.
+                    cx.status("Live counters connected");
+                }
                 self.stats = Some(stats.as_ref().clone());
             }
             MonitorEvent::Pressure(message) => cx.notice(
@@ -145,9 +235,7 @@ impl MonitorScreen {
                 "Recording complete",
                 "Review the local summary in Live Monitor.",
             ),
-            MonitorEvent::NetworkConnections(_) => self.network_loading = false,
             MonitorEvent::Unavailable { reason } => {
-                self.network_loading = false;
                 self.error = Some(reason.clone());
                 cx.status(reason.clone());
             }

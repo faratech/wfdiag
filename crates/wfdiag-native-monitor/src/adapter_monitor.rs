@@ -7,24 +7,28 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use wfdiag_ui_core::AcceleratorSample;
 
+use wfdiag_process_core::{Accelerators, Key, Need};
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_ADAPTERTYPE, D3DKMT_CLOSEADAPTER,
     D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
-    D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_NODE,
+    D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_NODE, D3DKMT_QUERYSTATISTICS_PROCESS,
     D3DKMT_QUERYSTATISTICS_PROCESS_NODE, D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT,
     D3DKMT_QUERYSTATISTICS_QUERY_NODE, D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT,
     D3DKMT_QUERYSTATISTICS_SEGMENT, D3DKMTCloseAdapter, D3DKMTEnumAdapters2,
     D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics, KMTQAITYPE_ADAPTERREGISTRYINFO,
     KMTQAITYPE_ADAPTERTYPE,
 };
-use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::Foundation::{HANDLE, LUID};
+use windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS;
 
 #[derive(Clone, Default)]
 pub struct AdapterMetrics {
+    pub measured: bool,
+    nodes: Vec<f32>,
     pub name: String,
     pub utilization: f32,
     pub mem_used: u64,
@@ -48,6 +52,7 @@ impl AdapterMetrics {
 
 #[derive(Clone, Default)]
 pub struct AdapterSnapshot {
+    pub devices: Arc<[AcceleratorSample]>,
     pub gpu: Option<AdapterMetrics>,
     pub npu: Option<AdapterMetrics>,
 }
@@ -69,6 +74,8 @@ enum AdapterClass {
 type LuidKey = (u32, i32);
 
 struct TrackedAdapter {
+    token: u64,
+    sampled: bool,
     class: AdapterClass,
     luid: LUID,
     name: String,
@@ -84,14 +91,11 @@ struct AdapterState {
     detected: bool,
     needs_reenumeration: bool,
     last_sample: Option<Instant>,
-    last_proc_sample: Option<Instant>,
-    prev_proc_running: HashMap<(u32, u64), Vec<i64>>,
-    prev_proc_enabled: bool,
     enumerated_luids: Vec<LuidKey>,
     pending_luids: Vec<LuidKey>,
     last_topology_check: Option<Instant>,
     last_discovery: Option<Instant>,
-    last_snapshot: AdapterSnapshot,
+    last_token: u64,
 }
 
 const TOPOLOGY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
@@ -143,15 +147,6 @@ fn query_statistics(query: &mut D3DKMT_QUERYSTATISTICS) -> bool {
     // Keep the `*mut` provenance: the kernel writes `QueryResult` back through
     // this pointer even though the API signature is `*const`.
     unsafe { D3DKMTQueryStatistics(std::ptr::from_mut(query).cast_const()).is_ok() }
-}
-
-fn open_process_query(pid: u32) -> Option<HANDLE> {
-    unsafe {
-        // D3DKMT statistics only need query-limited access; if LIMITED fails
-        // with ACCESS_DENIED on protected/elevated processes, the superset
-        // PROCESS_QUERY_INFORMATION would also fail.
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()
-    }
 }
 
 fn for_each_enumerated_adapter(mut f: impl FnMut(&D3DKMT_ADAPTERINFO)) {
@@ -291,6 +286,8 @@ fn build_adapter(info: &D3DKMT_ADAPTERINFO) -> AdapterProbe {
         }
 
         AdapterProbe::Tracked(TrackedAdapter {
+            token: 0,
+            sampled: false,
             class,
             luid: info.AdapterLuid,
             name,
@@ -306,7 +303,10 @@ fn query_adapter_metrics(
     adapter: &mut TrackedAdapter,
     elapsed: Option<f64>,
 ) -> Option<AdapterMetrics> {
+    let elapsed = elapsed.filter(|s| adapter.sampled && s.is_finite() && *s > 0. && *s <= 5.);
+    adapter.sampled = false;
     let mut metrics = AdapterMetrics {
+        measured: elapsed.is_some() && adapter.node_count > 0,
         name: adapter.name.clone(),
         ..Default::default()
     };
@@ -329,11 +329,15 @@ fn query_adapter_metrics(
                 .RunningTime
         };
         if let Some(secs) = elapsed {
-            metrics.utilization = metrics.utilization.max(running_time_to_percent(
-                adapter.prev_node_running[node_id as usize],
-                running,
-                secs,
-            ));
+            let previous = adapter.prev_node_running[node_id as usize];
+            if running < previous {
+                metrics.measured = false;
+            }
+            let n = running_time_to_percent(previous, running, secs);
+            if metrics.nodes.len() < 64 {
+                metrics.nodes.push(n);
+            }
+            metrics.utilization = metrics.utilization.max(n);
         }
         adapter.prev_node_running[node_id as usize] = running;
     }
@@ -378,6 +382,7 @@ fn query_adapter_metrics(
     }
 
     metrics.mem_used = metrics.dedicated_used.saturating_add(metrics.shared_used);
+    adapter.sampled = true;
     Some(metrics)
 }
 
@@ -411,6 +416,7 @@ fn aggregate_npus(per_adapter: &[(AdapterClass, AdapterMetrics)]) -> Option<Adap
     let mut extra = 0usize;
 
     for metrics in npus {
+        info.measured &= metrics.measured;
         info.utilization = info.utilization.max(metrics.utilization);
         info.mem_used = info.mem_used.saturating_add(metrics.mem_used);
         info.mem_total = info.mem_total.saturating_add(metrics.mem_total);
@@ -454,8 +460,8 @@ pub fn refresh() -> AdapterSnapshot {
     }
 
     // A failed driver query must not trigger expensive adapter discovery on
-    // every one-second sample. Retain the last snapshot while backing off at
-    // the normal topology cadence; genuine topology checks remain periodic.
+    // every one-second sample. Failed readings leave gaps while discovery
+    // backs off to the normal topology cadence.
     if !state.detected
         || (state.needs_reenumeration
             && state
@@ -466,29 +472,28 @@ pub fn refresh() -> AdapterSnapshot {
         let (mut adapters, luids, pending) = detect_adapters();
 
         for adapter in &mut adapters {
-            match old.iter().find(|old_adapter| {
-                old_adapter.luid.LowPart == adapter.luid.LowPart
-                    && old_adapter.luid.HighPart == adapter.luid.HighPart
+            if let Some(prior) = old.iter().find(|d| {
+                d.luid.LowPart == adapter.luid.LowPart
+                    && d.luid.HighPart == adapter.luid.HighPart
+                    && d.class == adapter.class
+                    && d.node_count == adapter.node_count
+                    && d.segment_count == adapter.segment_count
+                    && d.name == adapter.name
             }) {
-                Some(old_adapter)
-                    if old_adapter.prev_node_running.len() == adapter.prev_node_running.len() =>
-                {
-                    adapter
-                        .prev_node_running
-                        .clone_from(&old_adapter.prev_node_running);
-                }
-                _ => {
-                    // Only prime baseline running times when a previous sample
-                    // exists (hot-plug / topology change); on initial startup
-                    // `state.last_sample` is `None`, so the loop below already
-                    // runs the baseline `query_adapter_metrics(adapter, None)`.
-                    if state.last_sample.is_some() {
-                        let _ = query_adapter_metrics(adapter, None);
-                    }
+                adapter
+                    .prev_node_running
+                    .clone_from(&prior.prev_node_running);
+                adapter.token = prior.token;
+                adapter.sampled = prior.sampled;
+            } else {
+                // Baseline only on the first sample of a new lifetime.
+                // A token overflow must not allow another device to inherit it.
+                if let Some(token) = state.last_token.checked_add(1) {
+                    state.last_token = token;
+                    adapter.token = token;
                 }
             }
         }
-
         state.adapters = adapters;
         state.enumerated_luids = luids;
         state.pending_luids = pending;
@@ -496,209 +501,249 @@ pub fn refresh() -> AdapterSnapshot {
         state.last_discovery = Some(now);
         state.needs_reenumeration = false;
         state.last_topology_check = Some(now);
-        state.last_proc_sample = None;
-        state.prev_proc_running.clear();
     }
 
+    sample_detected(state, now)
+}
+
+fn sample_detected(state: &mut AdapterState, now: Instant) -> AdapterSnapshot {
     if state.adapters.is_empty() {
-        state.last_snapshot = AdapterSnapshot::default();
+        state.last_sample = None;
         return AdapterSnapshot::default();
     }
-
     let elapsed = state
         .last_sample
         .map(|t| now.duration_since(t).as_secs_f64());
     state.last_sample = Some(now);
-
     let mut per_adapter = Vec::with_capacity(state.adapters.len());
+    let mut devices = Vec::new();
+    let mut gpu_gap = false;
+    let mut npu_gap = false;
     for adapter in &mut state.adapters {
-        let Some(metrics) = query_adapter_metrics(adapter, elapsed) else {
-            state.needs_reenumeration = true;
-            return state.last_snapshot.clone();
+        let Some(mut metrics) = query_adapter_metrics(adapter, elapsed) else {
+            match adapter.class {
+                AdapterClass::Gpu => gpu_gap = true,
+                AdapterClass::Npu => npu_gap = true,
+            }
+            continue;
         };
+        if devices.len() < 16 && adapter.token != 0 {
+            let (pool_used, pool_total) = metrics.meter_memory();
+            devices.push(AcceleratorSample {
+                token: adapter.token,
+                name: metrics.name.clone(),
+                neural: adapter.class == AdapterClass::Npu,
+                utilization: metrics.measured.then_some(metrics.utilization),
+                nodes: if metrics.measured {
+                    std::mem::take(&mut metrics.nodes)
+                } else {
+                    Vec::new()
+                },
+                node_count: adapter.node_count,
+                pool_used,
+                pool_total,
+                dedicated_used: metrics.dedicated_used,
+                dedicated_total: metrics.dedicated_total,
+                shared_used: metrics.shared_used,
+            });
+        }
         per_adapter.push((adapter.class, metrics));
     }
-
-    let snapshot = AdapterSnapshot {
-        gpu: aggregate_gpus(&per_adapter),
-        npu: aggregate_npus(&per_adapter),
-    };
-    state.last_snapshot = snapshot.clone();
-    snapshot
-}
-
-/// Samples one adapter's per-node running time for a single process and folds
-/// the deltas into `entry`. Returns `true` when at least one node answered.
-fn sample_process_nodes(
-    adapter: &TrackedAdapter,
-    handle: HANDLE,
-    prev: &mut [i64],
-    node_index: &mut usize,
-    elapsed: Option<f64>,
-    fresh: bool,
-    entry: &mut ProcAdapterStats,
-) -> bool {
-    let mut sampled = false;
-    for node_id in 0..adapter.node_count {
-        let mut node_stats = D3DKMT_QUERYSTATISTICS {
-            Type: D3DKMT_QUERYSTATISTICS_PROCESS_NODE,
-            AdapterLuid: adapter.luid,
-            hProcess: handle,
-            ..Default::default()
-        };
-        node_stats.Anonymous.QueryProcessNode =
-            D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: node_id };
-
-        if query_statistics(&mut node_stats) {
-            sampled = true;
-            let running = unsafe { node_stats.QueryResult.ProcessNodeInformation.RunningTime };
-            if !fresh && let Some(secs) = elapsed {
-                let pct = running_time_to_percent(prev[*node_index], running, secs);
-                match adapter.class {
-                    AdapterClass::Gpu => entry.gpu_percent = entry.gpu_percent.max(pct),
-                    AdapterClass::Npu => entry.npu_percent = entry.npu_percent.max(pct),
-                }
-            }
-            prev[*node_index] = running;
-        }
-        *node_index += 1;
-    }
-    sampled
-}
-
-/// Adds one adapter's per-segment committed bytes for a single process.
-fn sample_process_segments(adapter: &TrackedAdapter, handle: HANDLE, entry: &mut ProcAdapterStats) {
-    for segment_id in 0..adapter.segment_count {
-        let mut segment_stats = D3DKMT_QUERYSTATISTICS {
-            Type: D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT,
-            AdapterLuid: adapter.luid,
-            hProcess: handle,
-            ..Default::default()
-        };
-        segment_stats.Anonymous.QueryProcessSegment = D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT {
-            SegmentId: segment_id,
-        };
-
-        if query_statistics(&mut segment_stats) {
-            let committed = unsafe {
-                segment_stats
-                    .QueryResult
-                    .ProcessSegmentInformation
-                    .BytesCommitted
-            };
-            let committed = if committed == u64::MAX { 0 } else { committed };
-            match adapter.class {
-                AdapterClass::Gpu => {
-                    entry.gpu_memory = entry.gpu_memory.saturating_add(committed);
-                }
-                AdapterClass::Npu => {
-                    entry.npu_memory = entry.npu_memory.saturating_add(committed);
-                }
-            }
-        }
+    state.needs_reenumeration |= gpu_gap || npu_gap;
+    AdapterSnapshot {
+        devices: devices.into(),
+        gpu: if gpu_gap {
+            None
+        } else {
+            aggregate_gpus(&per_adapter)
+        },
+        npu: if npu_gap {
+            None
+        } else {
+            aggregate_npus(&per_adapter)
+        },
     }
 }
 
-/// Returns per-process GPU/NPU utilization and committed memory.
-///
-/// # Panics
-///
-/// Panics if the process-wide adapter-state mutex has been poisoned by a
-/// previous panic inside this module. In a `panic = "abort"` build (the
-/// release profile) a poisoning panic ends the process before this can be
-/// observed.
-pub fn process_stats(processes: &[(u32, u64)], enabled: bool) -> HashMap<u32, ProcAdapterStats> {
-    let mut guard = ADAPTER_STATE
+/// Driver calls run outside the system meter lock. htop-win's process
+/// prefilter, lifetime keys and node baselines are adapted for independent
+/// monitor and process workers. The token invalidates replaced adapters.
+#[derive(Clone, Copy)]
+struct Device {
+    token: u64,
+    class: AdapterClass,
+    luid: LUID,
+    nodes: u32,
+    segments: u32,
+}
+pub(super) struct Sweep(Vec<Device>);
+pub(super) fn devices() -> Sweep {
+    let state = ADAPTER_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(state) = guard.as_mut() else {
-        return HashMap::new();
-    };
-
-    let enabled = enabled
-        && state
-            .adapters
+    Sweep(
+        state
             .iter()
-            .any(|adapter| matches!(adapter.class, AdapterClass::Gpu | AdapterClass::Npu));
-
-    if enabled != state.prev_proc_enabled {
-        state.prev_proc_enabled = enabled;
-        state.prev_proc_running.clear();
-        state.last_proc_sample = None;
-    }
-    if !enabled {
-        return HashMap::new();
-    }
-
-    let now = Instant::now();
-    let elapsed = state
-        .last_proc_sample
-        .map(|t| now.duration_since(t).as_secs_f64());
-    state.last_proc_sample = Some(now);
-
-    let AdapterState {
-        adapters,
-        prev_proc_running,
-        ..
-    } = state;
-    let total_nodes: usize = adapters
-        .iter()
-        .map(|adapter| adapter.node_count as usize)
-        .sum();
-
-    let mut result = HashMap::with_capacity(processes.len());
-    let mut current_keys = HashSet::with_capacity(processes.len());
-
-    for &(pid, create_time) in processes {
-        if pid == 0 || pid == 4 {
-            continue;
-        }
-        let Some(handle) = open_process_query(pid) else {
-            continue;
-        };
-
-        let key = (pid, create_time);
-        let fresh = !prev_proc_running.contains_key(&key);
-        let prev = prev_proc_running
-            .entry(key)
-            .or_insert_with(|| vec![0; total_nodes]);
-
-        let mut entry = ProcAdapterStats::default();
-        let mut node_index = 0usize;
-        let mut sampled_running_time = false;
-
-        for adapter in adapters.iter() {
-            let adapter_answered = sample_process_nodes(
-                adapter,
-                handle,
-                prev,
-                &mut node_index,
-                elapsed,
-                fresh,
-                &mut entry,
-            );
-            sampled_running_time |= adapter_answered;
-            // When the running-time query answered, the process is visible
-            // to this adapter's statistics and the segment sweep is worth
-            // its calls; when it did not, segment queries will fail the
-            // same way - skip them (2026-09-03 audit, second half of the
-            // per-process sweep cost).
-            if adapter_answered {
-                sample_process_segments(adapter, handle, &mut entry);
+            .flat_map(|s| &s.adapters)
+            .filter(|a| a.token != 0)
+            .map(|a| Device {
+                token: a.token,
+                class: a.class,
+                luid: a.luid,
+                nodes: a.node_count,
+                segments: a.segment_count,
+            })
+            .collect(),
+    )
+}
+#[derive(Default)]
+pub(super) struct Baselines {
+    nodes: HashMap<u64, (Instant, u64, Vec<Option<i64>>)>,
+}
+impl Baselines {
+    pub(super) fn sample(
+        &mut self,
+        devices: &Sweep,
+        handle: HANDLE,
+        need: Need,
+        serial: u64,
+    ) -> Accelerators {
+        self.nodes
+            .retain(|token, _| devices.0.iter().any(|a| *token == a.token));
+        let mut readings = Accelerators::default();
+        for device in &devices.0 {
+            let (util, memory, load_flag, mem_flag) = match device.class {
+                AdapterClass::Gpu => (
+                    &mut readings.gpu,
+                    &mut readings.gpu_bytes,
+                    Need::GPU,
+                    Need::GPU_MEMORY,
+                ),
+                AdapterClass::Npu => (
+                    &mut readings.npu,
+                    &mut readings.npu_bytes,
+                    Need::NPU,
+                    Need::NPU_MEMORY,
+                ),
+            };
+            if !need.has(load_flag | mem_flag) {
+                continue;
+            }
+            let mut check = D3DKMT_QUERYSTATISTICS {
+                Type: D3DKMT_QUERYSTATISTICS_PROCESS,
+                AdapterLuid: device.luid,
+                hProcess: handle,
+                ..Default::default()
+            };
+            if !query_statistics(&mut check) {
+                self.nodes.remove(&device.token);
+                continue;
+            }
+            if need.has(load_flag) {
+                let now = Instant::now();
+                let (time, previous, rates) = self
+                    .nodes
+                    .entry(device.token)
+                    .or_insert_with(|| (now, 0, vec![None; device.nodes as usize]));
+                if serial != 0 && previous.checked_add(1) != Some(serial) {
+                    rates.fill(None);
+                }
+                *previous = serial;
+                let elapsed = now.saturating_duration_since(*time);
+                *time = now;
+                for (index, last) in (0..device.nodes).zip(rates) {
+                    let mut sample = D3DKMT_QUERYSTATISTICS {
+                        Type: D3DKMT_QUERYSTATISTICS_PROCESS_NODE,
+                        AdapterLuid: device.luid,
+                        hProcess: handle,
+                        ..Default::default()
+                    };
+                    sample.Anonymous.QueryProcessNode =
+                        D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: index };
+                    // SAFETY: only a successful query for PROCESS_NODE
+                    // exposes ProcessNodeInformation in the union.
+                    let value = if query_statistics(&mut sample) {
+                        Some(unsafe { sample.QueryResult.ProcessNodeInformation.RunningTime })
+                            .filter(|t| *t >= 0)
+                    } else {
+                        None
+                    };
+                    if let Some(pct) = wfdiag_process_core::node_percent(last, value, elapsed) {
+                        *util = Some(util.unwrap_or(0.).max(pct));
+                    }
+                }
+            }
+            if need.has(mem_flag) && device.segments != 0 {
+                let committed = (0..device.segments).try_fold(0u64, |total, index| {
+                    let mut sample = D3DKMT_QUERYSTATISTICS {
+                        Type: D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT,
+                        AdapterLuid: device.luid,
+                        hProcess: handle,
+                        ..Default::default()
+                    };
+                    sample.Anonymous.QueryProcessSegment =
+                        D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT { SegmentId: index };
+                    if !query_statistics(&mut sample) {
+                        return None;
+                    }
+                    // SAFETY: PROCESS_SEGMENT succeeded above.
+                    let bytes =
+                        unsafe { sample.QueryResult.ProcessSegmentInformation.BytesCommitted };
+                    total.checked_add((bytes != u64::MAX).then_some(bytes)?)
+                });
+                if let Some(n) = committed {
+                    *memory = memory.unwrap_or(0).checked_add(n);
+                }
             }
         }
-
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
-
-        if sampled_running_time {
-            current_keys.insert(key);
-        }
-        result.insert(pid, entry);
+        readings
     }
+}
 
-    prev_proc_running.retain(|key, _| current_keys.contains(key));
+/// Legacy top-process telemetry keeps an independent history. The normal
+/// system-only profile never enters this path.
+#[must_use]
+pub fn process_stats(processes: &[(u32, u64)], enabled: bool) -> HashMap<u32, ProcAdapterStats> {
+    static HISTORY: Mutex<Option<HashMap<Key, Baselines>>> = Mutex::new(None);
+    let mut slot = HISTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !enabled {
+        *slot = None;
+        return HashMap::new();
+    }
+    let history = slot.get_or_insert_with(HashMap::new);
+    let devices = devices();
+    let mut live = HashSet::new();
+    let mut result = HashMap::new();
+    for &(pid, created) in processes {
+        let key = Key {
+            pid,
+            created: created.cast_signed(),
+        };
+        if pid <= 4 {
+            continue;
+        }
+        let Ok(handle) = crate::verified::Verified::open(key, PROCESS_ACCESS_RIGHTS(0)) else {
+            continue;
+        };
+        live.insert(key);
+        let values =
+            history
+                .entry(key)
+                .or_default()
+                .sample(&devices, handle.handle(), Need::ADAPTERS, 0);
+        result.insert(
+            pid,
+            ProcAdapterStats {
+                gpu_percent: values.gpu.unwrap_or_default(),
+                gpu_memory: values.gpu_bytes.unwrap_or_default(),
+                npu_percent: values.npu.unwrap_or_default(),
+                npu_memory: values.npu_bytes.unwrap_or_default(),
+            },
+        );
+    }
+    history.retain(|k, _| live.contains(k));
     result
 }
 
@@ -712,6 +757,8 @@ mod tests {
     fn metrics(name: &str, utilization: f32, dedicated_total: u64) -> AdapterMetrics {
         AdapterMetrics {
             name: name.to_string(),
+            measured: true,
+            nodes: vec![],
             utilization,
             mem_used: 100,
             mem_total: 200,

@@ -2094,9 +2094,13 @@ try {
         $nativeProcess.MainWindowHandle)
     Wait-InvokeUiaButton `
         -Root $nativeRoot `
-        -Name "Diagnostics" `
+        -Name "PC health" `
         -Deadline (Get-Date).AddSeconds($WaitSeconds)
     Start-Sleep -Milliseconds 300
+    Wait-InvokeUiaButton `
+        -Root $nativeRoot `
+        -Name "Open Settings" `
+        -Deadline (Get-Date).AddSeconds($WaitSeconds)
     Wait-InvokeUiaButton `
         -Root $nativeRoot `
         -Name "About" `

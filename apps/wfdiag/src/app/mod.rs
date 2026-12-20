@@ -35,6 +35,7 @@ pub(crate) mod consts;
 pub(crate) mod message;
 pub(crate) mod native_msg;
 pub(crate) mod native_route;
+pub(crate) mod navigation;
 pub(crate) mod orchestration;
 pub(crate) mod policy;
 pub(crate) mod screen;
@@ -96,6 +97,7 @@ use windows_reactor::*;
 // `wfdiag-app`.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct WfdiagShell {
+    pub(crate) navigator: navigation::Navigator,
     /// The one application service. `None` only in the deterministic visual
     /// and fixture modes, which must never start a worker or touch the system.
     pub(crate) app: Option<AppService>,
@@ -206,6 +208,8 @@ impl Component for WfdiagShell {
             #[cfg(feature = "validation")]
             let started = if live_test_fixture == Some(LiveTestFixture::AccessReview) {
                 bootstrap::start_access_review()
+            } else if let Some(LiveTestFixture::StorageReview(scenario)) = live_test_fixture {
+                bootstrap::start_storage_review(scenario)
             } else if live_test_fixture == Some(LiveTestFixture::DeviceManager) {
                 AppService::start(
                     wfdiag_app::AppConfig::default(),
@@ -362,9 +366,11 @@ impl Component for WfdiagShell {
         let initial_provider_setup_index = configured_provider_setup_index(&settings_defaults);
 
         let mut component = Self {
+            navigator: navigation::Navigator::default(),
             app,
             app_events,
             shell: ShellState {
+                accessibility: crate::platform::accessibility::read(),
                 page: initial_page,
                 live_test_fixture,
                 theme: initial_theme,
@@ -388,6 +394,7 @@ impl Component for WfdiagShell {
                 window_hook_retry_task: None,
                 window_lifecycle_revision,
                 window_usable: true,
+                telemetry_requested: initial_page.consumes_live_telemetry(),
                 instance_wait,
             },
             about: AboutDialog::default(),
@@ -441,6 +448,12 @@ impl Component for WfdiagShell {
         if visual_state == VisualState::ScanReview {
             fixtures::issues::load_scan_review(&mut component);
         }
+        #[cfg(feature = "validation")]
+        if matches!(live_test_fixture, Some(LiveTestFixture::StorageReview(_))) {
+            // This closed fixture has no native monitor. Reuse the timed
+            // replay to verify that selecting a volume cannot move the pin.
+            component.monitor = MonitorScreen::new(VisualState::Live, true);
+        }
         component.dispatch(AppCommand::Start {
             startup_scan: component.shell.settings.scan_on_startup,
         });
@@ -450,8 +463,14 @@ impl Component for WfdiagShell {
             component.dispatch(AppCommand::SetMonitorDemand { active: false });
             component.monitor.paused = true;
         }
+        #[cfg(feature = "validation")]
+        if deterministic_visual && visual_state != VisualState::ProcessesEmpty {
+            component
+                .processes
+                .sync(&crate::fixtures::visual::process_inventory());
+        }
         if initial_page == Page::Processes && !deterministic_visual {
-            component.request_process_page(context, false);
+            component.open_processes(context);
         }
         if initial_page == Page::History && !deterministic_visual {
             component.request_history_list(context);
@@ -462,6 +481,7 @@ impl Component for WfdiagShell {
     #[allow(clippy::too_many_lines)]
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         self.ensure_window_hook(context);
+        let previous = self.leaving(&message);
         let mut app_batch = false;
         match message {
             Message::NativeSignalReady => {
@@ -518,6 +538,10 @@ impl Component for WfdiagShell {
         // Outcome notices raised anywhere above get their dismissal timer
         // here, where a context is at hand; the keyboard hook learns whether
         // a bare Enter now belongs to the chat composer.
+        if let Some(previous) = previous {
+            self.remember(previous);
+        }
+        self.sync_telemetry_demand();
         self.sync_scan_clock(context);
         self.arm_pending_notice(context);
         self.sync_composer_send_arming();
@@ -567,13 +591,15 @@ impl Component for WfdiagShell {
 
         let effective_theme =
             effective_window_theme(self.shell.theme, self.shell.effective_color_scheme);
-        let palette = Palette::for_theme(effective_theme);
+        let preferences = self.shell.accessibility;
+        let palette = preferences
+            .contrast
+            .map_or_else(|| Palette::for_theme(effective_theme), Palette::contrast);
         // Re-point WinUI's own theme brushes (TextBox states, the dialog
         // default button, switches, progress) at the palette. Runs once per
         // theme: the brushes are created the first time and only recoloured
         // afterwards. A refusal leaves the stock colours in place.
-        let dark_theme = effective_theme == WindowTheme::Dark;
-        context.use_effect("theme-brush-overrides", dark_theme, move || {
+        context.use_effect("theme-brush-overrides", palette, move || {
             let _ = crate::platform::focus::apply_theme_brushes(&palette.theme_brush_overrides());
             let _ = crate::platform::focus::apply_prose_line_height(
                 crate::widgets::typography::PROSE_LINE_HEIGHT,
@@ -584,7 +610,7 @@ impl Component for WfdiagShell {
         // window hook is installed.
         context.use_effect(
             "caption-theme",
-            (dark_theme, self.shell.window_hook_installed),
+            (palette, self.shell.window_hook_installed),
             move || {
                 let rgba = |color: Color| [color.a, color.r, color.g, color.b];
                 let _ = crate::platform::window::set_caption_button_colors(
@@ -594,9 +620,10 @@ impl Component for WfdiagShell {
                 None
             },
         );
-        let narrow = shell_uses_narrow_layout(self.shell.window_size.width);
-        let diagnostics_compact = diagnostics_uses_compact_layout(self.shell.window_size.width);
-        let rail_forced_collapsed = navigation_rail_forced_collapsed(self.shell.window_size.width);
+        let usable_width = self.shell.window_size.width / preferences.text_scale;
+        let narrow = shell_uses_narrow_layout(usable_width);
+        let diagnostics_compact = diagnostics_uses_compact_layout(usable_width);
+        let rail_forced_collapsed = navigation_rail_forced_collapsed(usable_width);
         // Keep content-specific compact layouts independent from the shipping
         // shell's 1100 px forced rail collapse.
         // Keep the user's expanded preference so the full pane returns when the
@@ -605,6 +632,13 @@ impl Component for WfdiagShell {
         // One read-only bundle of chrome facts, handed to whichever page is
         // open. A screen never reaches back into the shell for these.
         let env = ShellEnv {
+            text_scale: preferences.text_scale,
+            navigator: &self.navigator,
+            #[cfg(feature = "validation")]
+            simulated_storage: matches!(
+                self.shell.live_test_fixture,
+                Some(LiveTestFixture::StorageReview(_))
+            ),
             palette,
             theme: effective_theme,
             narrow,
@@ -615,8 +649,19 @@ impl Component for WfdiagShell {
             visual_state: self.shell.visual_state,
             is_admin: self.shell.is_admin,
             monitoring_paused: self.monitor.paused,
+            telemetry: &self.monitor,
+            findings: &self.issues.issues,
+            issues: &self.issues,
+            guidance: &self.diagnostics.guidance,
             settings: &self.shell.settings,
             scan: ScanEnv {
+                assistant_source: if self.shell.page == Page::Ai {
+                    self.app
+                        .as_ref()
+                        .and_then(wfdiag_app::AppService::scan_source)
+                } else {
+                    None
+                },
                 overview: self.diagnostics.overview.as_deref(),
                 first_message: self
                     .diagnostics
@@ -691,7 +736,7 @@ impl Component for WfdiagShell {
         let scroll_chat = self.shell.page == Page::Ai
             && self.ai.mode == AiMode::Assistant
             && self.ai.scroll_revision > 0;
-        let animate_scroll = self.ai.scroll_animate;
+        let animate_scroll = self.ai.scroll_animate && !self.shell.reduce_motion();
         context.use_effect(
             "chat-transcript-scroll",
             (scroll_chat, self.ai.scroll_revision),
@@ -703,7 +748,10 @@ impl Component for WfdiagShell {
                 None
             },
         );
-        let focus_recorder = self.shell.page == Page::Monitor && self.monitor.visit.is_some();
+        let connections = self.shell.page == Page::Monitor
+            && self.navigator.panel == Some(wfdiag_app::domain::navigation::Panel::Connections);
+        let focus_recorder =
+            self.shell.page == Page::Monitor && self.monitor.visit.is_some() && !connections;
         let scroll = self.monitor.page_scroll.clone();
         let target = self.monitor.recorder_focus.clone();
         let back = self.monitor.return_focus.clone();
@@ -769,24 +817,45 @@ impl Component for WfdiagShell {
             .content(page);
         // Reactor exposes explicit scroll requests on ScrollView. Use it
         // as the single host for this visit, never nested in ScrollViewer.
+        // The virtual socket list needs the same bounded viewport as Processes.
+        let scrolling = !connections
+            && page_host_scrolls(
+                self.shell.page,
+                diagnostics_compact
+                    || self.diagnostics.busy()
+                    || self.diagnostics.guide_active(&env),
+            );
         let page_host: View = if focus_recorder {
             ScrollView::new()
                 .content_orientation(ScrollingContentOrientation::Vertical)
                 .element_ref(&self.monitor.page_scroll)
                 .content(page_body)
                 .into()
-        } else if page_host_scrolls(
-            self.shell.page,
-            diagnostics_compact || self.diagnostics.busy() || self.diagnostics.guide_active(&env),
-        ) {
-            ScrollViewer::new()
-                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        } else if scrolling {
+            ScrollView::new()
+                .content_orientation(ScrollingContentOrientation::Vertical)
+                .element_ref(&self.navigator.page_scroll)
                 .content(page_body)
                 .into()
         } else {
             page_body.into()
         };
+
+        // A different destination gets its own scroll origin. Keep the
+        // actual viewer and keyboard focus across samples and selection.
+        let route = if self.shell.page == Page::Diagnostics {
+            format!(
+                "diagnostics-{:?}-{:?}-{}",
+                self.diagnostics.tab,
+                self.diagnostics.topic,
+                self.diagnostics.guide_item.as_deref().unwrap_or_default()
+            )
+        } else {
+            self.shell.page.tag().to_owned()
+        };
+        self.navigator
+            .observe(context, route.clone(), scrolling && !focus_recorder);
+        let page_host = Grid::new().keyed_children([KeyedView::new(route, page_host)]);
 
         // Graphite: one opaque panel on an opaque ground, separated by a
         // hairline. The Mica wallpaper used to bleed through translucent
@@ -798,7 +867,11 @@ impl Component for WfdiagShell {
             .border_brush(palette.border)
             .border_thickness(1.0)
             .corner_radius(crate::widgets::typography::PANEL_RADIUS)
-            .content(page_host);
+            .content(
+                Grid::new()
+                    .rows([GridLength::Auto, GridLength::Star(1.)])
+                    .children((self.activity_strip(&env, context), page_host.grid_row(1))),
+            );
 
         let navigation_rail = self.navigation_rail(
             &env,
@@ -806,20 +879,40 @@ impl Component for WfdiagShell {
             rail_forced_collapsed,
             context,
         );
-        // The shell publishes frequently while telemetry and scans are live.
-        // A closed palette must stay a zero-cost overlay: do not allocate its
-        // specs, fuzzy-match them, or construct row controls until it opens.
-        // The specs are built eagerly as view() arguments, so gate them on
-        // the palette being open (2026-09-03 audit: ~200 allocations per
-        // frame were built and discarded while it stayed closed).
-        let palette_specs = if self.palette.open {
-            self.palette_command_specs()
-        } else {
-            Vec::new()
-        };
-        let palette_dialog = self.palette.view(&env, palette_specs, context);
+        // The tool catalog and searchable text live only while the dialog is open.
+        let palette_dialog = self.palette.view(&env, self.palette_rows(), context);
         let shortcut_dialog = self.shortcuts.view(&env, context);
         let title_bar = self.title_bar(&env, rail_forced_collapsed, context);
+        let arrival = self.navigator.arrival;
+        let guide = self.shell.page == Page::Diagnostics
+            && self.diagnostics.tab == crate::screens::diagnostics::state::GuideTab::Problems
+            && !self.diagnostics.symptom_query.is_empty();
+        let button = if guide {
+            self.diagnostics.first_guide.clone()
+        } else {
+            self.navigator.rail.clone()
+        };
+        let panel = self.navigator.panel_focus.clone();
+        let page_start = self.navigator.page_scroll.clone();
+        let expanded = self.navigator.panel.is_some();
+        context.use_effect("tool-destination", arrival, move || {
+            if arrival != 0 {
+                let fallback = button.clone();
+                if !expanded
+                    || !panel.request_focus_result(move |r| {
+                        if !matches!(r, Ok(true)) {
+                            let _ = fallback.request_focus();
+                        }
+                    })
+                {
+                    let _ = page_start.request_scroll_to(0., 0., false, |_| {});
+                    let _ = button.request_focus();
+                }
+            }
+            None
+        });
+        self.navigator
+            .restore_focus(context, &self.palette.button_reference);
         let body = Grid::new()
             .grid_row(1)
             .columns([
@@ -928,6 +1021,8 @@ impl Component for WfdiagShell {
                     self.export.preview(&env, context),
                     self.ai.local_setup_dialog(&env, context),
                     self.ai.request_review_dialog(&env, context),
+                    self.processes
+                        .dialog(&env, context, !self.other_dialog_open()),
                 )),
             ))
             .into()

@@ -40,7 +40,8 @@ with `[lints] workspace = true`, release/dev profiles at the root, one `Cargo.lo
 | `wfdiag-native-issues` | issue catalog (37 `IssueSpec`s), pure detectors, UI projection, `next_steps` ranking, `auto_fix` safe-fix planner, `correlation` (root cause before symptom), fix-plan validation, worker runtime | yes |
 | `wfdiag-native-remediation` | remediation engine + `broker::ActionBroker` — the **only** execution path | yes |
 | `wfdiag-native-diagnostics` | task catalog (53 tasks), Windows collectors, scan orchestration runtime | yes |
-| `wfdiag-native-monitor` | live CPU/memory/disk/network/GPU/NPU telemetry, process inventory. `#![cfg(windows)]` — empty library elsewhere | Windows only |
+| `wfdiag-process-core` | process lifetimes, bounded native record decoding, CPU and I/O deltas, filter, tree, viewport, foreground worker and interactive control vocabulary | yes |
+| `wfdiag-native-monitor` | live CPU/memory/disk/network/GPU/NPU telemetry, verified process observations and local inspection. `#![cfg(windows)]` — empty library elsewhere | Windows only |
 | `wfdiag-native-history` | encrypted scan history (DPAPI envelope `VERSION = 2`), comparison, tags, trends | yes |
 | `wfdiag-native-export` | report renderers, `src/path_policy.rs` (save-destination policy), `src/external.rs` (closed URL set) | yes |
 | `wfdiag-native-settings` | settings document + per-provider credential store (DPAPI) | yes |
@@ -96,7 +97,7 @@ AppService::start(config: AppConfig, ports: AppPorts) -> Result<(Self, AppEventR
 `PrepareApplicationHelp`, `Checklist`, `KeepNextScanPrivate`; *history*: `SetKnownGood`, `ListHistory`, `LoadHistoryScan`, `CompareHistory`,
 `CompareCurrentToLatest`, `HistoryTaskDiff`, `SaveHistoryLabel`, `SaveHistoryTags`,
 `HistoryTrends`, `ReviewHistoryDeletion`, `DeleteHistoryScan`, `ClearHistory`; *monitor*: `Dropout`, `MonitorRefresh`, `SetMonitorPaused`,
-`SetMonitorDemand`, `RequestProcessPage`, `RequestNetworkConnections`, `RequestProcessDetail`; *provider*: `RequestProviderStatus`,
+`SetMonitorDemand`, `Processes`, `RequestProcessPage`, `RequestNetworkConnections`, `RequestProcessDetail`; *provider*: `RequestProviderStatus`,
 `SetProviderPreference`, `ClearAiCache`, `ListOllamaModels`, `RefreshModelCatalog`,
 `CancelModelCatalog`; *settings*: `LoadSettings`, `SaveSettings`, `UpdateSetting`,
 `ProviderCredential`; *host*: `ExportResults`, `CheckForUpdates`, `RequestSystemInfo`,
@@ -108,7 +109,7 @@ AppService::start(config: AppConfig, ports: AppPorts) -> Result<(Self, AppEventR
 `ConfirmSubscriptionInstall`, `CancelSubscriptionInstall`.
 
 `AppEvent` (`event.rs`) is `Started` + one variant per domain — `Scan`, `Issues`, `History`,
-`Monitor`, `Provider`, `Settings`, `Export`, `Update`, `System`, `Chat`, `Report`, `Analysis`,
+`Monitor`, `Processes`, `Provider`, `Settings`, `Export`, `Update`, `System`, `Chat`, `Report`, `Analysis`,
 `FixPlan`, `Prioritization`, `Action` — plus `WorkerStopped`, `ReplyTimedOut`, `Terminated`.
 Each carries its own sub-enum (`ScanEvent::Progress`, `ActionEvent::RepairConfirmationRequired`).
 
@@ -131,7 +132,7 @@ then `App::run_component::<WfdiagShell>`. Everything else lives in the modules b
   `bootstrap.rs`, `shell_route.rs` / `native_route.rs` (message routing), and
   `orchestration/` (`commands`, `events` — snapshot sync + event fan-out, `lifecycle`,
   `route`).
-* `screens/{diagnostics,monitor,processes,ai,issues,history}/view.rs` — one module per page.
+* `screens/{diagnostics,monitor,processes,ai,issues,history}/view.rs` — one module per destination. The four-entry rail uses `wfdiag_app::domain::navigation::Page::PRIMARY`. Preserve the six original keyboard targets in `Page::ALL`. Findings belongs to PC health. The optional assistant sits in the footer. The home view is in `screens/diagnostics/guide/landing.rs`. Keep primary-action, visibility and incomplete-evidence rules in the portable domain.
 * `dialogs/` — `about`, `action_review`, `export`, `notice`, `palette`, `settings`,
   `shortcuts_help`, `update_notice`.
 * `widgets/` — `badges`, `buttons` (button tones; one Primary per screen), `cards`, `chrome`,
@@ -164,6 +165,8 @@ cargo check  --workspace --all-targets --exclude wfdiag
 cargo clippy --workspace --all-targets --exclude wfdiag -- -D warnings
 cargo test   --workspace --exclude wfdiag
 cargo test -p wfdiag-app                 # the headless integration suites
+cargo test --locked -p wfdiag-app --test headless_processes
+cargo run --locked --release -p wfdiag-process-core --example process_load # synthetic only
 cargo fmt --all
 
 # Cross-check the Windows shell from this Linux/WSL box (the /usr/bin/clang*
@@ -311,6 +314,15 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   from the real system text and tool schema (`plan_tool_context`): neither is ever cut,
   and a window that cannot hold them is refused. Chat-triggered scans are never
   written into the scan session.
+* **AI plans and disclosure.** The facade maps a completed planning response to at most
+  eight numbered entries in the local tools and action catalogs. Planning has no chat
+  history, scan evidence or executable tools. A local, one-use decision starts reviewed
+  checks. Keep connection approvals separate. Use the action broker for repairs and
+  navigation-only handoffs for private data, processes, sharing and settings. The app
+  only resumes an offered Full Scan question after a fresh matching assessment.
+  A remembered disclosure binds one provider, configured and resolved destination,
+  trust classification and, for native ChatGPT, the active account. It never authorizes
+  scans, changes, sharing exports or a local-to-cloud retry.
 * **One grounding sanitizer.** `crates/wfdiag-native-ai-chat/src/grounding.rs` is the single
   untrusted-input → search-query boundary: every *machine-derived* query is reduced through
   `SAFE_QUERY_FIELDS` and `safe_value_term` before it reaches the WindowsForum MCP endpoint.
@@ -335,6 +347,9 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
 * **Follow-up checks** are scoped to the current offer. A one-time connectivity approval applies to `network_path` only and never reaches AI tool permissions or settings. Restart verdicts need a new boot observation and fresh sources. Windows moves its reported boot time with the clock, so an unchanged boot start record (`EnvironmentPort::boot_started`) always means the same boot. Resuming a case never replays an action.
 * **Checklist scans** enter through `service/checklist.rs`. The closed `WFDIAG/1` grammar in `domain/checklist.rs` accepts up to eight IDs. Revalidate the review, access and storage choice before dispatch. No general probe setting, elevation or after-scan automation can expand a checklist.
 * **Dropout recording** is an independent in-memory foreground operation. Only approval of the current disclosure enables repeated probes. The blocking collector checks its revocable permission at every network operation. No raw records enter the snapshot.
+* **Processes** uses `AppCommand::Processes`. The foreground `Watch` has one replaceable request and result. The native table uses the same immutable inventory as its inspector. PID and the full creation timestamp identify a lifetime. A virtual row token is display-only. The older process-page API remains available for compatibility.
+* **Process controls** use the interactive branch of `ActionBroker` in `wfdiag-native-remediation/src/broker/process.rs`. Only an expiring, reviewed grant can issue a single-target permit. Recheck access, state and lifetime on the same handle before applying a change. Force end and Realtime need a second confirmation. No catalog entry, assistant, automation or persisted setting can manage processes. Check suspended lifetimes on all normal exit and administrator relaunch paths.
+* **Private process fields** go only to the local inspector via a short-lived `Notice::Local`. Never persist command line or environment data, attach them to the snapshot, or send them to a provider. Elevation does not expand disclosure permissions. See [process validation](docs/validation/processes.md).
 * **Application troubleshooting** uses a process lifetime or a retained failure identity. Never combine unknown locations by name. Optional AI review sends a fresh counts-only question.
 * **Private scans** consume the one-shot choice on a new session start. Overlays keep the original privacy state. A selective deletion must match a confirmed ID and timestamp. Retire pending reads and the selected reference without recreating a missing record.
 * **Scan history** uses a versioned envelope: `VERSION_DPAPI = 2` (current-user DPAPI

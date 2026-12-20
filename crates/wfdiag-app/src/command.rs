@@ -97,6 +97,8 @@ pub enum ProviderCredentialCommand {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum AppCommand {
+    /// Feed or operate on the local task manager.
+    Processes(crate::domain::processes::Command),
     /// Native `ChatGPT` account, consent, model, and sign-out control.
     ChatGptAccount(wfdiag_native_chatgpt::AccountCommand),
     /// Create, paste, review, or run a `WindowsForum` diagnostic checklist.
@@ -285,6 +287,11 @@ pub enum AppCommand {
     },
     /// Request one page of the process explorer.
     RequestProcessPage(ProcessQuery),
+    /// Subscribe only while the local socket table is on screen.
+    SetConnectionsVisible {
+        /// Leaving the view retires pending results and clears the table.
+        visible: bool,
+    },
     /// Request the current network-connection list.
     RequestNetworkConnections,
     /// Request one process's image path and access facts (the Processes
@@ -364,6 +371,25 @@ pub enum AppCommand {
         /// The user's prompt.
         prompt: String,
     },
+    /// Prepare a reviewable plan using the user's task and the local catalog.
+    PrepareWorkflow {
+        /// Plain-language goal. It is never treated as a system command.
+        prompt: String,
+    },
+    /// Respond to a particular workflow step.
+    Workflow {
+        /// Current ticket, retired at each transition.
+        ticket: crate::domain::workflow::Ticket,
+        /// The local gesture.
+        decision: crate::domain::workflow::Decision,
+    },
+    /// Answer a specific Full Scan offer from the latest chat turn.
+    AnswerFullScan {
+        /// The exact offer shown to the user.
+        request: crate::snapshot_ai::FullScanRequest,
+        /// True only after an affirmative answer.
+        approve: bool,
+    },
     /// Cancel the streaming chat turn.
     ChatCancel,
     /// Inspect an exact process lifetime or a retained Windows event locally.
@@ -379,6 +405,15 @@ pub enum AppCommand {
     ReviewAiRequest {
         /// Only an explicit acceptance can release the work to the provider.
         accepted: bool,
+    },
+    /// Respond only to the specific disclosure currently on screen.
+    RespondAiReview {
+        /// One-use identity supplied in the review.
+        ticket: crate::snapshot_ai::ReviewTicket,
+        /// Whether to submit this request.
+        accepted: bool,
+        /// Remember this route only if the submission is admitted.
+        remember: bool,
     },
     /// Start a new chat session.
     ChatReset,

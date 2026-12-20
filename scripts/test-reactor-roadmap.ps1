@@ -90,7 +90,7 @@ function Wait-RoadmapAssessment([string]$ChoiceName) {
     $report.profileRuns += $run
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $condition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::NameProperty, "Recheck")
+        [Windows.Automation.AutomationElement]::NameProperty, "Scan details")
     try {
         # Search by name on the UIA server while the busy page is changing.
         # Reading properties on every running task in a tight loop can stall
@@ -121,6 +121,8 @@ function Wait-RoadmapAssessment([string]$ChoiceName) {
                 }
             }
             if ($null -ne $present) {
+                Expand-ReactorSection $root "Scan details"
+                Invoke-RoadmapButton "Assessment details" 10
                 $null = Find-RoadmapButton "Recheck" 10
                 $expected = if ($ChoiceName -eq "Check everything") { "Full Scan" } else { $ChoiceName }
                 $null = Wait-RoadmapText $expected
@@ -205,23 +207,26 @@ function Test-AccessibleReview {
         & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -ResizeOnly -LogicalWidth $Width -LogicalHeight $Height
         $root = Get-ReactorUiaRoot -Process $session.process
         Assert-NoWebViewModules -Process $session.process
-        $null = Find-RoadmapButton "Check everything"
+        Invoke-RoadmapButton "Scan options"
+        $null = Find-RoadmapButton "Run full scan"
         if (-not (Test-Path -LiteralPath $store -PathType Container) -or
             @(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc").Count -ne 0) {
             throw "The isolated accessibility store was not created."
         }
         $dot = [char]0x00b7
-        Invoke-RoadmapButton "Check everything"
+        Invoke-RoadmapButton "Run full scan"
+        Expand-ReactorSection $root "Scan details" 30
+        Invoke-RoadmapButton "Assessment details" 30
         $incomplete = "Tasks collected $dot 1   Failed $dot 0   Timed out $dot 1   Skipped $dot 1   Inconclusive $dot 0"
         $null = Wait-RoadmapText $incomplete
         $null = Wait-RoadmapText "Timed out $dot DISM Deep Health Scan"
-        Invoke-RoadmapButton "Advanced"
+        Invoke-RoadmapButton "Show technical details"
         Set-RoadmapButtonFocus "Inspect $dot DISM Deep Health Scan"
         Invoke-RoadmapButton "Inspect $dot DISM Deep Health Scan"
         $null = Find-RoadmapButton "Retry diagnostic DISM Deep Health Scan"
         $null = Wait-RoadmapText "Image scan timed out after 300 seconds"
-        Invoke-RoadmapButton "PC health"
-        Invoke-RoadmapButton "Simplified"
+        Invoke-RoadmapButton "Assessment details"
+        Invoke-RoadmapButton "Hide technical details"
         Set-RoadmapButtonFocus "Retry incomplete check"
         Invoke-RoadmapButton "Retry incomplete check"
         $null = Wait-RoadmapText "Stop prevents queued checks"
@@ -236,6 +241,8 @@ function Test-AccessibleReview {
         Invoke-RoadmapButton "Stop scan"
         $null = Wait-RoadmapText $incomplete
         Invoke-RoadmapButton "Retry incomplete check"
+        Expand-ReactorSection $root "Scan details" 30
+        Invoke-RoadmapButton "Assessment details" 30
         $null = Wait-RoadmapText "Tasks collected $dot 2   Failed $dot 0   Timed out $dot 0   Skipped $dot 1   Inconclusive $dot 0"
         $report.features += "Timed out check, visible clock, focused Stop and successful retry"
 
@@ -251,13 +258,15 @@ function Test-AccessibleReview {
         Invoke-RoadmapButton "Back to PC health"
         $report.features += "Keyboard review of simulated AI destination and cancellation"
 
-        Invoke-RoadmapButton "Review sharing"
+        Expand-ReactorSection $root "Checks and session tools"
+        Invoke-ReactorMenuChoice $root "Share to WindowsForum"
         $null = Wait-RoadmapText "Excludes computer"
         $null = Wait-RoadmapText "[B]"
         $null = Find-RoadmapButton "Copy and open forum"
         Set-RoadmapButtonFocus "Cancel report"
         Invoke-RoadmapButton "Cancel report"
         $report.features += "Keyboard cancellation from sharing preview"
+        Expand-ReactorSection $root "Checks and session tools"
         Invoke-RoadmapButton "Session notes"
         $null = Wait-RoadmapText "Saved with encrypted scan history" 30
         Invoke-RoadmapButton "Choose in History"
@@ -269,12 +278,14 @@ function Test-AccessibleReview {
         $bad = Join-Path $store "scan_unreadable.enc"
         [IO.File]::WriteAllBytes($bad, [byte[]]@(0,1,2,3))
         $damaged = (Get-FileHash -LiteralPath $bad -Algorithm SHA256).Hash
+        Expand-ReactorSection $root "History tools"
         Set-RoadmapButtonFocus "Verify saved scans"
         Invoke-RoadmapButton "Verify saved scans"
         $mixed = "1 scan available. 1 saved scan could not be opened."
         $null = Wait-RoadmapText $mixed
         $null = Wait-RoadmapText "Verification complete."
         $null = Wait-RoadmapText "Compare scan "
+        Expand-ReactorSection $root "History tools"
         Set-RoadmapButtonFocus "Clear history"
         Invoke-RoadmapButton "Clear history"
         $warning = Wait-RoadmapText "Clear all saved scans, including records"
@@ -301,9 +312,12 @@ function Test-AccessibleReview {
             throw "Verification or cancelling Clear history changed a test file."
         }
         $report.features += "Unreadable History, safe default and unchanged recovered scans"
-        Invoke-RoadmapButton "Diagnostics"
-        Invoke-RoadmapButton "Troubleshoot"
+        Invoke-RoadmapButton "PC health"
+        Expand-ReactorSection $root "Scan details"
+        Invoke-RoadmapButton "Troubleshoot a problem"
         Invoke-RoadmapButton "Internet or Wi-Fi"
+        Expand-ReactorSection $root "Scan details" 30
+        Invoke-RoadmapButton "Assessment details" 30
         Test-ConnectionPermission
         $null = Wait-RoadmapText "Tasks collected $dot 1   Failed $dot 0   Timed out $dot 0   Skipped $dot 1   Inconclusive $dot 0"
     } finally {
@@ -347,7 +361,9 @@ function Test-IsolatedChecklists {
         }
         $root = Get-ReactorUiaRoot -Process $session.process
         Assert-NoWebViewModules -Process $session.process
-        $null = Find-RoadmapButton "WindowsForum checklist"
+        Invoke-RoadmapButton "Troubleshoot a problem"
+        $null = Find-RoadmapButton "Use a checklist"
+        Invoke-RoadmapButton "All problems"
         if (-not (Test-Path -LiteralPath $store -PathType Container) -or
             @(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc").Count -ne 0) {
             throw "The private validation history directory is unavailable or already contains scans."
@@ -377,13 +393,15 @@ function Test-IsolatedChecklists {
         $report.features += "App recorder focus and return"
         $report.features += "Running app assessment"
 
-        Invoke-RoadmapButton "Troubleshoot"
-        $choice = Wait-RoadmapText "Keep the next scan out of History"
+        Invoke-RoadmapButton "PC health"
+        Invoke-RoadmapButton "Troubleshoot a problem"
+        $choice = Wait-RoadmapText "Save this scan to History"
         $pattern = [Windows.Automation.TogglePattern]$choice.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-        if ($pattern.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw "Private scan unexpectedly selected." }
+        if ($pattern.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw "Private scan unexpectedly selected." }
         $pattern.Toggle()
-        $null = Wait-RoadmapText "This choice affects History only"
-        Invoke-RoadmapButton "WindowsForum checklist"
+        $null = Wait-RoadmapText "The next scan and its rechecks stay out of History"
+        if ($pattern.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw "Saving is still enabled for this private scan." }
+        Invoke-RoadmapButton "Use a checklist"
         $null = Set-UiaTextValue -Root $root -AutomationName "Checklist text" -Value "WFDIAG/1 environment" -Deadline (Get-Date).AddSeconds(15)
         Invoke-RoadmapButton "Review checklist"
         $null = Wait-RoadmapText "Unknown or empty check"
@@ -399,8 +417,12 @@ function Test-IsolatedChecklists {
         }
         Invoke-RoadmapButton "Run local checks only"
         $null = Wait-RoadmapText "Only the approved checks ran" 90
+        Expand-ReactorSection $root "Scan details" 30
+        Invoke-RoadmapButton "Assessment details"
         $null = Wait-RoadmapText "This scan and its rechecks stay out of History"
         Invoke-RoadmapButton "Recheck"
+        Expand-ReactorSection $root "Scan details" 90
+        Invoke-RoadmapButton "Assessment details" 90
         $null = Wait-RoadmapText "LAST RECHECK" 90
         if (@(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc").Count -ne 0) {
             throw "The private scan or its recheck was saved."
@@ -412,6 +434,9 @@ function Test-IsolatedChecklists {
         if ($code.Current.Name -cne "WFDIAG/1 os_info") { throw "The local checklist retained a skipped check." }
         Invoke-RoadmapButton "Run local checks only"
         $null = Wait-RoadmapText "Only the approved checks ran" 90
+        Expand-ReactorSection $root "Scan details" 30
+        Invoke-RoadmapButton "Assessment details"
+        Expand-ReactorSection $root "Checks and session tools"
         Invoke-RoadmapButton "Session notes"
         $null = Wait-RoadmapText "Saved with encrypted scan history" 30
         Invoke-RoadmapButton "Choose in History"
@@ -419,10 +444,12 @@ function Test-IsolatedChecklists {
         $files = @(Get-ChildItem -LiteralPath $store -Filter "scan_*.enc")
         if ($files.Count -ne 1) { throw "Expected exactly one new validation scan." }
         Invoke-UiaButtonElement -Element $row
+        Expand-ReactorSection $root "Session options"
         Invoke-RoadmapButton "Delete this session"
         $null = Wait-RoadmapText "Delete the saved session from"
         Invoke-RoadmapButton "Cancel deletion"
         if (-not (Test-Path -LiteralPath $files[0].FullName)) { throw "Cancellation removed a session." }
+        Expand-ReactorSection $root "Session options"
         Invoke-RoadmapButton "Delete this session"
         Invoke-RoadmapButton "Confirm deleting this session"
         $null = Wait-RoadmapText "No saved scans yet" 20
@@ -453,6 +480,9 @@ try {
     & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -ResizeOnly -LogicalWidth $Width -LogicalHeight $Height
     $root = Get-ReactorUiaRoot -Process $session.process
     Assert-NoWebViewModules -Process $session.process
+    $null = Find-RoadmapButton "Run quick scan"
+    $null = Find-RoadmapButton "Explore PC details"
+    Invoke-RoadmapButton "Troubleshoot a problem"
     # Both entry points filter the local catalog. No selection is run here.
     foreach ($example in @(
         @{ query = "blue screen"; guide = "Crashes or freezing" },
@@ -467,35 +497,52 @@ try {
     $null = Set-UiaTextValue -Root $root -AutomationName "Find a symptom" -Value "xyzzy" -Deadline (Get-Date).AddSeconds(15)
     $null = Wait-RoadmapText "No matching guides"
     Invoke-RoadmapButton "Clear symptom search"
-    $null = Find-RoadmapButton "Check everything"
-    Invoke-RoadmapButton "Search or run a command"
-    $null = Set-UiaTextValue -Root $root -AutomationName "Search commands" -Value "blue screen" -Deadline (Get-Date).AddSeconds(15)
+    $null = Find-RoadmapButton "All problems"
+    Invoke-RoadmapButton "All tools"
+    $null = Set-UiaTextValue -Root $root -AutomationName "Search tools" -Value "blue screen" -Deadline (Get-Date).AddSeconds(15)
     Invoke-RoadmapButton ("Open guide " + [char]0x00b7 + " Crashes or freezing")
     $null = Wait-RoadmapText "1 matching guide"
     Assert-RoadmapButtonFocus "Crashes or freezing"
-    $null = Find-RoadmapButton "Quick Scan"
     Invoke-RoadmapButton "Clear symptom search"
+    Invoke-RoadmapButton "All problems"
     $report.features += "Local symptom search and command palette"
     $choices = @(
         "Audio or Bluetooth", "Windows Update", "Internet or Wi-Fi", "Battery drains quickly",
         "Printer problems", "Slow startup", "Security concerns", "My PC is slow", "Crashes or freezing",
         "Games or graphics", "Low disk space", "Sleep and unexpected wake-ups", "Check everything"
     )
-    foreach ($label in $choices + @("Quick Scan", "Full Scan")) {
-        $null = Find-RoadmapButton $label
+    foreach ($label in $choices) {
+        if ($label -eq "Check everything") {
+            Invoke-RoadmapButton "PC health"
+            $null = Find-RoadmapButton "Run quick scan"
+            Invoke-RoadmapButton "Scan options"
+            $null = Find-RoadmapButton "Run full scan"
+            $null = Find-RoadmapButton "Choose checks"
+        } else {
+            $null = Find-RoadmapButton $label
+        }
     }
     $report.features += "13 choices plus quick and full actions"
     # End compact validation on Audio so all existing follow-up checks still
     # exercise their original assessment. The Wi-Fi case runs first.
     $selectedProfiles = if ($AllProfiles) { $choices } else { @("Internet or Wi-Fi","Audio or Bluetooth") }
+    $hasAssessment = $false
     foreach ($label in $selectedProfiles) {
-        if ($report.profiles.Count -gt 0) {
-            Invoke-RoadmapButton "Troubleshoot"
+        Invoke-RoadmapButton "PC health"
+        if ($hasAssessment) { Expand-ReactorSection $root "Scan details" }
+        if ($label -eq "Check everything") {
+            Invoke-RoadmapButton "Scan options"
+            $targetLabel = "Run full scan"
+        } else {
+            Invoke-RoadmapButton "Troubleshoot a problem"
+            Invoke-RoadmapButton "All problems"
+            $targetLabel = $label
         }
         if (Test-Path -LiteralPath $timingsPath) { Remove-Item -LiteralPath $timingsPath -Force }
         Write-Host "Checking '$label'"
-        Invoke-RoadmapButton $label
+        Invoke-RoadmapButton $targetLabel
         Wait-RoadmapAssessment $label
+        $hasAssessment = $true
         if ($label -eq "Internet or Wi-Fi") {
             Test-ConnectionPermission
             $report.features += "Wi-Fi permission disclosure and keyboard decline"
@@ -510,25 +557,44 @@ try {
         $report.profiles += $label
     }
 
+    $assessment = (Get-Item -LiteralPath $timingsPath).LastWriteTimeUtc.Ticks
     foreach ($label in @("System stability","Storage","Performance","Windows Update","Security","Network","Hardware")) {
-        $null = Find-RoadmapButton "Check $label"
+        Invoke-RoadmapButton "Inspect $label area"
+        $null = Find-RoadmapButton "Recheck $label"
+        $null = Wait-RoadmapText "CHECK COVERAGE"
+        if (@(Get-UiaButtonCandidates -Root $root -Name "View recheck results" -AllowOffscreen).Count -ne 0) {
+            throw "Opening $label implicitly rechecked the session."
+        }
+        Invoke-RoadmapButton "Explore PC details"
+        $null = Find-RoadmapButton "Inspect $label area"
+        if ((Get-Item -LiteralPath $timingsPath).LastWriteTimeUtc.Ticks -ne $assessment) {
+            throw "Inspecting $label unexpectedly ran a new scan."
+        }
         $report.health += $label
     }
-    Invoke-RoadmapButton "Advanced"
-    $null = Wait-RoadmapText "Advanced view"
-    Invoke-RoadmapButton "Simplified"
-    $null = Wait-RoadmapText "Simplified view"
+    Invoke-RoadmapButton "Assessment details"
+    Invoke-RoadmapButton "Show technical details"
+    $null = Find-RoadmapButton "Hide technical details"
+    Invoke-RoadmapButton "Hide technical details"
+    $null = Find-RoadmapButton "Show technical details"
     $null = Wait-RoadmapText "YOUR ASSESSMENT"
     $null = Wait-RoadmapText "NEXT STEP"
     $null = Wait-RoadmapText "Tasks collected"
     $report.features += "Focused health summary and next step"
     $report.features += "Simplified and advanced views"
-    Invoke-RoadmapButton "Check Performance"
+    Invoke-RoadmapButton "Inspect Performance area"
+    Invoke-RoadmapButton "Recheck Performance"
+    $null = Find-RoadmapButton "View recheck results" 90
+    # Targeted collection is an overlay on the original scan. Its evidence
+    # is the new dated recheck, while the base scan keeps its own timings.
+    $null = Wait-RoadmapText "LAST RECHECK"
+    Invoke-RoadmapButton "View recheck results"
     $null = Wait-RoadmapText "LAST RECHECK" 90
     $report.features += "Targeted recheck"
     Invoke-RoadmapButton "Same"
     $null = Wait-RoadmapText "You reported Same"
     $report.features += "Recheck symptom feedback"
+    Expand-ReactorSection $root "Checks and session tools"
     Invoke-RoadmapButton "Session notes"
     Set-UiaTextValue -Root $root -AutomationName "Local session note" -Value "Private validation note" -Deadline (Get-Date).AddSeconds(10)
     Invoke-RoadmapButton "Save note"
@@ -545,13 +611,15 @@ try {
     $null = Find-RoadmapButton "Find events"
     $report.features += "Incident time filters"
     $report.features += "Reliability timeline"
-    Invoke-RoadmapButton "Results"
-    Invoke-RoadmapButton "PC health"
-    Invoke-RoadmapButton "Review sharing"
+    Invoke-RoadmapButton "All checks"
+    Invoke-RoadmapButton "Assessment details"
+    Expand-ReactorSection $root "Checks and session tools"
+    Invoke-ReactorMenuChoice $root "Share to WindowsForum"
     $null = Find-RoadmapButton "Copy and open forum"
     $null = Wait-RoadmapText "Excludes computer"
     Invoke-RoadmapButton "Support"
     $null = Wait-RoadmapText "Adds numeric"
+    Expand-ReactorSection $root "Included sections"
     $toggle = Wait-RoadmapText "Include Findings"
     $pattern = [Windows.Automation.TogglePattern]$toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     $pattern.Toggle()
@@ -583,12 +651,14 @@ try {
     Invoke-RoadmapButton "Back to PC health"
     $null = Wait-RoadmapText "YOUR ASSESSMENT"
     $report.features += "Offline explanation without provider setup"
+    Expand-ReactorSection $root "Checks and session tools"
     Invoke-RoadmapButton "Investigate"
     $null = Wait-RoadmapText "Local preview only"
     $null = Find-RoadmapButton "Open AI setup"
     Set-RoadmapButtonFocus "Cancel AI request"
     Invoke-RoadmapButton "Cancel AI request"
     $report.features += "Offline assistant review"
+    Expand-ReactorSection $root "Checks and session tools"
     Invoke-RoadmapButton "Record a slowdown"
     Assert-RoadmapButtonFocus "Record a slowdown"
     $null = Find-RoadmapButton "Back to PC health"
@@ -606,13 +676,17 @@ try {
     $null = Wait-RoadmapText "Selected time"
     $report.features += "Pinned incident time"
     $report.features += "Marked incident lookup"
-    Invoke-RoadmapButton "PC health"
+    Invoke-RoadmapButton "Assessment details"
+    Expand-ReactorSection $root "Checks and session tools"
     Invoke-RoadmapButton "Record a slowdown"
     Invoke-RoadmapButton "Discard recording"
     Invoke-RoadmapButton "Enable pressure alerts"
     Invoke-RoadmapButton "Turn off pressure alerts"
     $null = Find-RoadmapButton "Enable pressure alerts"
     $report.features += "Opt-in and opt-out pressure alerts"
+    Invoke-RoadmapButton "Back to PC health"
+    Invoke-RoadmapButton "Live Monitor"
+    Invoke-ReactorMenuChoice $root "Internet dropout"
     Invoke-RoadmapButton "Review repeated tests"
     $disclosure = Wait-RoadmapText "For this recording only"
     if ($disclosure.Current.Name -notmatch '12 rounds.*1\.1\.1\.1:443.*8\.8\.8\.8:443.*www\.msftconnecttest\.com') {

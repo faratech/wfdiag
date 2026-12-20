@@ -81,7 +81,7 @@ try {
 
     # --- Live Quick Scan ---------------------------------------------------
     $scanButton = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Quick Scan"
+        -Name "Run quick scan"
     Invoke-UiaButtonElement -Element $scanButton.element
     $scanStatus = Find-StatusText -Root $root -Deadline (Get-Date).AddSeconds($ScanWaitSeconds) `
         -AcceptedPrefix "Quick Scan complete"
@@ -90,7 +90,7 @@ try {
 
     # --- AI page, Report mode ----------------------------------------------
     $aiNav = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "AI Analysis"
+        -Name "Ask AI"
     Invoke-UiaButtonElement -Element $aiNav.element
     Start-Sleep -Milliseconds 500
     $reportTab = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `

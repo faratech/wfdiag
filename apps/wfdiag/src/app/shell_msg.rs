@@ -1,4 +1,4 @@
-//! The chrome's own message alphabet: navigation, the pane, the theme, and
+//! The chrome's own message alphabet: navigation, the pane, and
 //! the two shell-level commands that are not any one screen's.
 
 #![deny(unsafe_code)]
@@ -9,8 +9,10 @@ pub(crate) enum ShellMsg {
     /// A nav-rail or command-bar tag. `None` is a deselection the rail emits
     /// while it is being rebuilt and is ignored.
     Navigate(Option<String>),
+    Back,
+    ScanDetails,
+    Panel(wfdiag_app::domain::navigation::Panel, bool),
     TogglePane,
-    ToggleTheme,
     /// Refresh whatever the open page shows.
     Refresh,
     RestartAsAdmin,

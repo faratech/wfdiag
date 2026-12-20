@@ -9,6 +9,83 @@ pub(crate) const LOCAL_INTERVAL: u64 = 5;
 pub(crate) const PATH_INTERVAL: u64 = 10;
 /// Maximum distinct seconds a user can mark.
 pub const MAX_MARKS: usize = 12;
+/// Ten-second windows over the existing two-minute capture.
+pub const PERIODS: usize = (DURATION / PATH_INTERVAL) as usize;
+
+/// Aggregated response counts, never a gateway, adapter ID, or raw response.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Tally {
+    /// Responses or connected observations.
+    pub yes: usize,
+    /// No response or no connected adapter.
+    pub no: usize,
+    /// Inconclusive or unavailable.
+    pub missing: usize,
+}
+
+impl Tally {
+    fn add(&mut self, outcome: ProbeOutcome) {
+        match outcome {
+            ProbeOutcome::Ok => self.yes += 1,
+            ProbeOutcome::Failed => self.no += 1,
+            ProbeOutcome::Skipped => self.missing += 1,
+        }
+    }
+    /// Counts are always shown alongside their stage and time.
+    #[must_use]
+    pub fn label(&self, local: bool) -> String {
+        if *self == Self::default() {
+            return "No sample".into();
+        }
+        let (yes, no) = if local {
+            ("connected", "disconnected")
+        } else {
+            ("answered", "no answer")
+        };
+        format!(
+            "{} {yes}, {} {no}, {} unavailable",
+            self.yes, self.no, self.missing
+        )
+    }
+}
+
+/// One anonymous display column. Sampling remains in the original collector.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Period {
+    /// Adapter, gateway, external TCP and name resolution in that order.
+    pub stages: [Tally; 4],
+    /// Number of user-placed marks in the interval.
+    pub marks: usize,
+}
+
+impl Period {
+    /// Labels corresponding to the independently observed stages.
+    pub const LABELS: [&'static str; 4] = ["Adapter", "Gateway", "External TCP", "DNS"];
+    /// Is this period selectable?
+    #[must_use]
+    pub fn present(self) -> bool {
+        self != Self::default()
+    }
+    /// Elapsed seconds since recording began.
+    #[must_use]
+    pub fn times(index: usize) -> String {
+        let start = u64::try_from(index.min(PERIODS - 1)).unwrap_or_default() * PATH_INTERVAL;
+        format!("+{start}–{} s", (start + PATH_INTERVAL).min(DURATION))
+    }
+    /// The exact-value alternative for a complete display column.
+    #[must_use]
+    pub fn detail(self, index: usize, probes: bool) -> String {
+        let mut text = format!("{} · {} marks", Self::times(index), self.marks);
+        for (i, name) in Self::LABELS
+            .iter()
+            .enumerate()
+            .take(if probes { 4 } else { 1 })
+        {
+            let _ = write!(text, "\n{name} · {}", self.stages[i].label(i == 0));
+        }
+        text
+    }
+}
 
 /// An opaque response to one specific disclosure. Clearing the disclosure
 /// drops the only reference the service will accept.
@@ -49,10 +126,14 @@ pub enum Action {
 /// Small display projection. No raw evidence can be exported or attached.
 #[derive(Clone, Debug, Default)]
 pub struct DropoutView {
+    /// Bounded chart of aggregate observations and their missing intervals.
+    pub periods: [Period; PERIODS],
     /// Disclosure awaiting a separate explicit click.
     pub review: Option<Review>,
     /// A bounded capture is in progress.
     pub recording: bool,
+    /// Time observed from the current recording window.
+    pub elapsed_seconds: u64,
     /// True only for a capture approved at its own review.
     pub probes: bool,
     /// Count of attempted local readings, including missing data.
@@ -67,6 +148,15 @@ pub struct DropoutView {
     pub report: Option<String>,
     /// Each time comparison can be reviewed separately.
     pub comparisons: Vec<String>,
+}
+
+impl DropoutView {
+    fn period(&mut self, at: u64) -> &mut Period {
+        let index = usize::try_from(at / PATH_INTERVAL)
+            .unwrap_or(PERIODS)
+            .min(PERIODS - 1);
+        &mut self.periods[index]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,11 +415,16 @@ impl Capture {
         }
         self.marks.push(at);
         view.marks = self.marks.len();
+        view.period(at).marks += 1;
         true
     }
     pub(crate) fn record(&mut self, t: u64, row: Reading, view: &mut DropoutView) {
         let text = match row {
             Reading::Adapter(value) => {
+                let connected = value.as_ref().and_then(|row| row.connected);
+                view.period(t).stages[0].add(
+                    connected.map_or(ProbeOutcome::Skipped, |n| ProbeOutcome::from_result(n > 0)),
+                );
                 let text = value
                     .as_ref()
                     .map_or_else(|| "Adapter reading missing".to_owned(), Local::label);
@@ -338,6 +433,15 @@ impl Capture {
                 text
             }
             Reading::Network(value) => {
+                if view.probes {
+                    for (i, result) in value
+                        .map_or([ProbeOutcome::Skipped; 3], |p| p.0)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        view.period(t).stages[i + 1].add(result);
+                    }
+                }
                 let text = value.map_or_else(|| "Probe results missing".to_owned(), Path::label);
                 self.network.push((t, value));
                 view.rounds = self.network.len();
@@ -438,6 +542,43 @@ fn missing<T>(rows: &[(u64, Option<T>)], elapsed: u64, interval: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn periods_keep_only_counts_with_independent_denominators_and_gaps() {
+        let mut view = DropoutView::default();
+        let mut capture = Capture::default();
+        capture.record(
+            0,
+            Reading::Adapter(Local::parse(
+                r#"[{"Name":"PRIVATE","Index":3,"NetConnectionStatus":2}]"#,
+            )),
+            &mut view,
+        );
+        capture.record(5, Reading::Adapter(None), &mut view);
+        assert_eq!(view.periods[0].stages[0].yes, 1);
+        assert_eq!(view.periods[0].stages[0].missing, 1);
+        assert!(!view.periods[1].present());
+        assert!(!view.periods[0].detail(0, false).contains("PRIVATE"));
+        assert!(!view.periods[0].detail(0, false).contains("DNS"));
+        view.probes = true;
+        capture.record(
+            25,
+            Reading::Network(Some(Path([
+                ProbeOutcome::Skipped,
+                ProbeOutcome::Ok,
+                ProbeOutcome::Failed,
+            ]))),
+            &mut view,
+        );
+        assert!(capture.mark(28, &mut view));
+        assert!(!capture.mark(28, &mut view));
+        assert_eq!(view.periods[2].marks, 1);
+        assert_eq!(view.periods[2].stages[1].missing, 1);
+        assert_eq!(view.periods[2].stages[2].yes, 1);
+        assert_eq!(view.periods[2].stages[3].no, 1);
+        assert_eq!(view.periods[2].stages[0].label(true), "No sample");
+        assert!(capture.mark(DURATION, &mut view));
+        assert_eq!(view.periods[PERIODS - 1].marks, 1);
+    }
     #[test]
     fn mark_compares_sources_independently_and_never_displays_an_address() {
         use ProbeOutcome::{Failed, Ok as Answer, Skipped};

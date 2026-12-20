@@ -66,6 +66,9 @@ impl From<&NativeDiskInfo> for DiskStats {
             utilization: value.utilization,
             file_system: value.file_system.clone(),
             disk_type: value.disk_type.clone(),
+            capacity_bytes: value.capacity_bytes,
+            free_bytes: value.free_bytes,
+            observed_at: value.observed_at,
         }
     }
 }
@@ -102,6 +105,8 @@ impl From<&NativeSystemStats> for SystemStats {
             disk_utilization: value.disk_utilization,
             disk_busy_percent: value.disk_busy_percent,
             disk_latency_ms: value.disk_latency_ms,
+            disk_read_bps: value.disk_read_bps,
+            disk_write_bps: value.disk_write_bps,
             disk_read_bytes: value.disk_read_bytes,
             disk_write_bytes: value.disk_write_bytes,
             disks: value.disks.iter().map(Into::into).collect(),
@@ -109,6 +114,7 @@ impl From<&NativeSystemStats> for SystemStats {
             network_download_kb: value.network_download_kb,
             gpu_available: value.gpu_available,
             gpu_name: value.gpu_name.clone(),
+            accelerators: std::sync::Arc::clone(&value.accelerators),
             gpu_utilization: value.gpu_utilization,
             gpu_memory_used_mb: value.gpu_memory_used_mb,
             gpu_memory_total_mb: value.gpu_memory_total_mb,
@@ -119,6 +125,9 @@ impl From<&NativeSystemStats> for SystemStats {
             npu_memory_total_mb: value.npu_memory_total_mb,
             top_processes: value.top_processes.iter().map(Into::into).collect(),
             capture_id: value.capture_id,
+            cpu_unavailable: value.cpu_unavailable,
+            per_cpu_available: value.per_cpu_available,
+            network_unavailable: value.network_unavailable,
             timestamp: value.timestamp,
         }
     }

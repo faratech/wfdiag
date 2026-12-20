@@ -22,6 +22,9 @@ struct RecoveryTarget {
 #[derive(Default)]
 pub(super) struct CaseState {
     restore: Option<RequestId>,
+    /// Local snapshot captured at the execution decision. An approval is
+    /// not transferable to another case, even if that case has the same issue.
+    pub(super) action_source: Option<(String, Arc<Case>)>,
     /// A failed clear may have left the open scan on disk. Only its exact
     /// stored session can re-enable writes to that record.
     recover: Option<RecoveryTarget>,
@@ -630,6 +633,9 @@ impl AppService {
 
     pub(super) fn project_case(&mut self, id: &str, mut insights: Insights) {
         let is_admin = self.snapshot.is_admin();
+        insights.measurements.scope = self.snapshot.system_info.as_ref().and_then(|host| {
+            wfdiag_native_issues::guidance::inspect::Scope::new(&host.computer_name, is_admin)
+        });
         let view = &mut self.snapshot.guidance;
         let scan = self.scan.committed_snapshot();
         if scan.session_id.as_deref() != Some(id) {
@@ -641,6 +647,9 @@ impl AppService {
                 current.rules = issue_states(&self.snapshot.issues);
                 // Refreshing issue projections does not collect new data.
                 insights.storage = current.insights.storage.take();
+                let temp_entries = insights.measurements.temp_entries;
+                insights.measurements = std::mem::take(&mut current.insights.measurements);
+                insights.measurements.temp_entries = temp_entries;
                 current.insights = insights;
             } else {
                 let mut coverage = Coverage {
@@ -689,6 +698,7 @@ impl AppService {
             if let Some(old) = self.cases.continuing.take() {
                 current.resumed_from = Some(old.session_id.clone());
                 current.attempts.clone_from(&old.attempts);
+                current.receipts.clone_from(&old.receipts);
                 current.inherited_attempts = current.attempts.len();
                 current.feedback.clone_from(&old.feedback);
                 current.note.clone_from(&old.note);
@@ -927,6 +937,8 @@ impl AppService {
     }
 
     pub(super) fn record_attempts(&mut self, execution: &ActionExecution) {
+        use wfdiag_native_issues::guidance::receipts::Execution;
+        let source = self.cases.action_source.take();
         let view = &mut self.snapshot.guidance;
         let Some(case) = view.current.as_mut() else {
             return;
@@ -935,7 +947,27 @@ impl AppService {
             return;
         }
         let now = self.ports.environment.now();
+        let Some((_, before)) = source.as_ref().filter(|(id, c)| {
+            id == &execution.proposal_id && c.session_id == case.session_id && c.at == case.at
+        }) else {
+            return;
+        };
         for item in &execution.items {
+            let command = match &item.result {
+                Ok(r) => match r.completion_status {
+                    FixCompletionStatus::Partial => Execution::Partial,
+                    FixCompletionStatus::Cancelled => Execution::Cancelled,
+                    FixCompletionStatus::Failed => Execution::Failed,
+                    FixCompletionStatus::Succeeded
+                        if item.remediation.tier == RemediationTier::OpenTool =>
+                    {
+                        Execution::Opened
+                    }
+                    FixCompletionStatus::Succeeded if !r.success => Execution::Failed,
+                    FixCompletionStatus::Succeeded => Execution::Completed,
+                },
+                Err(_) => Execution::Failed,
+            };
             let outcome = match &item.result {
                 Ok(r) if r.completion_status == FixCompletionStatus::Cancelled => {
                     Outcome::Cancelled
@@ -948,20 +980,41 @@ impl AppService {
                 Ok(r) if r.success => Outcome::Unverified,
                 _ => Outcome::Failed,
             };
-            Arc::make_mut(case).log(Attempt {
-                at: now,
-                boot: view
-                    .boot
-                    .reported
-                    .filter(|_| outcome == Outcome::RestartNeeded),
-                boot_started: view
-                    .boot
-                    .started
-                    .filter(|_| outcome == Outcome::RestartNeeded),
-                action_id: item.remediation.id.clone(),
-                issue_id: item.issue_id.clone(),
-                outcome,
-            });
+            let active = Arc::make_mut(case);
+            active.record_execution(
+                Attempt {
+                    at: now,
+                    boot: view
+                        .boot
+                        .reported
+                        .filter(|_| outcome == Outcome::RestartNeeded),
+                    boot_started: view
+                        .boot
+                        .started
+                        .filter(|_| outcome == Outcome::RestartNeeded),
+                    action_id: item.remediation.id.clone(),
+                    issue_id: item.issue_id.clone(),
+                    outcome,
+                },
+                &execution.run_id,
+                command,
+                before,
+            );
+            if let (Some(receipt), Ok(result)) = (active.receipts.last_mut(), &item.result) {
+                use wfdiag_native_issues::guidance::outcomes::StepState;
+                use wfdiag_native_remediation::remediation::RemediationStepStatus;
+                receipt.steps = result
+                    .steps
+                    .iter()
+                    .take(32)
+                    .map(|step| match step.status {
+                        RemediationStepStatus::Succeeded => StepState::Done,
+                        RemediationStepStatus::AlreadySatisfied => StepState::Already,
+                        RemediationStepStatus::Failed => StepState::Failed,
+                        RemediationStepStatus::Cancelled => StepState::Cancelled,
+                    })
+                    .collect();
+            }
         }
         view.project();
         self.persist_case();
@@ -969,6 +1022,7 @@ impl AppService {
 
     pub(super) fn case_verdict(
         &mut self,
+        run_id: &str,
         cleared: &[String],
         detected: &[String],
         unknown: &[String],
@@ -977,7 +1031,24 @@ impl AppService {
         let Some(current) = view.current.as_mut() else {
             return;
         };
-        for step in &mut Arc::make_mut(current).attempts {
+        let current = Arc::make_mut(current);
+        let now = self.ports.environment.now();
+        for r in current.receipts.iter_mut().filter(|r| r.run_id == run_id) {
+            if let Some((_, after)) = &mut r.counts
+                && (cleared.iter().chain(detected).any(|id| id == "temp_files"))
+            {
+                *after = current.insights.measurements.temp_entries;
+                r.checked_at = Some(now);
+            }
+        }
+        for (index, step) in current.attempts.iter_mut().enumerate() {
+            if !current
+                .receipts
+                .iter()
+                .any(|r| r.index == index && r.run_id == run_id)
+            {
+                continue;
+            }
             if step.outcome != Outcome::AwaitingRecheck {
                 continue;
             }
@@ -990,6 +1061,14 @@ impl AppService {
                 step.outcome = Outcome::StillDetected;
             } else if unknown.contains(id) {
                 step.outcome = Outcome::Unverified;
+            }
+            if let Some(receipt) = current
+                .receipts
+                .iter_mut()
+                .find(|r| r.index == index && r.run_id == run_id)
+            {
+                receipt.initial_verdict.get_or_insert(step.outcome);
+                receipt.checked_at.get_or_insert(now);
             }
         }
         view.project();

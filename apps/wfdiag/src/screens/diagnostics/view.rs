@@ -43,7 +43,7 @@ use wfdiag_ui_core::{DiagnosticTaskResult, TaskProgressStatus};
 use windows_reactor::*;
 
 /// Width of the task list pane at full width.
-const TASK_PANE_WIDTH: f64 = 280.0;
+pub(super) const TASK_PANE_WIDTH: f64 = 280.0;
 /// Width of the property-name column in the structured output table.
 const PROPERTY_COLUMN_WIDTH: f64 = 230.0;
 /// The header's bottom margin, which the full-bleed body cancels.
@@ -640,6 +640,7 @@ struct TaskRowModel {
 
 /// The selected result, projected for the detail pane.
 struct DetailModel {
+    readout: Option<View>,
     status: CollectionStatus,
     name: String,
     category: String,
@@ -1242,7 +1243,7 @@ fn detail_pane(
                         .content(
                             TextBlock::new()
                                 .text(format!(
-                                    "Structured output truncated at {MAX_STRUCTURED_OUTPUT_ROWS} rows or {} KiB; the complete result remains available for export.",
+                                    "Structured preview limited to {MAX_STRUCTURED_OUTPUT_ROWS} rows or {} KiB. Choose Raw to inspect the source.",
                                     MAX_STRUCTURED_OUTPUT_BYTES / 1024
                                 ))
                                 .font_size(CAPTION)
@@ -1293,14 +1294,15 @@ fn detail_pane(
     // it landed below up to hundreds of rows, so clicking Interpret seemed
     // to do nothing. While it is showing, the table header scrolls with the
     // table under it; otherwise the header stays pinned.
-    let (fixed_table_header, scrolled_table_header): (View, View) = if analysis.is_some() {
-        (
-            Border::new().height(1.0).background(palette.border).into(),
-            table_header,
-        )
-    } else {
-        (table_header, empty_view())
-    };
+    let (fixed_table_header, scrolled_table_header): (View, View) =
+        if analysis.is_some() || detail.readout.is_some() {
+            (
+                Border::new().height(1.0).background(palette.border).into(),
+                table_header,
+            )
+        } else {
+            (table_header, empty_view())
+        };
 
     Grid::new()
         .rows([
@@ -1327,6 +1329,7 @@ fn detail_pane(
                                 retry_analysis,
                                 cancel_analysis,
                             ),
+                            detail.readout.unwrap_or_else(empty_view),
                             scrolled_table_header,
                             content,
                         ))),
@@ -1575,12 +1578,16 @@ fn results_layout(
         palette,
         Page::Diagnostics,
         scan_meta(palette, summary),
-        scan_actions(
-            palette,
-            analysis_available.then_some(explain_scan),
-            quick_scan,
-            full_scan,
-        ),
+        if overview.is_some() {
+            crate::widgets::chrome::empty_view()
+        } else {
+            scan_actions(
+                palette,
+                analysis_available.then_some(explain_scan),
+                quick_scan,
+                full_scan,
+            )
+        },
     );
     let header = if let Some(overview) = overview {
         StackPanel::new().children((header, overview)).into()
@@ -1606,6 +1613,8 @@ fn results_layout(
 
 #[allow(clippy::too_many_arguments)]
 fn diagnostics_live_results_page(
+    readout: Option<View>,
+    raw_page: usize,
     palette: Palette,
     compact: Option<f64>,
     overview: Option<View>,
@@ -1653,11 +1662,24 @@ fn diagnostics_live_results_page(
 
     let detail = selected.map(|selected| {
         let task = catalog.iter().find(|task| task.id == selected.task_id);
-        let body = if raw_output {
+        let body = if raw_output
+            && selected.output.len() > wfdiag_native_projection::task_output::SourcePage::SIZE
+        {
+            DetailBody::Raw(
+                wfdiag_native_projection::task_output::SourcePage::read(&selected.output, raw_page)
+                    .text
+                    .into(),
+            )
+        } else if raw_output {
             DetailBody::Raw(visible_text_preview(
                 &diagnostic_raw_document(selected, task),
                 "(no raw diagnostic document)",
             ))
+        } else if wfdiag_native_issues::guidance::inspect::private_source(&selected.task_id) {
+            DetailBody::Text(
+                "Private fields are hidden. Choose Raw to view the original output locally."
+                    .to_owned(),
+            )
         } else if let Some(rows) = format_output_key_values(&selected.task_id, &selected.output) {
             DetailBody::Properties {
                 rows: property_rows(rows.rows),
@@ -1668,6 +1690,7 @@ fn diagnostics_live_results_page(
         };
         let status = selected.status_for(&selected.task_id);
         DetailModel {
+            readout,
             status,
             name: task.map_or_else(|| selected.task_id.clone(), |task| task.name.clone()),
             category: task.map_or_else(|| "Other".to_string(), |task| task.category.clone()),
@@ -1722,7 +1745,7 @@ impl DiagnosticsScreen {
         let quick_scan = vc.message(Message::Diagnostics(DiagnosticsMsg::RequestQuickScan));
         let full_scan = vc.message(Message::Diagnostics(DiagnosticsMsg::RequestFullScan));
         if self.guide_active(env) || self.results.is_empty() {
-            return self.guide_view(env, vc, quick_scan, full_scan);
+            return self.guide_view(env, vc, quick_scan);
         }
         let selected = self.effective_selected_task_id();
         let retry_check = selected.and_then(|id| {
@@ -1768,7 +1791,25 @@ impl DiagnosticsScreen {
                 callbacks,
             );
         }
+        let readout = selected.and_then(|id| {
+            if self.raw_output {
+                let row = self.results.iter().find(|r| r.task_id == id)?;
+                let page = wfdiag_native_projection::task_output::SourcePage::read(
+                    &row.output,
+                    self.raw_page,
+                );
+                if page.count > 1 {
+                    Some(self.raw_controls(env, vc, id, &page))
+                } else {
+                    None
+                }
+            } else {
+                self.inspect_view(env, vc, id)
+            }
+        });
         diagnostics_live_results_page(
+            readout,
+            self.raw_page,
             env.palette,
             compact,
             Some(self.results_header(env, vc)),
@@ -1870,6 +1911,7 @@ fn visual_fixture_results_page(
         &rows,
         Some("Computer System"),
         Some(DetailModel {
+            readout: None,
             status: CollectionStatus::Succeeded,
             name: "Computer System".to_string(),
             category: "System".to_string(),

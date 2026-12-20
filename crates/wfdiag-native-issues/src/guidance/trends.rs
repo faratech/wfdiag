@@ -8,12 +8,28 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatteryReading {
     pub percent: u8,
-    /// Only the rated capacity is needed to avoid mixing different packs.
+    /// Never compare a revised design rating.
     pub design_mwh: Option<u64>,
+    /// A local identity for a single reported battery. Missing on earlier
+    /// records and unavailable for multiple or unidentified packs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) identity: Option<[u8; 32]>,
+}
+
+impl BatteryReading {
+    pub(super) fn same_pack(&self, previous: &Self) -> bool {
+        self.identity.is_some()
+            && self.identity == previous.identity
+            && self.design_mwh.is_some()
+            && self.design_mwh == previous.design_mwh
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trend {
+    /// Diagnostic source for the drill-down, when one check supplies the series.
+    pub source: Option<&'static str>,
+    pub points: Vec<super::facts::Datum>,
     pub title: &'static str,
     pub detail: String,
     pub attention: bool,
@@ -60,7 +76,25 @@ fn boot_trend(boots: &BTreeMap<Timestamp, u64>) -> Trend {
             false,
         ),
     };
+    let peak = latest.iter().copied().max().unwrap_or_default();
+    let points = boots
+        .iter()
+        .rev()
+        .take(6)
+        .map(|(at, &ms)| {
+            super::facts::Datum::text(
+                format!("{} UTC", at.format("%Y-%m-%d %H:%M")),
+                format!("{ms} ms"),
+            )
+            .proportion(ms, peak)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     Trend {
+        source: Some("boot_performance"),
+        points,
         title,
         detail,
         attention,
@@ -69,11 +103,15 @@ fn boot_trend(boots: &BTreeMap<Timestamp, u64>) -> Trend {
 
 fn battery_trend(days: &BTreeMap<i64, (Timestamp, &BatteryReading)>) -> Trend {
     let title = "Full charge capacity";
-    let insufficient = || Trend {
+    let insufficient = || {
+        Trend {
+        source: Some("battery_report"),
+        points: Vec::new(),
         title,
-        detail: "Compare Battery Report readings on separate days with the same design capacity."
+        detail: "Compare Battery Report readings on separate days from the same battery with the same design capacity."
             .into(),
         attention: false,
+    }
     };
     let Some((last_at, last)) = days.values().next_back() else {
         return insufficient();
@@ -84,7 +122,7 @@ fn battery_trend(days: &BTreeMap<i64, (Timestamp, &BatteryReading)>) -> Trend {
     let readings = days
         .values()
         .rev()
-        .take_while(|(_, r)| r.design_mwh == Some(design))
+        .take_while(|(_, r)| last.same_pack(r))
         .collect::<Vec<_>>();
     if readings.len() < 2 {
         return insufficient();
@@ -99,6 +137,21 @@ fn battery_trend(days: &BTreeMap<i64, (Timestamp, &BatteryReading)>) -> Trend {
         ""
     };
     Trend {
+        source: Some("battery_report"),
+        points: readings
+            .iter()
+            .take(8)
+            .map(|(at, x)| {
+                super::facts::Datum::text(
+                    at.format("%Y-%m-%d"),
+                    format!("{}% of {design} mWh", x.percent),
+                )
+                .proportion(u64::from(x.percent), 100)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect(),
         title,
         attention,
         detail: format!(
@@ -114,6 +167,7 @@ fn battery_trend(days: &BTreeMap<i64, (Timestamp, &BatteryReading)>) -> Trend {
 
 fn pressure_trend(records: &BTreeMap<Timestamp, &PressureRecord>) -> Trend {
     let mut lines = Vec::new();
+    let mut points = Vec::new();
     let mut attention = false;
     for (i, name) in ["CPU", "Memory", "Storage", "GPU"].into_iter().enumerate() {
         let eligible = records.values().filter(|r| r.observed[i] >= 5);
@@ -124,6 +178,10 @@ fn pressure_trend(records: &BTreeMap<Timestamp, &PressureRecord>) -> Trend {
                 attention = true;
             }
             lines.push(format!("{name} · {high} of {count}"));
+            points.push(
+                super::facts::Datum::text(name, format!("{high} of {count} recordings"))
+                    .proportion(high as u64, count as u64),
+            );
         }
     }
     let detail = if lines.is_empty() {
@@ -135,7 +193,9 @@ fn pressure_trend(records: &BTreeMap<Timestamp, &PressureRecord>) -> Trend {
         )
     };
     Trend {
+        source: None,
         title: "Recurring pressure",
+        points,
         detail,
         attention,
     }

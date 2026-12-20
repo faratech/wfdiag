@@ -21,16 +21,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio::time::interval;
-use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
-use windows::Win32::Foundation::{HANDLE, UNICODE_STRING};
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, MIB_IF_ROW2,
     MIB_IF_TABLE2, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID,
@@ -64,10 +60,6 @@ static CPU_COUNT: OnceLock<usize> = OnceLock::new();
 /// CPU frequency in MHz - rarely changes, cached for session
 static CPU_FREQUENCY: OnceLock<u64> = OnceLock::new();
 
-/// Disk types (SSD/HDD) - never change, keyed by drive letter
-/// Uses Option to allow non-blocking check
-static DISK_TYPES: OnceLock<HashMap<char, String>> = OnceLock::new();
-
 /// NPU info - detected once at startup
 /// Uses Option to allow non-blocking check
 static NPU_INFO: OnceLock<(bool, Option<String>)> = OnceLock::new();
@@ -75,19 +67,11 @@ static NPU_INFO: OnceLock<(bool, Option<String>)> = OnceLock::new();
 /// Prevents duplicate slow DXCore/WMI NPU detection work.
 static NPU_DETECTION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
-/// Flag to track if background initialization is complete
-static INIT_COMPLETE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// NPU LUID for utilization queries
 static NPU_LUID: OnceLock<Option<String>> = OnceLock::new();
 
 /// Total physical memory - never changes
 static TOTAL_MEMORY: OnceLock<u64> = OnceLock::new();
-
-// Reusable buffer for NtQuerySystemInformation (per-thread to avoid locks)
-thread_local! {
-    static PROCESS_BUFFER: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::with_capacity(2 * 1024 * 1024));
-}
 
 // ============================================================================
 // DATA STRUCTURES
@@ -138,7 +122,10 @@ impl MonitorProfile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent missing-counter and device availability signals.
 pub struct SystemStats {
+    #[serde(skip)]
+    pub accelerators: Arc<[wfdiag_ui_core::AcceleratorSample]>,
     pub cpu_utilization: f32,
     pub per_cpu_utilization: Vec<f32>,
     pub cpu_frequency: u64,
@@ -161,6 +148,12 @@ pub struct SystemStats {
     /// Average seconds per physical disk transfer, converted to milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_latency_ms: Option<f32>,
+    /// System-wide transfer rates from the same PDH query as latency.
+    /// These local chart readings are independent of process I/O totals.
+    #[serde(skip)]
+    pub disk_read_bps: Option<f64>,
+    #[serde(skip)]
+    pub disk_write_bps: Option<f64>,
     pub disk_read_bytes: u64,
     pub disk_write_bytes: u64,
     pub disks: Vec<DiskInfo>,
@@ -188,6 +181,13 @@ pub struct SystemStats {
     /// Zero denotes a producer without capture IDs.
     #[serde(skip)]
     pub capture_id: u64,
+    #[serde(skip)]
+    pub network_unavailable: bool,
+    #[serde(skip)]
+    pub cpu_unavailable: bool,
+    /// True only when each logical processor has an independent measurement.
+    #[serde(skip)]
+    pub per_cpu_available: bool,
     pub timestamp: i64,
 }
 
@@ -222,6 +222,12 @@ pub struct DiskInfo {
     pub utilization: f32,
     pub file_system: String,
     pub disk_type: String,
+    #[serde(skip)]
+    pub observed_at: i64,
+    #[serde(skip)]
+    pub capacity_bytes: u64,
+    #[serde(skip)]
+    pub free_bytes: u64,
 }
 
 /// Process architecture (for mixed x86/x64/ARM64 environments)
@@ -441,6 +447,11 @@ impl From<&ProcessInfo> for ProcessRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkConnection {
+    #[serde(default)]
+    pub pid: u32,
+    /// A best-effort display name, never a process-management identity.
+    #[serde(skip)]
+    pub process_name: Option<Arc<str>>,
     pub protocol: String,
     pub local_addr: String,
     pub remote_addr: String,
@@ -455,6 +466,7 @@ struct NativeProcessInfo {
     name: String,
     working_set: u64,
     private_bytes: u64,
+    state: wfdiag_process_core::State,
     virtual_size: u64,
     kernel_time: u64,
     user_time: u64,
@@ -464,45 +476,6 @@ struct NativeProcessInfo {
     thread_count: u32,
     handle_count: u32,
     base_priority: i32,
-}
-
-// SYSTEM_PROCESS_INFORMATION layout
-#[repr(C)]
-struct SystemProcessInfo {
-    next_entry_offset: u32,
-    number_of_threads: u32,
-    working_set_private_size: i64,
-    hard_fault_count: u32,
-    number_of_threads_high_watermark: u32,
-    cycle_time: u64,
-    create_time: i64,
-    user_time: i64,
-    kernel_time: i64,
-    image_name: UNICODE_STRING,
-    base_priority: i32,
-    unique_process_id: HANDLE,
-    inherited_from_unique_process_id: HANDLE,
-    handle_count: u32,
-    session_id: u32,
-    unique_process_key: usize,
-    peak_virtual_size: usize,
-    virtual_size: usize,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_page_count: usize,
-    read_operation_count: i64,
-    write_operation_count: i64,
-    other_operation_count: i64,
-    read_transfer_count: i64,
-    write_transfer_count: i64,
-    other_transfer_count: i64,
 }
 
 // ============================================================================
@@ -578,10 +551,11 @@ struct FastStats {
     memory_available: u64,
     swap_total: u64,
     swap_used: u64,
+    network_unavailable: bool,
     network_upload_kb: f64,
     network_download_kb: f64,
     top_processes: Vec<ProcessInfo>,
-    disk: DiskActivity,
+    counters: CounterSample,
     disk_read_bytes: u64,
     disk_write_bytes: u64,
     adapter_snapshot: crate::adapter_monitor::AdapterSnapshot,
@@ -668,14 +642,6 @@ impl SystemMonitor {
                     0
                 }
             }
-        });
-
-        // Initialize slow caches in background (disk types only)
-        // NPU detection is done lazily in spawn_blocking context for proper COM support
-        std::thread::spawn(|| {
-            // These can take 1-5 seconds
-            DISK_TYPES.get_or_init(detect_all_disk_types);
-            INIT_COMPLETE.store(true, std::sync::atomic::Ordering::Release);
         });
 
         Self {
@@ -912,6 +878,11 @@ impl SystemMonitor {
         let processes = get_all_processes(&self.process_snapshot_history).await;
         let captured_at = unix_timestamp_secs();
         let mut snapshot = self.process_snapshot.lock().await;
+        if processes.is_empty()
+            && let Some(old) = snapshot.as_ref()
+        {
+            return paginate_process_snapshot(&old.processes, old.captured_at, &query);
+        }
         *snapshot = Some(ProcessSnapshot {
             processes,
             captured_at,
@@ -1014,10 +985,6 @@ pub fn initialize_static_caches() {
         }
     });
 
-    // Slow initializations (WMI queries, can take 1-5 seconds)
-    // These run in background and UI shows defaults until ready
-    DISK_TYPES.get_or_init(detect_all_disk_types);
-
     let npu_result = NPU_INFO.get_or_init(detect_npu_info_uncached);
 
     // If NPU was detected, also discover LUID for utilization queries
@@ -1028,9 +995,6 @@ pub fn initialize_static_caches() {
     } else {
         NPU_LUID.get_or_init(|| None);
     }
-
-    // Signal that initialization is complete
-    INIT_COMPLETE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 // ============================================================================
@@ -1062,14 +1026,21 @@ async fn presample_pdh(pdh_state: &Arc<std::sync::Mutex<PdhState>>) {
     .ok();
 }
 
-// Disk sizes arrive as GB floats from `GetDiskFreeSpaceExW` and are scaled back
-// to non-negative byte counts here; the sign can never be lost because the
-// source values are unsigned byte counts to begin with.
+fn legacy_npu_info(native: bool) -> (bool, Option<String>) {
+    if native {
+        (false, None)
+    } else if let Some(info) = NPU_INFO.get() {
+        info.clone()
+    } else {
+        // Keep DXCore/WMI detection off the stats hot path. The startup prewarm
+        // usually fills this before the first tick; if not, schedule it and emit
+        // a normal stats frame without legacy NPU fields until the cache is ready.
+        schedule_npu_cache_warmup();
+        (false, None)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-#[allow(
-    clippy::cast_sign_loss,
-    reason = "disk GB floats are derived from unsigned byte counts"
-)]
 async fn collect_stats_optimized(
     pdh_state: &Arc<std::sync::Mutex<PdhState>>,
     previous_network: &Arc<Mutex<NetworkState>>,
@@ -1108,13 +1079,10 @@ async fn collect_stats_optimized(
 
     // 2. Get Disk Stats (Non-blocking)
     let disks = get_disks_cached(cached_disks, disk_update_in_progress, tick).await;
-    let total_disk: u64 = disks
+    let total_disk: u128 = disks.iter().map(|d| u128::from(d.capacity_bytes)).sum();
+    let used_disk: u128 = disks
         .iter()
-        .map(|d| (d.total_gb * 1024.0 * 1024.0 * 1024.0) as u64)
-        .sum();
-    let used_disk: u64 = disks
-        .iter()
-        .map(|d| (d.used_gb * 1024.0 * 1024.0 * 1024.0) as u64)
+        .map(|d| u128::from(d.capacity_bytes.saturating_sub(d.free_bytes)))
         .sum();
     let disk_utilization = if total_disk > 0 {
         (used_disk as f32 / total_disk as f32) * 100.0
@@ -1127,22 +1095,14 @@ async fn collect_stats_optimized(
     let gpu_info = fast_stats.adapter_snapshot.gpu.as_ref();
     let gpu_available = gpu_info.is_some();
     let gpu_name = gpu_info.map(|gpu| gpu.name.clone());
-    let gpu_utilization = gpu_info.map(|gpu| gpu.utilization);
+    let gpu_utilization = gpu_info
+        .filter(|gpu| gpu.measured)
+        .map(|gpu| gpu.utilization);
     let (gpu_memory_used, gpu_memory_total) =
         gpu_info.map_or_default(crate::adapter_monitor::AdapterMetrics::meter_memory);
 
     let d3d_npu = fast_stats.adapter_snapshot.npu.as_ref();
-    let (legacy_npu_available, legacy_npu_name) = if d3d_npu.is_some() {
-        (false, None)
-    } else if let Some(info) = NPU_INFO.get() {
-        info.clone()
-    } else {
-        // Keep DXCore/WMI detection off the stats hot path. The startup prewarm
-        // usually fills this before the first tick; if not, schedule it and emit
-        // a normal stats frame without legacy NPU fields until the cache is ready.
-        schedule_npu_cache_warmup();
-        (false, None)
-    };
+    let (legacy_npu_available, legacy_npu_name) = legacy_npu_info(d3d_npu.is_some());
     let legacy_npu_utilization = if d3d_npu.is_none() && legacy_npu_available {
         get_npu_util_cached(cached_npu_util, npu_update_in_progress, tick).await
     } else {
@@ -1151,6 +1111,7 @@ async fn collect_stats_optimized(
     let npu_available = d3d_npu.is_some() || legacy_npu_available;
     let npu_name = d3d_npu.map(|npu| npu.name.clone()).or(legacy_npu_name);
     let npu_utilization = d3d_npu
+        .filter(|npu| npu.measured)
         .map(|npu| npu.utilization)
         .or(legacy_npu_utilization);
     let (npu_memory_used, npu_memory_total) =
@@ -1158,6 +1119,7 @@ async fn collect_stats_optimized(
 
     #[allow(deprecated)]
     SystemStats {
+        accelerators: Arc::clone(&fast_stats.adapter_snapshot.devices),
         cpu_utilization: fast_stats.cpu_utilization,
         per_cpu_utilization: fast_stats.per_cpu_utilization.clone(),
         cpu_frequency: fast_stats.cpu_frequency,
@@ -1170,8 +1132,10 @@ async fn collect_stats_optimized(
         swap_utilization,
         storage_used_percent: disk_utilization,
         disk_utilization,
-        disk_busy_percent: fast_stats.disk.busy_percent,
-        disk_latency_ms: fast_stats.disk.latency_ms,
+        disk_busy_percent: fast_stats.counters.busy_percent,
+        disk_latency_ms: fast_stats.counters.latency_ms,
+        disk_read_bps: fast_stats.counters.read_bps,
+        disk_write_bps: fast_stats.counters.write_bps,
         disk_read_bytes: fast_stats.disk_read_bytes,
         disk_write_bytes: fast_stats.disk_write_bytes,
         disks,
@@ -1190,6 +1154,9 @@ async fn collect_stats_optimized(
         top_processes: fast_stats.top_processes.clone(),
         all_processes: Vec::new(),
         capture_id: fast_stats.capture_id,
+        network_unavailable: fast_stats.network_unavailable,
+        cpu_unavailable: fast_stats.counters.cpu_unavailable,
+        per_cpu_available: fast_stats.counters.per_cpu_available,
         timestamp: fast_stats.timestamp,
     }
 }
@@ -1209,7 +1176,7 @@ fn compute_fast_stats(
         GetSystemInfo(&raw mut sys_info);
         sys_info.dwNumberOfProcessors as usize
     });
-    let (cpu_utilization, per_cpu_utilization, disk) = get_pdh_stats(pdh_state, cpu_count);
+    let (cpu_utilization, per_cpu_utilization, counters) = get_pdh_stats(pdh_state, cpu_count);
     let cpu_frequency = *CPU_FREQUENCY.get_or_init(get_cpu_frequency_uncached);
 
     // 2. Memory. swap_used comes straight from get_memory_info so it shares the same
@@ -1224,7 +1191,7 @@ fn compute_fast_stats(
 
     // 3. Network
     // Need to lock async mutex in blocking context - use block_on
-    let (network_upload_kb, network_download_kb) =
+    let (network_upload_kb, network_download_kb, network_unavailable) =
         futures::executor::block_on(async { get_network_stats(previous_network).await });
 
     // 4. Adapter stats are part of system telemetry. Process enumeration is
@@ -1237,6 +1204,7 @@ fn compute_fast_stats(
                 memory_total,
                 previous_processes,
                 profile.includes_process_adapter_stats(),
+                true,
             )
             .await
         });
@@ -1268,10 +1236,11 @@ fn compute_fast_stats(
         memory_available,
         swap_total,
         swap_used,
+        network_unavailable,
         network_upload_kb,
         network_download_kb,
         top_processes,
-        disk,
+        counters,
         disk_read_bytes,
         disk_write_bytes,
         adapter_snapshot,
@@ -1429,10 +1398,14 @@ impl FastStats {
             memory_available: 0,
             swap_total: 0,
             swap_used: 0,
+            network_unavailable: true,
             network_upload_kb: 0.0,
             network_download_kb: 0.0,
             top_processes: Vec::new(),
-            disk: DiskActivity::default(),
+            counters: CounterSample {
+                cpu_unavailable: true,
+                ..Default::default()
+            },
             disk_read_bytes: 0,
             disk_write_bytes: 0,
             adapter_snapshot: crate::adapter_monitor::AdapterSnapshot::default(),
@@ -1533,14 +1506,18 @@ async fn get_npu_util_cached(
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, Default)]
-struct DiskActivity {
+struct CounterSample {
+    cpu_unavailable: bool,
+    per_cpu_available: bool,
     busy_percent: Option<f32>,
     latency_ms: Option<f32>,
+    read_bps: Option<f64>,
+    write_bps: Option<f64>,
 }
 
 impl PdhState {
     // Keep one registration path for both prewarming and lazy use. The first
-    // N slots belong to CPUs, then disk idle time and seconds per transfer.
+    // N CPU slots precede disk idle time, latency and the two byte rates.
     fn initialize(&mut self, cpus: usize) -> bool {
         if self.initialized {
             return true;
@@ -1571,11 +1548,15 @@ impl PdhState {
             .push(add(r"\PhysicalDisk(_Total)\% Idle Time"));
         self.counters
             .push(add(r"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"));
+        self.counters
+            .push(add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"));
+        self.counters
+            .push(add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"));
         true
     }
 }
 
-fn read_counter(handle: &SendPtr) -> Option<f32> {
+fn counter_value(handle: &SendPtr) -> Option<f64> {
     if handle.0.is_null() {
         return None;
     }
@@ -1588,8 +1569,14 @@ fn read_counter(handle: &SendPtr) -> Option<f32> {
     if status != 0 || !matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
         return None;
     }
-    let result = unsafe { value.Anonymous.doubleValue as f32 };
+    let result = unsafe { value.Anonymous.doubleValue };
     (result.is_finite() && result >= 0.0).then_some(result)
+}
+
+fn read_counter(handle: &SendPtr) -> Option<f32> {
+    counter_value(handle)
+        .map(|v| v as f32)
+        .filter(|n| n.is_finite())
 }
 
 /// Busy share of all processors between two readings of the system-wide
@@ -1618,22 +1605,29 @@ impl PdhState {
     /// Processor use without the performance counters, which a PC can have
     /// disabled or damaged. Reporting 0 % then would read as an idle PC.
     /// Every processor gets the overall figure: it is the only one known.
-    fn without_counters(&mut self, cpu_count: usize) -> (f32, Vec<f32>, DiskActivity) {
+    fn without_counters(&mut self, cpu_count: usize) -> (f32, Vec<f32>, CounterSample) {
         let now = system_times();
         let overall = match (self.system_times, now) {
             (Some(before), Some(now)) => cpu_percent_between(before, now),
             _ => None,
-        }
-        .unwrap_or(0.0);
+        };
         self.system_times = now;
-        (overall, vec![overall; cpu_count], DiskActivity::default())
+        let value = overall.unwrap_or_default();
+        (
+            value,
+            vec![value; cpu_count],
+            CounterSample {
+                cpu_unavailable: overall.is_none(),
+                ..Default::default()
+            },
+        )
     }
 }
 
 fn get_pdh_stats(
     pdh_state: &Arc<std::sync::Mutex<PdhState>>,
     cpu_count: usize,
-) -> (f32, Vec<f32>, DiskActivity) {
+) -> (f32, Vec<f32>, CounterSample) {
     let mut state = pdh_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1644,35 +1638,20 @@ fn get_pdh_stats(
     if !state.first_sample_done {
         state.first_sample_done = true;
         // A rate needs two samples. This one is replaced before it is shown.
-        return (0.0, vec![0.0; cpu_count], DiskActivity::default());
+        return (
+            0.0,
+            vec![0.0; cpu_count],
+            CounterSample {
+                cpu_unavailable: true,
+                ..Default::default()
+            },
+        );
     }
-    let readings: Vec<Option<f32>> = state
-        .counters
-        .iter()
-        .take(cpu_count)
-        .map(|c| read_counter(c).map(|value| value.min(100.0)))
-        .collect();
-    let measured: Vec<f32> = readings.iter().flatten().copied().collect();
-    if measured.is_empty() {
-        // The query collected, but not one processor counter could be read.
-        // The fallback measures from its baseline, which is one tick old,
-        // and moves it on.
-        return state.without_counters(cpu_count);
-    }
-    // The counters were read, so the fallback is not needed this tick. Keep
-    // its baseline one tick old all the same: left from an earlier failure,
-    // it would turn the next one into an average over hours.
-    state.system_times = system_times();
-    let sum: f32 = measured.iter().sum();
-    let measured = measured.len();
-    let mean = sum / measured as f32;
-    // A processor whose counter failed this once shows the average of the
-    // others instead of an idle core.
-    let per_cpu = readings
-        .into_iter()
-        .map(|reading| reading.unwrap_or(mean))
-        .collect();
-    let disk = DiskActivity {
+    let mut disk = CounterSample {
+        cpu_unavailable: false,
+        per_cpu_available: false,
+        read_bps: state.counters.get(cpu_count + 2).and_then(counter_value),
+        write_bps: state.counters.get(cpu_count + 3).and_then(counter_value),
         busy_percent: state
             .counters
             .get(cpu_count)
@@ -1685,6 +1664,41 @@ fn get_pdh_stats(
             .map(|seconds| seconds * 1000.0)
             .filter(|n| n.is_finite()),
     };
+    let readings: Vec<Option<f32>> = state
+        .counters
+        .iter()
+        .take(cpu_count)
+        .map(|c| read_counter(c).map(|value| value.min(100.0)))
+        .collect();
+    let measured: Vec<f32> = readings.iter().flatten().copied().collect();
+    if measured.is_empty() {
+        // The query collected, but not one processor counter could be read.
+        // The fallback measures from its baseline, which is one tick old,
+        // and moves it on. Disk counters are independently usable.
+        let (cpu, per_cpu, fallback) = state.without_counters(cpu_count);
+        return (
+            cpu,
+            per_cpu,
+            CounterSample {
+                cpu_unavailable: fallback.cpu_unavailable,
+                ..disk
+            },
+        );
+    }
+    // The counters were read, so the fallback is not needed this tick. Keep
+    // its baseline one tick old all the same: left from an earlier failure,
+    // it would turn the next one into an average over hours.
+    state.system_times = system_times();
+    let sum: f32 = measured.iter().sum();
+    let measured = measured.len();
+    let mean = sum / measured as f32;
+    disk.per_cpu_available = measured == cpu_count;
+    // A processor whose counter failed this once shows the average of the
+    // others instead of an idle core.
+    let per_cpu = readings
+        .into_iter()
+        .map(|reading| reading.unwrap_or(mean))
+        .collect();
     (mean, per_cpu, disk)
 }
 
@@ -1759,60 +1773,7 @@ fn get_memory_info() -> (u64, u64, u64, u64, u64) {
 // DISK INFO (Optimized)
 // ============================================================================
 
-/// Detect all disk types once and cache them
-fn detect_all_disk_types() -> HashMap<char, String> {
-    use wfdiag_native_core::wmi::WmiConnection;
-
-    let mut types = HashMap::new();
-
-    // Use Storage namespace for MSFT_PhysicalDisk
-    if let Ok(wmi_con) = WmiConnection::with_namespace("root\\Microsoft\\Windows\\Storage") {
-        // Query physical disks to get their media types
-        if let Ok(results) = wmi_con.query("SELECT MediaType, DeviceID FROM MSFT_PhysicalDisk") {
-            for disk in &results {
-                if let (Some(media_type), Some(device_id)) = (
-                    disk.get("MediaType").and_then(serde_json::Value::as_u64),
-                    disk.get("DeviceID").and_then(|v| v.as_str()),
-                ) {
-                    let disk_type = match media_type {
-                        3 => "HDD",
-                        4 => "SSD",
-                        5 => "SCM",
-                        _ => "Unknown",
-                    };
-
-                    // Get partitions for this disk. DeviceID is a number in
-                    // practice; refuse to interpolate anything else
-                    // (2026-09-03 audit).
-                    if !device_id.chars().all(|c| c.is_ascii_digit()) {
-                        continue;
-                    }
-                    let part_query = format!(
-                        "SELECT DriveLetter FROM MSFT_Partition WHERE DiskNumber = {device_id}",
-                    );
-                    if let Ok(partitions) = wmi_con.query(&part_query) {
-                        for part in &partitions {
-                            if let Some(letter) = part.get("DriveLetter").and_then(|v| v.as_str())
-                                && let Some(c) = letter.chars().next()
-                            {
-                                types.insert(c, disk_type.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Default C: to SSD if we couldn't detect (common case)
-    types.entry('C').or_insert_with(|| "SSD".to_string());
-
-    types
-}
-
 fn get_disk_info_optimized() -> Vec<DiskInfo> {
-    // Non-blocking: use cached disk types if available, otherwise default to "Unknown"
-    let disk_types = DISK_TYPES.get();
     let mut disks = Vec::new();
     let mut buffer = [0u16; 256];
 
@@ -1855,24 +1816,16 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
             )
             .is_ok()
             {
-                let used_bytes = total_bytes.saturating_sub(total_free_bytes);
+                if total_bytes == 0 || total_free_bytes > total_bytes {
+                    i += 1;
+                    continue;
+                }
+                let used_bytes = total_bytes - total_free_bytes;
                 let utilization = if total_bytes > 0 {
                     (used_bytes as f32 / total_bytes as f32) * 100.0
                 } else {
                     0.0
                 };
-
-                // Use cached disk type if available, otherwise "Detecting..."
-                let letter = drive_str.chars().next().unwrap_or('C');
-                let disk_type = disk_types
-                    .and_then(|types| types.get(&letter).cloned())
-                    .unwrap_or_else(|| {
-                        if INIT_COMPLETE.load(std::sync::atomic::Ordering::Acquire) {
-                            "Unknown".to_string()
-                        } else {
-                            "Detecting...".to_string()
-                        }
-                    });
 
                 let mut file_system_buffer = [0u16; 64];
                 let file_system = if GetVolumeInformationW(
@@ -1902,7 +1855,12 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
                     available_gb: total_free_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
                     utilization,
                     file_system,
-                    disk_type,
+                    // A drive letter does not identify a physical medium.
+                    // Display hardware type from the physical inventory only.
+                    disk_type: "Unknown".to_string(),
+                    observed_at: unix_timestamp_secs(),
+                    capacity_bytes: total_bytes,
+                    free_bytes: total_free_bytes,
                 });
             }
 
@@ -1917,7 +1875,7 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
 // NETWORK
 // ============================================================================
 
-async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64, f64) {
+async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64, f64, bool) {
     let mut current_stats: NetworkBytes = HashMap::new();
 
     unsafe {
@@ -1946,6 +1904,7 @@ async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64,
     let now = Instant::now();
     let mut prev_state = previous_network.lock().await;
 
+    let mut measured = false;
     let mut upload_kb_per_sec = 0.0;
     let mut download_kb_per_sec = 0.0;
 
@@ -1955,10 +1914,14 @@ async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64,
     // Update timestamp
     prev_state.last_update = now;
 
-    if !prev_state.bytes.is_empty() && elapsed > 0.001 {
+    if !prev_state.bytes.is_empty() && elapsed > 0.001 && elapsed <= 3.0 {
         // Avoid division by zero
         for (interface, (tx, rx)) in &current_stats {
             if let Some((prev_tx, prev_rx)) = prev_state.bytes.get(interface) {
+                if tx < prev_tx || rx < prev_rx {
+                    continue;
+                }
+                measured = true;
                 let tx_delta = tx.saturating_sub(*prev_tx) as f64;
                 let rx_delta = rx.saturating_sub(*prev_rx) as f64;
 
@@ -1970,114 +1933,36 @@ async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64,
     }
 
     prev_state.bytes = current_stats;
-    (upload_kb_per_sec, download_kb_per_sec)
+    (upload_kb_per_sec, download_kb_per_sec, !measured)
 }
 
 // ============================================================================
 // PROCESS ENUMERATION (Optimized with reusable buffer)
 // ============================================================================
 
-// `SYSTEM_PROCESS_INFORMATION` records are 8-byte aligned inside the buffer the
-// kernel fills: `NtQuerySystemInformation` lays them out at 8-byte-aligned
-// offsets and `Vec<u8>`'s allocation is at least that aligned in practice for
-// the 2 MiB reservation used here. Unchanged from the shipping collector.
-#[allow(
-    clippy::cast_ptr_alignment,
-    reason = "kernel-provided buffer holds 8-byte-aligned process records"
-)]
-fn query_all_processes_optimized() -> Vec<NativeProcessInfo> {
-    PROCESS_BUFFER.with(|buf| {
-        let mut buffer = buf.borrow_mut();
-
-        // Ensure minimum length without re-zeroing the 2 MiB buffer every tick;
-        // NtQuerySystemInformation overwrites the returned region.
-        if buffer.len() < 2 * 1024 * 1024 {
-            buffer.resize(2 * 1024 * 1024, 0);
-        }
-
-        let mut return_length: u32 = 0;
-
-        loop {
-            let status = unsafe {
-                NtQuerySystemInformation(
-                    SystemProcessInformation,
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len() as u32,
-                    &raw mut return_length,
-                )
-            };
-
-            if status.is_ok() {
-                break;
-            }
-
-            if status.0.cast_unsigned() == 0xC000_0004 {
-                buffer.resize(return_length as usize + 65536, 0);
-                continue;
-            }
-
-            return Vec::new();
-        }
-
-        let mut processes = Vec::with_capacity(300);
-        let mut offset: usize = 0;
-
-        loop {
-            // Bound the walk against the buffer and copy the record out
-            // unaligned: the previous code trusted `next_entry_offset` and
-            // the allocator's incidental alignment, so a truncated or
-            // garbage enumeration read past the allocation (2026-09-03
-            // audit). A malformed walk keeps what was parsed so far.
-            if offset
-                .checked_add(std::mem::size_of::<SystemProcessInfo>())
-                .is_none_or(|end| end > buffer.len())
-            {
-                break;
-            }
-            let proc_info = unsafe {
-                std::ptr::read_unaligned(buffer.as_ptr().add(offset).cast::<SystemProcessInfo>())
-            };
-
-            let name = if proc_info.image_name.Length > 0 && !proc_info.image_name.Buffer.is_null()
-            {
-                let slice = unsafe {
-                    std::slice::from_raw_parts(
-                        proc_info.image_name.Buffer.0,
-                        (proc_info.image_name.Length / 2) as usize,
-                    )
-                };
-                OsString::from_wide(slice).to_string_lossy().into_owned()
-            } else if proc_info.unique_process_id.0 as usize == 0 {
-                "System Idle Process".to_string()
-            } else {
-                "System".to_string()
-            };
-
-            processes.push(NativeProcessInfo {
-                pid: proc_info.unique_process_id.0 as usize as u32,
-                parent_pid: proc_info.inherited_from_unique_process_id.0 as usize as u32,
-                name,
-                working_set: proc_info.working_set_size as u64,
-                private_bytes: proc_info.private_page_count as u64,
-                virtual_size: proc_info.virtual_size as u64,
-                kernel_time: proc_info.kernel_time.cast_unsigned(),
-                user_time: proc_info.user_time.cast_unsigned(),
-                create_time: proc_info.create_time.cast_unsigned(),
-                read_bytes: proc_info.read_transfer_count.cast_unsigned(),
-                write_bytes: proc_info.write_transfer_count.cast_unsigned(),
-                thread_count: proc_info.number_of_threads,
-                handle_count: proc_info.handle_count,
-                base_priority: proc_info.base_priority,
-            });
-
-            if proc_info.next_entry_offset == 0 {
-                break;
-            }
-            offset += proc_info.next_entry_offset as usize;
-        }
-
-        processes
-    })
+fn query_all_processes_optimized() -> Result<Vec<NativeProcessInfo>, String> {
+    let mut rows = Vec::new();
+    crate::inventory::enumerate(&wfdiag_process_core::Inventory::default(), &mut rows)?;
+    Ok(rows
+        .into_iter()
+        .map(|s| NativeProcessInfo {
+            pid: s.key.pid,
+            parent_pid: s.parent,
+            name: s.name.text.to_string(),
+            working_set: s.working_set,
+            private_bytes: s.private_set.unwrap_or(s.working_set),
+            state: s.state,
+            virtual_size: s.virtual_bytes,
+            create_time: s.key.created.cast_unsigned(),
+            kernel_time: s.cpu_ticks,
+            user_time: 0,
+            read_bytes: s.read,
+            write_bytes: s.written,
+            thread_count: s.threads,
+            handle_count: s.handles,
+            base_priority: s.priority,
+        })
+        .collect())
 }
 
 fn prune_process_cpu_times(prev: &mut ProcessCpuTimes, current_pids: &HashSet<u32>) {
@@ -2127,14 +2012,16 @@ async fn get_top_processes_optimized(
     total_memory: u64,
     previous_processes: &Arc<Mutex<ProcessCpuTimes>>,
     include_process_adapter_stats: bool,
+    order_by_cpu: bool,
 ) -> (Vec<ProcessInfo>, u64, u64) {
     // Own the CPU baseline for the entire capture, not just the final update.
     // This prevents two captures from observing the same old baseline and then
     // writing near-simultaneous timestamps that make the next delta jitter.
     let mut prev = previous_processes.lock().await;
-    let native_procs = tokio::task::spawn_blocking(query_all_processes_optimized)
-        .await
-        .unwrap_or_default();
+    let Ok(Ok(native_procs)) = tokio::task::spawn_blocking(query_all_processes_optimized).await
+    else {
+        return (Vec::new(), 0, 0);
+    };
     let current_pids: HashSet<u32> = native_procs.iter().map(|process| process.pid).collect();
     let now = Instant::now();
     let adapter_processes: Vec<(u32, u64)> = if include_process_adapter_stats {
@@ -2211,7 +2098,7 @@ async fn get_top_processes_optimized(
             cpu_time_secs,
             start_time: start_time.cast_signed(),
             creation_ticks: proc.create_time.cast_signed().max(0),
-            status: "Running".to_string(),
+            status: proc.state.label().into(),
             thread_count: proc.thread_count,
             handle_count: proc.handle_count,
             priority: proc.base_priority,
@@ -2233,12 +2120,13 @@ async fn get_top_processes_optimized(
         prev.insert(proc.pid, (total_time, proc.create_time, now));
     }
 
-    // Sort by CPU descending
-    processes.sort_by(|a, b| {
-        b.cpu_percent
-            .partial_cmp(&a.cpu_percent)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    if order_by_cpu {
+        processes.sort_by(|a, b| {
+            b.cpu_percent
+                .partial_cmp(&a.cpu_percent)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
 
     (processes, total_disk_read, total_disk_write)
 }
@@ -2262,7 +2150,7 @@ pub async fn get_all_processes(
     });
 
     let (processes, _, _) =
-        get_top_processes_optimized(total_memory, previous_processes, false).await;
+        get_top_processes_optimized(total_memory, previous_processes, false, false).await;
     processes
 }
 
@@ -2446,42 +2334,108 @@ fn filetime_to_unix(filetime: u64) -> u64 {
 // NETWORK CONNECTIONS
 // ============================================================================
 
-pub async fn get_network_connections() -> Vec<NetworkConnection> {
+/// A single local IP Helper capture. A failed table must never look empty.
+#[derive(Default)]
+pub struct NetworkTable {
+    pub rows: Vec<NetworkConnection>,
+    pub missing: Vec<&'static str>,
+}
+
+/// Read the four local socket tables on a blocking worker.
+///
+/// # Errors
+/// Returns an error if no table could be read or the worker stopped.
+pub async fn get_network_connections() -> Result<NetworkTable, String> {
     tokio::task::spawn_blocking(query_native_network_connections)
         .await
-        .unwrap_or_default()
+        .map_err(|_| "The connection collector stopped unexpectedly.".to_owned())?
 }
 
 const AF_INET_V4: u32 = 2;
 const AF_INET_V6: u32 = 23;
 const ERROR_INSUFFICIENT_BUFFER_CODE: u32 = 122;
 
-fn query_native_network_connections() -> Vec<NetworkConnection> {
+fn query_native_network_connections() -> Result<NetworkTable, String> {
     let mut connections = Vec::new();
+    let mut missing = Vec::new();
+    // A process born after the capture began might have reused an old PID.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_nanos() / 100).ok())
+        .and_then(|ticks| ticks.checked_add(116_444_736_000_000_000))
+        .unwrap_or_default();
 
+    collect_tcp_rows(&mut connections, &mut missing);
+    collect_udp_rows(&mut connections, &mut missing);
+    if missing.len() == 4 {
+        return Err("Windows could not read any local TCP or UDP tables.".into());
+    }
+    // One system snapshot for all names. No per-row process handles, DNS
+    // lookups, command lines or environment reads.
+    if !connections.is_empty() {
+        let mut processes = Vec::new();
+        if crate::inventory::enumerate(&wfdiag_process_core::Inventory::default(), &mut processes)
+            .is_ok()
+        {
+            let owners = processes
+                .into_iter()
+                .filter(|p| p.key.pid != 0 && p.key.created > 0 && p.key.created <= started)
+                .map(|p| (p.key.pid, p.name.text))
+                .collect::<HashMap<_, _>>();
+            for row in &mut connections {
+                row.process_name = owners.get(&row.pid).cloned();
+            }
+        }
+    }
+
+    // Sort once across all four tables, keeping established connections first.
+    connections.sort_by(|left, right| {
+        network_connection_display_rank(left)
+            .cmp(&network_connection_display_rank(right))
+            .then_with(|| left.protocol.cmp(&right.protocol))
+            .then_with(|| left.local_addr.cmp(&right.local_addr))
+            .then_with(|| left.remote_addr.cmp(&right.remote_addr))
+            .then_with(|| left.pid.cmp(&right.pid))
+            .then_with(|| left.status.cmp(&right.status))
+    });
+
+    Ok(NetworkTable {
+        rows: connections,
+        missing,
+    })
+}
+
+fn collect_tcp_rows(connections: &mut Vec<NetworkConnection>, missing: &mut Vec<&'static str>) {
     if let Some(buffer) = query_ip_helper_table(|table, size| unsafe {
-        GetExtendedTcpTable(table, size, true, AF_INET_V4, TCP_TABLE_OWNER_PID_ALL, 0)
+        GetExtendedTcpTable(table, size, false, AF_INET_V4, TCP_TABLE_OWNER_PID_ALL, 0)
     }) {
         connections.extend(
             ip_helper_rows::<MIB_TCPROW_OWNER_PID>(&buffer)
                 .iter()
                 .map(|row| NetworkConnection {
+                    pid: row.dwOwningPid,
+                    process_name: None,
                     protocol: "TCP".to_string(),
                     local_addr: format_ipv4_endpoint(row.dwLocalAddr, row.dwLocalPort),
                     remote_addr: format_ipv4_remote_endpoint(row.dwRemoteAddr, row.dwRemotePort),
                     status: tcp_state_name(row.dwState).to_string(),
                 }),
         );
+    } else {
+        missing.push("TCP IPv4");
     }
 
     if let Some(buffer) = query_ip_helper_table(|table, size| unsafe {
-        GetExtendedTcpTable(table, size, true, AF_INET_V6, TCP_TABLE_OWNER_PID_ALL, 0)
+        GetExtendedTcpTable(table, size, false, AF_INET_V6, TCP_TABLE_OWNER_PID_ALL, 0)
     }) {
         connections.extend(
             ip_helper_rows::<MIB_TCP6ROW_OWNER_PID>(&buffer)
                 .iter()
                 .map(|row| NetworkConnection {
-                    protocol: "TCP".to_string(),
+                    pid: row.dwOwningPid,
+                    process_name: None,
+                    protocol: "TCPv6".to_string(),
                     local_addr: format_ipv6_endpoint(
                         row.ucLocalAddr,
                         row.dwLocalScopeId,
@@ -2495,31 +2449,41 @@ fn query_native_network_connections() -> Vec<NetworkConnection> {
                     status: tcp_state_name(row.dwState).to_string(),
                 }),
         );
+    } else {
+        missing.push("TCP IPv6");
     }
+}
 
+fn collect_udp_rows(connections: &mut Vec<NetworkConnection>, missing: &mut Vec<&'static str>) {
     if let Some(buffer) = query_ip_helper_table(|table, size| unsafe {
-        GetExtendedUdpTable(table, size, true, AF_INET_V4, UDP_TABLE_OWNER_PID, 0)
+        GetExtendedUdpTable(table, size, false, AF_INET_V4, UDP_TABLE_OWNER_PID, 0)
     }) {
         connections.extend(
             ip_helper_rows::<MIB_UDPROW_OWNER_PID>(&buffer)
                 .iter()
                 .map(|row| NetworkConnection {
+                    pid: row.dwOwningPid,
+                    process_name: None,
                     protocol: "UDP".to_string(),
                     local_addr: format_ipv4_endpoint(row.dwLocalAddr, row.dwLocalPort),
                     remote_addr: String::from("—"),
                     status: "BOUND".to_string(),
                 }),
         );
+    } else {
+        missing.push("UDP IPv4");
     }
 
     if let Some(buffer) = query_ip_helper_table(|table, size| unsafe {
-        GetExtendedUdpTable(table, size, true, AF_INET_V6, UDP_TABLE_OWNER_PID, 0)
+        GetExtendedUdpTable(table, size, false, AF_INET_V6, UDP_TABLE_OWNER_PID, 0)
     }) {
         connections.extend(
             ip_helper_rows::<MIB_UDP6ROW_OWNER_PID>(&buffer)
                 .iter()
                 .map(|row| NetworkConnection {
-                    protocol: "UDP".to_string(),
+                    pid: row.dwOwningPid,
+                    process_name: None,
+                    protocol: "UDPv6".to_string(),
                     local_addr: format_ipv6_endpoint(
                         row.ucLocalAddr,
                         row.dwLocalScopeId,
@@ -2529,20 +2493,9 @@ fn query_native_network_connections() -> Vec<NetworkConnection> {
                     status: "BOUND".to_string(),
                 }),
         );
+    } else {
+        missing.push("UDP IPv6");
     }
-
-    // IP Helper returns listeners before many active sockets on typical
-    // systems. Put useful peer-to-peer rows first so a bounded UI preview does
-    // not look like ten identical wildcard addresses.
-    connections.sort_by(|left, right| {
-        network_connection_display_rank(left)
-            .cmp(&network_connection_display_rank(right))
-            .then_with(|| left.protocol.cmp(&right.protocol))
-            .then_with(|| left.local_addr.cmp(&right.local_addr))
-            .then_with(|| left.remote_addr.cmp(&right.remote_addr))
-    });
-
-    connections
 }
 
 fn network_connection_display_rank(connection: &NetworkConnection) -> u8 {
@@ -3574,6 +3527,8 @@ mod tests {
     #[test]
     fn active_network_connections_sort_ahead_of_wildcard_listeners() {
         let connection = |status: &str, local: &str, remote: &str| NetworkConnection {
+            pid: 0,
+            process_name: None,
             protocol: "TCP".to_string(),
             local_addr: local.to_string(),
             remote_addr: remote.to_string(),

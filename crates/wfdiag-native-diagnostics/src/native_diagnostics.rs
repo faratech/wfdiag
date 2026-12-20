@@ -531,6 +531,47 @@ impl NativeDiagnostics {
         ))
     }
 
+    /// This optional association query runs once in the requested device
+    /// inventory only. It is never part of live sampling.
+    pub fn system_devices(&self) -> Result<Value> {
+        let wmi = WmiConnection::new()?;
+        let mut devices = wmi
+            .query_class("Win32_SystemDevices")?
+            .into_iter()
+            .map(|r| Value::Object(r.into_iter().collect()))
+            .collect::<Vec<_>>();
+        if !devices.is_empty()
+            && let Ok(rows) =
+                wmi.query("SELECT Antecedent, Dependent FROM Win32_PnPAllocatedResource")
+        {
+            let links = rows
+                .into_iter()
+                .map(|r| Value::Object(r.into_iter().collect()))
+                .collect::<Vec<_>>();
+            wfdiag_native_issues::guidance::inspect::attach_resources(&mut devices, &links);
+        }
+        Ok(Value::Array(devices))
+    }
+
+    pub fn media_devices(&self) -> Result<Value> {
+        let wmi = WmiConnection::new()?;
+        let rows=wmi.query("SELECT Name, DeviceID, PNPClass, Status, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass='MEDIA' OR PNPClass='AudioEndpoint' OR PNPClass='Bluetooth'")?;
+        Ok(Value::Array(
+            rows.into_iter()
+                .map(|mut row| {
+                    if let Some(value) = row.remove("DeviceID")
+                        && let Some(id) = value.as_str()
+                        && let Some(token) =
+                            wfdiag_native_issues::guidance::inspect::opaque_id(&[id])
+                    {
+                        row.insert("DeviceRef".into(), Value::String(token));
+                    }
+                    Value::Object(row.into_iter().collect())
+                })
+                .collect(),
+        ))
+    }
+
     /// Devices reporting a Device Manager problem code (yellow-bang devices).
     /// Code 22 = disabled by the user — callers treat it as lower severity.
     pub fn get_device_errors(&self) -> Result<Value> {
@@ -736,11 +777,18 @@ impl NativeDiagnostics {
 
         // Get PnP signed drivers (main source on modern Windows)
         match wmi_con.query(
-            "SELECT Name, DeviceName, DriverVersion, DriverDate, DriverProviderName, DeviceClass, IsSigned FROM Win32_PnPSignedDriver"
+            "SELECT Name, DeviceName, DeviceID, DriverVersion, DriverDate, DriverProviderName, DeviceClass, IsSigned, Signer, InfName FROM Win32_PnPSignedDriver"
         ) {
             Ok(pnp_results) => {
                 for result in pnp_results {
-                    let driver_info: serde_json::Map<String, Value> = result.into_iter().collect();
+                    let mut driver_info: serde_json::Map<String, Value> = result.into_iter().collect();
+                    // Stable local comparison without copying PnP identifiers
+                    // into reports which previously omitted them.
+                    if let Some(id) = driver_info.remove("DeviceID")
+                        && let Some(id) = id.as_str()
+                        && let Some(key) = wfdiag_native_issues::guidance::inspect::opaque_id(&[id]) {
+                        driver_info.insert("DeviceRef".into(), Value::String(key));
+                    }
                     drivers.push(Value::Object(driver_info));
                 }
             }
@@ -880,37 +928,60 @@ impl NativeDiagnostics {
             ),
         ];
 
-        for (hkey, path) in paths {
-            if let Ok(key) = RegKey::predef(hkey).open_subkey(path) {
-                for subkey_name in key.enum_keys().filter_map(Result::ok) {
-                    if let Ok(subkey) = key.open_subkey(&subkey_name) {
-                        let mut program_info = serde_json::Map::new();
-
-                        // Read common fields
-                        for field in &[
-                            "DisplayName",
-                            "DisplayVersion",
-                            "Publisher",
-                            "InstallDate",
-                            "UninstallString",
-                            "InstallLocation",
-                        ] {
-                            if let Ok(value) = subkey.get_value::<String, _>(field)
-                                && !value.is_empty()
-                            {
-                                program_info.insert(field.to_string(), json!(value));
-                            }
+        let mut complete = true;
+        let scopes = ["Machine", "Machine · 32 bit", "Current user"];
+        for ((hkey, path), scope) in paths.into_iter().zip(scopes) {
+            let key = match RegKey::predef(hkey).open_subkey(path) {
+                Ok(key) => key,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            for result in key.enum_keys() {
+                let Ok(subkey_name) = result else {
+                    complete = false;
+                    continue;
+                };
+                let Ok(subkey) = key.open_subkey(&subkey_name) else {
+                    complete = false;
+                    continue;
+                };
+                let mut info = serde_json::Map::new();
+                for field in [
+                    "DisplayName",
+                    "DisplayVersion",
+                    "Publisher",
+                    "InstallDate",
+                    "UninstallString",
+                    "InstallLocation",
+                ] {
+                    match subkey.get_value::<String, _>(field) {
+                        Ok(value) if !value.is_empty() => {
+                            info.insert(field.into(), Value::String(value));
                         }
-
-                        // Only add if it has a display name
-                        if program_info.contains_key("DisplayName") {
-                            programs.push(Value::Object(program_info));
+                        Err(e)
+                            if field == "DisplayName"
+                                && e.kind() != std::io::ErrorKind::NotFound =>
+                        {
+                            complete = false;
                         }
+                        _ => {}
                     }
                 }
+                if !info.contains_key("DisplayName") {
+                    continue;
+                }
+                info.insert("Scope".into(), json!(scope));
+                let id = wfdiag_native_issues::guidance::inspect::opaque_id(&[scope, &subkey_name]);
+                info.insert("InstallationRef".into(), json!(id));
+                programs.push(Value::Object(info));
             }
         }
-
+        for row in &mut programs {
+            row["InventoryComplete"] = Value::Bool(complete);
+        }
         Ok(json!(programs))
     }
 
@@ -1106,6 +1177,10 @@ impl NativeDiagnostics {
                 }
             }
 
+            // Keep mount identity checks inside the existing, read-only
+            // device assessment. No topology polling on a monitor tick.
+            crate::disk_topology::enrich(&wmi_storage, &mut disks_data);
+
             // Also get reliability counters if available
             if let Ok(reliability) =
                 wmi_storage.query("SELECT * FROM MSFT_StorageReliabilityCounter")
@@ -1219,7 +1294,7 @@ impl NativeDiagnostics {
         // Query Win32_NetworkAdapterConfiguration for IP settings (different from Network Adapters)
         let wmi_con = WmiConnection::new()?;
 
-        let results = wmi_con.query("SELECT Description, IPAddress, IPSubnet, DefaultIPGateway, DNSServerSearchOrder, DHCPEnabled, DHCPServer, MACAddress, DNSDomain FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE")?;
+        let results = wmi_con.query("SELECT Index, SettingID, Description, IPAddress, IPSubnet, DefaultIPGateway, DNSServerSearchOrder, DHCPEnabled, DHCPServer, DHCPLeaseObtained, DHCPLeaseExpires, MACAddress, DNSDomain FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE")?;
 
         let configs: Vec<Value> = results
             .into_iter()
@@ -1302,12 +1377,31 @@ impl NativeDiagnostics {
         const FRAGMENTATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(200);
         let started = std::time::Instant::now();
         let wmi_con = WmiConnection::new()?;
-        let disks = wmi_con.query("SELECT Name FROM Win32_LogicalDisk WHERE DriveType=3")?;
+        let disks = wmi_con.query("SELECT Name, SystemName, VolumeSerialNumber, FileSystem, Size FROM Win32_LogicalDisk WHERE DriveType=3")?;
         let mut fragmentation_results = Vec::new();
 
         for disk in disks {
             if let Some(drive_letter) = disk.get("Name").and_then(|v| v.as_str()) {
+                let volume_ref = (|| {
+                    let serial = disk.get("VolumeSerialNumber")?.as_str()?.trim();
+                    if serial.is_empty()
+                        || !serial.bytes().all(|b| b.is_ascii_hexdigit())
+                        || serial.bytes().all(|b| b == b'0')
+                    {
+                        return None;
+                    }
+                    let size = disk.get("Size")?;
+                    let bytes = wfdiag_native_issues::guidance::inspect::capacity_bytes(size)?;
+                    wfdiag_native_issues::guidance::inspect::opaque_id(&[
+                        drive_letter,
+                        disk.get("SystemName")?.as_str()?,
+                        disk.get("FileSystem")?.as_str()?,
+                        serial,
+                        &bytes.to_string(),
+                    ])
+                })();
                 let mut result_info = json!({
+                    "VolumeRef": volume_ref,
                     "drive": drive_letter,
                     "fragmentation_percent": null,
                     "status": "Not analyzed",
@@ -1439,7 +1533,7 @@ impl NativeDiagnostics {
             let html_content = fs::read_to_string(&temp_file)?;
 
             // Parse the HTML to extract battery information safely
-            let battery_info = self.parse_battery_html(&html_content)?;
+            let battery_info = crate::battery_report::parse(&html_content);
 
             Ok(json!({
                 "battery_summary": battery_info,
@@ -1449,175 +1543,6 @@ impl NativeDiagnostics {
         } else {
             Err(anyhow::anyhow!("Failed to generate battery report"))
         }
-    }
-
-    /// Parse battery report HTML and extract key information using simple string parsing
-    // The HTML scraper is kept beside its only call site, and stays fallible to
-    // match the sibling parsers it is dispatched with.
-    #[allow(
-        clippy::too_many_lines,
-        clippy::unnecessary_wraps,
-        clippy::items_after_statements
-    )]
-    fn parse_battery_html(&self, html_content: &str) -> Result<Value> {
-        let mut battery_info = json!({
-            "report_generated": true,
-            "batteries": []
-        });
-
-        // Simple regex-free parsing: extract text between td tags
-        // `tr_start` / `td_start` mirror the HTML tags they scan.
-        #[allow(clippy::similar_names)]
-        fn extract_table_cells(html: &str) -> Vec<Vec<String>> {
-            let mut tables = Vec::new();
-            let mut current_pos = 0;
-
-            while let Some(table_start) = html[current_pos..].find("<table") {
-                let abs_start = current_pos + table_start;
-                if let Some(table_end) = html[abs_start..].find("</table>") {
-                    let table_html = &html[abs_start..abs_start + table_end];
-                    let mut rows = Vec::new();
-                    let mut row_pos = 0;
-
-                    while let Some(tr_start) = table_html[row_pos..].find("<tr") {
-                        let abs_tr_start = row_pos + tr_start;
-                        if let Some(tr_end) = table_html[abs_tr_start..].find("</tr>") {
-                            let row_html = &table_html[abs_tr_start..abs_tr_start + tr_end];
-                            let mut cells = Vec::new();
-                            let mut cell_pos = 0;
-
-                            while let Some(td_start) = row_html[cell_pos..].find("<td") {
-                                let abs_td_start = cell_pos + td_start;
-                                if let Some(tag_end) = row_html[abs_td_start..].find('>') {
-                                    let content_start = abs_td_start + tag_end + 1;
-                                    if let Some(td_end) = row_html[content_start..].find("</td>") {
-                                        let cell_content =
-                                            &row_html[content_start..content_start + td_end];
-                                        // Strip HTML tags and decode entities
-                                        let text = cell_content
-                                            .replace("<br>", " ")
-                                            .replace("<br/>", " ")
-                                            .replace("&nbsp;", " ")
-                                            .replace("&amp;", "&")
-                                            .split('<')
-                                            .filter_map(|s| s.split('>').next_back())
-                                            .collect::<Vec<_>>()
-                                            .join("")
-                                            .trim()
-                                            .to_string();
-                                        cells.push(text);
-                                        cell_pos = content_start + td_end;
-                                    } else {
-                                        break;
-                                    }
-                                } else {
-                                    break;
-                                }
-                            }
-                            if !cells.is_empty() {
-                                rows.push(cells);
-                            }
-                            row_pos = abs_tr_start + tr_end;
-                        } else {
-                            break;
-                        }
-                    }
-                    if !rows.is_empty() {
-                        tables.push(rows);
-                    }
-                    current_pos = abs_start + table_end;
-                } else {
-                    break;
-                }
-            }
-            tables.into_iter().flatten().collect()
-        }
-
-        let all_rows = extract_table_cells(html_content);
-
-        // Extract battery properties (look for key-value pairs)
-        let mut battery_data = Vec::new();
-        let mut capacity_history = Vec::new();
-
-        for row in &all_rows {
-            if row.len() >= 2 {
-                let key = row[0].to_lowercase();
-                // Battery info patterns
-                if key.contains("manufacturer")
-                    || key.contains("chemistry")
-                    || key.contains("design capacity")
-                    || key.contains("full charge")
-                    || key.contains("serial")
-                    || key.contains("cycle")
-                {
-                    battery_data.push(json!({
-                        "property": row[0].clone(),
-                        "value": row[1].clone()
-                    }));
-                }
-                // Capacity history patterns (has mWh values)
-                if row.len() >= 3 && (row[1].contains("mWh") || row[2].contains("mWh")) {
-                    capacity_history.push(json!({
-                        "period": row[0].clone(),
-                        "full_charge_capacity": row[1].clone(),
-                        "design_capacity": if row.len() > 2 { row[2].clone() } else { String::new() }
-                    }));
-                }
-            }
-        }
-
-        if !battery_data.is_empty() {
-            battery_info["batteries"] = json!(battery_data);
-        }
-        if !capacity_history.is_empty() {
-            battery_info["battery_capacity_history"] = json!(capacity_history);
-        }
-
-        // Calculate battery health
-        // powercfg lists capacity-history periods chronologically ascending,
-        // so the newest row is the last one (2026-09-03 audit: `.first()`
-        // reported the oldest period as "latest", overstating battery
-        // health on recently degraded batteries).
-        if let Some(latest) = battery_info["battery_capacity_history"]
-            .as_array()
-            .and_then(|h| h.last())
-            && let (Some(full_charge), Some(design_capacity)) = (
-                latest["full_charge_capacity"].as_str(),
-                latest["design_capacity"].as_str(),
-            )
-            && let (Ok(full_mwh), Ok(design_mwh)) = (
-                self.extract_mwh_value(full_charge),
-                self.extract_mwh_value(design_capacity),
-            )
-            && design_mwh > 0.0
-            && full_mwh > 0.0
-        {
-            let health_percentage = (full_mwh / design_mwh * 100.0).round();
-            battery_info["battery_health_percentage"] = json!(health_percentage);
-            battery_info["battery_health_status"] = json!(if health_percentage >= 80.0 {
-                "Good"
-            } else if health_percentage >= 60.0 {
-                "Fair"
-            } else {
-                "Poor"
-            });
-        }
-
-        Ok(battery_info)
-    }
-
-    /// Extract mWh value from capacity string (e.g., "45,000 mWh" -> 45000.0)
-    // Method form keeps every collector reachable through `NativeDiagnostics`.
-    #[allow(clippy::unused_self)]
-    fn extract_mwh_value(&self, capacity_str: &str) -> Result<f64, std::num::ParseFloatError> {
-        let cleaned = capacity_str
-            .replace(',', "")
-            .replace(" mWh", "")
-            .replace(" Wh", "")
-            .trim()
-            .to_string();
-
-        cleaned.parse::<f64>()
     }
 
     /// Disk-space breakdown of the system drive: the well-known consumers a
@@ -2006,6 +1931,7 @@ impl NativeDiagnostics {
         });
 
         let mut apps = Vec::new();
+        let mut complete = true;
 
         // Create PackageManager and enumerate packages
         let package_manager = PackageManager::new().map_err(|e| {
@@ -2023,10 +1949,10 @@ impl NativeDiagnostics {
 
         for package in packages {
             // Skip framework packages
-            if let Ok(is_framework) = package.IsFramework()
-                && is_framework
-            {
-                continue;
+            match package.IsFramework() {
+                Ok(true) => continue,
+                Err(_) => complete = false,
+                Ok(false) => {}
             }
 
             let mut app_info = serde_json::Map::new();
@@ -2065,8 +1991,19 @@ impl NativeDiagnostics {
                         json!(full_name.display().to_string()),
                     );
                 }
-                // Architecture is available via ProcessorArchitecture which requires additional features
-                // Skip for now as it's not critical
+                if let (Ok(family), Ok(arch), Ok(resource)) =
+                    (id.FamilyName(), id.Architecture(), id.ResourceId())
+                {
+                    // Exclude only version. A framework/resource variant
+                    // or a different processor architecture stays separate.
+                    let key = wfdiag_native_issues::guidance::inspect::opaque_id(&[
+                        &family.display().to_string(),
+                        &arch.0.to_string(),
+                        &format!("resource-{}", resource.display()),
+                    ]);
+                    app_info.insert("InstallationRef".into(), json!(key));
+                    app_info.insert("Architecture".into(), json!(arch.0));
+                }
             }
 
             // Get display name if available
@@ -2079,7 +2016,12 @@ impl NativeDiagnostics {
 
             if app_info.contains_key("Name") {
                 apps.push(Value::Object(app_info));
+            } else {
+                complete = false;
             }
+        }
+        for row in &mut apps {
+            row["InventoryComplete"] = Value::Bool(complete);
         }
 
         if apps.is_empty() {
@@ -2209,7 +2151,7 @@ impl NativeDiagnostics {
         // Every task gets Name/Path/State (three reads - State drives
         // the enabled-only filter, so the whole tree must be seen:
         // capping before the filter hid enabled tasks behind disabled
-        // ones, 2026-09-03 audit). The four expensive per-task property
+        // ones, 2026-09-03 audit). The expensive per-task property
         // reads are spent only on the first ENABLED_FULL_ROWS enabled
         // tasks; later ones run fine with the three identity fields the
         // consumer shows.
@@ -2336,6 +2278,9 @@ impl NativeDiagnostics {
                             if let Ok(last_run) = task.LastRunTime() {
                                 task_info.insert("LastRunTime".to_string(), json!(last_run));
                             }
+                            if let Ok(result) = task.LastTaskResult() {
+                                task_info.insert("LastTaskResult".to_string(), json!(result));
+                            }
                             if let Ok(next_run) = task.NextRunTime() {
                                 task_info.insert("NextRunTime".to_string(), json!(next_run));
                             }
@@ -2417,34 +2362,9 @@ impl NativeDiagnostics {
 
         let wmi_con = WmiConnection::new()?;
         let rows = wmi_con.query(
-            "SELECT DefaultIPGateway FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE",
+            "SELECT DefaultIPGateway, SettingID FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE",
         )?;
-        let mut gateway_v4: Option<String> = None;
-        let mut saw_v6 = false;
-        for row in rows {
-            for (key, value) in row {
-                if key != "DefaultIPGateway" {
-                    continue;
-                }
-                let candidates: Vec<String> = match value {
-                    Value::Array(values) => values
-                        .into_iter()
-                        .filter_map(|value| value.as_str().map(str::to_string))
-                        .collect(),
-                    Value::String(text) => vec![text],
-                    _ => Vec::new(),
-                };
-                for candidate in candidates {
-                    let candidate = candidate.trim().to_string();
-                    if candidate.parse::<std::net::Ipv4Addr>().is_ok() {
-                        gateway_v4.get_or_insert(candidate);
-                    } else if candidate.contains(':') {
-                        saw_v6 = true;
-                    }
-                }
-            }
-        }
-
+        let (gateway_v4, saw_v6, interface) = crate::network_path::observed_gateway(&rows);
         let gateway_ping = match gateway_v4
             .as_deref()
             .and_then(|gateway| gateway.parse::<std::net::Ipv4Addr>().ok())
@@ -2502,8 +2422,12 @@ impl NativeDiagnostics {
             tcp,
             dns,
         });
-        serde_json::to_value(report)
-            .map_err(|error| anyhow::anyhow!("network path report did not serialise: {error}"))
+        let mut result = serde_json::to_value(report)
+            .map_err(|error| anyhow::anyhow!("network path report did not serialise: {error}"))?;
+        if let Some(key) = interface {
+            result["InterfaceRef"] = json!(key);
+        }
+        Ok(result)
     }
 
     /// One or more ICMP echoes to an IPv4 address; true when any answers.

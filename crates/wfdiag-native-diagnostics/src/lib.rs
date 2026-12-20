@@ -13,6 +13,12 @@ pub use runtime::*;
 /// Portable disk-space breakdown (walker, budget, consumer table).
 pub mod disk_usage;
 
+#[cfg(any(windows, test))]
+mod disk_topology;
+
+#[cfg(any(windows, test))]
+mod battery_report;
+
 /// Portable blue-screen decoding (dump header parser, stop-code table).
 pub mod bugcheck;
 pub mod deadlines;
@@ -38,7 +44,7 @@ pub mod network_path;
 #[allow(unsafe_code)]
 pub mod native_diagnostics;
 
-#[cfg(windows)]
+/// Portable task descriptions. Collection is Windows-only.
 pub mod catalog;
 
 #[cfg(windows)]
@@ -56,15 +62,6 @@ mod windows_executor {
     impl DiagnosticExecutor for NativeDiagnosticExecutor {
         fn available_tasks(&self) -> Vec<DiagnosticTask> {
             catalog::get_all_tasks()
-                .into_iter()
-                .map(|task| DiagnosticTask {
-                    id: task.id,
-                    name: task.name,
-                    description: task.description,
-                    category: task.category,
-                    admin_required: task.admin_required,
-                })
-                .collect()
         }
 
         fn recording_adapters(&self) -> DiagnosticFuture<'_> {

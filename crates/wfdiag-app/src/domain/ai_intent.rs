@@ -21,6 +21,12 @@ pub enum PendingAiIntent {
         /// The user's prompt.
         prompt: String,
     },
+    /// An already approved Full Scan is collecting fresh evidence.
+    /// This question cannot fall back to an earlier or automatic Quick Scan.
+    AfterFullScan {
+        /// The original question, never the user's local confirmation.
+        prompt: String,
+    },
     /// The one-click scan report.
     Report {
         /// Whether the cached report must be bypassed.
@@ -33,7 +39,7 @@ impl PendingAiIntent {
     #[must_use]
     pub const fn cancel_command(&self) -> crate::AppCommand {
         match self {
-            Self::Chat { .. } => crate::AppCommand::ChatCancel,
+            Self::Chat { .. } | Self::AfterFullScan { .. } => crate::AppCommand::ChatCancel,
             Self::Report { .. } => crate::AppCommand::CancelReport,
         }
     }
@@ -41,7 +47,7 @@ impl PendingAiIntent {
     /// Whether this is a chat message.
     #[must_use]
     pub const fn is_chat(&self) -> bool {
-        matches!(self, Self::Chat { .. })
+        matches!(self, Self::Chat { .. } | Self::AfterFullScan { .. })
     }
 
     /// Whether this is a report.
@@ -128,6 +134,24 @@ pub fn evaluate(intent: &PendingAiIntent, readiness: IntentReadiness<'_>) -> Int
         PendingAiProviderGate::Unavailable => IntentAction::Fail {
             reason: "Set up an available AI provider before continuing".to_string(),
         },
+    }
+}
+
+/// Interpret a complete reply only in the presence of a current scan offer.
+/// Never interpret a substring, a question or a qualified answer as consent.
+#[must_use]
+pub fn full_scan_answer(reply: &str) -> Option<bool> {
+    let value = reply.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('“').and_then(|v| v.strip_suffix('”')))
+        .unwrap_or(value);
+    let words = value.strip_suffix(['.', '!']).unwrap_or(value).trim();
+    match words.to_ascii_lowercase().as_str() {
+        "yes" | "yes please" | "yes, please" | "run full scan" | "run the full scan" => Some(true),
+        "no" | "no thanks" | "no, thanks" | "not now" | "cancel" => Some(false),
+        _ => None,
     }
 }
 

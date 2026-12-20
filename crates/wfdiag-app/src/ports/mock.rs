@@ -595,11 +595,30 @@ impl ProviderManagementBackend for MockProviderBackend {
     }
 }
 
+#[derive(Debug, Default)]
+struct MockConnections {
+    table: super::monitor::NetworkTable,
+    failure: Option<String>,
+    requests: usize,
+    stall: bool,
+    waiting: Vec<oneshot::Sender<Result<super::monitor::NetworkTable, String>>>,
+}
+
+impl MockConnections {
+    fn response(&self) -> Result<super::monitor::NetworkTable, String> {
+        if let Some(message) = &self.failure {
+            Err(message.clone())
+        } else {
+            Ok(self.table.clone())
+        }
+    }
+}
+
 /// A live-monitoring port whose samples and pages are pushed by the test.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptedMonitor {
     page: Arc<Mutex<ProcessPage>>,
-    connections: Arc<Mutex<Vec<NetworkConnection>>>,
+    connections: Arc<Mutex<MockConnections>>,
     details: Arc<Mutex<std::collections::HashMap<u32, ProcessDetail>>>,
     publisher: Arc<Mutex<Option<UiEventPublisher>>>,
     control: Arc<MonitorControl>,
@@ -659,7 +678,39 @@ impl ScriptedMonitor {
 
     /// Replace the connection list.
     pub fn set_connections(&self, connections: Vec<NetworkConnection>) {
-        *lock(&self.connections) = connections;
+        let mut data = lock(&self.connections);
+        data.table = super::monitor::NetworkTable {
+            rows: connections,
+            missing: vec![],
+        };
+        data.failure = None;
+    }
+
+    /// Next connection queries will be missing these protocol families.
+    pub fn missing_connection_tables(&self, missing: Vec<&'static str>) {
+        lock(&self.connections).table.missing = missing;
+    }
+
+    /// Simulate a failing socket table independent of system statistics.
+    pub fn fail_connections(&self, reason: &str) {
+        lock(&self.connections).failure = Some(reason.into());
+    }
+
+    /// Number of captures admitted by the mock worker.
+    #[must_use]
+    pub fn connection_requests(&self) -> usize {
+        lock(&self.connections).requests
+    }
+
+    /// Hold and then release connection replies to reproduce slow reads.
+    pub fn stall_connections(&self, stall: bool) {
+        let mut data = lock(&self.connections);
+        data.stall = stall;
+        if !stall {
+            for reply in std::mem::take(&mut data.waiting) {
+                let _ = reply.send(data.response());
+            }
+        }
     }
 
     /// Publish one telemetry sample to the started session, if any.
@@ -678,7 +729,7 @@ impl ScriptedMonitor {
 
 struct ScriptedMonitorHandle {
     page: Arc<Mutex<ProcessPage>>,
-    connections: Arc<Mutex<Vec<NetworkConnection>>>,
+    connections: Arc<Mutex<MockConnections>>,
     details: Arc<Mutex<std::collections::HashMap<u32, ProcessDetail>>>,
     control: Arc<MonitorControl>,
     stall: Arc<std::sync::atomic::AtomicBool>,
@@ -721,7 +772,13 @@ impl MonitorHandle for ScriptedMonitorHandle {
 
     fn request_network_connections(&self) -> Result<NetworkConnectionsReply, String> {
         let (sender, receiver) = oneshot::channel();
-        let _ = sender.send(lock(&self.connections).clone());
+        let mut data = lock(&self.connections);
+        data.requests += 1;
+        if data.stall {
+            data.waiting.push(sender);
+        } else {
+            let _ = sender.send(data.response());
+        }
         Ok(receiver)
     }
 
@@ -980,6 +1037,8 @@ impl MockPorts {
             ) as Arc<dyn CurrentVersionProvider>,
             provider_backend: Arc::new(self.provider_backend.clone()),
             monitor: Arc::new(self.monitor.clone()),
+            processes: Arc::new(wfdiag_process_core::Unavailable),
+            process_control: Arc::new(wfdiag_native_remediation::broker::process::Disabled),
             elevation: Arc::new(self.elevation.clone()),
             environment: Arc::new(self.environment.clone()),
             update_throttle: Arc::new(self.update_throttle.clone()),

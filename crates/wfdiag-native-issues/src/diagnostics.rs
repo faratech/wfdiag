@@ -113,15 +113,26 @@ pub type SharedScanEvidence = Arc<ScanEvidence>;
 /// evidence without materializing another map of large strings.
 pub trait TaskResultLookup {
     fn get_task_result(&self, task_id: &str) -> Option<&TaskResult>;
+    /// Available IDs, without materializing the diagnostic text. Point-only
+    /// lookup implementations may leave the display inventory empty.
+    fn task_ids(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 impl<S: std::hash::BuildHasher> TaskResultLookup for HashMap<String, TaskResult, S> {
+    fn task_ids(&self) -> Vec<&str> {
+        self.keys().map(String::as_str).collect()
+    }
     fn get_task_result(&self, task_id: &str) -> Option<&TaskResult> {
         self.get(task_id)
     }
 }
 
 impl TaskResultLookup for ScanEvidence {
+    fn task_ids(&self) -> Vec<&str> {
+        self.keys().map(String::as_str).collect()
+    }
     fn get_task_result(&self, task_id: &str) -> Option<&TaskResult> {
         self.get(task_id).map(AsRef::as_ref)
     }

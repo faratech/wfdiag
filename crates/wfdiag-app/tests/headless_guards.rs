@@ -76,6 +76,8 @@ fn a_superseded_connection_reply_is_dropped_and_only_the_newest_updates_the_snap
 
     fn connection(local_addr: &str, status: &str) -> NetworkConnection {
         NetworkConnection {
+            pid: 42,
+            process_name: None,
             protocol: "TCP".to_string(),
             local_addr: local_addr.to_string(),
             remote_addr: "127.0.0.1:5001".to_string(),
@@ -136,8 +138,8 @@ fn a_superseded_connection_reply_is_dropped_and_only_the_newest_updates_the_snap
             .snapshot()
             .monitor
             .connections
-            .as_ref()
-            .map(Vec::len),
+            .as_deref()
+            .map(<[_]>::len),
         Some(2)
     );
     // A superseded reply is a routine race, not a failure.
@@ -167,8 +169,16 @@ fn a_reply_that_never_lands_becomes_a_typed_timeout() {
             .is_accepted()
     );
 
-    let events = harness.pump_for("the reply deadline", |event| {
-        matches!(event, AppEvent::ReplyTimedOut { .. })
+    // Startup probes have the same short deadline. A slow, unrelated
+    // worker must not end the wait for the deliberately stalled monitor.
+    let events = harness.pump_for("the monitor reply deadline", |event| {
+        matches!(
+            event,
+            AppEvent::ReplyTimedOut {
+                worker: WorkerKind::Monitor,
+                ..
+            }
+        )
     });
     assert!(
         events.iter().any(|event| matches!(
@@ -276,6 +286,8 @@ fn live_monitoring_streams_samples_pages_and_connections() {
         }],
     });
     mocks.monitor.set_connections(vec![NetworkConnection {
+        pid: 42,
+        process_name: None,
         protocol: "TCP".to_string(),
         local_addr: "127.0.0.1:5000".to_string(),
         remote_addr: "127.0.0.1:5001".to_string(),
@@ -313,8 +325,8 @@ fn live_monitoring_streams_samples_pages_and_connections() {
             .snapshot()
             .monitor
             .connections
-            .as_ref()
-            .map(Vec::len),
+            .as_deref()
+            .map(<[_]>::len),
         Some(1)
     );
 
