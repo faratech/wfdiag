@@ -9,16 +9,16 @@
 pub(crate) const LABEL: f64 = 11.0;
 /// Captions, metadata and table cells (12 px).
 pub(crate) const CAPTION: f64 = 12.0;
-/// Primary body text and controls (13 px).
-pub(crate) const BODY: f64 = 13.0;
-/// Section and card titles; chat prose (14 px).
-pub(crate) const SECTION: f64 = 14.0;
-/// Page title (16 px) — the page header is a compact toolbar row, not a hero.
-pub(crate) const TITLE: f64 = 16.0;
-/// Empty-state heading (22 px).
-pub(crate) const DISPLAY: f64 = 22.0;
-/// Metric value (26 px, tabular).
-pub(crate) const KPI_VALUE: f64 = 26.0;
+/// Primary body text and controls (14 px).
+pub(crate) const BODY: f64 = 14.0;
+/// Section and card titles; chat prose (16 px).
+pub(crate) const SECTION: f64 = 16.0;
+/// Page title (20 px).
+pub(crate) const TITLE: f64 = 20.0;
+/// Status headline and empty-state heading (28 px).
+pub(crate) const DISPLAY: f64 = 28.0;
+/// Metric value (28 px, tabular).
+pub(crate) const KPI_VALUE: f64 = 28.0;
 
 /// Badges and status pills.
 pub(crate) const BADGE_RADIUS: f64 = 5.0;
@@ -34,7 +34,7 @@ pub(crate) const PANEL_RADIUS: f64 = 10.0;
 pub(crate) const DIALOG_RADIUS: f64 = 12.0;
 
 /// Standard control height (buttons, filter fields).
-pub(crate) const CONTROL_HEIGHT: f64 = 30.0;
+pub(crate) const CONTROL_HEIGHT: f64 = 32.0;
 /// Horizontal page gutter inside the content panel.
 pub(crate) const PAGE_GUTTER: f64 = 20.0;
 
@@ -44,4 +44,4 @@ pub(crate) const MONOSPACE_FONT: &str = "Cascadia Mono, Consolas";
 /// Line height of Markdown prose (assistant replies, reports, analyses), px.
 /// Plain paragraphs set it directly; formatted ones get it from the implicit
 /// `RichTextBlock` style the platform layer installs.
-pub(crate) const PROSE_LINE_HEIGHT: u32 = 22;
+pub(crate) const PROSE_LINE_HEIGHT: u32 = 24;

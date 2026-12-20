@@ -251,6 +251,9 @@ pub(crate) struct ShellEnv<'a> {
     pub(crate) compact: bool,
     pub(crate) pane_expanded: bool,
     pub(crate) window_size: WindowSize,
+    /// The window width less any docked side panel: the width a page lays
+    /// out against. Dialogs and the title bar keep `window_size`.
+    pub(crate) page_width: f64,
     pub(crate) deterministic_visual: bool,
     pub(crate) visual_state: VisualState,
     pub(crate) is_admin: bool,
@@ -274,7 +277,7 @@ impl ShellEnv<'_> {
     /// WinUI scales the fonts. Adapt the available columns once, without
     /// multiplying font sizes a second time.
     pub(crate) fn readout_width(&self) -> f64 {
-        ((self.window_size.width - if self.pane_expanded { 300. } else { 132. }) / self.text_scale)
+        ((self.page_width - if self.pane_expanded { 300. } else { 132. }) / self.text_scale)
             .max(240.)
     }
 }

@@ -172,7 +172,7 @@ impl MonitorScreen {
             Tone::Secondary,
             true,
         );
-        let width = env.window_size.width - if env.pane_expanded { 320.0 } else { 160.0 };
+        let width = env.page_width - if env.pane_expanded { 320.0 } else { 160.0 };
         lines.push(flow_rows(
             buttons,
             width.max(250.0),

@@ -983,11 +983,8 @@ impl Desk {
             .selection
             .selected
             .and_then(|key| self.workspace.frame.data.get(key).map(|r| (key, r)));
-        let (compact, content_width) = crate::app::policy::process_layout_metrics(
-            env.window_size.width,
-            env.pane_expanded,
-            false,
-        );
+        let (compact, content_width) =
+            crate::app::policy::process_layout_metrics(env.page_width, env.pane_expanded, false);
         let small = compact
             || env.readout_width() < 960.
             || env.window_size.height < 655.

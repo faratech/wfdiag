@@ -33,6 +33,11 @@ pub struct RemediationMetadata {
     /// Read-only projection of the execution catalog's cancellation policy.
     /// The action broker still derives and enforces cancellation from `RunKind`.
     pub cancellable: bool,
+    /// Permanently removes data the person could otherwise still recover, such
+    /// as the Recycle Bin or temporary files. A shell says so before the
+    /// confirmation ("Can't be undone"). Kept out of [`RemediationSummary`] so
+    /// the serialized projection, which the broker compares, does not change.
+    pub permanent: bool,
 }
 
 impl RemediationMetadata {
@@ -94,6 +99,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_disk_cleanup",
@@ -105,6 +111,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_task_manager",
@@ -116,6 +123,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_windows_update",
@@ -127,6 +135,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_security_center",
@@ -138,6 +147,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_device_manager",
@@ -149,6 +159,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_system_protection",
@@ -160,6 +171,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "flush_dns",
@@ -171,6 +183,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "clear_icon_cache",
@@ -182,6 +195,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "empty_recycle_bin",
@@ -193,6 +207,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: false,
+        permanent: true,
     },
     RemediationMetadata {
         id: "clear_temp_files",
@@ -204,6 +219,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: true,
+        permanent: true,
     },
     RemediationMetadata {
         id: "start_critical_services",
@@ -215,6 +231,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "windows_update_reset",
@@ -226,6 +243,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "dism_restorehealth",
@@ -237,6 +255,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: true,
         maintenance: true,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "sfc_scannow",
@@ -248,6 +267,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: true,
         maintenance: true,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "network_reset",
@@ -259,6 +279,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "restart_system",
@@ -270,6 +291,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     // ---- 2.6: evidence-driven handoffs ----
     RemediationMetadata {
@@ -282,6 +304,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_storage_settings",
@@ -293,6 +316,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_network_settings",
@@ -304,6 +328,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "open_memory_diagnostic",
@@ -315,6 +340,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "enable_windows_update_service",
@@ -326,6 +352,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: true,
+        permanent: false,
     },
     // ---- 2.6: built-in fixes that replace the matching tool handoffs as
     // rule defaults (the handoffs stay as alternates). ----
@@ -339,6 +366,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: true,
         maintenance: true,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "clear_windows_temp",
@@ -350,6 +378,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: true,
         cancellable: true,
+        permanent: true,
     },
     RemediationMetadata {
         id: "update_defender_signatures",
@@ -361,6 +390,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "defender_quick_scan",
@@ -372,6 +402,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: true,
         maintenance: true,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "enable_firewall",
@@ -383,6 +414,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: true,
+        permanent: false,
     },
     RemediationMetadata {
         id: "renew_ip_lease",
@@ -394,6 +426,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: false,
+        permanent: false,
     },
     RemediationMetadata {
         id: "schedule_memory_diagnostic",
@@ -405,6 +438,7 @@ pub static REMEDIATIONS: [RemediationMetadata; REMEDIATION_COUNT] = [
         long_running: false,
         maintenance: false,
         cancellable: true,
+        permanent: false,
     },
 ];
 
@@ -562,6 +596,30 @@ mod tests {
                 {"id":"renew_ip_lease","label":"Renew network address","description":"Runs 'ipconfig /release', 'ipconfig /renew' and 'ipconfig /flushdns' to get a fresh address from the router. The connection drops for a few seconds.","tier":"repair","admin_required":true,"requires_restart":false,"long_running":false,"maintenance":false,"batch_eligible":false,"cancellable":false},
                 {"id":"schedule_memory_diagnostic","label":"Test memory at next restart","description":"Runs 'bcdedit /bootsequence {memdiag}' so Windows Memory Diagnostic tests your RAM once at the next restart, then Windows starts normally.","tier":"repair","admin_required":true,"requires_restart":true,"long_running":false,"maintenance":false,"batch_eligible":false,"cancellable":true}
             ])
+        );
+    }
+
+    #[test]
+    fn only_deletions_a_person_could_still_recover_are_permanent() {
+        let permanent: Vec<&str> = REMEDIATIONS
+            .iter()
+            .filter(|r| r.permanent)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(
+            permanent,
+            [
+                "empty_recycle_bin",
+                "clear_temp_files",
+                "clear_windows_temp"
+            ]
+        );
+        // A permanent deletion always needs the repair-tier confirmation.
+        assert!(
+            REMEDIATIONS
+                .iter()
+                .filter(|r| r.permanent)
+                .all(|r| r.tier == RemediationTier::Repair)
         );
     }
 }
