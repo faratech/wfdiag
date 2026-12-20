@@ -499,6 +499,13 @@ impl WfdiagShell {
     /// Direct workflow transitions use `transition_to_page` so they retain
     /// their existing provider/scan sequencing while sharing the exit guard.
     pub(crate) fn navigate_to_page(&mut self, page: Page, context: &ComponentContext<Self>) {
+        // Findings is part of PC health: open PC health at its problem list,
+        // also when it is already the current page.
+        let page = if page == Page::Issues {
+            Page::Diagnostics
+        } else {
+            page
+        };
         if page == Page::Diagnostics {
             self.navigator.panel = None;
             self.diagnostics.guide_item = None;

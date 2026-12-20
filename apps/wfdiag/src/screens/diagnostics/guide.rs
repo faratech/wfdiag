@@ -417,6 +417,11 @@ impl DiagnosticsScreen {
         if tab != Tab::Start && !matches!(tab, Tab::Problem(_)) {
             views.push(self.section_header(env, tab, vc));
         }
+        if tab != Tab::Start
+            && let Some(panel) = health_home::run_panel(env, vc, false)
+        {
+            views.push(panel);
+        }
         if let Some(message) = self.guidance.recovery.message() {
             let mut rows = vec![text(p, message).foreground(p.warn).into()];
             if self.guidance.recovery == wfdiag_app::domain::cases::SessionRecovery::NeedsRetry {

@@ -47,6 +47,17 @@ impl ActionReviewDialog {
                             .into(),
                     );
                 }
+                if action.remediation.tier == wfdiag_native_remediation::RemediationTier::Repair {
+                    // What to do before a repair is never folded away.
+                    action_rows.push(
+                        TextBlock::new()
+                            .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
+                            .font_size(crate::widgets::typography::CAPTION)
+                            .foreground(env.palette.secondary)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                }
                 action_rows.extend(crate::widgets::receipt::preview(env, action));
                 // The exact command steps stay one click away.
                 let mut exact: Vec<View> = vec![

@@ -9,7 +9,7 @@
 
 use super::actions::contains_repair;
 use super::problem_card::fix_label;
-use wfdiag_native_remediation::broker::ActionProposal;
+use wfdiag_native_remediation::{RemediationTier, broker::ActionProposal};
 
 /// One line of the dialog's list: what will happen, and a warning if needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +55,23 @@ impl ConfirmationPlan {
             .actions
             .iter()
             .any(|action| is_permanent(&action.remediation.id));
-        let (title, button) = match lines.as_slice() {
-            [one] => (format!("{}?", one.label), one.label.clone()),
-            _ => (
-                format!("Run {} fixes?", lines.len()),
-                format!("Run {} fixes", lines.len()),
-            ),
+        let confirm_repair = contains_repair(proposal);
+        let (title, button) = if let [one] = lines.as_slice() {
+            (format!("{}?", one.label), one.label.clone())
+        } else {
+            // A batch that includes a repair names that repair on the
+            // button, because this click is its explicit confirmation.
+            let repair = proposal
+                .actions
+                .iter()
+                .zip(&lines)
+                .find(|(action, _)| action.remediation.tier == RemediationTier::Repair)
+                .map(|(_, line)| line.label.clone());
+            let button = match repair {
+                Some(label) if confirm_repair => format!("{label} and {} more", lines.len() - 1),
+                _ => format!("Run {} fixes", lines.len()),
+            };
+            (format!("Run {} fixes?", lines.len()), button)
         };
         let any = |f: fn(&wfdiag_native_remediation::broker::ActionPreview) -> bool| {
             proposal.actions.iter().any(f)
@@ -74,8 +85,13 @@ impl ConfirmationPlan {
         } else {
             facts.push("No restart");
         }
+        if any(|a| a.remediation.admin_required) {
+            facts.push("Uses administrator rights");
+        }
         if proposal.actions.iter().all(|a| a.remediation.cancellable) {
             facts.push("You can stop it");
+        } else {
+            facts.push("Can't be stopped once it starts");
         }
         facts.push("Checked again when it's done");
         Self {
@@ -83,7 +99,7 @@ impl ConfirmationPlan {
             button,
             lines,
             facts,
-            confirm_repair: contains_repair(proposal),
+            confirm_repair,
             permanent,
         }
     }
@@ -143,7 +159,11 @@ mod tests {
     #[test]
     fn several_fixes_are_counted_and_one_repair_makes_it_a_repair() {
         let plan = ConfirmationPlan::for_proposal(&proposal(&["flush_dns", "network_reset"]));
-        assert_eq!(plan.button, "Run 2 fixes");
+        assert_eq!(plan.button, "Reset network settings and 1 more");
+        assert!(plan.facts.contains(&"Uses administrator rights"));
+        let safe =
+            ConfirmationPlan::for_proposal(&proposal(&["flush_dns", "update_defender_signatures"]));
+        assert_eq!(safe.button, "Run 2 fixes");
         assert!(plan.confirm_repair);
         assert!(plan.facts.contains(&"Needs a restart to finish"));
     }

@@ -105,7 +105,7 @@ mod tests {
         );
         let batch_ui = action_review_presentation(&batch, true);
         assert_eq!(batch_ui.title, "Run 2 fixes?");
-        assert_eq!(batch_ui.primary_label, "Run 2 fixes");
+        assert_eq!(batch_ui.primary_label, "Delete temporary files and 1 more");
         assert!(batch_ui.plan.confirm_repair && batch_ui.plan.permanent);
     }
 

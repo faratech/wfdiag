@@ -15,6 +15,7 @@ use wfdiag_app::domain::fix_outcome::fix_outcome;
 use wfdiag_app::domain::health_view::{
     ChipKind, GoodArea, HealthView as Health, NotChecked, Tone as HealthTone, health_view,
 };
+use wfdiag_app::domain::navigation::Panel;
 use wfdiag_app::domain::problem_card::{ProblemCard, fix_label};
 use wfdiag_app::domain::vocabulary::FixSafety;
 use wfdiag_native_issues::IssueSeverity;
@@ -49,6 +50,88 @@ fn explore_link(p: Palette, vc: &mut ViewContext<WfdiagShell>) -> View {
         .on_click(link(vc, Tab::Areas))
         .content("Explore PC details")
         .into()
+}
+
+/// A running fix's steps and Stop, on every PC health view; the home also
+/// keeps the recent runs' step results.
+pub(super) fn run_panel(
+    env: &ShellEnv<'_>,
+    vc: &mut ViewContext<WfdiagShell>,
+    history: bool,
+) -> Option<View> {
+    let issues = env.issues;
+    let recent = if history {
+        issues.run_history.as_slice()
+    } else {
+        &[]
+    };
+    if issues.active_run.is_none() && recent.is_empty() {
+        return None;
+    }
+    Some(crate::screens::issues::view::action_run_panel(
+        env.palette,
+        issues.active_run.as_ref(),
+        recent,
+        &issues.expanded_runs,
+        &issues.verifications,
+        vc.message(Message::Issues(IssuesMsg::CancelActionRun)),
+        vc.callback(|(id, expanded)| {
+            Message::Issues(IssuesMsg::RunExpandedChanged {
+                run_id: id,
+                expanded,
+            })
+        }),
+    ))
+}
+
+/// Help with several problems at once: the safe fixes, and the assistant's
+/// ranking and fix plan when it is on.
+fn more_help(env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> Option<View> {
+    use wfdiag_native_issues::auto_fix::safe_fix_plan;
+    use wfdiag_native_remediation::broker::MAX_BATCH_ACTIONS;
+    let p = env.palette;
+    let issues = env.issues;
+    let mut buttons: Vec<(View, f64)> = Vec::new();
+    let mut add = |label: &'static str, message: Message| {
+        buttons.push((
+            Button::new()
+                .tone(p, Tone::Secondary)
+                .automation_name(label)
+                .on_click(vc.message(message))
+                .content(label)
+                .into(),
+            crate::widgets::chrome::estimated_label_width(label, 14., 40.),
+        ));
+    };
+    let idle = issues.active_run.is_none() && !env.scan.busy;
+    if idle && safe_fix_plan(&issues.issues, env.is_admin, MAX_BATCH_ACTIONS).action_count() > 0 {
+        add(
+            "Fix the safe ones for me",
+            Message::Issues(IssuesMsg::RunSafeFixes),
+        );
+    }
+    if env.settings.ai_enabled {
+        if issues.prioritization.busy {
+            add(
+                "Stop ranking",
+                Message::Issues(IssuesMsg::CancelPrioritization),
+            );
+        } else {
+            add(
+                "Which should I fix first?",
+                Message::Issues(IssuesMsg::Prioritize),
+            );
+        }
+        if issues.fix_plan_busy {
+            add("Stop planning", Message::Issues(IssuesMsg::CancelFixPlan));
+        } else {
+            add(
+                "Plan the fixes with the assistant",
+                Message::Issues(IssuesMsg::ProposeFixPlan),
+            );
+        }
+    }
+    (!buttons.is_empty()).then(|| flow_rows(buttons, width(env), 8., HorizontalAlignment::Left))
 }
 
 fn card(p: Palette, body: impl Into<View>) -> View {
@@ -115,22 +198,8 @@ impl DiagnosticsScreen {
         let p = env.palette;
         let health = health_view(overview, env.findings, env.is_admin);
         let mut home: Vec<View> = vec![self.status_card(env, vc, &health, quick)];
-        if env.issues.active_run.is_some() {
-            // A running fix shows its steps and Stop here.
-            home.push(crate::screens::issues::view::action_run_panel(
-                p,
-                env.issues.active_run.as_ref(),
-                &[],
-                &env.issues.expanded_runs,
-                &env.issues.verifications,
-                vc.message(Message::Issues(IssuesMsg::CancelActionRun)),
-                vc.callback(|(id, expanded)| {
-                    Message::Issues(IssuesMsg::RunExpandedChanged {
-                        run_id: id,
-                        expanded,
-                    })
-                }),
-            ));
+        if let Some(panel) = run_panel(env, vc, true) {
+            home.push(panel);
         }
         if let Some(case) = &self.guidance.restart_offer {
             home.push(card(
@@ -172,6 +241,34 @@ impl DiagnosticsScreen {
                 home.push(problem_view(env, vc, problem, false));
             }
         }
+        if !health.attention.is_empty() || !health.worth_a_look.is_empty() {
+            if let Some(help) = more_help(env, vc) {
+                home.push(help);
+            }
+            let issues = env.issues;
+            if issues.prioritization.busy
+                || issues.prioritization.text.is_some()
+                || issues.prioritization.error.is_some()
+            {
+                home.push(crate::screens::issues::view::issue_prioritization_panel(
+                    p,
+                    &issues.prioritization,
+                ));
+            }
+            if issues.fix_plan_busy || issues.fix_plan.is_some() || issues.fix_plan_error.is_some()
+            {
+                home.push(crate::screens::issues::view::fix_plan_panel(
+                    p,
+                    &issues.issues,
+                    &issues.maintenance,
+                    issues.fix_plan.as_ref(),
+                    issues.fix_plan_busy,
+                    issues.fix_plan_error.as_deref(),
+                    issues.active_run.is_some(),
+                    vc.callback(|value| Message::Issues(IssuesMsg::ReviewFixPlanActions(value))),
+                ));
+            }
+        }
         if !health.looks_good.is_empty() {
             home.push(
                 Grid::new()
@@ -208,6 +305,25 @@ impl DiagnosticsScreen {
                     .into(),
             );
         }
+        if let Some(offer) = &self.guidance.suggestion {
+            home.push(card(
+                p,
+                StackPanel::new()
+                    .spacing(8.)
+                    .children(super::follow_up_rows(p, offer, vc)),
+            ));
+        }
+        // Everything else the old summary offered, for people who want it:
+        // assessment details, all checks, skipped checks, the next scan's
+        // History choice and sharing.
+        let mut details = vec![self.result_links(env, vc, true)];
+        self.next_scan_choice(env, vc, &mut details);
+        home.push(
+            env.navigator
+                .disclosure(Panel::Scan, "Scan details", vc)
+                .content(StackPanel::new().spacing(12.).children(details))
+                .into(),
+        );
         home.push(explore_link(p, vc));
         views.push(
             StackPanel::new()
@@ -230,48 +346,63 @@ impl DiagnosticsScreen {
         views: &mut Vec<View>,
     ) {
         let p = env.palette;
-        let saved = if self.private_scan || !env.settings.auto_save {
-            "Not saved to History"
-        } else {
-            "Saved to History"
-        };
+        let mut hero_rows: Vec<View> = vec![
+            Border::new()
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .content(badge(Severity::Success.glyph(), p.accent, p.info_bg, 60.))
+                .into(),
+            title(p, "Let’s check how this PC is doing")
+                .font_size(DISPLAY)
+                .text_alignment(TextAlignment::Center)
+                .automation_heading_level(AutomationHeadingLevel::Level1)
+                .into(),
+            text(
+                p,
+                "We look at storage, security, updates, drivers, network and recent crashes, then tell you in plain words what needs attention.",
+            )
+            .foreground(p.secondary)
+            .text_alignment(TextAlignment::Center)
+            .max_width(540.)
+            .into(),
+            Button::new()
+                .tone(p, Tone::Primary)
+                .min_height(44.)
+                .padding(Thickness::xy(28., 8.))
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .automation_name("Check my PC")
+                .on_click(quick)
+                .content("Check my PC")
+                .into(),
+            cards::caption(p, "About 30 seconds")
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into(),
+        ];
+        // Whether the scan is saved, and what will run after it, are said
+        // before the scan starts.
+        let mut choice = Vec::new();
+        self.next_scan_choice(env, vc, &mut choice);
+        hero_rows.push(
+            StackPanel::new()
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .spacing(6.)
+                .children(choice)
+                .into(),
+        );
+        hero_rows.push(
+            Button::new()
+                .tone(p, Tone::Ghost)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .automation_name("Scan options")
+                .on_click(link(vc, Tab::Scope))
+                .content("Scan options")
+                .into(),
+        );
         let hero = card(
             p,
             StackPanel::new()
                 .spacing(12.)
                 .horizontal_alignment(HorizontalAlignment::Center)
-                .children((
-                    Border::new()
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .content(badge(Severity::Success.glyph(), p.accent, p.info_bg, 60.)),
-                    title(p, "Let’s check how this PC is doing")
-                        .font_size(DISPLAY)
-                        .text_alignment(TextAlignment::Center)
-                        .automation_heading_level(AutomationHeadingLevel::Level1),
-                    text(
-                        p,
-                        "We look at storage, security, updates, drivers, network and recent crashes, then tell you in plain words what needs attention.",
-                    )
-                    .foreground(p.secondary)
-                    .text_alignment(TextAlignment::Center)
-                    .max_width(540.),
-                    Button::new()
-                        .tone(p, Tone::Primary)
-                        .min_height(44.)
-                        .padding(Thickness::xy(28., 8.))
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .automation_name("Check my PC")
-                        .on_click(quick)
-                        .content("Check my PC"),
-                    cards::caption(p, format!("About 30 seconds · {saved}"))
-                        .horizontal_alignment(HorizontalAlignment::Center),
-                    Button::new()
-                        .tone(p, Tone::Ghost)
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .automation_name("Scan options")
-                        .on_click(link(vc, Tab::Scope))
-                        .content("Scan options"),
-                )),
+                .children(hero_rows),
         );
         let mut symptoms: Vec<View> = vec![
             StackPanel::new()

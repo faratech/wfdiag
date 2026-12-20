@@ -111,12 +111,14 @@ pub fn health_view(overview: &ScanOverview, issues: &[Issue], elevated: bool) ->
                 IssueSeverity::Critical | IssueSeverity::Warning
             )
         });
+    // A focused case counts its own problems first, but a problem outside
+    // the focus still keeps the healthy headline away.
     let headline_count = overview
         .focused_findings
         .as_ref()
-        .map_or(attention.len(), |ids| {
-            attention.iter().filter(|i| ids.contains(&i.id)).count()
-        });
+        .map(|ids| attention.iter().filter(|i| ids.contains(&i.id)).count())
+        .filter(|focused| *focused > 0)
+        .unwrap_or(attention.len());
     let not_checked = not_checked(overview);
     let skipped = gap_count(overview);
     let (tone, headline) = if overview.collected == 0
@@ -438,6 +440,20 @@ mod tests {
 
         let empty = ScanOverview::default();
         assert_eq!(health_view(&empty, &[], false).tone, Tone::NothingVerified);
+    }
+
+    #[test]
+    fn a_focused_case_never_reads_healthy_above_a_problem() {
+        let issues = vec![issue(
+            "low_disk_space",
+            IssueSeverity::Critical,
+            IssueStatus::Detected,
+        )];
+        let mut o = overview(1, 1, vec![]);
+        o.focused_findings = Some(vec!["no_internet".into()]);
+        let view = health_view(&o, &issues, false);
+        assert_eq!(view.tone, Tone::Attention);
+        assert_eq!(view.headline, "1 thing needs your attention");
     }
 
     #[test]

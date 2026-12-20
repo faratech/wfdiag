@@ -276,13 +276,13 @@ impl IssuesScreen {
             IssuesEvent::Updated { session_id, .. } => {
                 self.refreshing = false;
                 self.projected_session_id = Some(session_id.clone());
-                if cx.shell.page == Page::Diagnostics && !cx.scan.busy {
+                if cx.shell.page == Page::Issues && !cx.scan.busy {
                     cx.status(project_issues(&self.issues).counts.summary_text());
                 }
             }
             IssuesEvent::Failed { error } => {
                 self.refreshing = false;
-                if cx.shell.page == Page::Diagnostics {
+                if cx.shell.page == Page::Issues {
                     cx.status(error.clone());
                 }
             }
