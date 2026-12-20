@@ -356,8 +356,11 @@ fn failure_text(failure: ReplyFailure) -> String {
 enum SettingsRequestKind {
     Load,
     Save(Box<AppSettings>),
-    Update { sync_provider: bool },
-    Credential,
+    Update {
+        sync_provider: bool,
+    },
+    /// A credential command; Store and Clear name the key they change.
+    Credential(Option<(ProviderKeyId, bool)>),
 }
 
 /// The application service.
@@ -391,6 +394,9 @@ pub struct AppService {
     system_info_request: Option<RequestId>,
     architecture_request: Option<RequestId>,
     settings_requests: HashMap<u64, SettingsRequestKind>,
+    /// The settings document could not be parsed at start and has not been
+    /// saved since.
+    settings_unreadable: bool,
     export_requests: Vec<u64>,
     history_verification: Option<wfdiag_native_history::Verification>,
     history_latest: HashMap<HistoryRequest, RequestId>,
@@ -501,6 +507,8 @@ impl AppService {
     /// Returns [`AppStartError::Executor`] when the scan executor's runtime
     /// cannot be created. Every other worker failure is recorded in the
     /// snapshot and rejected per command instead of failing the whole start.
+    // Every runtime is started in this one place, in order.
+    #[allow(clippy::too_many_lines)]
     pub fn start(
         config: AppConfig,
         ports: AppPorts,
@@ -513,6 +521,7 @@ impl AppService {
             Arc::clone(&ports.credentials),
             Arc::clone(&ports.settings_validator),
         );
+        let settings_unreadable = Self::settings_document_unreadable(&settings_service);
         let mut snapshot = Self::initial_snapshot(&settings_service);
         let executor = Self::diagnostic_executor(config.executor_threads)?;
         let retention = RetentionPolicy::from(&snapshot.settings);
@@ -554,6 +563,7 @@ impl AppService {
             system_info_request: None,
             architecture_request: None,
             settings_requests: HashMap::new(),
+            settings_unreadable,
             export_requests: Vec::new(),
             history_verification: None,
             history_latest: HashMap::new(),
@@ -1153,6 +1163,12 @@ impl AppService {
             .enable_all()
             .build()
             .map_err(|error| AppStartError::Executor(error.to_string()))
+    }
+
+    /// Whether the settings document cannot be parsed (its first save from
+    /// Settings then replaces it).
+    fn settings_document_unreadable(settings_service: &SettingsService) -> bool {
+        settings_service.load_nonsecret_settings().is_err()
     }
 
     fn initial_snapshot(settings_service: &SettingsService) -> AppSnapshot {
@@ -2638,6 +2654,17 @@ impl AppService {
     }
 
     fn settings_update(&mut self, update: SettingsUpdate) -> DispatchOutcome {
+        // An unreadable document cannot take a field update; the person's
+        // first change in Settings saves the safe fallback with that change,
+        // which is the "until the user saves Settings" of
+        // `settings_when_unreadable`.
+        if self.settings_unreadable
+            && let SettingsUpdate::Edit { before, after } = &update
+        {
+            let mut next = self.snapshot.settings.clone();
+            next.apply_edit(before, after);
+            return self.settings_save(Box::new(next));
+        }
         self.settings_update_with_sync(update, true)
     }
 
@@ -2655,7 +2682,7 @@ impl AppService {
     fn settings_credential(&mut self, action: ProviderCredentialCommand) -> DispatchOutcome {
         match action {
             ProviderCredentialCommand::Commit(transaction) => {
-                self.send_settings(SettingsRequestKind::Credential, move |request_id| {
+                self.send_settings(SettingsRequestKind::Credential(None), move |request_id| {
                     SettingsCommand::CommitProviderCredentials {
                         request_id,
                         transaction: *transaction,
@@ -2665,13 +2692,15 @@ impl AppService {
             ProviderCredentialCommand::Store { provider, key } => {
                 match ProviderKeyId::parse(&provider) {
                     Ok(provider) => {
-                        self.send_settings(SettingsRequestKind::Credential, move |request_id| {
-                            SettingsCommand::StoreProviderKey {
+                        let stored = !key.is_empty();
+                        self.send_settings(
+                            SettingsRequestKind::Credential(Some((provider, stored))),
+                            move |request_id| SettingsCommand::StoreProviderKey {
                                 request_id,
                                 provider,
                                 key,
-                            }
-                        })
+                            },
+                        )
                     }
                     Err(error) => DispatchOutcome::Rejected(RejectReason::Invalid {
                         detail: error.to_string(),
@@ -2680,14 +2709,13 @@ impl AppService {
             }
             ProviderCredentialCommand::Clear { provider } => {
                 match ProviderKeyId::parse(&provider) {
-                    Ok(provider) => {
-                        self.send_settings(SettingsRequestKind::Credential, move |request_id| {
-                            SettingsCommand::ClearProviderKey {
-                                request_id,
-                                provider,
-                            }
-                        })
-                    }
+                    Ok(provider) => self.send_settings(
+                        SettingsRequestKind::Credential(Some((provider, false))),
+                        move |request_id| SettingsCommand::ClearProviderKey {
+                            request_id,
+                            provider,
+                        },
+                    ),
                     Err(error) => DispatchOutcome::Rejected(RejectReason::Invalid {
                         detail: error.to_string(),
                     }),
@@ -3877,7 +3905,7 @@ impl AppService {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
                     SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
                     SettingsRequestKind::Update { .. } => crate::event::SettingsFailureKind::Update,
-                    SettingsRequestKind::Credential => {
+                    SettingsRequestKind::Credential(_) => {
                         crate::event::SettingsFailureKind::Credentials
                     }
                 };
@@ -4009,6 +4037,7 @@ impl AppService {
                     .push(AppEvent::Settings(SettingsFact::Loaded { settings }));
             }
             Ok(SettingsOutcome::Saved) => {
+                self.settings_unreadable = false;
                 if let SettingsRequestKind::Save(settings) = kind {
                     self.apply_loaded_settings((*settings).clone());
                     self.queue
@@ -4026,6 +4055,11 @@ impl AppService {
                 self.setup_setting_result(request_id, None);
             }
             Ok(SettingsOutcome::Credential) => {
+                // The read model says whether a key is stored, without
+                // waiting for a reload.
+                if let SettingsRequestKind::Credential(Some((provider, stored))) = kind {
+                    self.snapshot.settings.set_key_flag(provider, stored);
+                }
                 self.queue
                     .push(AppEvent::Settings(SettingsFact::CredentialsCommitted));
             }
@@ -4036,7 +4070,7 @@ impl AppService {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
                     SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
                     SettingsRequestKind::Update { .. } => crate::event::SettingsFailureKind::Update,
-                    SettingsRequestKind::Credential => {
+                    SettingsRequestKind::Credential(_) => {
                         crate::event::SettingsFailureKind::Credentials
                     }
                 };
