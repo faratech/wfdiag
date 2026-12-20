@@ -430,17 +430,7 @@ impl AppSettings {
         ) else {
             return;
         };
-        for (key, value) in &after {
-            if before.get(key) != Some(value) {
-                stored.insert(key.clone(), value.clone());
-            }
-        }
-        // A field cleared in the dialog is left out of `after`.
-        for key in before.keys() {
-            if !after.contains_key(key) {
-                stored.remove(key);
-            }
-        }
+        merge_changed(&mut stored, &before, &after);
         let Ok(mut merged) = serde_json::from_value::<Self>(Value::Object(stored)) else {
             return;
         };
@@ -471,6 +461,38 @@ impl AppSettings {
             self.deepseek_api_key_set,
             self.custom_api_key_set,
         ]
+    }
+}
+
+/// Apply to `stored` what changed between `before` and `after`, field by
+/// field and into nested groups (display, processes), so changing one
+/// nested option never writes back an older copy of its neighbours.
+fn merge_changed(
+    stored: &mut serde_json::Map<String, serde_json::Value>,
+    before: &serde_json::Map<String, serde_json::Value>,
+    after: &serde_json::Map<String, serde_json::Value>,
+) {
+    use serde_json::Value;
+    for (key, value) in after {
+        match (before.get(key), value) {
+            (Some(old), new) if old == new => {}
+            (Some(Value::Object(old)), Value::Object(new)) => {
+                if let Some(Value::Object(into)) = stored.get_mut(key) {
+                    merge_changed(into, old, new);
+                } else {
+                    stored.insert(key.clone(), value.clone());
+                }
+            }
+            _ => {
+                stored.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    // A field cleared in the dialog is left out of `after`.
+    for key in before.keys() {
+        if !after.contains_key(key) {
+            stored.remove(key);
+        }
     }
 }
 
@@ -1429,6 +1451,18 @@ mod tests {
             ProviderKeyId::parse(ProviderKeyId::Custom.wire()).ok(),
             Some(ProviderKeyId::Custom)
         );
+        // A nested option: only the one changed is applied.
+        let mut stored = AppSettings::default();
+        stored.display.compact = true;
+        let before = AppSettings::default();
+        let mut after = before.clone();
+        after.display.exact_values = !before.display.exact_values;
+        stored.apply_edit(&before, &after);
+        assert!(
+            stored.display.compact,
+            "a neighbour changed elsewhere is kept"
+        );
+        assert_eq!(stored.display.exact_values, after.display.exact_values);
     }
 
     use std::collections::{HashMap, VecDeque};

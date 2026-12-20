@@ -76,13 +76,17 @@ impl WfdiagShell {
             self.settings.draft = submitted;
             return true;
         }
+        // The shell owns these values: they take effect now, so a second
+        // toggle before the reply builds on the first.
+        let before = std::mem::replace(&mut self.shell.settings, submitted.clone());
         let update = wfdiag_native_settings::SettingsUpdate::Edit {
-            before: Box::new(self.shell.settings.clone()),
+            before: Box::new(before.clone()),
             after: Box::new(submitted),
         };
         match self.dispatch(AppCommand::UpdateSetting(update)) {
             DispatchOutcome::Accepted { .. } => true,
             outcome => {
+                self.shell.settings = before;
                 if let Some(reason) = outcome.rejection() {
                     self.shell.status =
                         format!("Settings were not saved · {}", rejection_text(reason));
@@ -95,8 +99,9 @@ impl WfdiagShell {
     /// A newly saved document: the shell follows it, and an open dialog
     /// keeps what the person changed since it opened on top of it.
     fn adopt_saved_document(&mut self, settings: &AppSettings) {
+        // The rail's open state stays the shell's: a reply to an earlier
+        // toggle must not undo a later one.
         self.shell.settings = settings.clone();
-        self.shell.pane_open = !settings.nav_rail_collapsed;
         window::set_close_to_tray(settings.close_to_tray);
         if self.settings.open {
             let mut next = settings.clone();
@@ -257,16 +262,20 @@ impl WfdiagShell {
                 // Turning the assistant on keeps the admission check for the
                 // chosen on-device provider; a check still running does not
                 // block it.
-                if value
-                    && let crate::app::policy::OnDevicePreferenceGate::Blocked(reason) =
-                        ondevice_preference_gate(
-                            &self.settings.draft.preferred_ai_provider,
-                            self.ai.provider_status.as_ref(),
-                            self.ai.status_loading,
-                        )
-                {
-                    self.settings.save_error = Some(reason);
-                    return;
+                if value {
+                    let gate = ondevice_preference_gate(
+                        &self.settings.draft.preferred_ai_provider,
+                        self.ai.provider_status.as_ref(),
+                        self.ai.status_loading,
+                    );
+                    if let Err(reason) = gate.validate() {
+                        if matches!(gate, crate::app::policy::OnDevicePreferenceGate::Checking) {
+                            // Find out, so the next try can be decided.
+                            let _ = self.dispatch(AppCommand::RequestProviderStatus);
+                        }
+                        self.settings.save_error = Some(reason);
+                        return;
+                    }
                 }
                 self.settings.draft.ai_enabled = value;
                 if value {
@@ -448,6 +457,23 @@ impl WfdiagShell {
             return;
         }
         self.send_settings_edit();
+        if self.settings.edit_base.is_some() {
+            // It could not be sent: say so and stay, rather than drop it.
+            return;
+        }
+        if self
+            .settings
+            .provider_key_drafts
+            .values()
+            .iter()
+            .any(|value| !value.trim().is_empty())
+        {
+            self.settings.save_error = Some(
+                "You typed an API key without saving it. Press Save on its row, or clear it."
+                    .to_string(),
+            );
+            return;
+        }
         // Typed keys never outlive the dialog; a key already being stored
         // finishes on its own.
         self.settings.provider_key_drafts = Default::default();
@@ -1009,18 +1035,32 @@ impl WfdiagShell {
                     Kind::Save => {
                         self.settings.saving = false;
                         self.settings.save_epoch = None;
+                        // The repair of an unreadable document: show it again
+                        // as it is.
+                        self.settings.edits_in_flight =
+                            self.settings.edits_in_flight.saturating_sub(1);
+                        self.settings.open_base = self.shell.settings.clone();
+                        self.settings.draft = self.shell.settings.clone();
                         window::set_close_to_tray(self.shell.settings.close_to_tray);
                         self.settings.save_error = Some(error);
                         self.shell.status = "Settings were not saved".to_string();
                     }
                     Kind::Update => {
-                        self.settings.edits_in_flight =
-                            self.settings.edits_in_flight.saturating_sub(1);
+                        if self.settings.edits_in_flight == 0 {
+                            // Not one of the dialog's writes.
+                            self.shell.status = "A setting was not saved".to_string();
+                            return;
+                        }
+                        self.settings.edits_in_flight -= 1;
                         // Nothing changed on disk: show the saved document
-                        // again and count the person's changes from it.
-                        self.settings.edit_base = None;
+                        // again (keeping text still being typed) and count the
+                        // person's changes from it.
+                        let mut next = self.shell.settings.clone();
+                        if let Some(base) = &self.settings.edit_base {
+                            next.apply_edit(base, &self.settings.draft);
+                        }
                         self.settings.open_base = self.shell.settings.clone();
-                        self.settings.draft = self.shell.settings.clone();
+                        self.settings.draft = next;
                         self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
                         window::set_close_to_tray(self.shell.settings.close_to_tray);
                         if self.settings.open {

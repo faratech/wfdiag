@@ -2663,7 +2663,21 @@ impl AppService {
         {
             let mut next = self.snapshot.settings.clone();
             next.apply_edit(before, after);
-            return self.settings_save(Box::new(next));
+            let choosing = next.ai_enabled
+                && (!self.snapshot.settings.ai_enabled
+                    || self.snapshot.settings.preferred_ai_provider != next.preferred_ai_provider);
+            let outcome = self.settings_save(Box::new(next.clone()));
+            if outcome.is_accepted() {
+                // The repaired document is the base from here: later edits
+                // are field updates on top of it (the worker writes this save
+                // first), and the read model shows it at once.
+                self.settings_unreadable = false;
+                self.snapshot.settings = next.clone();
+                if choosing {
+                    let _ = self.set_provider_preference(next.preferred_ai_provider);
+                }
+            }
+            return outcome;
         }
         self.settings_update_with_sync(update, true)
     }
