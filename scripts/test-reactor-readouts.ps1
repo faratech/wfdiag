@@ -358,8 +358,6 @@ foreach ($case in $cases) {
                 Save-ReadoutFixture 'review'
                 Invoke-ReadoutButton 'Cancel'
                 Invoke-ReadoutButton $review
-                Invoke-ReadoutButton 'Continue to confirmation'
-                Save-ReadoutFixture 'confirmation'
                 # No production button has this automation name. Only use
                 # the owned validation process, and never fall back to a label
                 # from a live action review.
@@ -371,8 +369,8 @@ foreach ($case in $cases) {
                     Wait-ReadoutText '40.0 GiB more free'
                     Wait-ReadoutText ('Command completed '+[char]0x00b7+' Verified clear')
                     Wait-ReadoutText 'No warnings in completed checks'
-                    Wait-ReadoutText 'Did that help?'
-                    Invoke-ReadoutButton 'Same'
+                    Wait-ReadoutText 'Does the PC feel better?'
+                    Invoke-ReadoutButton 'Not yet'
                     Wait-ReadoutText 'You reported Same'
                     Wait-ReadoutText ('Command completed '+[char]0x00b7+' Verified clear')
                 } elseif ($case -eq 'unchanged') {

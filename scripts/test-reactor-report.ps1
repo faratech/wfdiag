@@ -81,7 +81,7 @@ try {
 
     # --- Live Quick Scan ---------------------------------------------------
     $scanButton = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Run quick scan"
+        -Name "Check my PC"
     Invoke-UiaButtonElement -Element $scanButton.element
     $scanStatus = Find-StatusText -Root $root -Deadline (Get-Date).AddSeconds($ScanWaitSeconds) `
         -AcceptedPrefix "Quick Scan complete"

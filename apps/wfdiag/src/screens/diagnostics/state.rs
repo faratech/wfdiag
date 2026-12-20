@@ -30,6 +30,8 @@ pub(crate) enum GuideTab {
     Check,
     Share,
     Details,
+    /// One problem with its ways to fix, by catalog rule id.
+    Problem(&'static str),
 }
 
 /// Everything the Diagnostics page renders.

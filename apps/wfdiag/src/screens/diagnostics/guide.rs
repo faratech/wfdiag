@@ -4,6 +4,7 @@
 
 mod area;
 mod checklist;
+mod health_home;
 mod home;
 mod landing;
 mod panels;
@@ -370,10 +371,13 @@ fn recommendation_rows(
 
 impl DiagnosticsScreen {
     pub(crate) fn guide_active(&self, env: &ShellEnv<'_>) -> bool {
+        // A fixture without an assessment keeps the raw results page (the
+        // "All checks" view); with one, fixtures show the same home as a live scan.
         !self.busy()
             && (self.results.is_empty()
                 || self.tab == Tab::Share
-                || (!env.deterministic_visual && self.tab != Tab::Details))
+                || (self.tab != Tab::Details
+                    && (!env.deterministic_visual || env.scan.overview.is_some())))
     }
 
     pub(super) fn results_header(
@@ -409,8 +413,14 @@ impl DiagnosticsScreen {
             t => t,
         };
         let mut views = Vec::new();
-        if tab != Tab::Start {
+        // The problem page has its own way back to PC health.
+        if tab != Tab::Start && !matches!(tab, Tab::Problem(_)) {
             views.push(self.section_header(env, tab, vc));
+        }
+        if tab != Tab::Start
+            && let Some(panel) = health_home::run_panel(env, vc, false)
+        {
+            views.push(panel);
         }
         if let Some(message) = self.guidance.recovery.message() {
             let mut rows = vec![text(p, message).foreground(p.warn).into()];
@@ -440,7 +450,17 @@ impl DiagnosticsScreen {
             );
         }
         match tab {
-            Tab::Start => self.landing(env, vc, quick, &mut views),
+            Tab::Start => {
+                // After a scan the plain results home replaces the summary
+                // and its "Scan details" panel; before one, the landing stays.
+                let results = !self.results.is_empty() && !self.busy();
+                if !(results && self.health_home(env, vc, quick.clone(), &mut views)) {
+                    if let Some(panel) = health_home::run_panel(env, vc, false) {
+                        views.push(panel);
+                    }
+                    self.landing(env, vc, quick, &mut views);
+                }
+            }
             Tab::Problems => {
                 views.push(heading(p, "What’s happening with your PC?"));
                 views.push(
@@ -476,6 +496,7 @@ impl DiagnosticsScreen {
             Tab::Cases => self.sessions_view(env, vc, &mut views),
             Tab::Checklist => self.checklist_view(env, vc, &mut views),
             Tab::Applications => self.application_view(env, vc, &mut views),
+            Tab::Problem(id) => self.problem_page(env, vc, id, &mut views),
             Tab::Details => unreachable!("the results pane owns this tab"),
         }
         StackPanel::new()

@@ -49,26 +49,34 @@ foreach ($size in @(
         if (-not $report.dpi) { throw "Could not verify the scan review DPI." }
         $root = Get-ReactorUiaRoot -Process $session.process
         $deadline = (Get-Date).AddSeconds(20)
-        $review = Wait-UniqueUiaButton -Root $root -Name "Review issues" -Deadline $deadline
+        # PC health opens on the ranked problems, in plain words.
+        $details = Wait-UniqueUiaButton -Root $root -Name "Details for A drive is almost full" -Deadline $deadline -AllowOffscreen
         Assert-NoWebViewModules -Process $session.process
-        $report.summary = Assert-ReviewText $root "1 critical issue"
-        $report.collection = Assert-ReviewText $root "2 of 3 collected"
-        $report.first = Assert-ReviewText $root "Start here"
-        if ($report.first -notlike "*C:*5.00% free*" -or $report.summary -notlike "*unverified checks*") {
+        $report.summary = Assert-ReviewText $root "1 thing needs your attention"
+        $report.first = Assert-ReviewText $root "The disk 'C:'"
+        if ($report.first -notlike "*C:*5.00% free*") {
             throw "The critical low-space finding was not ranked first."
         }
-        $report.buttons = @($review.record)
-        foreach ($name in @("Run additional checks", "Export this scan", "Retry diagnostic Performance Data")) {
-            $report.buttons += (Wait-UniqueUiaButton -Root $root -Name $name -Deadline $deadline).record
-        }
-        Invoke-UiaButtonElement -Element $review.element
-        $deadline = (Get-Date).AddSeconds(15)
-        $report.storage = (Wait-UniqueUiaButton -Root $root -Name "Run Open Storage settings" -Deadline $deadline).record
-        $report.groups = @(
-            foreach ($label in @("Failed or incomplete", "Outside this scan", "Requires administrator", "Connectivity tests off")) {
-                Assert-ReviewText $root $label
+        # What this scan could not check, and why, in one sentence.
+        $report.notChecked = Assert-ReviewText $root "12 checks were not run"
+        $report.reasons = Assert-ReviewText $root "3 didn't finish"
+        foreach ($reason in @("need administrator rights", "internet test, which is off in Settings")) {
+            if ($report.reasons -notlike "*$reason*") {
+                throw "The not-checked note does not say '$reason'."
             }
-        )
+        }
+        $report.buttons = @($details.record)
+        foreach ($name in @("Open Storage settings", "Share report", "Scan again")) {
+            $report.buttons += (Wait-UniqueUiaButton -Root $root -Name $name -Deadline $deadline -AllowOffscreen).record
+        }
+        # The raw view is one click away and keeps its own actions.
+        $all = Wait-UniqueUiaButton -Root $root -Name "See all checks and raw results" -Deadline $deadline -AllowOffscreen
+        Invoke-UiaButtonElement -Element $all.element
+        $deadline = (Get-Date).AddSeconds(15)
+        foreach ($name in @("Run additional checks", "Export this scan", "Retry diagnostic Performance Data")) {
+            $report.buttons += (Wait-UniqueUiaButton -Root $root -Name $name -Deadline $deadline -AllowOffscreen).record
+        }
+        $report.collection = Assert-ReviewText $root "2 of 3 collected"
     }
     finally {
         $stop = Stop-ReactorCandidate -Session $session -ExecutablePaths @($candidate) -GraceSeconds 10

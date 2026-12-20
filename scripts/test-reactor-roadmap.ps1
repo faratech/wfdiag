@@ -480,7 +480,7 @@ try {
     & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -ResizeOnly -LogicalWidth $Width -LogicalHeight $Height
     $root = Get-ReactorUiaRoot -Process $session.process
     Assert-NoWebViewModules -Process $session.process
-    $null = Find-RoadmapButton "Run quick scan"
+    $null = Find-RoadmapButton "Check my PC"
     $null = Find-RoadmapButton "Explore PC details"
     Invoke-RoadmapButton "Troubleshoot a problem"
     # Both entry points filter the local catalog. No selection is run here.
@@ -514,7 +514,7 @@ try {
     foreach ($label in $choices) {
         if ($label -eq "Check everything") {
             Invoke-RoadmapButton "PC health"
-            $null = Find-RoadmapButton "Run quick scan"
+            $null = Find-RoadmapButton "Check my PC"
             Invoke-RoadmapButton "Scan options"
             $null = Find-RoadmapButton "Run full scan"
             $null = Find-RoadmapButton "Choose checks"

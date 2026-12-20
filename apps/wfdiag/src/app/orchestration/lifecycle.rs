@@ -467,6 +467,13 @@ impl WfdiagShell {
     /// here prevents direct actions (AI, scans, tray), navigation, and command
     /// palette commands from leaving a process query alive behind another page.
     pub(crate) fn transition_to_page(&mut self, next: Page) -> bool {
+        // Findings is part of PC health: Ctrl+5, links and palette entries
+        // that name it open PC health, where every problem is listed.
+        let next = if next == Page::Issues {
+            Page::Diagnostics
+        } else {
+            next
+        };
         let Some(transition) = PageTransition::between(self.shell.page, next) else {
             return false;
         };
@@ -492,6 +499,13 @@ impl WfdiagShell {
     /// Direct workflow transitions use `transition_to_page` so they retain
     /// their existing provider/scan sequencing while sharing the exit guard.
     pub(crate) fn navigate_to_page(&mut self, page: Page, context: &ComponentContext<Self>) {
+        // Findings is part of PC health: open PC health at its problem list,
+        // also when it is already the current page.
+        let page = if page == Page::Issues {
+            Page::Diagnostics
+        } else {
+            page
+        };
         if page == Page::Diagnostics {
             self.navigator.panel = None;
             self.diagnostics.guide_item = None;
@@ -555,7 +569,11 @@ impl WfdiagShell {
                     })
                 };
             }
-            Page::Issues => {
+            // Findings is part of PC health: after a scan, refresh re-checks
+            // the problems from the latest completed scan.
+            Page::Issues | Page::Diagnostics
+                if !self.diagnostics.busy() && !self.diagnostics.results.is_empty() =>
+            {
                 self.shell.status = if self.shell.deterministic_visual {
                     "Visual fixture mode · live issue refresh disabled".to_string()
                 } else if self.diagnostics.results.is_empty() {
@@ -572,7 +590,7 @@ impl WfdiagShell {
             Page::History => {
                 self.request_history_list(context);
             }
-            Page::Diagnostics => {
+            Page::Diagnostics | Page::Issues => {
                 self.shell.status = if self.diagnostics.busy() {
                     "A diagnostic scan is already running".to_string()
                 } else {

@@ -168,6 +168,10 @@ impl DiagnosticsScreen {
         let next = self.next_action(env);
         let mode = HealthView::choose(self.busy(), !self.results.is_empty(), env.navigator.panel);
         let first = mode == HealthView::Start;
+        if first && next != HealthNext::RestartCheck {
+            self.first_run(env, vc, quick, views);
+            return;
+        }
         let mut rows = vec![];
         let icon = if env.scan.overview.is_some_and(|r| r.counts.critical > 0) {
             FaIcon::Issues

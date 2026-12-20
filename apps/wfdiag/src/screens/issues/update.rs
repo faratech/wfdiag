@@ -282,7 +282,7 @@ impl IssuesScreen {
             }
             IssuesEvent::Failed { error } => {
                 self.refreshing = false;
-                if cx.shell.page == Page::Issues {
+                if matches!(cx.shell.page, Page::Issues | Page::Diagnostics) {
                     cx.status(error.clone());
                 }
             }

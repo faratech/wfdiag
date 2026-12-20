@@ -726,7 +726,7 @@ try {
             -Deadline (Get-Date).AddSeconds($StepWaitSeconds) `
             -Name "Run Open Device Manager" -AllowOffscreen
         Invoke-UiaButtonElement -Element $deviceAction.element
-        Invoke-UiaButtonByName -Root $root -Name "Run once" `
+        Invoke-UiaButtonByName -Root $root -Name "Open Device Manager" `
             -Deadline (Get-Date).AddSeconds($StepWaitSeconds) | Out-Null
 
         $deviceWindow = Wait-NewTopLevelWindow -NamePattern "*Device Manager*" `

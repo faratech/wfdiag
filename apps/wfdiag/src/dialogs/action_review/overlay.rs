@@ -22,42 +22,59 @@ impl ActionReviewDialog {
             let presentation = action_review_presentation(proposal, env.is_admin);
             let mut review_children: Vec<View> = vec![
                 TextBlock::new()
-                    .text("Review the changes first. Approval is valid once and expires after 10 minutes.")
-                    .font_size(crate::widgets::typography::CAPTION)
-                    .foreground(env.palette.muted)
+                    .text("This is the only confirmation. Nothing has changed yet.")
+                    .font_size(crate::widgets::typography::BODY)
+                    .foreground(env.palette.secondary)
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
             ];
-            for action in &proposal.actions {
-                let mut action_rows: Vec<View> = vec![];
-                if presentation.batch {
+            for (action, line) in proposal.actions.iter().zip(&presentation.plan.lines) {
+                let mut action_rows: Vec<View> = vec![
+                    TextBlock::new()
+                        .text(line.label.clone())
+                        .font_size(crate::widgets::typography::SECTION)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                ];
+                if let Some(warning) = line.warning {
                     action_rows.push(
                         TextBlock::new()
-                            .text(action.remediation.label.clone())
-                            .font_size(crate::widgets::typography::SECTION)
-                            .font_weight(FontWeight::SEMI_BOLD)
+                            .text(warning)
+                            .font_size(crate::widgets::typography::CAPTION)
+                            .foreground(env.palette.warn)
                             .text_wrapping(TextWrapping::Wrap)
                             .into(),
                     );
                 }
-                action_rows.push(
+                if action.remediation.tier == wfdiag_native_remediation::RemediationTier::Repair {
+                    // What to do before a repair is never folded away.
+                    action_rows.push(
+                        TextBlock::new()
+                            .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
+                            .font_size(crate::widgets::typography::CAPTION)
+                            .foreground(env.palette.secondary)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                }
+                action_rows.extend(crate::widgets::receipt::preview(env, action));
+                // The exact command steps stay one click away.
+                let mut exact: Vec<View> = vec![
                     TextBlock::new()
                         .text(action.remediation.description.clone())
-                        .font_size(crate::widgets::typography::BODY)
-                        .foreground(env.palette.text)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .is_text_selection_enabled(true)
-                        .into(),
-                );
-                action_rows.push(
-                    TextBlock::new()
-                        .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
                         .font_size(crate::widgets::typography::CAPTION)
                         .foreground(env.palette.secondary)
                         .text_wrapping(TextWrapping::Wrap)
+                        .is_text_selection_enabled(true)
                         .into(),
-                );
-                action_rows.extend(crate::widgets::receipt::preview(env, action));
+                    TextBlock::new()
+                        .text(wfdiag_native_issues::guidance::risk(&action.remediation.id))
+                        .font_size(crate::widgets::typography::CAPTION)
+                        .foreground(env.palette.muted)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                ];
                 if !action.steps.is_empty()
                     && action.steps.as_slice()
                         != std::slice::from_ref(&action.remediation.description)
@@ -68,10 +85,9 @@ impl ActionReviewDialog {
                         .map(|step| format!("• {step}"))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    action_rows.push(
+                    exact.push(
                         TextBlock::new()
                             .text(steps_text)
-                            .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
                             .font_family(crate::widgets::typography::MONOSPACE_FONT)
                             .font_size(crate::widgets::typography::CAPTION)
                             .is_text_selection_enabled(true)
@@ -79,6 +95,15 @@ impl ActionReviewDialog {
                             .into(),
                     );
                 }
+                action_rows.push(
+                    Expander::new()
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                        .automation_name(format!("Exact steps for {}", line.label))
+                        .header("Exact steps")
+                        .content(StackPanel::new().spacing(4.0).children(exact))
+                        .into(),
+                );
                 review_children.push(
                     Border::new()
                         .background(env.palette.card_strong)
@@ -86,7 +111,7 @@ impl ActionReviewDialog {
                         .border_thickness(1.0)
                         .corner_radius(crate::widgets::typography::CARD_RADIUS)
                         .padding(Thickness::new(14.0, 12.0, 14.0, 12.0))
-                        .content(StackPanel::new().spacing(3.0).children(action_rows))
+                        .content(StackPanel::new().spacing(4.0).children(action_rows))
                         .into(),
                 );
             }
@@ -95,41 +120,37 @@ impl ActionReviewDialog {
                     env.palette,
                     crate::widgets::feedback::Severity::Warning,
                     "Administrator rights required",
-                    "Restart the app as administrator first to run this action.",
-                ));
-            } else if proposal
-                .actions
-                .iter()
-                .any(|action| action.remediation.admin_required)
-            {
-                review_children.push(crate::widgets::feedback::callout(
-                    env.palette,
-                    crate::widgets::feedback::Severity::Info,
-                    "Elevated action",
-                    "Runs with administrator rights.",
+                    "WFDiag reopens with administrator rights, then you can run this fix.",
                 ));
             }
             if presentation.schedules_restart {
-                review_children.push(
-                    crate::widgets::feedback::callout(env.palette, crate::widgets::feedback::Severity::Warning, "Restart scheduled", "Save your work first. Windows will restart 60 seconds after approval; run shutdown /a to cancel."),
-                );
-            } else if presentation.requires_restart {
                 review_children.push(crate::widgets::feedback::callout(
                     env.palette,
-                    crate::widgets::feedback::Severity::Info,
-                    "Restart required",
-                    "A restart is required for this change to take effect.",
+                    crate::widgets::feedback::Severity::Warning,
+                    "Windows restarts in 60 seconds",
+                    "Save your work first.",
                 ));
             }
-            if presentation.long_running {
-                review_children.push(
-                    crate::widgets::feedback::callout(env.palette, crate::widgets::feedback::Severity::Info, "Long-running action", if presentation.can_stop {
-                            "This can take 10–30 minutes. Keep the app open until it finishes. You can stop it safely."
-                        } else {
-                            "This can take 10–30 minutes. Keep the app open until it finishes. It cannot be stopped safely once it starts."
-                        }),
-                );
-            }
+            review_children.push(
+                TextBlock::new()
+                    .text(presentation.plan.facts.join(" · "))
+                    .font_size(crate::widgets::typography::CAPTION)
+                    .foreground(env.palette.muted)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+            // Validation builds record a simulated repair instead of running it.
+            #[cfg(feature = "validation")]
+            let primary_label = if env.simulated_storage
+                && presentation.plan.confirm_repair
+                && !presentation.admin_blocked
+            {
+                "Record simulated action".to_string()
+            } else {
+                presentation.primary_label.clone()
+            };
+            #[cfg(not(feature = "validation"))]
+            let primary_label = presentation.primary_label.clone();
             let proposal_id = proposal.proposal_id.clone();
             let on_closed = vc.callback(move |result| {
                 Message::ActionReview(ActionReviewMsg::ReviewClosed {
@@ -164,8 +185,8 @@ impl ActionReviewDialog {
                                 .content("Cancel"),
                             popup_button(env.palette, true)
                                 .on_click(confirm)
-                                .automation_name(presentation.primary_label.clone())
-                                .content(presentation.primary_label),
+                                .automation_name(primary_label.clone())
+                                .content(primary_label),
                         )),))
                     .into(),
             );

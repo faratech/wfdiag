@@ -32,7 +32,7 @@ impl Severity {
     }
 
     /// Segoe Fluent Icons glyph for the severity.
-    const fn glyph(self) -> &'static str {
+    pub(crate) const fn glyph(self) -> &'static str {
         match self {
             Self::Info => "\u{E946}",
             Self::Success => "\u{E73E}",
