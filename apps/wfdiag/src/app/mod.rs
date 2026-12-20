@@ -948,8 +948,17 @@ impl Component for WfdiagShell {
         self.navigator
             .restore_focus(context, &self.palette.button_reference);
         let assistant_panel: View = if self.shell.assistant_open {
+            // Filling the content area, the panel gets the window less the
+            // rail and its own 8 px margin.
             let panel_width = if assistant_takes_over {
-                env.page_width
+                (self.shell.window_size.width
+                    - if pane_expanded {
+                        crate::app::consts::NAV_RAIL_EXPANDED_WIDTH
+                    } else {
+                        crate::app::consts::NAV_RAIL_COLLAPSED_WIDTH
+                    }
+                    - 8.)
+                    .max(0.)
             } else {
                 assistant_width
             };
