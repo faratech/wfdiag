@@ -107,7 +107,12 @@ impl SettingsDialog {
                 8.,
                 HorizontalAlignment::Left,
             );
-            settings_dialog(
+            // Focus leaving a typed field writes what was typed.
+            let commit_text = vc.message(Message::Settings(SettingsMsg::Dialog {
+                epoch,
+                action: SettingsDialogAction::CommitText,
+            }));
+            let body = settings_dialog(
                 env.text_scale,
                 help,
                 env.palette,
@@ -306,7 +311,11 @@ impl SettingsDialog {
                 vc.callback(|value| Message::Settings(SettingsMsg::ToggleQuickScanTask(value))),
                 crate::dialogs::settings::view::graph_preview(env, &self.draft, section),
                 vc.callback(move |action| Message::Settings(SettingsMsg::Dialog { epoch, action })),
-            )
+            );
+            Border::new()
+                .on_lost_focus(move |_| commit_text.call(()))
+                .content(body)
+                .into()
         } else {
             crate::widgets::chrome::empty_view()
         };

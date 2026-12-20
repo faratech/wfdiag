@@ -68,24 +68,20 @@ impl WfdiagShell {
     }
 
     /// Persist a settings change the shell made outside the dialog (the nav
-    /// rail and the theme toggle).
+    /// rail and the theme toggle) as a field-wise update, so it never writes
+    /// back an older copy of anything else.
     pub(crate) fn persist_shell_settings(&mut self, submitted: AppSettings) -> bool {
         if self.shell.deterministic_visual {
             self.shell.settings = submitted.clone();
             self.settings.draft = submitted;
             return true;
         }
-        if self.settings.loading || self.settings.saving || self.settings.save_epoch.is_some() {
-            self.shell.status = "Settings are already being saved…".to_string();
-            return false;
-        }
-        match self.dispatch(AppCommand::SaveSettings(Box::new(submitted.clone()))) {
-            DispatchOutcome::Accepted { .. } => {
-                self.settings.save_epoch = Some(self.settings.epoch);
-                self.settings.saving = true;
-                self.settings.save_error = None;
-                true
-            }
+        let update = wfdiag_native_settings::SettingsUpdate::Edit {
+            before: Box::new(self.shell.settings.clone()),
+            after: Box::new(submitted),
+        };
+        match self.dispatch(AppCommand::UpdateSetting(update)) {
+            DispatchOutcome::Accepted { .. } => true,
             outcome => {
                 if let Some(reason) = outcome.rejection() {
                     self.shell.status =
@@ -93,6 +89,23 @@ impl WfdiagShell {
                 }
                 false
             }
+        }
+    }
+
+    /// A newly saved document: the shell follows it, and an open dialog
+    /// keeps what the person changed since it opened on top of it.
+    fn adopt_saved_document(&mut self, settings: &AppSettings) {
+        self.shell.settings = settings.clone();
+        self.shell.pane_open = !settings.nav_rail_collapsed;
+        window::set_close_to_tray(settings.close_to_tray);
+        if self.settings.open {
+            let mut next = settings.clone();
+            next.apply_edit(&self.settings.open_base, &self.settings.draft);
+            self.settings.draft = next;
+        } else {
+            self.settings.draft = settings.clone();
+            self.settings.provider_setup_index = configured_provider_setup_index(settings);
+            self.shell.theme = window_theme_from_setting(&settings.theme);
         }
     }
 
@@ -121,6 +134,7 @@ impl WfdiagShell {
             .unwrap_or_else(|| configured_provider_setup_index(&self.shell.settings));
         self.settings.provider_key_drafts = Default::default();
         self.settings.edit_base = None;
+        self.settings.open_base = self.shell.settings.clone();
         self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
         self.settings.save_error = None;
         self.settings.subscription_install_error = None;
@@ -197,6 +211,8 @@ impl WfdiagShell {
             SettingsDialogAction::Cancel | SettingsDialogAction::Save => {
                 self.close_settings(epoch);
             }
+            // A typed field lost focus: write what was typed.
+            SettingsDialogAction::CommitText => self.send_settings_edit(),
             _ if self.settings.loading || self.settings.saving => {}
             SettingsDialogAction::ReviewWindowsAi(engine) => {
                 self.windows_ai_action(AppCommand::ReviewOnDeviceSetup(engine))
@@ -238,6 +254,20 @@ impl WfdiagShell {
                 .to_string();
             }
             SettingsDialogAction::AiEnabledChanged(value) => {
+                // Turning the assistant on keeps the admission check for the
+                // chosen on-device provider; a check still running does not
+                // block it.
+                if value
+                    && let crate::app::policy::OnDevicePreferenceGate::Blocked(reason) =
+                        ondevice_preference_gate(
+                            &self.settings.draft.preferred_ai_provider,
+                            self.ai.provider_status.as_ref(),
+                            self.ai.status_loading,
+                        )
+                {
+                    self.settings.save_error = Some(reason);
+                    return;
+                }
                 self.settings.draft.ai_enabled = value;
                 if value {
                     self.discover_settings_providers();
@@ -463,7 +493,7 @@ impl WfdiagShell {
             return;
         }
         let update = wfdiag_native_settings::SettingsUpdate::Edit {
-            before: Box::new(before),
+            before: Box::new(before.clone()),
             after: Box::new(self.settings.draft.clone()),
         };
         match self.dispatch(AppCommand::UpdateSetting(update)) {
@@ -472,8 +502,11 @@ impl WfdiagShell {
                 self.settings.save_error = None;
             }
             outcome => {
+                // Not sent: keep it for the next change or Done to retry.
+                self.settings.edit_base = Some(before);
                 if let Some(reason) = outcome.rejection() {
                     self.settings.save_error = Some(rejection_text(reason));
+                    self.shell.status = "That change was not saved yet".to_string();
                 }
             }
         }
@@ -948,50 +981,17 @@ impl WfdiagShell {
                 self.adopt_persisted_settings(&settings, true);
             }
             SettingsEvent::Saved { settings } => {
+                // Only the repair of an unreadable document still saves the
+                // whole document.
                 self.settings.saving = false;
-                let closes_dialog = self
-                    .settings
-                    .save_epoch
-                    .take()
-                    .is_some_and(|epoch| self.settings_dialog_is_current(epoch));
-                self.adopt_persisted_settings(&settings, closes_dialog || !self.settings.open);
+                self.settings.save_epoch = None;
+                self.settings.edits_in_flight = self.settings.edits_in_flight.saturating_sub(1);
                 self.settings.save_error = None;
-                if closes_dialog {
-                    self.settings.open = false;
-                    self.cancel_provider_model_request();
-                    self.cancel_subscription_auth();
-                }
-                // Push the persisted preference to the provider runtime; the
-                // engine answers that command with a fresh status probe, so a
-                // separate `RequestProviderStatus` here would only race it.
-                if settings.ai_enabled {
-                    let _ = self.dispatch(AppCommand::SetProviderPreference {
-                        preference: settings.preferred_ai_provider.clone(),
-                    });
-                }
-                if closes_dialog {
-                    self.shell.status = "Settings saved".to_string();
-                    self.show_notice(NoticeRequest::new(
-                        NoticeKind::Success,
-                        "Settings saved",
-                        "Your preferences were stored",
-                    ));
-                }
+                self.adopt_saved_document(&settings);
             }
             SettingsEvent::Updated { settings } => {
                 self.settings.edits_in_flight = self.settings.edits_in_flight.saturating_sub(1);
-                self.shell.settings = (*settings).clone();
-                window::set_close_to_tray(settings.close_to_tray);
-                // The draft follows the saved document once nothing of the
-                // dialog's is unsent or in flight.
-                if self.settings.edit_base.is_none() && self.settings.edits_in_flight == 0 {
-                    self.settings.draft = (*settings).clone();
-                    if !self.settings.open {
-                        self.settings.provider_setup_index =
-                            configured_provider_setup_index(&settings);
-                        self.shell.theme = window_theme_from_setting(&settings.theme);
-                    }
-                }
+                self.adopt_saved_document(&settings);
             }
             SettingsEvent::CredentialsCommitted => {
                 if let Some((provider, stored)) = self.settings.key_in_flight.take() {
@@ -1017,12 +1017,11 @@ impl WfdiagShell {
                         self.settings.edits_in_flight =
                             self.settings.edits_in_flight.saturating_sub(1);
                         // Nothing changed on disk: show the saved document
-                        // again, keeping only text still being typed.
-                        if self.settings.edit_base.is_none() && self.settings.edits_in_flight == 0 {
-                            self.settings.draft = self.shell.settings.clone();
-                            self.shell.theme =
-                                window_theme_from_setting(&self.shell.settings.theme);
-                        }
+                        // again and count the person's changes from it.
+                        self.settings.edit_base = None;
+                        self.settings.open_base = self.shell.settings.clone();
+                        self.settings.draft = self.shell.settings.clone();
+                        self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
                         window::set_close_to_tray(self.shell.settings.close_to_tray);
                         if self.settings.open {
                             self.settings.save_error = Some(error);

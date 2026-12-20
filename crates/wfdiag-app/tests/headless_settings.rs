@@ -86,6 +86,41 @@ fn a_typed_update_is_applied_persisted_and_reflected_in_the_snapshot() {
 }
 
 #[test]
+fn a_settings_edit_changes_only_its_fields() {
+    let mut harness = boot("settings_edit");
+    let before = harness.service.snapshot().settings.clone();
+    // Another part of the app changes a setting first.
+    harness.service.dispatch(AppCommand::UpdateSetting(
+        SettingsUpdate::MaxConcurrentTasks(2),
+    ));
+    harness.pump_for("the first update", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Updated { .. }))
+    });
+    // The dialog, opened before that, changes notifications only.
+    let mut after = before.clone();
+    after.show_notifications = !before.show_notifications;
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::UpdateSetting(SettingsUpdate::Edit {
+                before: Box::new(before.clone()),
+                after: Box::new(after),
+            }))
+            .is_accepted()
+    );
+    harness.pump_for("the edit", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Updated { .. }))
+    });
+    let settings = &harness.service.snapshot().settings;
+    assert_eq!(settings.show_notifications, !before.show_notifications);
+    assert_eq!(
+        settings.max_concurrent_tasks, 2,
+        "the earlier update is kept"
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn provider_credentials_are_stored_and_cleared_through_the_worker() {
     let mut harness = boot("settings_credentials");
     assert!(
@@ -106,6 +141,8 @@ fn provider_credentials_are_stored_and_cleared_through_the_worker() {
         )
     });
     assert!(harness.mocks.credentials.is_set(ProviderKeyId::OpenAI));
+    // The read model knows at once, before any reload.
+    assert!(harness.service.snapshot().settings.open_ai_api_key_set);
 
     // A load reports availability without ever exposing the secret.
     harness.service.dispatch(AppCommand::LoadSettings);
