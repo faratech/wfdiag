@@ -1053,8 +1053,15 @@ impl WfdiagShell {
                             // facade still holds that document, so the
                             // shell goes back to it instead of showing a
                             // change that will vanish at the next start.
-                            let saved =
-                                self.app.as_ref().map(|app| app.snapshot().settings.clone());
+                            // (The facade's snapshot already holds every reply
+                            // the shell has handled, so it cannot undo a save
+                            // that succeeded. An open dialog keeps its own
+                            // preview, so it is left as it is.)
+                            let saved = self
+                                .app
+                                .as_ref()
+                                .filter(|_| !self.settings.open)
+                                .map(|app| app.snapshot().settings.clone());
                             if let Some(saved) = saved {
                                 self.adopt_persisted_settings(&saved, false);
                                 self.shell.theme = window_theme_from_setting(&saved.theme);

@@ -1599,19 +1599,27 @@ impl ScanStorage {
     /// User labels are stored independently by `update_label`.
     pub fn update_tags(&self, scan_id: &str, tags: Vec<String>) -> Result<(), String> {
         let mut scan = self.load_scan(scan_id)?;
-        let kept: Vec<String> = scan
+        let is_kind = |tag: &str| {
+            SCAN_KIND_TAGS
+                .iter()
+                .any(|kind| kind.eq_ignore_ascii_case(tag.trim()))
+        };
+        let mut merged: Vec<String> = scan
             .tags
             .iter()
-            .filter(|tag| SCAN_KIND_TAGS.contains(&tag.as_str()))
+            .filter(|tag| is_kind(tag))
             .cloned()
             .collect();
-        scan.tags = kept
-            .into_iter()
-            .chain(
-                tags.into_iter()
-                    .filter(|tag| !SCAN_KIND_TAGS.contains(&tag.trim())),
-            )
-            .collect();
+        for tag in tags {
+            let tag = tag.trim().to_string();
+            if !tag.is_empty()
+                && !is_kind(&tag)
+                && !merged.iter().any(|have| have.eq_ignore_ascii_case(&tag))
+            {
+                merged.push(tag);
+            }
+        }
+        scan.tags = merged;
         self.encrypted_storage
             .store(&scan.id, &scan)
             .map_err(|e| DiagError::storage("update_tags", e.to_string()))?;
@@ -2452,8 +2460,11 @@ mod tests {
                 "quick",
                 vec![
                     " Full Scan ".into(),
+                    "full scan".into(),
                     "WindowsForum checklist".into(),
                     "mine".into(),
+                    "Mine".into(),
+                    "  ".into(),
                 ],
             )
             .unwrap();

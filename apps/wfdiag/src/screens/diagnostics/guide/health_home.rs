@@ -798,11 +798,16 @@ fn problem_view(
             })
             .is_enabled(!fixes_blocked(env))
             .on_click(vc.message(Message::Issues(IssuesMsg::RunRemediation(request))))
-            .content(fix.label.clone());
+            .content(fix.label.clone())
+            .tooltip(if fixes_blocked(env) {
+                "Available when the current scan or fix has finished"
+            } else {
+                ""
+            });
         body.push(flow_rows(
             vec![
                 (
-                    button.into(),
+                    button,
                     crate::widgets::chrome::estimated_label_width(&fix.label, 14., 40.),
                 ),
                 (status_pill(fix.safety.label(), fg, bg), 120.),
