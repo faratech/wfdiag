@@ -1173,8 +1173,9 @@ impl Desk {
 }
 
 impl Desk {
-    /// "Using the most right now": the five busiest apps, with processes
-    /// grouped the way a person recognises them. Rows below stay per process.
+    /// "Using the most right now": the five busiest processes, one row each.
+    /// Names are not pooled: a row carries an image name, not a verified
+    /// location.
     fn top_apps(&self, env: &ShellEnv<'_>) -> Option<View> {
         use wfdiag_app::domain::app_groups::busiest;
         use wfdiag_native_issues::guidance::readings::bytes_text;
@@ -1185,7 +1186,7 @@ impl Desk {
         }
         let rows: Vec<View> = busy
             .iter()
-            .map(|group| {
+            .map(|busy| {
                 Grid::new()
                     .columns([
                         GridLength::Star(1.),
@@ -1195,15 +1196,14 @@ impl Desk {
                     .margin(Thickness::xy(0., 4.))
                     .children((
                         TextBlock::new()
-                            .text(group.name.as_ref())
+                            .text(busy.name.as_ref())
                             .font_size(crate::widgets::typography::BODY)
                             .foreground(p.text)
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         TextBlock::new()
                             .grid_column(1)
                             .text(
-                                group
-                                    .cpu
+                                busy.cpu
                                     .map_or_else(|| "—".to_owned(), |c| format!("{c:.1}%")),
                             )
                             .font_family(crate::widgets::typography::MONOSPACE_FONT)
@@ -1211,7 +1211,7 @@ impl Desk {
                             .horizontal_alignment(HorizontalAlignment::Right),
                         TextBlock::new()
                             .grid_column(2)
-                            .text(bytes_text(group.memory))
+                            .text(bytes_text(busy.memory))
                             .font_family(crate::widgets::typography::MONOSPACE_FONT)
                             .foreground(p.secondary)
                             .horizontal_alignment(HorizontalAlignment::Right),
