@@ -15,7 +15,6 @@ use wfdiag_app::domain::fix_outcome::fix_outcome;
 use wfdiag_app::domain::health_view::{
     ChipKind, GoodArea, HealthView as Health, NotChecked, Tone as HealthTone, health_view,
 };
-use wfdiag_app::domain::navigation::Panel;
 use wfdiag_app::domain::problem_card::{ProblemCard, fix_label};
 use wfdiag_app::domain::vocabulary::FixSafety;
 use wfdiag_native_issues::IssueSeverity;
@@ -326,7 +325,7 @@ impl DiagnosticsScreen {
         self.next_scan_choice(env, vc, &mut details);
         home.push(
             env.navigator
-                .disclosure(Panel::Scan, "Scan details", vc)
+                .scan_details(vc)
                 .content(StackPanel::new().spacing(12.).children(details))
                 .into(),
         );

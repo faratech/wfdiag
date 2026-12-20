@@ -285,7 +285,7 @@ impl PerformanceTab {
         match self {
             Self::Overview => "Overview",
             Self::Apps => "All apps and processes",
-            Self::Network => "Network",
+            Self::Network => "Network connections",
         }
     }
 

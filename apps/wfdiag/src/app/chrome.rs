@@ -183,14 +183,14 @@ impl WfdiagShell {
             .then_some(self.issues.cached_nav_badge_count)
             .flatten()
             .map(|count| count.to_string());
-        let current = self.shell.page.section();
         // Which rail entry is open now: PC health's own tools first, then
         // the Performance tab, then the page.
         let here = {
             use crate::screens::diagnostics::state::GuideTab as Tab;
             use wfdiag_app::domain::navigation::{PerformanceTab, RailEntry as R};
             match self.shell.page {
-                Page::Diagnostics | Page::Issues => match self.diagnostics.tab {
+                Page::Issues => R::Health,
+                Page::Diagnostics => match self.diagnostics.tab {
                     Tab::Problems => R::Troubleshoot,
                     Tab::Applications => R::AppCrashes,
                     Tab::Maintenance => R::Maintenance,
@@ -208,7 +208,6 @@ impl WfdiagShell {
                 Page::History | Page::Ai => R::History,
             }
         };
-        let availability = self.tool_availability();
         let mut primary_nav = Vec::new();
         let mut group = None;
         for entry in wfdiag_app::domain::navigation::RailEntry::ALL {
@@ -244,9 +243,9 @@ impl WfdiagShell {
                 R::Network => FaIcon::Globe,
                 R::History => FaIcon::History,
             };
-            let enabled = entry
-                .tool()
-                .is_none_or(|target| target.unavailable(availability).is_none());
+            // Always clickable: opening an unavailable tool says why in the
+            // status line instead of greying the entry out silently.
+            let enabled = true;
             let selected = here == entry && self.shell.page != Page::Ai;
             primary_nav.push(KeyedView::new(
                 entry.label(),
@@ -262,7 +261,7 @@ impl WfdiagShell {
                     entry.page().map(|page| format!("Ctrl+{}", page.shortcut())),
                     vc.message(Message::Shell(ShellMsg::Rail(entry))),
                     enabled,
-                    (selected && entry.page() == Some(current)).then_some(&self.navigator.rail),
+                    selected.then_some(&self.navigator.rail),
                 ),
             ));
         }

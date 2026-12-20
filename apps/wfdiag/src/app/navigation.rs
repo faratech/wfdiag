@@ -116,8 +116,24 @@ impl Navigator {
         label: &'static str,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> Disclosure {
+        self.disclosure_opened(panel, label, false, vc)
+    }
+
+    /// PC health's "Scan details": open unless the person closed it, so the
+    /// scan's facts are not a drill-down.
+    pub(crate) fn scan_details(&self, vc: &mut ViewContext<WfdiagShell>) -> Disclosure {
+        self.disclosure_opened(Panel::Scan, "Scan details", !self.scan_closed, vc)
+    }
+
+    fn disclosure_opened(
+        &self,
+        panel: Panel,
+        label: &'static str,
+        by_default: bool,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> Disclosure {
         let active = self.panel == Some(panel);
-        let open = active || (panel == Panel::Scan && !self.scan_closed);
+        let open = active || by_default;
         let mut host = Border::new();
         if active {
             host = host
