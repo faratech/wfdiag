@@ -1245,6 +1245,67 @@ fn benign_service_state_output(output: &str) -> bool {
     BENIGN_MARKERS.iter().any(|marker| text.contains(marker))
 }
 
+/// Empty the Windows Update download cache. The cache is in use while the
+/// service runs, so clearing it after a failed stop would leave a half-reset:
+/// when the service did not stop, it is left alone and reported as such.
+fn clear_update_cache(
+    dir: &std::path::Path,
+    service_stopped: bool,
+) -> (RemediationStepResult, Option<String>) {
+    let action = "Clear Windows Update download cache".to_string();
+    if !service_stopped {
+        let step = RemediationStepResult {
+            action,
+            status: RemediationStepStatus::Failed,
+            detail: Some("Not cleared: the Windows Update service did not stop".to_string()),
+        };
+        return (step, None);
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            let step = RemediationStepResult {
+                action,
+                status: RemediationStepStatus::Failed,
+                detail: Some(error.to_string()),
+            };
+            return (step, None);
+        }
+    };
+    let mut removed = 0;
+    let mut failed = 0;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            failed += 1;
+            continue;
+        };
+        let path = entry.path();
+        let ok = if path.is_dir() {
+            std::fs::remove_dir_all(&path).is_ok()
+        } else {
+            std::fs::remove_file(&path).is_ok()
+        };
+        if ok {
+            removed += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    let step = RemediationStepResult {
+        action,
+        status: if failed == 0 {
+            RemediationStepStatus::Succeeded
+        } else {
+            RemediationStepStatus::Failed
+        },
+        detail: (failed > 0).then(|| format!("{failed} cache item(s) could not be removed")),
+    };
+    (
+        step,
+        Some(format!("Cleared {removed} item(s) from the update cache")),
+    )
+}
+
 /// `%SystemRoot%\SoftwareDistribution\Download`, with the Windows folder from
 /// the OS (it need not be `C:\Windows`).
 fn update_download_cache() -> std::path::PathBuf {
@@ -1252,6 +1313,10 @@ fn update_download_cache() -> std::path::PathBuf {
     let root = wfdiag_native_core::security::windows_root();
     #[cfg(not(windows))]
     let root = std::path::PathBuf::from("/windows");
+    update_download_cache_under(&root)
+}
+
+fn update_download_cache_under(root: &std::path::Path) -> std::path::PathBuf {
     root.join("SoftwareDistribution").join("Download")
 }
 
@@ -1343,11 +1408,16 @@ fn reset_windows_update(_cancel: &CancellationToken) -> anyhow::Result<FixResult
             });
             true
         }
-        Ok((false, _)) => {
+        Ok((false, output)) => {
+            let output = output.trim().chars().take(300).collect::<String>();
             steps.push(RemediationStepResult {
                 action: "Stop Windows Update service".to_string(),
                 status: RemediationStepStatus::Failed,
-                detail: Some("Service-control command returned a failure status".to_string()),
+                detail: Some(if output.is_empty() {
+                    "Service-control command returned a failure status".to_string()
+                } else {
+                    format!("Service-control command returned a failure status: {output}")
+                }),
             });
             false
         }
@@ -1361,59 +1431,9 @@ fn reset_windows_update(_cancel: &CancellationToken) -> anyhow::Result<FixResult
         }
     };
 
-    // The cache is in use while the service runs: clearing it then would
-    // leave a half-reset behind, so a service that did not stop leaves it be.
-    let download_dir = update_download_cache();
-    let cache = if stopped {
-        std::fs::read_dir(&download_dir)
-    } else {
-        steps.push(RemediationStepResult {
-            action: "Clear Windows Update download cache".to_string(),
-            status: RemediationStepStatus::Failed,
-            detail: Some("Not cleared: the Windows Update service did not stop".to_string()),
-        });
-        Err(std::io::Error::other("skipped"))
-    };
-    match cache {
-        Ok(entries) => {
-            let mut removed = 0;
-            let mut failed = 0;
-            for entry in entries {
-                let Ok(entry) = entry else {
-                    failed += 1;
-                    continue;
-                };
-                let path = entry.path();
-                let ok = if path.is_dir() {
-                    std::fs::remove_dir_all(&path).is_ok()
-                } else {
-                    std::fs::remove_file(&path).is_ok()
-                };
-                if ok {
-                    removed += 1;
-                } else {
-                    failed += 1;
-                }
-            }
-            actions_taken.push(format!("Cleared {removed} item(s) from the update cache"));
-            steps.push(RemediationStepResult {
-                action: "Clear Windows Update download cache".to_string(),
-                status: if failed == 0 {
-                    RemediationStepStatus::Succeeded
-                } else {
-                    RemediationStepStatus::Failed
-                },
-                detail: (failed > 0)
-                    .then(|| format!("{failed} cache item(s) could not be removed")),
-            });
-        }
-        Err(_) if !stopped => {}
-        Err(error) => steps.push(RemediationStepResult {
-            action: "Clear Windows Update download cache".to_string(),
-            status: RemediationStepStatus::Failed,
-            detail: Some(error.to_string()),
-        }),
-    }
+    let (cache_step, cache_action) = clear_update_cache(&update_download_cache(), stopped);
+    steps.push(cache_step);
+    actions_taken.extend(cache_action);
 
     // Finally-style restoration: starting the service is attempted regardless
     // of stop/cache failures so a partial reset cannot leave it disabled.
@@ -1550,11 +1570,37 @@ mod tests {
 
     #[test]
     fn the_update_cache_is_under_the_windows_folder() {
-        let cache = update_download_cache();
-        assert!(
-            cache.ends_with("SoftwareDistribution/Download"),
-            "{cache:?}"
+        let root = std::path::Path::new("/some/windows");
+        assert_eq!(
+            update_download_cache_under(root),
+            root.join("SoftwareDistribution").join("Download")
         );
+    }
+
+    #[test]
+    fn the_update_cache_is_left_alone_when_the_service_did_not_stop() {
+        let base = scratch("update-cache");
+        let cache = base.join("Download");
+        std::fs::create_dir_all(cache.join("pending")).unwrap();
+        std::fs::write(cache.join("pending").join("a.cab"), b"x").unwrap();
+
+        let (step, action) = clear_update_cache(&cache, false);
+        assert_eq!(step.status, RemediationStepStatus::Failed);
+        assert!(step.detail.unwrap().contains("did not stop"));
+        assert!(action.is_none());
+        assert!(
+            cache.join("pending").join("a.cab").exists(),
+            "nothing was deleted"
+        );
+
+        let (step, action) = clear_update_cache(&cache, true);
+        assert_eq!(step.status, RemediationStepStatus::Succeeded);
+        assert_eq!(
+            action.as_deref(),
+            Some("Cleared 1 item(s) from the update cache")
+        );
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
