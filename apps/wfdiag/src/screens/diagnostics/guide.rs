@@ -1505,7 +1505,7 @@ impl DiagnosticsScreen {
         if env.settings.retain_history {
             let mark =
                 |id| Message::History(crate::screens::history::state::HistoryMsg::SetKnownGood(id));
-            let mut items=vec![pair(p,"Known-good scan",self.guidance.known_good.as_ref().map_or_else(
+            let mut items=vec![pair(p,"My normal",self.guidance.known_good.as_ref().map_or_else(
                 ||"Choose a time when this PC worked well. New comparisons will use the original readings while the scan is retained.".to_string(),
                 |case| case.caption()))];
             if let Some(error) = &self.guidance.reference_error {
@@ -1523,16 +1523,12 @@ impl DiagnosticsScreen {
                 {
                     items.push(button(
                         p,
-                        "Use original scan as known good",
+                        "Use as my normal",
                         vc.message(mark(Some(case.session_id.clone()))),
                     ));
                 }
                 if self.guidance.known_good.is_some() || self.guidance.reference_error.is_some() {
-                    items.push(button(
-                        p,
-                        "Clear known-good reference",
-                        vc.message(mark(None)),
-                    ));
+                    items.push(button(p, "Stop using as my normal", vc.message(mark(None))));
                 }
                 items.push(button(p, "Choose in History", navigate(vc, Page::History)));
             }

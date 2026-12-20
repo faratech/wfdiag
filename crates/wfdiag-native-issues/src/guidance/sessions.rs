@@ -947,6 +947,57 @@ pub fn comparison(previous: &Case, current: &Case) -> Vec<Change> {
         .collect()
 }
 
+/// How problems changed between two saved scans, in the words History uses:
+/// new, got worse, fixed. Decided with the same policy as [`comparison`]:
+/// only checks both scans could judge, on the same hardware, count, and an
+/// omitted or failed source on either side is never an improvement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueChanges {
+    /// Rule ids that were fine before and are detected now.
+    pub new: Vec<String>,
+    /// Rule ids detected both times, now at a higher severity.
+    pub worse: Vec<String>,
+    /// Rule ids detected both times, now at a lower severity.
+    pub better: Vec<String>,
+    /// Rule ids that were detected before and are fine now.
+    pub fixed: Vec<String>,
+    /// Checks both scans judged the same way.
+    pub unchanged: usize,
+    /// Whether the scans share enough evidence to compare at all. When false,
+    /// every list is empty and History says the scans can't be compared.
+    pub comparable: bool,
+}
+
+/// Problem-level changes from `previous` to `current`.
+#[must_use]
+pub fn issue_changes(previous: &Case, current: &Case) -> IssueChanges {
+    let mut out = IssueChanges::default();
+    if current.shared_readings(previous) == 0 {
+        return out;
+    }
+    out.comparable = true;
+    for (old, new) in current.shared_rules(previous) {
+        match (old.status, new.status) {
+            (IssueStatus::Ok, IssueStatus::Detected) => out.new.push(new.id.clone()),
+            (IssueStatus::Detected, IssueStatus::Ok) => out.fixed.push(new.id.clone()),
+            (IssueStatus::Detected, IssueStatus::Detected)
+                if crate::next_steps::severity_rank(new.severity)
+                    < crate::next_steps::severity_rank(old.severity) =>
+            {
+                out.worse.push(new.id.clone());
+            }
+            (IssueStatus::Detected, IssueStatus::Detected)
+                if crate::next_steps::severity_rank(new.severity)
+                    > crate::next_steps::severity_rank(old.severity) =>
+            {
+                out.better.push(new.id.clone());
+            }
+            _ => out.unchanged += 1,
+        }
+    }
+    out
+}
+
 /// The same check ID or display label can refer to different hardware.
 /// Apply one comparison policy to the timeline, rule changes, reference
 /// selection and recheck counts. Legacy rows retain their original values.

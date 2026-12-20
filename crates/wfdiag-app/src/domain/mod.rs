@@ -23,6 +23,7 @@ pub mod follow_up;
 pub mod health;
 pub mod health_view;
 pub mod history;
+pub mod history_changes;
 pub mod invalidation;
 pub mod issues;
 pub mod navigation;

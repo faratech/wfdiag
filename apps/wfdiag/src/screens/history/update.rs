@@ -43,6 +43,7 @@ impl HistoryScreen {
                 self.filter = value;
             }
             HistoryMsg::Select(scan_id) => self.select_scan(scan_id, cx),
+            HistoryMsg::CompareWithNormal(on) => self.compare_with_normal = on,
             HistoryMsg::OpenSaved(id, time) => {
                 self.filter.clear();
                 self.open_when_listed = Some((id, time));
