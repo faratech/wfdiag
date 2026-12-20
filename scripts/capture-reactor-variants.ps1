@@ -131,12 +131,13 @@ $stateCatalog = @{
 function Wait-VariantState {
     param($Process, [string]$State)
     $prefix = switch ($State) {
-        "monitor-empty"         { "Waiting for the first native telemetry sample" }
-        "processes-empty"       { "Loading processes" }
+        "monitor-empty"         { "Waiting for the first system sample" }
+        "processes-empty"       { "Reading running processes" }
         "settings-bottom"       { "Close to tray" }
         "diagnostics-populated" { "17 of 17 collected" }
-        "scan-review"           { "2 of 3 collected" }
-        "scan-review-compact"   { "2 of 3 collected" }
+        # The PC health home leads with the fixture's one problem.
+        "scan-review"           { "1 thing needs your attention" }
+        "scan-review-compact"   { "1 thing needs your attention" }
         default { throw "No state check for '$State'." }
     }
     $root = Get-ReactorUiaRoot -Process $Process
