@@ -13,7 +13,7 @@ use crate::app::policy::{
     subscription_install_progress_label,
 };
 use crate::dialogs::settings::state::SettingsSection;
-use crate::widgets::badges::{status_dot, status_pill};
+use crate::widgets::badges::status_pill;
 use crate::widgets::buttons::{Tone, Toned};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
@@ -37,7 +37,6 @@ pub(crate) fn settings_dialog(
     palette: Palette,
     theme: WindowTheme,
     section: SettingsSection,
-    dirty: bool,
     select_section: Callback<SettingsSection>,
     dialog_size: (f64, f64),
     settings: &AppSettings,
@@ -55,7 +54,6 @@ pub(crate) fn settings_dialog(
     subscription_install_progress: Option<&SubscriptionInstallProgress>,
     subscription_install_error: Option<&str>,
     editable: bool,
-    can_save: bool,
     saving: bool,
     operation_status: Option<(String, bool)>,
     theme_changed: Callback<Option<usize>>,
@@ -104,18 +102,12 @@ pub(crate) fn settings_dialog(
         .spacing(8.0)
         .horizontal_alignment(HorizontalAlignment::Right)
         .vertical_alignment(VerticalAlignment::Center)
-        .children((
-            Button::new()
-                .tone(palette, Tone::Secondary)
-                .is_enabled(!saving)
-                .on_click(cancel.clone())
-                .content("Cancel"),
-            Button::new()
-                .tone(palette, Tone::Primary)
-                .is_enabled(can_save)
-                .on_click(save)
-                .content(if saving { "Saving…" } else { "Save" }),
-        ))
+        .children((Button::new()
+            .tone(palette, Tone::Primary)
+            .is_enabled(!saving)
+            .automation_name("Done")
+            .on_click(save)
+            .content("Done"),))
         .into();
     // The footer's left side: an operation status when there is one, else
     // whether the draft has unsaved changes, else the credential note.
@@ -127,22 +119,9 @@ pub(crate) fn settings_dialog(
             .text_wrapping(TextWrapping::Wrap)
             .vertical_alignment(VerticalAlignment::Center)
             .into()
-    } else if dirty {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(7.0)
-            .vertical_alignment(VerticalAlignment::Center)
-            .children((
-                status_dot(palette.warn),
-                TextBlock::new()
-                    .text("Unsaved changes")
-                    .font_size(CAPTION)
-                    .foreground(palette.warn),
-            ))
-            .into()
     } else {
         TextBlock::new()
-            .text("Keys are stored with Windows DPAPI and never written to settings.json")
+            .text("Changes are saved as you make them. Keys are stored with Windows DPAPI.")
             .font_size(CAPTION)
             .foreground(palette.muted)
             .text_wrapping(TextWrapping::NoWrap)
@@ -565,7 +544,7 @@ pub(crate) fn provider_secret_key_row(
     let hint = if set && draft.is_empty() {
         "A key is stored for this provider"
     } else if set {
-        "Key staged — press Save to commit"
+        "Saving the key…"
     } else {
         "Saved to Windows DPAPI; never enters settings.json"
     };
@@ -594,7 +573,8 @@ pub(crate) fn provider_secret_key_row(
             .on_click(move || {
                 store.call(key_index);
             })
-            .content("Stage")
+            .automation_name(format!("Save {label} API key"))
+            .content("Save")
             .into(),
     );
     action_children.push(
@@ -604,6 +584,7 @@ pub(crate) fn provider_secret_key_row(
             .on_click(move || {
                 clear.call(key_index);
             })
+            .automation_name(format!("Remove {label} API key"))
             .content("Remove")
             .into(),
     );

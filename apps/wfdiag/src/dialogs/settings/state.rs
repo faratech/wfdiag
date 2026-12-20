@@ -31,6 +31,16 @@ pub(crate) struct SettingsDialog {
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,
     pub(crate) save_error: Option<String>,
+    /// The draft before the first change not yet written (typed text goes
+    /// with the next change or when Settings closes).
+    pub(crate) edit_base: Option<wfdiag_native_settings::AppSettings>,
+    /// The draft as Settings opened (or after a refused change): what the
+    /// person changed since is merged onto every newly saved document.
+    pub(crate) open_base: wfdiag_native_settings::AppSettings,
+    /// Typed updates sent and not yet answered (for "Saving…" only).
+    pub(crate) edits_in_flight: u32,
+    /// The key row being stored (true) or cleared (false).
+    pub(crate) key_in_flight: Option<(wfdiag_native_settings::ProviderKeyId, bool)>,
 
     // ---- provider setup ---------------------------------------------------
     pub(crate) provider_key_drafts: ProviderKeyDrafts,
@@ -61,6 +71,10 @@ impl SettingsDialog {
             saving: false,
             error: None,
             save_error: None,
+            edit_base: None,
+            open_base: wfdiag_native_settings::AppSettings::default(),
+            edits_in_flight: 0,
+            key_in_flight: None,
             provider_key_drafts: Default::default(),
             provider_setup_index,
             provider_catalogs: (0..PROVIDER_SETUP_LABELS.len())

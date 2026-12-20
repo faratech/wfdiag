@@ -195,7 +195,7 @@ fn planning_is_isolated_from_chat_tools_and_private_scan_context_even_on_tool_mo
         AIProvider::CustomOpenAI,
         vec![
             ScriptedTurn::text("Earlier PRIVATE answer"),
-            ScriptedTurn::plan(&["Scan Full scan", "Open Share or save"]),
+            ScriptedTurn::plan(&["Scan Full scan", "Open Share report"]),
             ScriptedTurn::text("Ordinary reply"),
         ],
     );

@@ -691,6 +691,9 @@ impl WfdiagShell {
         successor: Successor,
     ) -> bool {
         self.sync_task_exit_state();
+        // Typed Settings text not yet written goes before the engine stops;
+        // the settings worker finishes queued writes when it is joined.
+        self.send_settings_edit();
         if successor == Successor::NextLaunch
             && self
                 .processes

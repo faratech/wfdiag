@@ -19,36 +19,7 @@ use wfdiag_native_ai_chat::SubscriptionAuthProvider;
 use wfdiag_native_ai_chat::workers::subscription_install::SubscriptionInstallFallbackReason;
 use wfdiag_native_ai_provider::AIProviderStatus;
 use wfdiag_native_diagnostics::DiagnosticTask;
-use wfdiag_native_settings::AppSettings;
 use windows_reactor::*;
-
-/// Whether the draft differs from the saved settings in a way Save would
-/// persist. The Quick Scan selection compares as a set, with "no custom
-/// selection" equal to the shipping defaults: un-ticking and re-ticking a task
-/// reorders the list without changing what a Quick Scan runs.
-fn settings_draft_is_dirty(draft: &AppSettings, saved: &AppSettings) -> bool {
-    fn quick_scan_set(settings: &AppSettings) -> Vec<String> {
-        let mut tasks: Vec<String> = settings
-            .quick_scan_tasks
-            .clone()
-            .filter(|tasks| !tasks.is_empty())
-            .unwrap_or_else(|| {
-                crate::app::consts::QUICK_SCAN_TASK_IDS
-                    .iter()
-                    .map(|id| (*id).to_string())
-                    .collect()
-            });
-        tasks.sort_unstable();
-        tasks.dedup();
-        tasks
-    }
-    if quick_scan_set(draft) != quick_scan_set(saved) {
-        return true;
-    }
-    let mut draft = draft.clone();
-    draft.quick_scan_tasks.clone_from(&saved.quick_scan_tasks);
-    draft != *saved
-}
 
 impl SettingsDialog {
     /// The dialog itself, and the install prompt it can raise.
@@ -67,10 +38,10 @@ impl SettingsDialog {
     ) -> (View, View) {
         let settings_status = if self.loading {
             Some(("Loading settings…".to_string(), false))
-        } else if self.saving {
-            Some(("Saving settings…".to_string(), false))
+        } else if self.saving || self.edits_in_flight > 0 || self.key_in_flight.is_some() {
+            Some(("Saving…".to_string(), false))
         } else if let Some(error) = self.save_error.as_ref() {
-            Some((format!("Settings were not saved: {error}"), true))
+            Some((format!("That change was not saved: {error}"), true))
         } else {
             self.error.as_ref().map(|error| {
                 (
@@ -80,9 +51,6 @@ impl SettingsDialog {
             })
         };
         let settings_editable = !self.loading && !self.saving && !self.subscription_install_busy;
-        let settings_can_save = settings_editable
-            && !self.ondevice_setup.busy()
-            && (env.deterministic_visual || engine_running);
         let settings_phi_gate = ondevice_preference_gate(
             &self.draft.preferred_ai_provider,
             provider_status,
@@ -110,12 +78,6 @@ impl SettingsDialog {
             } else {
                 self.section
             };
-            let dirty = settings_draft_is_dirty(&self.draft, env.settings)
-                || self
-                    .provider_key_drafts
-                    .values()
-                    .iter()
-                    .any(|draft| !draft.is_empty());
             let (dialog_width, dialog_height) =
                 settings_dialog_size(env.window_size.width, env.window_size.height);
             let help = crate::widgets::chrome::flow_rows(
@@ -145,13 +107,17 @@ impl SettingsDialog {
                 8.,
                 HorizontalAlignment::Left,
             );
-            settings_dialog(
+            // Focus leaving a typed field writes what was typed.
+            let commit_text = vc.message(Message::Settings(SettingsMsg::Dialog {
+                epoch,
+                action: SettingsDialogAction::CommitText,
+            }));
+            let body = settings_dialog(
                 env.text_scale,
                 help,
                 env.palette,
                 env.theme,
                 section,
-                dirty,
                 vc.callback(|section| Message::Settings(SettingsMsg::SelectSection(section))),
                 (dialog_width, dialog_height),
                 &self.draft,
@@ -187,7 +153,6 @@ impl SettingsDialog {
                 self.subscription_install_progress.as_ref(),
                 self.subscription_install_error.as_deref(),
                 settings_editable,
-                settings_can_save,
                 self.saving,
                 settings_status,
                 vc.callback(move |value| {
@@ -346,7 +311,14 @@ impl SettingsDialog {
                 vc.callback(|value| Message::Settings(SettingsMsg::ToggleQuickScanTask(value))),
                 crate::dialogs::settings::view::graph_preview(env, &self.draft, section),
                 vc.callback(move |action| Message::Settings(SettingsMsg::Dialog { epoch, action })),
-            )
+            );
+            // The dialog is a whole-window overlay: the wrapper takes its
+            // place in the root grid.
+            Border::new()
+                .grid_row_span(2)
+                .on_lost_focus(move |_| commit_text.call(()))
+                .content(body)
+                .into()
         } else {
             crate::widgets::chrome::empty_view()
         };

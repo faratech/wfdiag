@@ -597,7 +597,7 @@ impl SettingsSection {
             Self::General => "General",
             Self::Scans => "Scans & privacy",
             Self::AiAssistant => "Assistant",
-            Self::Automation => "Automation",
+            Self::Automation => "Automatic fixes",
             Self::Display => "Display",
             Self::Providers => "Providers",
             Self::QuickScanTasks => "Quick Scan tasks",

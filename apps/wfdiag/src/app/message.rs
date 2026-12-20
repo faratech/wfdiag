@@ -67,6 +67,8 @@ pub(crate) enum SettingsDialogAction {
     NotificationsChanged(bool),
     Cancel,
     Save,
+    /// A typed field lost focus.
+    CommitText,
 }
 
 impl SettingsDialogAction {
@@ -88,6 +90,7 @@ impl SettingsDialogAction {
                 | Self::MaxConcurrentTasksChanged(None)
                 | Self::Cancel
                 | Self::Save
+                | Self::CommitText
         )
     }
 }

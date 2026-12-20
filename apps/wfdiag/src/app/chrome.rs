@@ -216,27 +216,12 @@ impl WfdiagShell {
                 (current == page).then_some(&self.navigator.rail),
             )
         };
-        let mut primary_nav = Page::PRIMARY
+        let primary_nav = Page::PRIMARY
             .into_iter()
             .map(|page| KeyedView::new(page.tag(), item(page, vc)))
             .collect::<Vec<_>>();
-        // Keep one clearly labelled directory beside the four main pages.
-        // On a compact rail the title bar carries the visible label.
-        primary_nav.push(KeyedView::new(
-            "all-tools",
-            nav_button(
-                env.palette,
-                FaIcon::List,
-                "All tools",
-                false,
-                env.pane_expanded,
-                None,
-                Some("Ctrl+K".into()),
-                vc.message(Message::Palette(PaletteMsg::Toggle)),
-                true,
-                None,
-            ),
-        ));
+        // The title bar's search opens every tool (Ctrl+K); the rail keeps
+        // only the three places.
         let mut footer_children = Vec::new();
         if env.settings.ai_enabled {
             footer_children.push(item(Page::Ai, vc));
@@ -380,11 +365,7 @@ impl WfdiagShell {
                             .vertical_alignment(VerticalAlignment::Center),
                         TextBlock::new()
                             .grid_column(1)
-                            .text(if env.pane_expanded {
-                                "Search tools"
-                            } else {
-                                "All tools"
-                            })
+                            .text("Search tools")
                             .font_size(CAPTION)
                             .text_trimming(TextTrimming::CharacterEllipsis)
                             .vertical_alignment(VerticalAlignment::Center),

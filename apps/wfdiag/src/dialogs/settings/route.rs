@@ -59,6 +59,10 @@ impl WfdiagShell {
                 self.request_provider_model_refresh(false);
             }
             SettingsMsg::ToggleQuickScanTask(task_id) => {
+                if !self.settings.open || self.settings.loading || self.settings.saving {
+                    return;
+                }
+                let before = self.settings.draft.clone();
                 let tasks = self.settings.draft.quick_scan_tasks.get_or_insert_with(|| {
                     crate::app::consts::QUICK_SCAN_TASK_IDS
                         .iter()
@@ -78,10 +82,9 @@ impl WfdiagShell {
                     }
                     None => tasks.push(task_id.clone()),
                 }
-                self.shell.status = format!(
-                    "Quick Scan customization: {} tasks selected · press Save to apply",
-                    tasks.len()
-                );
+                self.shell.status = format!("Quick Scan runs {} checks", tasks.len());
+                self.note_settings_edit(before);
+                self.send_settings_edit();
             }
             SettingsMsg::Open => self.open_settings(),
             SettingsMsg::OpenSection(section) => self.open_settings_at(section, None),

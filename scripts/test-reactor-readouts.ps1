@@ -261,7 +261,7 @@ foreach ($case in $cases) {
                 $toggle.Toggle()
                 Start-Sleep -Milliseconds 300
             }
-            Invoke-ReadoutButton 'Save'
+            # Settings apply as they change: no Save, the file follows.
             $end=(Get-Date).AddSeconds(12)
             do {
                 $saved=Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -273,6 +273,7 @@ foreach ($case in $cases) {
                 $saved.autoFixSafeIssues -or $saved.assistantMayRunSafeFixes -or $saved.proactiveMonitoring) {
                 throw 'Saving the display changed a permission or failed to persist the selected values.'
             }
+            Invoke-ReadoutButton 'Done'
         } elseif ($case -eq 'live') {
             # System motion preferences must never silently freeze time.
             Expand-ReactorSection $root 'Live disk activity'

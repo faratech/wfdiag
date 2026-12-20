@@ -384,7 +384,7 @@ impl Directory {
             "Browse saved scans and comparisons",
             "saved scans|labels|search history",
         );
-        self.add(g,"share",Target::Share,"Share or save","Save, copy, email or share a report","share results|save report pdf|save pdf|pdf|send email|export|export report|save report|copy report|clipboard|email|email report|support package|save support package|forum|share to windowsforum|html|txt");
+        self.add(g,"share",Target::Share,"Share report","Save, copy, email or share a report","share results|save report pdf|save pdf|pdf|send email|export|export report|save report|copy report|clipboard|email|email report|support package|save support package|forum|share to windowsforum|html|txt");
         self.add(
             g,
             "explanation",

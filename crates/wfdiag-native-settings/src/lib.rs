@@ -339,6 +339,18 @@ impl ProviderKeyId {
         Self::Custom,
     ];
 
+    /// The wire name [`Self::parse`] accepts.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::OpenAI => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::DeepSeek => "deepseek",
+            Self::Custom => "custom_openai",
+        }
+    }
+
     pub fn parse(provider: &str) -> Result<Self, SettingsError> {
         match provider {
             "openai" => Ok(Self::OpenAI),
@@ -406,6 +418,39 @@ impl AppSettings {
         }
     }
 
+    /// Apply the persisted fields that differ between `before` and `after`
+    /// onto this document; key values and stored-key indicators stay as
+    /// they are. Compared field by field as the document is written.
+    pub fn apply_edit(&mut self, before: &Self, after: &Self) {
+        use serde_json::Value;
+        let (Ok(Value::Object(before)), Ok(Value::Object(after)), Ok(Value::Object(mut stored))) = (
+            serde_json::to_value(before),
+            serde_json::to_value(after),
+            serde_json::to_value(&*self),
+        ) else {
+            return;
+        };
+        merge_changed(&mut stored, &before, &after);
+        let Ok(mut merged) = serde_json::from_value::<Self>(Value::Object(stored)) else {
+            return;
+        };
+        for provider in ProviderKeyId::ALL {
+            let (value, configured) = {
+                let (value, configured) = self.key_fields(provider);
+                (value.clone(), *configured)
+            };
+            let (into_value, into_configured) = merged.key_fields(provider);
+            *into_value = value;
+            *into_configured = configured;
+        }
+        *self = merged;
+    }
+
+    /// Record whether a key is stored for `provider`.
+    pub fn set_key_flag(&mut self, provider: ProviderKeyId, stored: bool) {
+        *self.key_fields(provider).1 = stored;
+    }
+
     /// Non-secret indicators in the order used by the provider fields.
     #[must_use]
     pub const fn provider_key_flags(&self) -> [bool; ProviderKeyId::ALL.len()] {
@@ -416,6 +461,38 @@ impl AppSettings {
             self.deepseek_api_key_set,
             self.custom_api_key_set,
         ]
+    }
+}
+
+/// Apply to `stored` what changed between `before` and `after`, field by
+/// field and into nested groups (display, processes), so changing one
+/// nested option never writes back an older copy of its neighbours.
+fn merge_changed(
+    stored: &mut serde_json::Map<String, serde_json::Value>,
+    before: &serde_json::Map<String, serde_json::Value>,
+    after: &serde_json::Map<String, serde_json::Value>,
+) {
+    use serde_json::Value;
+    for (key, value) in after {
+        match (before.get(key), value) {
+            (Some(old), new) if old == new => {}
+            (Some(Value::Object(old)), Value::Object(new)) => {
+                if let Some(Value::Object(into)) = stored.get_mut(key) {
+                    merge_changed(into, old, new);
+                } else {
+                    stored.insert(key.clone(), value.clone());
+                }
+            }
+            _ => {
+                stored.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    // A field cleared in the dialog is left out of `after`.
+    for key in before.keys() {
+        if !after.contains_key(key) {
+            stored.remove(key);
+        }
     }
 }
 
@@ -461,6 +538,14 @@ impl ProviderKeyDrafts {
         self.values[i].zeroize();
         self.remove[i] = true;
         *draft.key_fields(provider).1 = false;
+    }
+
+    /// Forget one row's typed value and removal after its commit landed.
+    pub fn clear(&mut self, provider: ProviderKeyId) {
+        let i = provider.index();
+        self.values[i].zeroize();
+        self.values[i] = String::new();
+        self.remove[i] = false;
     }
 
     /// Build the only command payload that carries edits. The caller keeps
@@ -787,11 +872,19 @@ pub enum SettingsUpdate {
         provider: String,
         model: Option<String>,
     },
+    /// Settings dialog edits: the fields that differ between `before` and
+    /// `after`, applied onto the stored document. Every other field keeps
+    /// its stored value, so an update made elsewhere is never undone.
+    Edit {
+        before: Box<AppSettings>,
+        after: Box<AppSettings>,
+    },
 }
 
 impl SettingsUpdate {
     fn apply(self, settings: &mut AppSettings) {
         match self {
+            Self::Edit { before, after } => settings.apply_edit(&before, &after),
             Self::SwitchAssistant { next, .. } => {
                 settings.ai_enabled = next.enabled;
                 settings.preferred_ai_provider = next.preferred;
@@ -1329,6 +1422,49 @@ fn reap_worker(worker: thread::JoinHandle<()>, done: Option<mpsc::Sender<()>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_changes_only_the_fields_it_touched() {
+        let stored = AppSettings {
+            show_notifications: false,
+            open_ai_api_key_set: true,
+            codex_cli_path: Some("C:/codex.exe".into()),
+            ..AppSettings::default()
+        };
+        // The dialog opened on an older document.
+        let before = AppSettings {
+            show_notifications: true,
+            codex_cli_path: Some("C:/codex.exe".into()),
+            ..AppSettings::default()
+        };
+        let mut after = before.clone();
+        after.auto_save = !before.auto_save;
+        after.codex_cli_path = None;
+        let mut doc = stored.clone();
+        doc.apply_edit(&before, &after);
+        assert_eq!(doc.auto_save, after.auto_save);
+        assert_eq!(doc.codex_cli_path, None);
+        // Untouched fields keep the stored value, and keys stay as stored.
+        assert!(!doc.show_notifications);
+        assert!(doc.open_ai_api_key_set);
+        assert_eq!(
+            ProviderKeyId::parse(ProviderKeyId::Custom.wire()).ok(),
+            Some(ProviderKeyId::Custom)
+        );
+        // A nested option: only the one changed is applied.
+        let mut stored = AppSettings::default();
+        stored.display.compact = true;
+        let before = AppSettings::default();
+        let mut after = before.clone();
+        after.display.exact_values = !before.display.exact_values;
+        stored.apply_edit(&before, &after);
+        assert!(
+            stored.display.compact,
+            "a neighbour changed elsewhere is kept"
+        );
+        assert_eq!(stored.display.exact_values, after.display.exact_values);
+    }
+
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::time::Duration;

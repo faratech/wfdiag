@@ -492,7 +492,7 @@ impl DiagnosticsScreen {
                     navigate(vc, Page::Issues),
                 ),
                 ResultLink::Share => (
-                    "Share or save",
+                    "Share report",
                     "Review a report before sending",
                     link(vc, Tab::Share),
                 ),
@@ -618,7 +618,7 @@ impl DiagnosticsScreen {
         vc: &mut ViewContext<WfdiagShell>,
         views: &mut Vec<View>,
     ) {
-        views.push(heading(p, "Share or save"));
+        views.push(heading(p, "Share report"));
         views.push(text(p,"Choose a destination for the current scan. You can review the contents before sharing.").into());
         let rows = crate::dialogs::export::review::REPORT_OPTIONS
             .into_iter()
