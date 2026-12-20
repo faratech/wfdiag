@@ -38,7 +38,7 @@ impl SettingsDialog {
     ) -> (View, View) {
         let settings_status = if self.loading {
             Some(("Loading settings…".to_string(), false))
-        } else if self.saving || self.applying || self.apply_pending {
+        } else if self.saving || self.edits_in_flight > 0 || self.key_in_flight.is_some() {
             Some(("Saving…".to_string(), false))
         } else if let Some(error) = self.save_error.as_ref() {
             Some((format!("That change was not saved: {error}"), true))

@@ -339,6 +339,18 @@ impl ProviderKeyId {
         Self::Custom,
     ];
 
+    /// The wire name [`Self::parse`] accepts.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::OpenAI => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::DeepSeek => "deepseek",
+            Self::Custom => "custom_openai",
+        }
+    }
+
     pub fn parse(provider: &str) -> Result<Self, SettingsError> {
         match provider {
             "openai" => Ok(Self::OpenAI),
@@ -406,25 +418,47 @@ impl AppSettings {
         }
     }
 
-    /// This document as a change that applies at once: no key values, and
-    /// the stored-key indicators of `saved`, so it neither claims nor drops a
-    /// key. Keys commit through their own row's Save.
-    #[must_use]
-    pub fn keeping_keys_of(&self, saved: &Self) -> Self {
-        let mut settings = self.clone();
-        let mut saved = saved.clone();
-        for provider in ProviderKeyId::ALL {
-            let (field, configured) = settings.key_fields(provider);
-            *field = None;
-            *configured = *saved.key_fields(provider).1;
+    /// Apply the persisted fields that differ between `before` and `after`
+    /// onto this document; key values and stored-key indicators stay as
+    /// they are. Compared field by field as the document is written.
+    pub fn apply_edit(&mut self, before: &Self, after: &Self) {
+        use serde_json::Value;
+        let (Ok(Value::Object(before)), Ok(Value::Object(after)), Ok(Value::Object(mut stored))) = (
+            serde_json::to_value(before),
+            serde_json::to_value(after),
+            serde_json::to_value(&*self),
+        ) else {
+            return;
+        };
+        for (key, value) in &after {
+            if before.get(key) != Some(value) {
+                stored.insert(key.clone(), value.clone());
+            }
         }
-        settings
+        // A field cleared in the dialog is left out of `after`.
+        for key in before.keys() {
+            if !after.contains_key(key) {
+                stored.remove(key);
+            }
+        }
+        let Ok(mut merged) = serde_json::from_value::<Self>(Value::Object(stored)) else {
+            return;
+        };
+        for provider in ProviderKeyId::ALL {
+            let (value, configured) = {
+                let (value, configured) = self.key_fields(provider);
+                (value.clone(), *configured)
+            };
+            let (into_value, into_configured) = merged.key_fields(provider);
+            *into_value = value;
+            *into_configured = configured;
+        }
+        *self = merged;
     }
 
-    /// Take one provider's stored-key indicator from `saved`.
-    pub fn copy_key_flag(&mut self, provider: ProviderKeyId, saved: &Self) {
-        let mut saved = saved.clone();
-        *self.key_fields(provider).1 = *saved.key_fields(provider).1;
+    /// Record whether a key is stored for `provider`.
+    pub fn set_key_flag(&mut self, provider: ProviderKeyId, stored: bool) {
+        *self.key_fields(provider).1 = stored;
     }
 
     /// Non-secret indicators in the order used by the provider fields.
@@ -482,29 +516,6 @@ impl ProviderKeyDrafts {
         self.values[i].zeroize();
         self.remove[i] = true;
         *draft.key_fields(provider).1 = false;
-    }
-
-    /// One row's commit: that provider's typed key or removal, every other
-    /// key left exactly as stored (`saved`), whatever else was typed.
-    #[must_use]
-    pub fn submission_for(
-        &self,
-        provider: ProviderKeyId,
-        draft: &AppSettings,
-        saved: &AppSettings,
-    ) -> AppSettings {
-        let mut settings = draft.keeping_keys_of(saved);
-        let i = provider.index();
-        let value = self.values[i].trim();
-        let (field, configured) = settings.key_fields(provider);
-        if self.remove[i] {
-            *configured = false;
-            *field = Some(String::new());
-        } else if !value.is_empty() {
-            *configured = true;
-            *field = Some(value.to_owned());
-        }
-        settings
     }
 
     /// Forget one row's typed value and removal after its commit landed.
@@ -839,11 +850,19 @@ pub enum SettingsUpdate {
         provider: String,
         model: Option<String>,
     },
+    /// Settings dialog edits: the fields that differ between `before` and
+    /// `after`, applied onto the stored document. Every other field keeps
+    /// its stored value, so an update made elsewhere is never undone.
+    Edit {
+        before: Box<AppSettings>,
+        after: Box<AppSettings>,
+    },
 }
 
 impl SettingsUpdate {
     fn apply(self, settings: &mut AppSettings) {
         match self {
+            Self::Edit { before, after } => settings.apply_edit(&before, &after),
             Self::SwitchAssistant { next, .. } => {
                 settings.ai_enabled = next.enabled;
                 settings.preferred_ai_provider = next.preferred;
@@ -1383,46 +1402,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_row_commits_only_its_own_key() {
-        let saved = AppSettings::default();
-        let mut draft = saved.clone();
-        let mut drafts = ProviderKeyDrafts::default();
-        drafts.edit(ProviderKeyId::OpenAI, "sk-open".into(), &mut draft, &saved);
-        drafts.edit(
-            ProviderKeyId::Gemini,
-            "half-pasted".into(),
-            &mut draft,
-            &saved,
-        );
-        let one = drafts.submission_for(ProviderKeyId::OpenAI, &draft, &saved);
-        assert_eq!(one.open_ai_api_key.as_deref(), Some("sk-open"));
-        assert!(one.open_ai_api_key_set);
-        assert!(one.gemini_api_key.is_none());
-        assert!(!one.gemini_api_key_set);
-        drafts.clear(ProviderKeyId::OpenAI);
-        assert_eq!(drafts.values()[ProviderKeyId::OpenAI.index()], "");
+    fn an_edit_changes_only_the_fields_it_touched() {
+        let stored = AppSettings {
+            show_notifications: false,
+            open_ai_api_key_set: true,
+            codex_cli_path: Some("C:/codex.exe".into()),
+            ..AppSettings::default()
+        };
+        // The dialog opened on an older document.
+        let before = AppSettings {
+            show_notifications: true,
+            codex_cli_path: Some("C:/codex.exe".into()),
+            ..AppSettings::default()
+        };
+        let mut after = before.clone();
+        after.auto_save = !before.auto_save;
+        after.codex_cli_path = None;
+        let mut doc = stored.clone();
+        doc.apply_edit(&before, &after);
+        assert_eq!(doc.auto_save, after.auto_save);
+        assert_eq!(doc.codex_cli_path, None);
+        // Untouched fields keep the stored value, and keys stay as stored.
+        assert!(!doc.show_notifications);
+        assert!(doc.open_ai_api_key_set);
         assert_eq!(
-            drafts.values()[ProviderKeyId::Gemini.index()],
-            "half-pasted"
+            ProviderKeyId::parse(ProviderKeyId::Custom.wire()).ok(),
+            Some(ProviderKeyId::Custom)
         );
     }
 
-    #[test]
-    fn applying_at_once_keeps_the_stored_keys() {
-        let saved = AppSettings {
-            open_ai_api_key_set: true,
-            ..AppSettings::default()
-        };
-        let mut draft = saved.clone();
-        draft.auto_save = !saved.auto_save;
-        draft.open_ai_api_key_set = false;
-        draft.anthropic_api_key_set = true;
-        draft.gemini_api_key = Some("typed".into());
-        let applied = draft.keeping_keys_of(&saved);
-        assert_eq!(applied.auto_save, draft.auto_save);
-        assert_eq!(applied.provider_key_flags(), saved.provider_key_flags());
-        assert!(applied.gemini_api_key.is_none());
-    }
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::time::Duration;
