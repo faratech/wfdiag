@@ -361,7 +361,7 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn('WFDIAG_REACTOR_PAGE = "diagnostics"', source)
         self.assertIn('-Name "Ask AI"', source)
         self.assertIn('-Name "PC health"', source)
-        self.assertIn('-Name "Run quick scan"', source)
+        self.assertIn('-Name "Check my PC"', source)
         self.assertIn('-Name "Assessment details"', source)
         self.assertNotIn('-Name "AI Analysis"', source)
         self.assertIn('-Prefix "AI provider: Custom endpoint" -RequiredSubstring "mock-model"', source)

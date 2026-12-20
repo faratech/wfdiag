@@ -358,8 +358,6 @@ foreach ($case in $cases) {
                 Save-ReadoutFixture 'review'
                 Invoke-ReadoutButton 'Cancel'
                 Invoke-ReadoutButton $review
-                Invoke-ReadoutButton 'Continue to confirmation'
-                Save-ReadoutFixture 'confirmation'
                 # No production button has this automation name. Only use
                 # the owned validation process, and never fall back to a label
                 # from a live action review.

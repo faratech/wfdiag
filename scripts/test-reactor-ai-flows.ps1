@@ -298,7 +298,7 @@ function Send-ComposerText {
         -Deadline (Get-Date).AddSeconds(10) -Name "PC health"
     Invoke-UiaButtonElement -Element $diagnosticsPage.element
     $scan = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Run quick scan"
+        -Name "Check my PC"
     Invoke-UiaButtonElement -Element $scan.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(180) `
         -Prefix "Quick Scan complete"

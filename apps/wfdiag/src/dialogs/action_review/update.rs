@@ -5,6 +5,7 @@
 use crate::app::screen::{Effect, ScreenCx};
 use crate::dialogs::action_review::state::{ActionReviewDialog, ActionReviewMsg};
 use wfdiag_app::AppCommand;
+use wfdiag_app::domain::confirmation::ConfirmationPlan;
 use windows_reactor::*;
 
 impl ActionReviewDialog {
@@ -49,13 +50,15 @@ impl ActionReviewDialog {
             return;
         }
         if result == ContentDialogResult::Primary {
-            // The first dialog is only the initial review; Repair-tier
-            // proposals MUST come back as `RepairConfirmationRequired` so the
-            // second explicit confirmation dialog (`close_repair`) authorizes
-            // `confirm_repair: true`.
+            // This is the only confirmation. Its button names the
+            // consequence, so for a proposal with a Repair-tier action the
+            // click is the explicit repair confirmation the broker requires;
+            // for anything else it is an ordinary review. The broker still
+            // refuses a Repair without it.
+            let confirm_repair = ConfirmationPlan::for_proposal(&proposal).confirm_repair;
             let outcome = cx.dispatch(AppCommand::ApproveAction {
                 proposal_id: proposal.proposal_id,
-                confirm_repair: false,
+                confirm_repair,
             });
             if outcome.is_accepted() {
                 cx.status("Revalidating the reviewed remediation…");
@@ -105,12 +108,8 @@ impl ActionReviewDialog {
             self.answered_repair = None;
         }
         if outcome.is_accepted() && result == ContentDialogResult::Primary {
+            // Step progress, Stop and the result stay on PC health.
             cx.status("Revalidating the reviewed remediation…");
-            // Keep step progress, Stop and the subsequent evidence in view
-            // when a repair was reviewed from an area such as Storage.
-            if cx.shell.page == crate::app::state::Page::Diagnostics {
-                cx.effect(Effect::Transition(crate::app::state::Page::Issues));
-            }
         } else {
             cx.report_rejection(&outcome);
         }

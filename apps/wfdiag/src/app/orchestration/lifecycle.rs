@@ -467,6 +467,13 @@ impl WfdiagShell {
     /// here prevents direct actions (AI, scans, tray), navigation, and command
     /// palette commands from leaving a process query alive behind another page.
     pub(crate) fn transition_to_page(&mut self, next: Page) -> bool {
+        // Findings is part of PC health: Ctrl+5, links and palette entries
+        // that name it open PC health, where every problem is listed.
+        let next = if next == Page::Issues {
+            Page::Diagnostics
+        } else {
+            next
+        };
         let Some(transition) = PageTransition::between(self.shell.page, next) else {
             return false;
         };

@@ -487,9 +487,12 @@ pub enum AppCommand {
     },
     /// Approve a prepared action proposal.
     ///
-    /// `confirm_repair` carries the **second**, repair-specific confirmation.
-    /// The gate itself lives in the remediation broker: approving a Repair
-    /// preview without it produces
+    /// `confirm_repair` carries the explicit, repair-specific confirmation.
+    /// The shell asks once: its single review dialog names the consequence
+    /// ("Delete temporary files") and sends `confirm_repair` exactly when the
+    /// proposal contains a Repair-tier action
+    /// (`domain::confirmation::ConfirmationPlan`). The gate itself lives in
+    /// the remediation broker: approving a Repair preview without it produces
     /// [`crate::ActionEvent::RepairConfirmationRequired`] and runs nothing.
     ApproveAction {
         /// The proposal to run.

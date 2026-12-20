@@ -283,7 +283,10 @@ Evidence comes from `scripts/validate-reactor.ps1 -Suite all` and the manual
   `broker::RealCatalogExecutor`, which only accepts an `AuthorizedAction` borrowed from an
   `ActionGrant`, and `broker::ActionBroker::authorize` refuses to mint a grant over a
   `RemediationTier::Repair` preview without `ActionApproval::RepairConfirmed`. The gate is in
-  the broker, **not in the UI**. Grants are opaque, expiring, one-use, and revalidated
+  the broker, **not in the UI**. The person confirms once: the single review dialog names the
+  consequence ("Delete temporary files") and its click sends `RepairConfirmed` exactly when the
+  proposal contains a Repair-tier action (`domain::confirmation::ConfirmationPlan`; owner
+  decision 2026-12-20). Grants are opaque, expiring, one-use, and revalidated
   against current issue/catalog fingerprints. Every command is a compile-time constant run
   through an injectable `CommandRunner`.
 * **Automation never widens the gate.** The facade's safe-fix automation

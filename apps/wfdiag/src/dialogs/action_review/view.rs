@@ -2,7 +2,8 @@
 
 #![deny(unsafe_code)]
 
-use crate::app::policy::{action_proposal_contains_repair, action_proposal_schedules_restart};
+use crate::app::policy::action_proposal_schedules_restart;
+use wfdiag_app::domain::confirmation::ConfirmationPlan;
 use wfdiag_native_remediation::broker::{ActionProposal, ApprovalScope};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,9 +13,10 @@ pub(crate) struct ActionReviewPresentation {
     pub(crate) admin_blocked: bool,
     pub(crate) schedules_restart: bool,
     pub(crate) requires_restart: bool,
-    pub(crate) long_running: bool,
-    pub(crate) can_stop: bool,
     pub(crate) batch: bool,
+    /// The single confirmation: wording, warnings and whether the click is
+    /// also the broker's explicit repair confirmation.
+    pub(crate) plan: ConfirmationPlan,
 }
 
 pub(crate) fn action_review_presentation(
@@ -27,45 +29,23 @@ pub(crate) fn action_review_presentation(
             .actions
             .iter()
             .any(|action| action.remediation.admin_required);
-    let schedules_restart = action_proposal_schedules_restart(proposal);
-    let repair = action_proposal_contains_repair(proposal);
-    let title = if batch {
-        format!("Review {} actions", proposal.actions.len())
-    } else {
-        proposal.actions.first().map_or_else(
-            || "Review remediation".to_string(),
-            |action| action.remediation.label.clone(),
-        )
-    };
+    let plan = ConfirmationPlan::for_proposal(proposal);
     let primary_label = if admin_blocked {
-        "Restart as Administrator".to_string()
-    } else if repair {
-        "Continue to confirmation".to_string()
-    } else if batch {
-        format!("Run these {} actions", proposal.actions.len())
-    } else if schedules_restart {
-        "Schedule restart".to_string()
+        "Restart as administrator".to_string()
     } else {
-        "Run once".to_string()
+        plan.button.clone()
     };
     ActionReviewPresentation {
-        title,
+        title: plan.title.clone(),
         primary_label,
         admin_blocked,
-        schedules_restart,
+        schedules_restart: action_proposal_schedules_restart(proposal),
         requires_restart: proposal
             .actions
             .iter()
             .any(|action| action.remediation.requires_restart),
-        long_running: proposal
-            .actions
-            .iter()
-            .any(|action| action.remediation.long_running),
-        can_stop: proposal
-            .actions
-            .iter()
-            .all(|action| action.remediation.cancellable),
         batch,
+        plan,
     }
 }
 
@@ -96,19 +76,26 @@ mod tests {
     }
 
     #[test]
-    fn action_review_labels_and_admin_gate_match_the_shipping_contract() {
+    fn one_confirmation_names_the_consequence_and_carries_the_repair_approval() {
         let restart = action_proposal("restart_system", None, ApprovalScope::Exact);
         let restart_ui = action_review_presentation(&restart, true);
-        assert_eq!(restart_ui.primary_label, "Continue to confirmation");
+        assert_eq!(restart_ui.primary_label, "Restart in 60 seconds");
         assert!(restart_ui.schedules_restart);
+        assert!(restart_ui.plan.confirm_repair);
 
         let repair = action_proposal("dism_restorehealth", None, ApprovalScope::Exact);
         let repair_ui = action_review_presentation(&repair, true);
-        assert_eq!(repair_ui.primary_label, "Continue to confirmation");
+        assert_eq!(repair_ui.primary_label, "Repair Windows");
+        assert_eq!(repair_ui.title, "Repair Windows?");
         assert!(!repair_ui.admin_blocked);
         let blocked_ui = action_review_presentation(&repair, false);
-        assert_eq!(blocked_ui.primary_label, "Restart as Administrator");
+        assert_eq!(blocked_ui.primary_label, "Restart as administrator");
         assert!(blocked_ui.admin_blocked);
+
+        let safe = action_proposal("flush_dns", None, ApprovalScope::Exact);
+        let safe_ui = action_review_presentation(&safe, true);
+        assert!(!safe_ui.plan.confirm_repair);
+        assert_eq!(safe_ui.primary_label, "Clear saved website addresses");
 
         let mut batch = action_proposal("flush_dns", None, ApprovalScope::Batch);
         batch.actions.push(
@@ -117,8 +104,9 @@ mod tests {
                 .remove(0),
         );
         let batch_ui = action_review_presentation(&batch, true);
-        assert_eq!(batch_ui.title, "Review 2 actions");
-        assert_eq!(batch_ui.primary_label, "Continue to confirmation");
+        assert_eq!(batch_ui.title, "Run 2 fixes?");
+        assert_eq!(batch_ui.primary_label, "Run 2 fixes");
+        assert!(batch_ui.plan.confirm_repair && batch_ui.plan.permanent);
     }
 
     // The staged-review staleness guard moved into

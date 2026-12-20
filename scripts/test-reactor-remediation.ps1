@@ -99,7 +99,7 @@ try {
 
     # --- Live Quick Scan (issue detection needs committed evidence) --------
     $scanButton = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Run quick scan"
+        -Name "Check my PC"
     Invoke-UiaButtonElement -Element $scanButton.element
     $scanStatus = Find-StatusText -Root $root -Deadline (Get-Date).AddSeconds($ScanWaitSeconds) `
         -AcceptedPrefix "Quick Scan complete"
@@ -153,7 +153,7 @@ try {
 
     $deadline = (Get-Date).AddSeconds(10)
     $action = Wait-StatusText -Root $root -Deadline $deadline `
-        -Accepted @("Administrator rights required", "Continue to confirmation")
+        -Accepted @("Administrator rights required", "Repair Windows files")
     $evidence.reviewAction = $action.matched
     $cancelButton = Wait-UniqueUiaButton -Root $root -Deadline $deadline -Name "Cancel"
     Invoke-UiaButtonElement -Element $cancelButton.element

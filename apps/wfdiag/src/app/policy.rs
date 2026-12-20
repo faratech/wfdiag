@@ -1139,13 +1139,6 @@ pub(crate) fn action_proposal_schedules_restart(proposal: &ActionProposal) -> bo
         .any(|action| action.remediation.id == "restart_system")
 }
 
-pub(crate) fn action_proposal_contains_repair(proposal: &ActionProposal) -> bool {
-    proposal
-        .actions
-        .iter()
-        .any(|action| action.remediation.tier == RemediationTier::Repair)
-}
-
 pub(crate) fn action_run_schedules_restart(summary: &ActionRunSummary) -> bool {
     summary
         .actions
