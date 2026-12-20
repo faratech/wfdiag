@@ -134,7 +134,8 @@ class Handler(BaseHTTPRequestHandler):
             inputs = [m for m in messages if m.get("role") != "system"]
             safe = (
                 not tools and len(inputs) == 1 and inputs[0].get("role") == "user"
-                and "Unchecked areas are unknown" in last_content
+                # The reviewed summary must say what was not assessed.
+                and " assessed · " in last_content and " unassessed" in last_content
                 and "MOCK_REPLY" not in last_content
                 and "Computer name:" not in last_content
             )

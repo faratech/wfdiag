@@ -241,6 +241,9 @@ function Test-AccessibleReview {
         Invoke-RoadmapButton "Stop scan"
         $null = Wait-RoadmapText $incomplete
         Invoke-RoadmapButton "Retry incomplete check"
+        # The retry ends on the page it started from; PC health holds the
+        # scan's details.
+        Invoke-RoadmapButton "PC health" 30
         Expand-ReactorSection $root "Scan details" 30
         Invoke-RoadmapButton "Assessment details" 30
         $null = Wait-RoadmapText "Tasks collected $dot 2   Failed $dot 0   Timed out $dot 0   Skipped $dot 1   Inconclusive $dot 0"
@@ -312,9 +315,7 @@ function Test-AccessibleReview {
             throw "Verification or cancelling Clear history changed a test file."
         }
         $report.features += "Unreadable History, safe default and unchanged recovered scans"
-        Invoke-RoadmapButton "PC health"
-        Expand-ReactorSection $root "Scan details"
-        Invoke-RoadmapButton "Troubleshoot a problem"
+        Invoke-RoadmapButton "Troubleshoot"
         Invoke-RoadmapButton "Internet or Wi-Fi"
         Expand-ReactorSection $root "Scan details" 30
         Invoke-RoadmapButton "Assessment details" 30
@@ -361,7 +362,7 @@ function Test-IsolatedChecklists {
         }
         $root = Get-ReactorUiaRoot -Process $session.process
         Assert-NoWebViewModules -Process $session.process
-        Invoke-RoadmapButton "Troubleshoot a problem"
+        Invoke-RoadmapButton "Troubleshoot"
         $null = Find-RoadmapButton "Use a checklist"
         Invoke-RoadmapButton "All problems"
         if (-not (Test-Path -LiteralPath $store -PathType Container) -or
@@ -393,8 +394,7 @@ function Test-IsolatedChecklists {
         $report.features += "App recorder focus and return"
         $report.features += "Running app assessment"
 
-        Invoke-RoadmapButton "PC health"
-        Invoke-RoadmapButton "Troubleshoot a problem"
+        Invoke-RoadmapButton "Troubleshoot"
         $choice = Wait-RoadmapText "Save this scan to History"
         $pattern = [Windows.Automation.TogglePattern]$choice.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($pattern.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw "Private scan unexpectedly selected." }
@@ -421,6 +421,7 @@ function Test-IsolatedChecklists {
         Invoke-RoadmapButton "Assessment details"
         $null = Wait-RoadmapText "This scan and its rechecks stay out of History"
         Invoke-RoadmapButton "Recheck"
+        Invoke-RoadmapButton "PC health" 90
         Expand-ReactorSection $root "Scan details" 90
         Invoke-RoadmapButton "Assessment details" 90
         $null = Wait-RoadmapText "LAST RECHECK" 90
@@ -482,7 +483,7 @@ try {
     Assert-NoWebViewModules -Process $session.process
     $null = Find-RoadmapButton "Check my PC"
     $null = Find-RoadmapButton "Explore PC details"
-    Invoke-RoadmapButton "Troubleshoot a problem"
+    Invoke-RoadmapButton "Troubleshoot"
     # Both entry points filter the local catalog. No selection is run here.
     foreach ($example in @(
         @{ query = "blue screen"; guide = "Crashes or freezing" },
@@ -534,7 +535,7 @@ try {
             Invoke-RoadmapButton "Scan options"
             $targetLabel = "Run full scan"
         } else {
-            Invoke-RoadmapButton "Troubleshoot a problem"
+            Invoke-RoadmapButton "Troubleshoot"
             Invoke-RoadmapButton "All problems"
             $targetLabel = $label
         }
@@ -561,7 +562,7 @@ try {
     foreach ($label in @("System stability","Storage","Performance","Windows Update","Security","Network","Hardware")) {
         Invoke-RoadmapButton "Inspect $label area"
         $null = Find-RoadmapButton "Recheck $label"
-        $null = Wait-RoadmapText "CHECK COVERAGE"
+        $null = Wait-RoadmapText "Checks for this section"
         if (@(Get-UiaButtonCandidates -Root $root -Name "View recheck results" -AllowOffscreen).Count -ne 0) {
             throw "Opening $label implicitly rechecked the session."
         }

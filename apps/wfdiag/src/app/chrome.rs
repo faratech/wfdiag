@@ -183,46 +183,116 @@ impl WfdiagShell {
             .then_some(self.issues.cached_nav_badge_count)
             .flatten()
             .map(|count| count.to_string());
-        let current = self.shell.page.section();
-        let item = |page: Page, vc: &mut ViewContext<Self>| {
-            let icon = match page {
-                Page::Diagnostics => FaIcon::Diagnostics,
-                Page::Monitor => FaIcon::Monitor,
-                Page::Processes => FaIcon::Processes,
-                Page::Ai => FaIcon::Ai,
-                Page::Issues => FaIcon::Issues,
-                Page::History => FaIcon::History,
+        // Which rail entry is open now: PC health's own tools first, then
+        // the Performance tab, then the page.
+        let here = {
+            use crate::screens::diagnostics::state::GuideTab as Tab;
+            use wfdiag_app::domain::navigation::{PerformanceTab, RailEntry as R};
+            match self.shell.page {
+                Page::Issues => R::Health,
+                Page::Diagnostics => match self.diagnostics.tab {
+                    Tab::Problems => R::Troubleshoot,
+                    Tab::Applications => R::AppCrashes,
+                    Tab::Maintenance => R::Maintenance,
+                    Tab::Areas | Tab::Area(_) => R::PcDetails,
+                    Tab::Details | Tab::Check => R::ScanResults,
+                    _ => R::Health,
+                },
+                Page::Monitor | Page::Processes => {
+                    match PerformanceTab::current(self.shell.page, self.navigator.panel) {
+                        Some(PerformanceTab::Apps) => R::Apps,
+                        Some(PerformanceTab::Network) => R::Network,
+                        _ => R::Performance,
+                    }
+                }
+                Page::History | Page::Ai => R::History,
+            }
+        };
+        let mut primary_nav = Vec::new();
+        let mut group = None;
+        for entry in wfdiag_app::domain::navigation::RailEntry::ALL {
+            use wfdiag_app::domain::navigation::RailEntry as R;
+            if group != Some(entry.group()) {
+                group = Some(entry.group());
+                let heading: View = if env.pane_expanded {
+                    TextBlock::new()
+                        .text(entry.group().label())
+                        .font_size(crate::widgets::typography::LABEL)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .foreground(env.palette.muted)
+                        .margin(Thickness::new(10.0, 10.0, 0.0, 2.0))
+                        .into()
+                } else {
+                    Border::new()
+                        .height(1.0)
+                        .margin(Thickness::new(8.0, 6.0, 8.0, 6.0))
+                        .background(env.palette.border)
+                        .into()
+                };
+                primary_nav.push(KeyedView::new(entry.group().label(), heading));
+            }
+            let icon = match entry {
+                R::Health => FaIcon::Diagnostics,
+                R::Troubleshoot => FaIcon::MagnifyingGlass,
+                R::AppCrashes => FaIcon::TriangleExclamation,
+                R::Maintenance => FaIcon::Broom,
+                R::PcDetails => FaIcon::Desktop,
+                R::ScanResults => FaIcon::ListCheck,
+                R::Performance => FaIcon::Monitor,
+                R::Apps => FaIcon::Processes,
+                R::Network => FaIcon::Globe,
+                R::History => FaIcon::History,
             };
+            // Always clickable: opening an unavailable tool says why in the
+            // status line instead of greying the entry out silently.
+            let enabled = true;
+            let selected = here == entry && self.shell.page != Page::Ai;
+            primary_nav.push(KeyedView::new(
+                entry.label(),
+                nav_button(
+                    env.palette,
+                    icon,
+                    entry.label(),
+                    selected,
+                    env.pane_expanded,
+                    (entry == R::Health)
+                        .then_some(issue_badge.as_deref())
+                        .flatten(),
+                    entry.page().map(|page| format!("Ctrl+{}", page.shortcut())),
+                    vc.message(Message::Shell(ShellMsg::Rail(entry))),
+                    enabled,
+                    selected.then_some(&self.navigator.rail),
+                ),
+            ));
+        }
+        let item = |page: Page, vc: &mut ViewContext<Self>| {
             nav_button(
                 env.palette,
-                icon,
+                FaIcon::Ai,
                 page.nav_label(),
-                if page == Page::Ai {
-                    self.shell.assistant_open
-                } else {
-                    current == page
-                },
+                self.shell.assistant_open,
                 env.pane_expanded,
-                if page == Page::Diagnostics {
-                    issue_badge.as_deref()
-                } else {
-                    None
-                },
+                None,
                 Some(format!("Ctrl+{}", page.shortcut())),
                 vc.message(Message::Shell(ShellMsg::Navigate(Some(
                     page.tag().to_string(),
                 )))),
                 true,
-                (current == page).then_some(&self.navigator.rail),
+                None,
             )
         };
-        let primary_nav = Page::PRIMARY
-            .into_iter()
-            .map(|page| KeyedView::new(page.tag(), item(page, vc)))
-            .collect::<Vec<_>>();
-        // The title bar's search opens every tool (Ctrl+K); the rail keeps
-        // only the three places.
-        let mut footer_children = Vec::new();
+        let mut footer_children = vec![nav_button(
+            env.palette,
+            FaIcon::List,
+            "All tools",
+            false,
+            env.pane_expanded,
+            None,
+            Some("Ctrl+K".into()),
+            vc.message(Message::Palette(PaletteMsg::Toggle)),
+            true,
+            None,
+        )];
         if env.settings.ai_enabled {
             footer_children.push(item(Page::Ai, vc));
         }
@@ -254,10 +324,14 @@ impl WfdiagShell {
             .padding(Thickness::new(8.0, 4.0, 8.0, 6.0))
             .content(
                 Grid::new()
-                    .rows([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                    .rows([GridLength::Star(1.0), GridLength::Auto])
+                    .row_spacing(6.0)
                     .children((
-                        StackPanel::new().spacing(2.).keyed_children(primary_nav),
-                        Border::new().grid_row(2).content(pane_footer),
+                        ScrollViewer::new()
+                            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                            .content(StackPanel::new().spacing(2.).keyed_children(primary_nav)),
+                        Border::new().grid_row(1).content(pane_footer),
                     )),
             )
             .into()

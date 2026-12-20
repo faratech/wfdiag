@@ -332,7 +332,7 @@ class ValidationHarnessContractTest(unittest.TestCase):
 
     def test_simplified_navigation_uses_the_actual_paths_without_skipping_review(self):
         roadmap = _source("test-reactor-roadmap.ps1")
-        self.assertIn('Invoke-RoadmapButton "Troubleshoot a problem"', roadmap)
+        self.assertIn('Invoke-RoadmapButton "Troubleshoot"', roadmap)
         self.assertIn('Invoke-RoadmapButton "All problems"', roadmap)
         self.assertIn('Invoke-RoadmapButton "Scan options"', roadmap)
         self.assertIn('Invoke-RoadmapButton "Assessment details"', roadmap)
@@ -347,8 +347,10 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn('The report leaked an excluded section or local note', roadmap)
         self.assertIn('Invoke-RoadmapButton "Cancel review"', roadmap)
         readouts = _source("test-reactor-readouts.ps1")
-        for group in ["More graph options", "Live disk activity", "View included and skipped checks"]:
+        for group in ["More graph options", "View included and skipped checks"]:
             self.assertIn(f"Expand-ReactorSection $root '{group}'", readouts)
+        # The live disk graph is shown open on the Storage page.
+        self.assertNotIn("Expand-ReactorSection $root 'Live disk activity'", readouts)
         self.assertIn("Invoke-ReadoutButton 'Return to live'", readouts)
         helpers = _source("lib/ReactorUia.psm1")
         section = helpers.split("function Expand-ReactorSection", 1)[1].split("Export-ModuleMember", 1)[0]

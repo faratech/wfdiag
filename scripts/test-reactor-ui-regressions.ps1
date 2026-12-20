@@ -931,7 +931,10 @@ function Invoke-KeyboardShortcutsRegression {
         # Windows PowerShell 5.1 reads UTF-8-without-BOM scripts through the
         # active ANSI code page. Construct the ellipsis so the UIA expectation
         # matches the UTF-8 Rust label instead of a mojibaited three-byte string.
-        @("Switch between screens", ("Ctrl+1 {0} Ctrl+6" -f [char]0x2026)),
+        @("Open PC health", "Ctrl+1"),
+        @("Performance / Apps and processes", "Ctrl+2 / Ctrl+3"),
+        @("Open the assistant panel", "Ctrl+4"),
+        @("PC health problems / History", "Ctrl+5 / Ctrl+6"),
         @("Run a Quick Scan", "Ctrl+Shift+Q"),
         @("Run a Full Scan", "Ctrl+Shift+F"),
         @("Refresh", "Ctrl+R"),

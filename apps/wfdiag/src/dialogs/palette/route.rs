@@ -20,7 +20,7 @@ use wfdiag_app::domain::{
 use windows_reactor::*;
 
 impl WfdiagShell {
-    fn tool_availability(&self) -> Availability {
+    pub(crate) fn tool_availability(&self) -> Availability {
         let recording = if self.monitor.performance.recording {
             Some(Recorder::Performance)
         } else if self.monitor.dropout.recording || self.monitor.dropout.review.is_some() {

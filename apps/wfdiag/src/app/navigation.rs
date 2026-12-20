@@ -43,6 +43,9 @@ pub(crate) struct Navigator {
     pub(crate) arrival: u64,
     pub(crate) focus: ElementRef<Button>,
     pub(crate) rail: ElementRef<Button>,
+    /// The person closed "Scan details"; it starts open otherwise, so the
+    /// scan's facts are not a drill-down.
+    pub(crate) scan_closed: bool,
 }
 
 pub(super) struct Destination {
@@ -113,7 +116,24 @@ impl Navigator {
         label: &'static str,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> Disclosure {
+        self.disclosure_opened(panel, label, false, vc)
+    }
+
+    /// PC health's "Scan details": open unless the person closed it, so the
+    /// scan's facts are not a drill-down.
+    pub(crate) fn scan_details(&self, vc: &mut ViewContext<WfdiagShell>) -> Disclosure {
+        self.disclosure_opened(Panel::Scan, "Scan details", !self.scan_closed, vc)
+    }
+
+    fn disclosure_opened(
+        &self,
+        panel: Panel,
+        label: &'static str,
+        by_default: bool,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> Disclosure {
         let active = self.panel == Some(panel);
+        let open = active || by_default;
         let mut host = Border::new();
         if active {
             host = host
@@ -125,7 +145,7 @@ impl Navigator {
             panel: Expander::new()
                 .header(label)
                 .automation_name(label)
-                .is_expanded(active)
+                .is_expanded(open)
                 .on_is_expanded_changed(
                     vc.callback(move |open| Message::Shell(ShellMsg::Panel(panel, open))),
                 )
