@@ -78,6 +78,7 @@ impl WfdiagShell {
         if self.settings.loading
             || self.settings.saving
             || self.settings.applying
+            || self.settings.apply_pending
             || self.settings.save_epoch.is_some()
         {
             self.shell.status = "Settings are already being saved…".to_string();
@@ -114,6 +115,11 @@ impl WfdiagShell {
         section: crate::dialogs::settings::state::SettingsSection,
         provider_setup_index: Option<usize>,
     ) {
+        if self.settings.applying || self.settings.apply_pending {
+            // A reopened dialog must start from what was saved.
+            self.shell.status = "Settings are still being saved…".to_string();
+            return;
+        }
         if self.settings.open || self.settings.saving || self.about.open {
             return;
         }
@@ -403,104 +409,134 @@ impl WfdiagShell {
     }
 
     /// Close Settings. Changes were applied as they were made; one still
-    /// waiting to be written goes now, and a draft that could not be written
-    /// (its error was shown) is dropped.
+    /// waiting goes now, and the rest of the queue follows. A draft that
+    /// could not be written (its error was shown) is dropped once nothing is
+    /// in flight.
     pub(crate) fn close_settings(&mut self, epoch: u64) {
         if !self.settings_dialog_is_current(epoch) || self.settings.saving {
             return;
         }
-        if self.settings.apply_pending && !self.settings.applying {
-            self.settings.apply_pending = false;
-            let keys = std::mem::take(&mut self.settings.pending_keys);
-            self.dispatch_settings_apply(keys);
-        }
-        if !self.settings.applying {
-            self.settings.draft = self.shell.settings.clone();
-            self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
-            window::set_close_to_tray(self.shell.settings.close_to_tray);
-        }
-        // A key still on its way keeps its value until its write lands.
-        if !self.settings.applying_keys && !self.settings.pending_keys {
-            self.settings.provider_key_drafts = Default::default();
+        self.flush_settings_queue();
+        if !self.settings.applying && !self.settings.apply_pending {
+            self.drop_settings_draft();
         }
         self.settings.save_error = None;
-        let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
+        // Done leaves a running Windows AI setup alone; only a review that
+        // was never confirmed is dropped.
+        if matches!(
+            self.settings.ondevice_setup,
+            wfdiag_app::snapshot_ai::OnDeviceSetup::Review(_)
+        ) {
+            let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
+        }
         self.settings.open = false;
         self.cancel_provider_model_request();
         self.cancel_subscription_auth();
         self.cancel_subscription_install();
     }
 
-    /// A key row's Save: commit the staged key now, or right after the write
-    /// in flight.
-    fn commit_keys_now(&mut self) {
-        if self.settings.applying {
-            self.settings.apply_pending = true;
-            self.settings.pending_keys = true;
-        } else {
-            self.dispatch_settings_apply(true);
-        }
+    /// Back to the saved document: the draft, the previewed theme and every
+    /// typed key.
+    fn drop_settings_draft(&mut self) {
+        self.settings.draft = self.shell.settings.clone();
+        self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
+        window::set_close_to_tray(self.shell.settings.close_to_tray);
+        self.settings.provider_key_drafts = Default::default();
+        self.settings.pending_keys.clear();
     }
 
-    /// Write the draft now, or once the write in flight finishes.
+    /// A key row's Save: commit that row's key now, or after the write in
+    /// flight.
+    fn commit_key_now(&mut self, provider: ProviderKeyId) {
+        if !self.settings.pending_keys.contains(&provider) {
+            self.settings.pending_keys.push(provider);
+        }
+        self.settings.apply_pending = true;
+        self.flush_settings_queue();
+    }
+
+    /// Write the draft now, or once the write in flight (or Windows AI
+    /// setup) finishes.
     pub(crate) fn apply_settings_now(&mut self, epoch: u64) {
-        if !self.settings_dialog_is_current(epoch)
-            || self.settings.loading
-            || self.settings.saving
-            || self.settings.ondevice_setup.busy()
+        if !self.settings_dialog_is_current(epoch) || self.settings.loading || self.settings.saving
         {
             return;
         }
-        let gate = ondevice_preference_gate(
-            &self.settings.draft.preferred_ai_provider,
-            self.ai.provider_status.as_ref(),
-            self.ai.status_loading,
-        );
-        if (self.settings.draft.ai_enabled
-            || self.settings.draft.preferred_ai_provider
-                != self.shell.settings.preferred_ai_provider)
-            && let Err(reason) = gate.validate()
-        {
-            self.settings.save_error = Some(reason);
-            return;
+        // Only choosing an assistant (or turning it on) must pass the
+        // on-device check; an unrelated edit never waits on it.
+        let choosing = self.settings.draft.preferred_ai_provider
+            != self.shell.settings.preferred_ai_provider
+            || (self.settings.draft.ai_enabled && !self.shell.settings.ai_enabled);
+        if choosing {
+            let gate = ondevice_preference_gate(
+                &self.settings.draft.preferred_ai_provider,
+                self.ai.provider_status.as_ref(),
+                self.ai.status_loading,
+            );
+            if let Err(reason) = gate.validate() {
+                self.settings.save_error = Some(reason);
+                return;
+            }
         }
-        if self.settings.applying {
-            self.settings.apply_pending = true;
-            return;
-        }
-        self.dispatch_settings_apply(false);
+        self.settings.apply_pending = true;
+        self.flush_settings_queue();
     }
 
-    /// One write of the draft. With `keys`, the row's staged key goes with
-    /// it as one transaction; otherwise stored keys are left exactly as
-    /// they are.
-    pub(crate) fn dispatch_settings_apply(&mut self, keys: bool) {
-        let submitted = if keys {
-            self.settings
-                .provider_key_drafts
-                .submission(&self.settings.draft)
-        } else {
-            self.settings.draft.keeping_keys_of(&self.shell.settings)
+    /// Send what waits, one write at a time: the next key row first (its
+    /// write also carries every other change), else the draft.
+    pub(crate) fn flush_settings_queue(&mut self) {
+        while self.settings.apply_pending
+            && !self.settings.applying
+            && !self.settings.ondevice_setup.busy()
+        {
+            let key = (!self.settings.pending_keys.is_empty())
+                .then(|| self.settings.pending_keys.remove(0));
+            self.settings.apply_pending = !self.settings.pending_keys.is_empty();
+            if !self.dispatch_settings_apply(key) {
+                // Refused: say so once and stop; the draft stays as typed.
+                self.settings.apply_pending = false;
+                self.settings.pending_keys.clear();
+                break;
+            }
+        }
+    }
+
+    /// One write of the draft. With `key`, that row's typed key or removal
+    /// goes with it; every other stored key stays exactly as it is.
+    /// Returns whether the write was taken.
+    pub(crate) fn dispatch_settings_apply(&mut self, key: Option<ProviderKeyId>) -> bool {
+        let submitted = match key {
+            Some(provider) => self.settings.provider_key_drafts.submission_for(
+                provider,
+                &self.settings.draft,
+                &self.shell.settings,
+            ),
+            None => self.settings.draft.keeping_keys_of(&self.shell.settings),
         };
         if self.shell.deterministic_visual {
             self.shell.settings = submitted;
             crate::app::policy::strip_provider_key_values(&mut self.shell.settings);
-            if keys {
-                self.settings.provider_key_drafts = Default::default();
+            if let Some(provider) = key {
+                self.settings.provider_key_drafts.clear(provider);
+                self.settings
+                    .draft
+                    .copy_key_flag(provider, &self.shell.settings);
             }
             window::set_close_to_tray(self.shell.settings.close_to_tray);
-            return;
+            return true;
         }
         match self.dispatch(AppCommand::SaveSettings(Box::new(submitted))) {
             DispatchOutcome::Accepted { .. } => {
                 self.settings.applying = true;
-                self.settings.applying_keys = keys;
+                self.settings.applying_key = key;
                 self.settings.save_error = None;
+                true
             }
             outcome => {
                 if let Some(reason) = outcome.rejection() {
                     self.settings.save_error = Some(rejection_text(reason));
                 }
+                false
             }
         }
     }
@@ -542,13 +578,13 @@ impl WfdiagShell {
                 return;
             }
             self.shell.status = "Saving API key…".to_string();
-            self.commit_keys_now();
+            self.commit_key_now(provider);
         } else {
             self.settings
                 .provider_key_drafts
                 .remove(provider, &mut self.settings.draft);
             self.shell.status = "Removing API key…".to_string();
-            self.commit_keys_now();
+            self.commit_key_now(provider);
         }
         self.settings.save_error = None;
     }
@@ -934,22 +970,24 @@ impl WfdiagShell {
             }
             SettingsEvent::Saved { settings } if self.settings.applying => {
                 self.settings.applying = false;
-                self.adopt_persisted_settings(&settings, !self.settings.open);
-                if std::mem::take(&mut self.settings.applying_keys) {
-                    // The key is stored: wipe the typed value and show the
-                    // stored indicators.
-                    self.settings.provider_key_drafts = Default::default();
-                    self.settings.draft = self.settings.draft.keeping_keys_of(&settings);
+                if let Some(provider) = self.settings.applying_key.take() {
+                    // That row's key is stored: wipe what was typed there.
+                    self.settings.provider_key_drafts.clear(provider);
+                    self.settings.draft.copy_key_flag(provider, &settings);
                     self.shell.status = "API key saved".to_string();
                 }
+                // The saved document first, so the next write keeps its
+                // keys; queued writes go before a closed dialog's draft is
+                // replaced.
+                self.adopt_persisted_settings(&settings, false);
                 if settings.ai_enabled {
                     let _ = self.dispatch(AppCommand::SetProviderPreference {
                         preference: settings.preferred_ai_provider.clone(),
                     });
                 }
-                if std::mem::take(&mut self.settings.apply_pending) {
-                    let keys = std::mem::take(&mut self.settings.pending_keys);
-                    self.dispatch_settings_apply(keys);
+                self.flush_settings_queue();
+                if !self.settings.applying && !self.settings.apply_pending && !self.settings.open {
+                    self.adopt_persisted_settings(&settings, true);
                 }
             }
             SettingsEvent::Saved { settings } => {
@@ -1009,13 +1047,22 @@ impl WfdiagShell {
                 }
                 self.settings.saving = false;
                 self.settings.save_epoch = None;
-                self.settings.applying = false;
-                self.settings.applying_keys = false;
-                self.settings.apply_pending = false;
-                self.settings.pending_keys = false;
+                let was_applying = std::mem::take(&mut self.settings.applying);
+                // A failed key keeps what was typed on its row for a retry.
+                self.settings.applying_key = None;
                 window::set_close_to_tray(self.shell.settings.close_to_tray);
                 self.settings.save_error = Some(error);
                 self.shell.status = "Settings were not saved".to_string();
+                // Edits made while it was in flight still go: the next write
+                // carries them, and the failed change with them.
+                if was_applying {
+                    self.flush_settings_queue();
+                }
+                // Closed with nothing left in flight: no unsaved theme or
+                // typed key may linger.
+                if !self.settings.open && !self.settings.applying && !self.settings.apply_pending {
+                    self.drop_settings_draft();
+                }
             }
         }
     }

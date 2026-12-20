@@ -305,6 +305,8 @@ impl WfdiagShell {
                 self.settings
                     .ondevice_setup
                     .clone_from(&snapshot.provider_setup.ondevice_setup);
+                // Changes held while Windows AI setup was busy go now.
+                self.flush_settings_queue();
                 self.settings
                     .chatgpt
                     .clone_from(&snapshot.provider_setup.chatgpt);

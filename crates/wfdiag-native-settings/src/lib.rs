@@ -421,6 +421,12 @@ impl AppSettings {
         settings
     }
 
+    /// Take one provider's stored-key indicator from `saved`.
+    pub fn copy_key_flag(&mut self, provider: ProviderKeyId, saved: &Self) {
+        let mut saved = saved.clone();
+        *self.key_fields(provider).1 = *saved.key_fields(provider).1;
+    }
+
     /// Non-secret indicators in the order used by the provider fields.
     #[must_use]
     pub const fn provider_key_flags(&self) -> [bool; ProviderKeyId::ALL.len()] {
@@ -476,6 +482,37 @@ impl ProviderKeyDrafts {
         self.values[i].zeroize();
         self.remove[i] = true;
         *draft.key_fields(provider).1 = false;
+    }
+
+    /// One row's commit: that provider's typed key or removal, every other
+    /// key left exactly as stored (`saved`), whatever else was typed.
+    #[must_use]
+    pub fn submission_for(
+        &self,
+        provider: ProviderKeyId,
+        draft: &AppSettings,
+        saved: &AppSettings,
+    ) -> AppSettings {
+        let mut settings = draft.keeping_keys_of(saved);
+        let i = provider.index();
+        let value = self.values[i].trim();
+        let (field, configured) = settings.key_fields(provider);
+        if self.remove[i] {
+            *configured = false;
+            *field = Some(String::new());
+        } else if !value.is_empty() {
+            *configured = true;
+            *field = Some(value.to_owned());
+        }
+        settings
+    }
+
+    /// Forget one row's typed value and removal after its commit landed.
+    pub fn clear(&mut self, provider: ProviderKeyId) {
+        let i = provider.index();
+        self.values[i].zeroize();
+        self.values[i] = String::new();
+        self.remove[i] = false;
     }
 
     /// Build the only command payload that carries edits. The caller keeps
@@ -1344,6 +1381,31 @@ fn reap_worker(worker: thread::JoinHandle<()>, done: Option<mpsc::Sender<()>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_commits_only_its_own_key() {
+        let saved = AppSettings::default();
+        let mut draft = saved.clone();
+        let mut drafts = ProviderKeyDrafts::default();
+        drafts.edit(ProviderKeyId::OpenAI, "sk-open".into(), &mut draft, &saved);
+        drafts.edit(
+            ProviderKeyId::Gemini,
+            "half-pasted".into(),
+            &mut draft,
+            &saved,
+        );
+        let one = drafts.submission_for(ProviderKeyId::OpenAI, &draft, &saved);
+        assert_eq!(one.open_ai_api_key.as_deref(), Some("sk-open"));
+        assert!(one.open_ai_api_key_set);
+        assert!(one.gemini_api_key.is_none());
+        assert!(!one.gemini_api_key_set);
+        drafts.clear(ProviderKeyId::OpenAI);
+        assert_eq!(drafts.values()[ProviderKeyId::OpenAI.index()], "");
+        assert_eq!(
+            drafts.values()[ProviderKeyId::Gemini.index()],
+            "half-pasted"
+        );
+    }
 
     #[test]
     fn applying_at_once_keeps_the_stored_keys() {

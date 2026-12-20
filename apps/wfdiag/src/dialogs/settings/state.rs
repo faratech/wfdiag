@@ -33,12 +33,12 @@ pub(crate) struct SettingsDialog {
     pub(crate) save_error: Option<String>,
     /// A change is being written; edits keep going into the draft.
     pub(crate) applying: bool,
-    /// The write in flight carries a key from its row's Save.
-    pub(crate) applying_keys: bool,
-    /// Another change arrived while a write was in flight.
+    /// The key row whose Save the write in flight commits.
+    pub(crate) applying_key: Option<wfdiag_native_settings::ProviderKeyId>,
+    /// A change waits for the write in flight (or for Windows AI setup).
     pub(crate) apply_pending: bool,
-    /// The waiting write also carries a key from its row's Save.
-    pub(crate) pending_keys: bool,
+    /// Key rows whose Save waits, in order; each commits only its own key.
+    pub(crate) pending_keys: Vec<wfdiag_native_settings::ProviderKeyId>,
 
     // ---- provider setup ---------------------------------------------------
     pub(crate) provider_key_drafts: ProviderKeyDrafts,
@@ -70,9 +70,9 @@ impl SettingsDialog {
             error: None,
             save_error: None,
             applying: false,
-            applying_keys: false,
+            applying_key: None,
             apply_pending: false,
-            pending_keys: false,
+            pending_keys: Vec::new(),
             provider_key_drafts: Default::default(),
             provider_setup_index,
             provider_catalogs: (0..PROVIDER_SETUP_LABELS.len())
