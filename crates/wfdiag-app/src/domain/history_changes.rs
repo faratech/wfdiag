@@ -56,24 +56,36 @@ pub struct HistoryChanges {
     pub summary: String,
     /// Whether the two scans could be compared at all.
     pub comparable: bool,
+    /// Set when either scan was rechecked after it was saved: the app keeps
+    /// only the latest state of a rechecked scan, so say so.
+    pub rechecked: Option<&'static str>,
 }
 
-/// The saved case for a session, when the app still keeps it.
+/// The kept case for exactly this saved scan: the same session and the same
+/// save time, so a scan replaced under its id never borrows an older case.
 #[must_use]
-pub fn find_case<'a>(snapshot: &'a CaseSnapshot, session_id: &str) -> Option<&'a Case> {
+pub fn find_case<'a>(
+    snapshot: &'a CaseSnapshot,
+    session_id: &str,
+    saved_at: wfdiag_native_issues::Timestamp,
+) -> Option<&'a Case> {
     snapshot
         .current
         .iter()
         .chain(snapshot.known_good.iter())
         .chain(snapshot.recent.iter())
         .map(AsRef::as_ref)
-        .find(|case| case.session_id == session_id)
+        .find(|case| case.session_id == session_id && case.at == saved_at)
 }
 
 /// Compare two saved scans.
 #[must_use]
 pub fn history_changes(previous: &Case, current: &Case) -> HistoryChanges {
-    from_changes(&issue_changes(previous, current))
+    let mut changes = from_changes(&issue_changes(previous, current));
+    if !previous.rechecks.is_empty() || !current.rechecks.is_empty() {
+        changes.rechecked = Some("Includes checks made again after a scan was saved.");
+    }
+    changes
 }
 
 fn from_changes(changes: &IssueChanges) -> HistoryChanges {
@@ -82,6 +94,7 @@ fn from_changes(changes: &IssueChanges) -> HistoryChanges {
             rows: Vec::new(),
             summary: "These scans don’t share enough checks to compare.".to_owned(),
             comparable: false,
+            rechecked: None,
         };
     }
     let title = |rule: &str| {
@@ -120,6 +133,7 @@ fn from_changes(changes: &IssueChanges) -> HistoryChanges {
         rows,
         summary,
         comparable: true,
+        rechecked: None,
     }
 }
 
@@ -156,6 +170,61 @@ mod tests {
         assert_eq!(
             same.summary,
             "Nothing changed in the checks both scans ran."
+        );
+    }
+
+    #[test]
+    fn a_scan_replaced_under_its_id_never_borrows_the_older_case() {
+        use std::sync::Arc;
+        use wfdiag_native_issues::Timestamp;
+        let kept = |at| {
+            Arc::new(Case::new(
+                "s1".into(),
+                Timestamp::from_secs(at),
+                None,
+                &[],
+                wfdiag_native_issues::guidance::Insights::default(),
+            ))
+        };
+        let snapshot = CaseSnapshot {
+            recent: vec![kept(100)],
+            ..CaseSnapshot::default()
+        };
+        assert!(find_case(&snapshot, "s1", Timestamp::from_secs(100)).is_some());
+        assert!(find_case(&snapshot, "s1", Timestamp::from_secs(101)).is_none());
+    }
+
+    #[test]
+    fn a_rechecked_scan_is_called_out() {
+        use wfdiag_native_issues::Timestamp;
+        let case = |rechecked: bool| {
+            let mut case = Case::new(
+                "s".into(),
+                Timestamp::from_secs(1),
+                None,
+                &[],
+                wfdiag_native_issues::guidance::Insights::default(),
+            );
+            if rechecked {
+                case.rechecks.push(wfdiag_native_issues::guidance::Recheck {
+                    observation_starts: Vec::new(),
+                    attempt_offset: None,
+                    coverage: None,
+                    at: Timestamp::from_secs(2),
+                    changes: Vec::new(),
+                });
+            }
+            case
+        };
+        assert!(
+            history_changes(&case(false), &case(false))
+                .rechecked
+                .is_none()
+        );
+        assert!(
+            history_changes(&case(false), &case(true))
+                .rechecked
+                .is_some()
         );
     }
 }

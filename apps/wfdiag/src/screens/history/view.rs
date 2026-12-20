@@ -127,7 +127,8 @@ impl HistoryScreen {
     ) -> Option<View> {
         use wfdiag_app::domain::history_changes::{ChangeKind, find_case, history_changes};
         let p = env.palette;
-        let current = find_case(env.guidance, selected)?;
+        let saved_at = self.summaries.iter().find(|s| s.id == selected)?.timestamp;
+        let current = find_case(env.guidance, selected, saved_at)?;
         let normal = env
             .guidance
             .known_good
@@ -139,7 +140,7 @@ impl HistoryScreen {
             .iter()
             .skip_while(|s| s.id != selected)
             .skip(1)
-            .find_map(|s| find_case(env.guidance, &s.id));
+            .find_map(|s| find_case(env.guidance, &s.id, s.timestamp));
         let (against, label) = match (self.compare_with_normal, normal, older) {
             (true, Some(case), _) | (false, Some(case), None) => (case, "my normal"),
             (_, _, Some(case)) => (case, "the previous scan"),
@@ -205,6 +206,9 @@ impl HistoryScreen {
         }
         if !changes.summary.is_empty() {
             rows.push(crate::widgets::cards::caption(p, &changes.summary).into());
+        }
+        if let Some(note) = changes.rechecked {
+            rows.push(crate::widgets::cards::caption(p, note).into());
         }
         Some(
             StackPanel::new()
@@ -1269,16 +1273,16 @@ pub(crate) fn history_columns(narrow: bool) -> Vec<GridLength> {
         vec![
             GridLength::Pixel(200.0),
             GridLength::Star(1.0),
-            GridLength::Pixel(100.0),
-            GridLength::Pixel(76.0),
+            GridLength::Pixel(80.0),
+            GridLength::Pixel(110.0),
         ]
     } else {
         vec![
             GridLength::Pixel(200.0),
             GridLength::Star(1.0),
-            // Wide enough for the "COLLECTED" and "ERRORS" header labels.
-            GridLength::Pixel(100.0),
-            GridLength::Pixel(76.0),
+            // Wide enough for the "CHECKS" and "NOT CHECKED" header labels.
+            GridLength::Pixel(80.0),
+            GridLength::Pixel(110.0),
             GridLength::Pixel(64.0),
         ]
     }
@@ -1298,7 +1302,7 @@ pub(crate) fn history_header(palette: Palette, narrow: bool) -> View {
                 table_header("When", 0).foreground(palette.muted),
                 table_header("Name", 1).foreground(palette.muted),
                 right("Checks", 2),
-                right("Didn’t finish", 3),
+                right("Not checked", 3),
                 if narrow {
                     empty_view()
                 } else {
