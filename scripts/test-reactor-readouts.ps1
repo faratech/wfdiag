@@ -34,7 +34,7 @@ function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
         $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
         $dot = "  $([char]0x00B7)  "
         $ellipsis = [regex]::Escape([string][char]0x2026)
-        $fixed = "^(Reading running processes$ellipsis|Waiting for (process data|a fresh process capture\.|another sample|the first native telemetry sample$ellipsis)|Monitoring paused while the window is inactive\.|Live monitoring (paused|resumed)( while the window is inactive| and refreshed)?|Live monitoring is paused or unavailable\.|Process inventory unavailable\.)"
+        $fixed = "^(Reading running processes$ellipsis|Waiting for (process data|a fresh process capture\.|another sample|the first native telemetry sample$ellipsis|the first system sample\.)|Monitoring paused while the window is inactive\.|Live monitoring (paused|resumed)( while the window is inactive| and refreshed)?|Live monitoring is paused or unavailable\.|Process inventory unavailable\.)"
         $names = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
             Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix -AllowOffscreen | ForEach-Object { $_.record.name }
         })
