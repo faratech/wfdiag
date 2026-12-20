@@ -469,6 +469,11 @@ impl WfdiagShell {
     /// palette commands from leaving a process query alive behind another page.
     pub(crate) fn transition_to_page(&mut self, next: Page) -> bool {
         // The assistant is a panel beside the current page, not a page.
+        // Where the panel fills the content area (below 900 px), choosing a
+        // page shows that page.
+        if next != Page::Ai && self.shell.window_size.width < 900. {
+            self.shell.assistant_open = false;
+        }
         if next == Page::Ai {
             let opened = !self.shell.assistant_open;
             self.shell.assistant_open = true;

@@ -354,9 +354,12 @@ impl WfdiagShell {
                                     query != &self.diagnostics.symptom_query
                                 }))
                 }
+                // Moving between Overview and Network connections is a new
+                // screen; picking the tab already open is not.
                 Page::Monitor => {
-                    previous.anchor == Anchor::Connections
-                        && self.navigator.panel == Some(Panel::Connections)
+                    previous.panel != self.navigator.panel
+                        && (previous.panel == Some(Panel::Connections)
+                            || self.navigator.panel == Some(Panel::Connections))
                         || from_tools
                             && (previous.recorder != self.monitor.recorder
                                 || previous
