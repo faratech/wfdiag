@@ -202,7 +202,7 @@ fn selection_rechecks_current_state_and_explains_missing_prerequisites() {
     for (search, target, state) in [
         ("Ask AI", Target::Page(Page::Ai), blank),
         ("All checks", Target::Results, blank),
-        ("Share or save", Target::Share, blank),
+        ("Share report", Target::Share, blank),
         ("Quick scan", Target::Quick, busy),
         (
             "Storage",

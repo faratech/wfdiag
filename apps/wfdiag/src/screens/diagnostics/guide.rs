@@ -885,7 +885,7 @@ impl DiagnosticsScreen {
         };
         views.push(heading(p, case.title()));
         if !case.checklist.is_empty() {
-            views.push(text(p,"Only the approved checks ran. Automatic fixes were off for this session. To send results, choose Share or save and review what to include.").into());
+            views.push(text(p,"Only the approved checks ran. Automatic fixes were off for this session. To send results, choose Share report and review what to include.").into());
             views.push(button(
                 p,
                 "Review this checklist again",

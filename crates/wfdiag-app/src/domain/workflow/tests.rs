@@ -61,7 +61,7 @@ fn a_roomy_text_only_model_can_offer_every_tool_and_catalog_action_without_comma
 fn small_windows_rank_the_requested_controls_and_never_clip_the_instructions() {
     for (prompt, target) in [
         ("Open Manage a process", Target::ProcessActions),
-        ("Open Share or save", Target::Share),
+        ("Open Share report", Target::Share),
         ("Open network connections", Target::Connections),
         ("Open Reliability timeline", Target::Timeline),
     ] {
