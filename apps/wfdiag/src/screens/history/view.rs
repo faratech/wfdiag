@@ -38,9 +38,9 @@ use windows_reactor::*;
 
 /// Width of the comparison pane beside the session table.
 const COMPARISON_PANE_WIDTH: f64 = 420.0;
-/// The session table's fixed columns (timestamp, collected, errors, time)
-/// plus its two 10 px side margins.
-const HISTORY_FIXED_COLUMNS_WIDTH: f64 = 200.0 + 100.0 + 76.0 + 64.0 + 20.0;
+/// The session table's fixed columns (when, checks, not checked, time)
+/// plus its two 10 px side margins, as `history_columns(false)` lays them out.
+const HISTORY_FIXED_COLUMNS_WIDTH: f64 = 200.0 + 80.0 + 110.0 + 64.0 + 20.0;
 /// The least the label column may keep beside the comparison pane.
 const MIN_LABEL_COLUMN_WIDTH: f64 = 120.0;
 /// Session-table row height.
@@ -129,11 +129,12 @@ impl HistoryScreen {
         let p = env.palette;
         let saved_at = self.summaries.iter().find(|s| s.id == selected)?.timestamp;
         let current = find_case(env.guidance, selected, saved_at)?;
+        // "Since my normal" only reads forwards: my normal must be older.
         let normal = env
             .guidance
             .known_good
             .as_deref()
-            .filter(|case| case.session_id != selected);
+            .filter(|case| case.session_id != selected && case.at < current.at);
         // The scan saved just before this one that the app still keeps.
         let older = self
             .summaries
@@ -143,9 +144,12 @@ impl HistoryScreen {
             .find_map(|s| find_case(env.guidance, &s.id, s.timestamp));
         let (against, label) = match (self.compare_with_normal, normal, older) {
             (true, Some(case), _) | (false, Some(case), None) => (case, "my normal"),
-            (_, _, Some(case)) => (case, "the previous scan"),
+            (_, _, Some(case)) => (case, "the scan"),
             _ => return None,
         };
+        // Name the scan compared with: the nearest one the app still keeps
+        // can be several saved scans back.
+        let label = format!("{label} of {}", against.at.format("%Y-%m-%d %H:%M"));
         let changes = history_changes(against, current);
         let mut rows: Vec<View> = vec![
             TextBlock::new()
@@ -178,6 +182,7 @@ impl HistoryScreen {
             let (ink, wash) = match row.kind {
                 ChangeKind::New => (p.err, p.err_bg),
                 ChangeKind::Worse => (p.warn, p.warn_bg),
+                ChangeKind::Better => (p.accent, p.info_bg),
                 ChangeKind::Fixed => (p.ok, p.ok_bg),
             };
             rows.push(

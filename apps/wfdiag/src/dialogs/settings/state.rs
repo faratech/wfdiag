@@ -37,6 +37,9 @@ pub(crate) struct SettingsDialog {
     pub(crate) applying_key: Option<wfdiag_native_settings::ProviderKeyId>,
     /// A change waits for the write in flight (or for Windows AI setup).
     pub(crate) apply_pending: bool,
+    /// A typed endpoint or path not yet written: it goes with the next
+    /// write or when Settings closes, never on every keystroke.
+    pub(crate) text_pending: bool,
     /// Key rows whose Save waits, in order; each commits only its own key.
     pub(crate) pending_keys: Vec<wfdiag_native_settings::ProviderKeyId>,
 
@@ -72,6 +75,7 @@ impl SettingsDialog {
             applying: false,
             applying_key: None,
             apply_pending: false,
+            text_pending: false,
             pending_keys: Vec::new(),
             provider_key_drafts: Default::default(),
             provider_setup_index,

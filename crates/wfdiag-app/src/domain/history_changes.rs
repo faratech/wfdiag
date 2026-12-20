@@ -20,6 +20,8 @@ pub enum ChangeKind {
     New,
     /// Detected both times, more serious now.
     Worse,
+    /// Detected both times, less serious now.
+    Better,
     /// Detected before, fine now.
     Fixed,
 }
@@ -31,6 +33,7 @@ impl ChangeKind {
         match self {
             Self::New => "New problem",
             Self::Worse => "Got worse",
+            Self::Better => "Got better",
             Self::Fixed => "Fixed",
         }
     }
@@ -39,7 +42,7 @@ impl ChangeKind {
 /// One changed problem.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangeRow {
-    /// New, worse or fixed.
+    /// New, worse, better or fixed.
     pub kind: ChangeKind,
     /// The problem in plain words.
     pub title: String,
@@ -50,7 +53,7 @@ pub struct ChangeRow {
 /// Everything History says about two scans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryChanges {
-    /// New problems first, then worse, then fixed.
+    /// New problems first, then worse, better and fixed.
     pub rows: Vec<ChangeRow>,
     /// "13 other checks are unchanged", or why nothing can be said.
     pub summary: String,
@@ -69,9 +72,11 @@ pub fn find_case<'a>(
     session_id: &str,
     saved_at: wfdiag_native_issues::Timestamp,
 ) -> Option<&'a Case> {
+    // The current case counts only while its saved record is kept.
     snapshot
         .current
         .iter()
+        .filter(|_| snapshot.retained)
         .chain(snapshot.known_good.iter())
         .chain(snapshot.recent.iter())
         .map(AsRef::as_ref)
@@ -111,6 +116,7 @@ fn from_changes(changes: &IssueChanges) -> HistoryChanges {
     let rows: Vec<ChangeRow> = [
         (ChangeKind::New, &changes.new),
         (ChangeKind::Worse, &changes.worse),
+        (ChangeKind::Better, &changes.better),
         (ChangeKind::Fixed, &changes.fixed),
     ]
     .into_iter()
@@ -146,13 +152,14 @@ mod tests {
         let changes = IssueChanges {
             new: vec!["low_disk_space".into()],
             worse: vec!["defender_definitions_stale".into()],
+            better: vec!["high_memory_usage".into()],
             fixed: vec!["pending_reboot".into()],
             unchanged: 13,
             comparable: true,
         };
         let view = from_changes(&changes);
         let kinds: Vec<&str> = view.rows.iter().map(|r| r.kind.label()).collect();
-        assert_eq!(kinds, ["New problem", "Got worse", "Fixed"]);
+        assert_eq!(kinds, ["New problem", "Got worse", "Got better", "Fixed"]);
         assert_eq!(view.rows[0].title, "A drive is almost full");
         assert_eq!(view.summary, "13 other checks are unchanged.");
     }
@@ -190,6 +197,13 @@ mod tests {
             recent: vec![kept(100)],
             ..CaseSnapshot::default()
         };
+        // A current case whose saved record is gone is not a saved scan.
+        let deleted = CaseSnapshot {
+            current: Some(kept(100)),
+            retained: false,
+            ..CaseSnapshot::default()
+        };
+        assert!(find_case(&deleted, "s1", Timestamp::from_secs(100)).is_none());
         assert!(find_case(&snapshot, "s1", Timestamp::from_secs(100)).is_some());
         assert!(find_case(&snapshot, "s1", Timestamp::from_secs(101)).is_none());
     }

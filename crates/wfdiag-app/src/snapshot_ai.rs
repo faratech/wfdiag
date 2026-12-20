@@ -227,8 +227,7 @@ pub struct AiReview {
 /// inspector stay on this PC. Keep this to guarantees the engine enforces:
 /// a check's output, such as service and startup command lines or the
 /// hosts file, can be part of an analysis, so it is not listed.
-pub const NEVER_SENT: &str =
-    "Never included in the message: API keys, or what you open in the process inspector.";
+pub const NEVER_SENT: &str = "Never included in the message: API keys, or the private details the process inspector shows you.";
 
 /// The remediation read model.
 #[derive(Clone, Debug, Default)]

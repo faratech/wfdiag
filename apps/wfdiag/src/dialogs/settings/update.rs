@@ -190,8 +190,18 @@ impl WfdiagShell {
         if !self.settings.loading && !self.settings.saving && changes_draft {
             self.settings.save_error = None;
         }
-        // Settings apply as they change: every edit is written at once.
-        let apply = changes_draft && !self.settings.loading && !self.settings.saving;
+        // Settings apply as they change: every edit is written at once,
+        // except typed text, which goes with the next write or on close.
+        let typing = matches!(
+            action,
+            SettingsDialogAction::ProviderTextChanged(..)
+                | SettingsDialogAction::CodexCliPathChanged(_)
+        );
+        let editable = changes_draft && !self.settings.loading && !self.settings.saving;
+        let apply = editable && !typing;
+        if editable && typing {
+            self.settings.text_pending = true;
+        }
 
         match action {
             SettingsDialogAction::Cancel | SettingsDialogAction::Save => {
@@ -416,6 +426,9 @@ impl WfdiagShell {
         if !self.settings_dialog_is_current(epoch) || self.settings.saving {
             return;
         }
+        if std::mem::take(&mut self.settings.text_pending) {
+            self.settings.apply_pending = true;
+        }
         self.flush_settings_queue();
         if !self.settings.applying && !self.settings.apply_pending {
             self.drop_settings_draft();
@@ -448,6 +461,12 @@ impl WfdiagShell {
     /// A key row's Save: commit that row's key now, or after the write in
     /// flight.
     fn commit_key_now(&mut self, provider: ProviderKeyId) {
+        if self.settings.applying_key == Some(provider) {
+            // Its own write must land first, or that write would wipe this
+            // newer value when it does.
+            self.shell.status = "Wait for this key to finish saving, then try again.".to_string();
+            return;
+        }
         if !self.settings.pending_keys.contains(&provider) {
             self.settings.pending_keys.push(provider);
         }
@@ -455,8 +474,7 @@ impl WfdiagShell {
         self.flush_settings_queue();
     }
 
-    /// Write the draft now, or once the write in flight (or Windows AI
-    /// setup) finishes.
+    /// Write the draft now, or once the write in flight finishes.
     pub(crate) fn apply_settings_now(&mut self, epoch: u64) {
         if !self.settings_dialog_is_current(epoch) || self.settings.loading || self.settings.saving
         {
@@ -474,6 +492,11 @@ impl WfdiagShell {
                 self.ai.status_loading,
             );
             if let Err(reason) = gate.validate() {
+                // The refused choice goes back to what is saved, so later
+                // edits are not held up by it.
+                self.settings.draft.preferred_ai_provider =
+                    self.shell.settings.preferred_ai_provider.clone();
+                self.settings.draft.ai_enabled = self.shell.settings.ai_enabled;
                 self.settings.save_error = Some(reason);
                 return;
             }
@@ -485,10 +508,8 @@ impl WfdiagShell {
     /// Send what waits, one write at a time: the next key row first (its
     /// write also carries every other change), else the draft.
     pub(crate) fn flush_settings_queue(&mut self) {
-        while self.settings.apply_pending
-            && !self.settings.applying
-            && !self.settings.ondevice_setup.busy()
-        {
+        // The engine takes a settings write during Windows AI setup too.
+        while self.settings.apply_pending && !self.settings.applying {
             let key = (!self.settings.pending_keys.is_empty())
                 .then(|| self.settings.pending_keys.remove(0));
             self.settings.apply_pending = !self.settings.pending_keys.is_empty();
@@ -528,6 +549,7 @@ impl WfdiagShell {
         match self.dispatch(AppCommand::SaveSettings(Box::new(submitted))) {
             DispatchOutcome::Accepted { .. } => {
                 self.settings.applying = true;
+                self.settings.text_pending = false;
                 self.settings.applying_key = key;
                 self.settings.save_error = None;
                 true
@@ -1023,7 +1045,10 @@ impl WfdiagShell {
             }
             SettingsEvent::Updated { settings } => {
                 self.shell.settings = (*settings).clone();
-                if !self.settings.open {
+                // A closed dialog's draft that still waits to be written is
+                // the person's: keep it, as an open one does.
+                let held = self.settings.applying || self.settings.apply_pending;
+                if !self.settings.open && !held {
                     self.settings.draft = (*settings).clone();
                     self.settings.provider_setup_index = configured_provider_setup_index(&settings);
                 } else {

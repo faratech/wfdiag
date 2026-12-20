@@ -73,7 +73,7 @@ foreach ($page in $Pages) {
         # Keep the foreground assertion on every sample. Never inject keys
         # or reacquire focus in the middle of a measurement.
         $root = Get-ReactorUiaRoot -Process $session.process
-        $search = Wait-UniqueUiaButton -Root $root -Name 'All tools' -Deadline (Get-Date).AddSeconds(10)
+        $search = Wait-UniqueUiaButton -Root $root -Name 'Search all tools' -Deadline (Get-Date).AddSeconds(10)
         $search.element.SetFocus()
         Start-Sleep -Seconds $SettleSeconds
         $samples = [Collections.Generic.List[object]]::new()
