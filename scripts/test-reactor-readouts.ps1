@@ -186,8 +186,7 @@ foreach ($case in $cases) {
         if ($case -eq 'live') {
             # The native demand policy suspends graphs in an inactive window.
             # Focus the owned instance. Never send input to the desktop.
-            $activate = New-Object -ComObject WScript.Shell
-            [void]$activate.AppActivate([int]$session.process.Id)
+            Set-ReactorForeground -Process $session.process
             # Any control of the owned window will do; the first-run home
             # always offers this one.
             $anchor = Wait-UniqueUiaButton -Root $root -Name 'Check my PC' -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
@@ -238,6 +237,8 @@ foreach ($case in $cases) {
         } elseif ($case -eq 'local') {
             # Select the owned validation process. Never open its path,
             # send keyboard input, or record other process names in evidence.
+            # The process list only reads while the window is in front.
+            Set-ReactorForeground -Process $session.process
             Invoke-ReadoutButton 'Performance'
             Invoke-ReadoutButton 'All apps and processes'
             $fileName = [IO.Path]::GetFileName($target.Executable)

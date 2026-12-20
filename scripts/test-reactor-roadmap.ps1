@@ -374,10 +374,8 @@ function Test-IsolatedChecklists {
         # save a process listing or another application's identity.
         Invoke-RoadmapButton "Troubleshoot this app"
         $null = Find-RoadmapButton "Collect Windows application events"
-        # The process list only reads while the window is in front. Bring
-        # the owned window forward; never send input to the desktop.
-        $activate = New-Object -ComObject WScript.Shell
-        [void]$activate.AppActivate([int]$session.process.Id)
+        # The process list only reads while the window is in front.
+        Set-ReactorForeground -Process $session.process
         Invoke-RoadmapButton "Choose a running app in Processes"
         $image = [IO.Path]::GetFileName($target.Executable)
         $null = Set-UiaTextValue -Root $root -AutomationName "Filter processes" -Value $image -Deadline (Get-Date).AddSeconds(20)

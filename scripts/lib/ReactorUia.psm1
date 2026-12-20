@@ -634,6 +634,74 @@ public static class WfClickNative {
     [WfClickNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)  # LEFTUP
 }
 
+<#
+.SYNOPSIS
+Bring the validation window to the foreground and wait until Windows
+reports it there. Live process data only refreshes while the window is in
+front, and a hosted runner does not always hand focus to a new window.
+Same method as the About parity suite: attach to the current foreground
+thread and raise only the owned window. No keyboard or mouse input is sent.
+#>
+function Set-ReactorForeground {
+    param(
+        [Parameter(Mandatory = $true)][Diagnostics.Process]$Process,
+        [int]$Seconds = 10
+    )
+
+    if (-not ("WfForegroundNative" -as [type])) {
+        Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class WfForegroundNative {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool AttachThreadInput(uint source, uint target, [MarshalAs(UnmanagedType.Bool)] bool attach);
+    public static bool Raise(IntPtr hwnd) {
+        if (hwnd == IntPtr.Zero) { return false; }
+        uint ignored;
+        uint self = GetCurrentThreadId();
+        uint target = GetWindowThreadProcessId(hwnd, out ignored);
+        IntPtr foreground = GetForegroundWindow();
+        uint current = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignored);
+        bool attachedTarget = false, attachedCurrent = false;
+        try {
+            if (target != 0 && target != self) { attachedTarget = AttachThreadInput(self, target, true); }
+            if (current != 0 && current != self && current != target) { attachedCurrent = AttachThreadInput(self, current, true); }
+            // Restore only a minimized window; keep the size the suite chose.
+            if (IsIconic(hwnd)) { ShowWindow(hwnd, 9); }
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            return GetForegroundWindow() == hwnd;
+        } finally {
+            if (attachedCurrent) { AttachThreadInput(self, current, false); }
+            if (attachedTarget) { AttachThreadInput(self, target, false); }
+        }
+    }
+}
+'@
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            throw "PID $($Process.Id) exited before it could be brought to the front."
+        }
+        $hwnd = $Process.MainWindowHandle
+        [void]$shell.AppActivate([int]$Process.Id)
+        if ([WfForegroundNative]::Raise($hwnd)) {
+            return
+        }
+        Start-Sleep -Milliseconds 150
+    } while ((Get-Date) -lt $deadline)
+    throw "The validation window (PID $($Process.Id)) could not be brought to the front."
+}
+
 function Find-UiaElementsByNamePrefix {
     param(
         [Parameter(Mandatory = $true)]$Root,
@@ -834,5 +902,6 @@ Export-ModuleMember -Function @(
     "New-CombinedImage",
     "Send-WheelScroll",
     "Invoke-UiaElementByMouseClick",
+    "Set-ReactorForeground",
     "Find-UiaElementsByNamePrefix"
 )
