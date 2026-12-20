@@ -163,6 +163,8 @@ impl AiScreen {
             env.palette,
             env.narrow,
             ai_runtime_pill_compact(env.page_width),
+            // The panel's padding (14 px each side) and a scrollbar's room.
+            (env.page_width - 44.).clamp(240., 740.),
             env.window_size.height,
             env.visual_state,
             env.deterministic_visual,
@@ -355,6 +357,7 @@ pub(crate) fn ai_page(
     palette: Palette,
     narrow: bool,
     pill_compact: bool,
+    content_width: f64,
     window_height: f64,
     visual_state: VisualState,
     deterministic_visual: bool,
@@ -483,6 +486,7 @@ pub(crate) fn ai_page(
         ai_assistant_workspace(
             palette,
             narrow,
+            content_width,
             visual_state,
             input,
             composer_reference,
@@ -1067,10 +1071,25 @@ pub(crate) fn chat_tool_history_view(palette: Palette, history: &ChatToolHistory
             )
         })
         .collect::<Vec<_>>();
-    StackPanel::new()
+    // The checks the assistant looked at fold into one quiet line; the raw
+    // tool names, arguments and output stay one click away.
+    let count = history.activities().len();
+    Expander::new()
         .max_width(760.0)
-        .spacing(4.0)
-        .keyed_children(rows)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .automation_name("What the assistant looked at")
+        .header(
+            TextBlock::new()
+                .text(if count == 1 {
+                    "Based on 1 look at this PC".to_owned()
+                } else {
+                    format!("Based on {count} looks at this PC")
+                })
+                .font_size(crate::widgets::typography::CAPTION)
+                .foreground(palette.muted),
+        )
+        .content(StackPanel::new().spacing(4.0).keyed_children(rows))
         .into()
 }
 
@@ -1164,7 +1183,7 @@ pub(crate) fn ai_preparation_panel(
                     crate::widgets::feedback::spinner(palette, 16.0)
                 } else {
                     Border::new()
-                        .width(310.0)
+                        .max_width(310.0)
                         .content(crate::widgets::feedback::progress_line(
                             palette,
                             progress / 100.0,
@@ -1494,6 +1513,7 @@ fn workspace_empty_state(
 pub(crate) fn ai_assistant_workspace(
     palette: Palette,
     narrow: bool,
+    content_width: f64,
     visual_state: VisualState,
     input: &str,
     composer_reference: &ElementRef<TextBox>,
@@ -1996,37 +2016,36 @@ pub(crate) fn ai_assistant_workspace(
                     .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
                     .content(flow_rows(
                         prompt_buttons,
-                        if narrow { 560.0 } else { 740.0 },
+                        content_width,
                         6.0,
                         HorizontalAlignment::Left,
                     )),
             )
             .into()
         } else if !chat_pending && !interaction_blocked && !deterministic_visual {
-            const FOLLOWUPS: [&str; 3] = [
-                "What should I fix first?",
-                "Explain the root cause",
-                "Give me step-by-step steps",
-            ];
-            let followup_chips: Vec<View> = FOLLOWUPS
+            const FOLLOWUPS: [&str; 2] = ["What should I fix first?", "Explain the cause"];
+            let followup_chips: Vec<(View, f64)> = FOLLOWUPS
                 .iter()
                 .map(|prompt| {
                     let cb = stream_ui.use_followup.clone();
                     let text = (*prompt).to_string();
-                    Button::new()
-                        .tone(palette, Tone::Secondary)
-                        .min_height(26.0)
-                        .on_click(move || cb.call(text.clone()))
-                        .content(TextBlock::new().text(*prompt).font_size(CAPTION))
-                        .into()
+                    (
+                        Button::new()
+                            .tone(palette, Tone::Secondary)
+                            .min_height(26.0)
+                            .on_click(move || cb.call(text.clone()))
+                            .content(TextBlock::new().text(*prompt).font_size(CAPTION))
+                            .into(),
+                        estimated_label_width(prompt, CAPTION, 26.0),
+                    )
                 })
                 .collect();
-            reading_column(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(6.0)
-                    .children(followup_chips),
-            )
+            reading_column(flow_rows(
+                followup_chips,
+                content_width,
+                6.0,
+                HorizontalAlignment::Left,
+            ))
             .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
             .into()
         } else {

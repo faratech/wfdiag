@@ -187,7 +187,11 @@ impl WfdiagShell {
         // window hidden, the text goes in at once, and no 60 Hz timer
         // re-renders the shell for an answer nobody sees.
         let reading = crate::app::policy::chat_stream_visible(
-            self.shell.page,
+            if self.shell.assistant_open {
+                Page::Ai
+            } else {
+                self.shell.page
+            },
             self.ai.mode,
             crate::platform::window::lifecycle_snapshot(),
         );

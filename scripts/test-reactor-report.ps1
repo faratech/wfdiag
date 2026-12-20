@@ -90,7 +90,7 @@ try {
 
     # --- AI page, Report mode ----------------------------------------------
     $aiNav = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Ask AI"
+        -Name "Ask the assistant"
     Invoke-UiaButtonElement -Element $aiNav.element
     Start-Sleep -Milliseconds 500
     $reportTab = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `

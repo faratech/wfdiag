@@ -694,10 +694,10 @@ impl DiagnosticsScreen {
                 (
                     button(
                         p,
-                        "Investigate",
+                        "Ask the assistant about this",
                         vc.message(Message::Ai(AiMsg::CaseHelp(false))),
                     ),
-                    142.,
+                    236.,
                 ),
             ];
             if env.settings.ai_enabled {
@@ -1057,12 +1057,12 @@ impl DiagnosticsScreen {
             (
                 button(
                     p,
-                    "Investigate",
+                    "Ask the assistant about this",
                     vc.message(Message::Ai(crate::screens::ai::state::AiMsg::CaseHelp(
                         false,
                     ))),
                 ),
-                136.,
+                236.,
             ),
         ];
         views.push(

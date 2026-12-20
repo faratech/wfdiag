@@ -239,7 +239,7 @@ function Send-ComposerText {
     $root = Get-ReactorUiaRoot -Process $process
 
     # Navigating to AI starts discovery. A page override alone does not.
-    $null = Invoke-UiaButtonByName -Root $root -Name "Ask AI" -Deadline (Get-Date).AddSeconds(15)
+    $null = Invoke-UiaButtonByName -Root $root -Name "Ask the assistant" -Deadline (Get-Date).AddSeconds(15)
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(30) `
         -Prefix "AI provider: Custom endpoint" -RequiredSubstring "mock-model"
     $evidence.providerReady = $true
@@ -304,7 +304,7 @@ function Send-ComposerText {
         -Prefix "Quick Scan complete"
 
     $aiPage = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Ask AI"
+        -Name "Ask the assistant"
     Invoke-UiaButtonElement -Element $aiPage.element
     $reportTab = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
         -Name "Scan Report"
@@ -385,7 +385,7 @@ function Send-ComposerText {
     $back = Wait-UniqueUiaButton -Root $root -Name "Back to PC health" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $back.element
     Expand-ReactorSection $root "Checks and session tools"
-    $investigate = Wait-UniqueUiaButton -Root $root -Name "Investigate" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
+    $investigate = Wait-UniqueUiaButton -Root $root -Name "Ask the assistant about this" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $investigate.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Investigate this Windows problem"
     $posts = @(Select-String -LiteralPath $mockStdout -Pattern '^POST /v1/chat/completions ').Count

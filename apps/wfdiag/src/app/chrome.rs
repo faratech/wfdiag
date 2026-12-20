@@ -69,7 +69,7 @@ impl WfdiagShell {
             );
         }
         if let Some(plan) = &self.ai.workflow
-            && (self.shell.page != Page::Ai
+            && (!self.shell.assistant_open
                 || self.ai.plan_tucked
                 || self.ai.mode != crate::app::state::AiMode::Assistant)
         {
@@ -129,7 +129,7 @@ impl WfdiagShell {
 
         Border::new()
             .grid_row(1)
-            .grid_column_span(2)
+            .grid_column_span(3)
             .height(28.0)
             .padding(Thickness::xy(14.0, 0.0))
             .content(
@@ -197,7 +197,11 @@ impl WfdiagShell {
                 env.palette,
                 icon,
                 page.nav_label(),
-                current == page,
+                if page == Page::Ai {
+                    self.shell.assistant_open
+                } else {
+                    current == page
+                },
                 env.pane_expanded,
                 if page == Page::Diagnostics {
                     issue_badge.as_deref()
@@ -205,9 +209,14 @@ impl WfdiagShell {
                     None
                 },
                 Some(format!("Ctrl+{}", page.shortcut())),
-                vc.message(Message::Shell(ShellMsg::Navigate(Some(
-                    page.tag().to_string(),
-                )))),
+                if page == Page::Ai && self.shell.assistant_open {
+                    // The rail item toggles the panel.
+                    vc.message(Message::Shell(ShellMsg::CloseAssistant))
+                } else {
+                    vc.message(Message::Shell(ShellMsg::Navigate(Some(
+                        page.tag().to_string(),
+                    ))))
+                },
                 true,
                 (current == page).then_some(&self.navigator.rail),
             )

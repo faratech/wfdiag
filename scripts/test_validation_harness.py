@@ -359,7 +359,7 @@ class ValidationHarnessContractTest(unittest.TestCase):
     def test_ai_flow_uses_the_wire_exact_provider_key_and_scan_free_prompts(self):
         source = _source("test-reactor-ai-flows.ps1")
         self.assertIn('WFDIAG_REACTOR_PAGE = "diagnostics"', source)
-        self.assertIn('-Name "Ask AI"', source)
+        self.assertIn('-Name "Ask the assistant"', source)
         self.assertIn('-Name "PC health"', source)
         self.assertIn('-Name "Check my PC"', source)
         self.assertIn('-Name "Assessment details"', source)

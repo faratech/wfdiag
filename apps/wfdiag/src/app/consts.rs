@@ -178,3 +178,6 @@ pub(crate) const AI_PROVIDER_IDS: [&str; AI_PROVIDER_COUNT] = [
 pub(crate) const CODEX_MODEL_IDS: [&str; 3] = ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.5"];
 
 pub(crate) use wfdiag_app::domain::providers::{PROVIDER_SETUP_LABELS, PROVIDER_SETUP_PROVIDERS};
+
+/// Width of the docked assistant panel.
+pub(crate) const ASSISTANT_PANEL_WIDTH: f64 = 440.0;
