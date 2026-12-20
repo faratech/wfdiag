@@ -26,11 +26,15 @@ if ($MeasureCursor -and 'replay' -notin $cases) { throw 'Cursor timing requires 
 
 # When a step cannot find its control, keep a capture of the owned window
 # and its status lines with the evidence, so a runner-only failure can be
-# read afterwards. Only the validation window is captured.
+# read afterwards. Only the validation window is captured, and never while
+# the process list is on the page: other apps' names stay out of evidence.
 function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
     try {
         $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
-        $null = & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -WindowOnly -OutputPath (Join-Path $Folder "missing-$safe.png") -WaitSeconds 1
+        $listing = @(Find-UiaElementsByNamePrefix -Root $root -Prefix "Filter processes" -AllowOffscreen).Count -gt 0
+        if (-not $listing) {
+            $null = & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -WindowOnly -OutputPath (Join-Path $Folder "missing-$safe.png") -WaitSeconds 1
+        }
         $lines = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
             Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix -AllowOffscreen | ForEach-Object { $_.record.name }
         })

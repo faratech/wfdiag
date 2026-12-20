@@ -644,7 +644,9 @@ thread and raise only the owned window, with no input. The GitHub ARM64
 runner keeps another window in front against that, so on GitHub runners
 only (GITHUB_ACTIONS=true) one Alt key press follows, which lets Windows
 honour the raise. Nothing is ever sent on a developer's PC (owner
-decision, 2026-12-20).
+decision, 2026-12-20). On a runner a failure stops the suite; on a
+developer's PC it is a warning, since Windows may rightly keep the window
+in use in front.
 #>
 function Set-ReactorForeground {
     param(
@@ -652,11 +654,11 @@ function Set-ReactorForeground {
         [int]$Seconds = 10
     )
 
-    if (-not ("WfReactorForeground" -as [type])) {
+    if (-not ("WfReactorForeground2" -as [type])) {
         Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-public static class WfReactorForeground {
+public static class WfReactorForeground2 {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool BringWindowToTop(IntPtr hwnd);
@@ -671,6 +673,15 @@ public static class WfReactorForeground {
     public static void TapAlt() {
         keybd_event(0x12, 0, 0, UIntPtr.Zero);
         keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    }
+    // Any window of the owned process counts: MainWindowHandle is only
+    // .NET's guess, and an owned popup can hold the foreground.
+    public static bool InFront(uint processId) {
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero) { return false; }
+        uint owner;
+        GetWindowThreadProcessId(foreground, out owner);
+        return owner == processId;
     }
     public static bool Raise(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) { return false; }
@@ -687,7 +698,7 @@ public static class WfReactorForeground {
             if (IsIconic(hwnd)) { ShowWindow(hwnd, 9); }
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
-            return GetForegroundWindow() == hwnd;
+            return true;
         } finally {
             if (attachedCurrent) { AttachThreadInput(self, current, false); }
             if (attachedTarget) { AttachThreadInput(self, target, false); }
@@ -698,29 +709,46 @@ public static class WfReactorForeground {
     }
     $shell = New-Object -ComObject WScript.Shell
     $hosted = $env:GITHUB_ACTIONS -eq 'true'
+    $owner = [uint32]$Process.Id
     $deadline = (Get-Date).AddSeconds($Seconds)
     do {
         $Process.Refresh()
         if ($Process.HasExited) {
             throw "PID $($Process.Id) exited before it could be brought to the front."
         }
-        $hwnd = $Process.MainWindowHandle
-        [void]$shell.AppActivate([int]$Process.Id)
-        if ([WfReactorForeground]::Raise($hwnd)) {
+        if ([WfReactorForeground2]::InFront($owner)) {
             return
         }
-        if ($hosted) {
-            [WfReactorForeground]::TapAlt()
-            if ([WfReactorForeground]::Raise($hwnd)) {
+        $hwnd = $Process.MainWindowHandle
+        [void]$shell.AppActivate([int]$Process.Id)
+        [void][WfReactorForeground2]::Raise($hwnd)
+        # Activation can land a moment after the call returns.
+        Start-Sleep -Milliseconds 200
+        if ([WfReactorForeground2]::InFront($owner)) {
+            return
+        }
+        # Only while another window is still confirmed in front, so the
+        # press can never reach WFDiag itself.
+        if ($hosted -and [WfReactorForeground2]::GetForegroundWindow() -ne [IntPtr]::Zero -and
+            -not [WfReactorForeground2]::InFront($owner)) {
+            [WfReactorForeground2]::TapAlt()
+            [void][WfReactorForeground2]::Raise($hwnd)
+            Start-Sleep -Milliseconds 200
+            if ([WfReactorForeground2]::InFront($owner)) {
                 return
             }
         }
-        Start-Sleep -Milliseconds 150
     } while ((Get-Date) -lt $deadline)
     # Say only whether another window holds the foreground: no other
     # process names go into the evidence.
-    $other = if ([WfReactorForeground]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'no window is' } else { 'another window is' }
-    throw "The validation window (PID $($Process.Id)) could not be brought to the front; $other in front."
+    $other = if ([WfReactorForeground2]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'no window is' } else { 'another window is' }
+    $message = "The validation window (PID $($Process.Id)) could not be brought to the front; $other in front."
+    if ($hosted) {
+        throw $message
+    }
+    # On a developer's PC Windows may rightly keep the window you are using
+    # in front. Carry on as before; steps that need focus report it.
+    Write-Warning $message
 }
 
 function Find-UiaElementsByNamePrefix {
