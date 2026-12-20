@@ -52,20 +52,28 @@ $report = [ordered]@{
 }
 $session = $null
 
-# When a step cannot find its control, keep a capture of the owned window
-# and its status lines with the evidence, so a runner-only failure can be
-# read afterwards. Only the validation window is captured, and never while
-# the process list is on the page: other apps' names stay out of evidence.
+# When a step cannot find its control, keep the window's own fixed status
+# texts with the evidence, so a runner-only failure can be read afterwards
+# (for example "0 of 0 processes, Waiting for process data"). Only those
+# fixed texts and counts are kept: never a row, a filter, an owner or
+# another app's name, and no screenshot.
 function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
     try {
         $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
-        $listing = @(Find-UiaElementsByNamePrefix -Root $root -Prefix "Filter processes" -AllowOffscreen).Count -gt 0
-        if (-not $listing) {
-            $null = & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -WindowOnly -OutputPath (Join-Path $Folder "missing-$safe.png") -WaitSeconds 1
-        }
-        $lines = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
+        $dot = "  $([char]0x00B7)  "
+        $ellipsis = [regex]::Escape([string][char]0x2026)
+        $fixed = "^(Reading running processes$ellipsis|Waiting for (process data|a fresh process capture\.|another sample|the first native telemetry sample$ellipsis)|Monitoring paused while the window is inactive\.|Live monitoring (paused|resumed)( while the window is inactive| and refreshed)?|Live monitoring is paused or unavailable\.|Process inventory unavailable\.)"
+        $names = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
             Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix -AllowOffscreen | ForEach-Object { $_.record.name }
         })
+        $lines = @($names | ForEach-Object {
+            if ($_ -match '^\d+ of \d+ processes') {
+                # Count and sampling state only; later parts can name an owner.
+                ($_ -split [regex]::Escape($dot))[0..1] -join $dot
+            } elseif ($_ -match $fixed) {
+                $Matches[0]
+            }
+        } | Select-Object -Unique)
         [IO.File]::WriteAllLines((Join-Path $Folder "missing-$safe.txt"), [string[]]$lines)
     } catch { }
 }

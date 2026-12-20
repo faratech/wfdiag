@@ -229,7 +229,7 @@ Use an interactive Windows desktop with a validation build. Close existing WFDia
 - **live** needs the foreground window to observe normal sampling. It starts no repair or active connection test. Keep the desktop unlocked and the candidate active. A paused or missing sample cannot satisfy this test. The capture switch never saves a live screen.
 - The combined evidence requires every scenario, correct binary identity, viewport and theme, and clean shutdown. Individual runs help debug a failure. They cannot substitute for a complete suite.
 - **local**, **live** and the roadmap's process step need the window in front: WFDiag reads processes and live graphs only then. `Set-ReactorForeground` raises the owned window without sending input. On a runner a refusal stops the suite; on a developer PC it is a warning. The hosted `windows-11-arm` runner keeps another window in front against every method, a simulated key press included (2026-12-20), so these steps cannot pass there: the ARM64 readouts and roadmap jobs stay red on hosted runs and need an ARM64 device with an interactive desktop. This is a known runner limit, not a passed check.
-- When a step cannot find its control, the suite saves the status lines and, outside **local**, **live** and the process list, a capture of the validation window into the evidence folder.
+- When a step cannot find its control, the suite saves the window's own fixed status texts and process counts into the evidence folder: no screenshot, row, filter, owner or other app's name.
 
 Use the [readout validation guide](../docs/validation/readouts.md) for the workload replay, system counter check, keyboard and contrast pass, and return-visit study.
 
