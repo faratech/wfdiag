@@ -631,20 +631,9 @@ impl Component for WfdiagShell {
         // shows its own setup or "turned off" state). Below 900 px the page
         // would be too narrow beside it, so the panel takes the content area.
         let assistant_takes_over = self.shell.assistant_open && self.shell.window_size.width < 900.;
-        let assistant_width = if self.shell.assistant_open && !assistant_takes_over {
-            crate::app::consts::ASSISTANT_PANEL_WIDTH
-                .min((self.shell.window_size.width / 2.).max(320.))
-        } else {
-            0.
-        };
+        let assistant_width = self.shell.docked_assistant_width();
         // Layout breakpoints follow the width the page actually gets.
-        let usable_width = (self.shell.window_size.width
-            - if assistant_width > 0. {
-                assistant_width + 8.
-            } else {
-                0.
-            })
-            / preferences.text_scale;
+        let usable_width = self.shell.page_width(preferences.text_scale);
         let narrow = shell_uses_narrow_layout(usable_width);
         let diagnostics_compact = diagnostics_uses_compact_layout(usable_width);
         let rail_forced_collapsed = navigation_rail_forced_collapsed(usable_width);

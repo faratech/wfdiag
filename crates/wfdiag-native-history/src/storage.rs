@@ -592,6 +592,10 @@ pub fn effective_history_limit(configured: u32) -> usize {
     configured.clamp(1, 500) as usize
 }
 
+/// Tags the app writes to say what kind of scan a record is, and later reads
+/// back (`original_case`) to decide its coverage.
+const SCAN_KIND_TAGS: [&str; 2] = ["Full Scan", "WindowsForum checklist"];
+
 pub struct ScanStorage {
     storage_dir: PathBuf,
     encrypted_storage: EncryptedStorage,
@@ -1588,11 +1592,34 @@ impl ScanStorage {
         None
     }
 
-    /// Replace metadata tags on a stored scan. Kept for compatibility; user
-    /// labels are stored independently by `update_label`.
+    /// Replace the person's tags on a stored scan. The tags that say what kind
+    /// of scan this was (`Full Scan`, `WindowsForum checklist`) are facts the
+    /// app wrote and later reads back as evidence about the scan's coverage,
+    /// so they are kept as they are and cannot be added by typing them.
+    /// User labels are stored independently by `update_label`.
     pub fn update_tags(&self, scan_id: &str, tags: Vec<String>) -> Result<(), String> {
         let mut scan = self.load_scan(scan_id)?;
-        scan.tags = tags;
+        let is_kind = |tag: &str| {
+            SCAN_KIND_TAGS
+                .iter()
+                .any(|kind| kind.eq_ignore_ascii_case(tag.trim()))
+        };
+        let mut merged: Vec<String> = scan
+            .tags
+            .iter()
+            .filter(|tag| is_kind(tag))
+            .cloned()
+            .collect();
+        for tag in tags {
+            let tag = tag.trim().to_string();
+            if !tag.is_empty()
+                && !is_kind(&tag)
+                && !merged.iter().any(|have| have.eq_ignore_ascii_case(&tag))
+            {
+                merged.push(tag);
+            }
+        }
+        scan.tags = merged;
         self.encrypted_storage
             .store(&scan.id, &scan)
             .map_err(|e| DiagError::storage("update_tags", e.to_string()))?;
@@ -2403,6 +2430,50 @@ mod tests {
             r#"{"bytes": 9007199254740993}"#
         ));
         assert!(!ScanStorage::outputs_are_equivalent("abc", "abd"));
+    }
+
+    #[test]
+    fn editing_tags_cannot_change_what_kind_of_scan_it_was() {
+        let dir = std::env::temp_dir().join(format!(
+            "wfdiag_tags_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = ScanStorage::new_in(dir.clone(), || (true, 5), Vec::new).unwrap();
+        let mut full = scan("full", vec![("os_info", result(true, "x"))]);
+        full.tags = vec!["Full Scan".into(), "old".into()];
+        let mut quick = scan("quick", vec![("os_info", result(true, "x"))]);
+        quick.tags = vec!["Quick Scan".into()];
+        storage.save_scan(&full).unwrap();
+        storage.save_scan(&quick).unwrap();
+
+        // Deleting the app's own tag, or typing one onto another scan, changes
+        // nothing about the kind; the person's tags do change.
+        storage
+            .update_tags("full", vec!["baseline".into(), "kept".into()])
+            .unwrap();
+        storage
+            .update_tags(
+                "quick",
+                vec![
+                    " Full Scan ".into(),
+                    "full scan".into(),
+                    "WindowsForum checklist".into(),
+                    "mine".into(),
+                    "Mine".into(),
+                    "  ".into(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            storage.load_scan("full").unwrap().tags,
+            ["Full Scan", "baseline", "kept"]
+        );
+        assert_eq!(storage.load_scan("quick").unwrap().tags, ["mine"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

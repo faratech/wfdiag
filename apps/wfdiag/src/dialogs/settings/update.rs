@@ -1047,7 +1047,25 @@ impl WfdiagShell {
                     }
                     Kind::Update => {
                         if self.settings.edits_in_flight == 0 {
-                            // Not one of the dialog's writes.
+                            // Not one of the dialog's writes: a toggle the
+                            // shell made at once (the navigation rail, the
+                            // theme). Nothing changed on disk, and the
+                            // facade still holds that document, so the
+                            // shell goes back to it instead of showing a
+                            // change that will vanish at the next start.
+                            // (The facade's snapshot already holds every reply
+                            // the shell has handled, so it cannot undo a save
+                            // that succeeded. An open dialog keeps its own
+                            // preview, so it is left as it is.)
+                            let saved = self
+                                .app
+                                .as_ref()
+                                .filter(|_| !self.settings.open)
+                                .map(|app| app.snapshot().settings.clone());
+                            if let Some(saved) = saved {
+                                self.adopt_persisted_settings(&saved, false);
+                                self.shell.theme = window_theme_from_setting(&saved.theme);
+                            }
                             self.shell.status = "A setting was not saved".to_string();
                             return;
                         }

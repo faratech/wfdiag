@@ -53,13 +53,17 @@ impl MonitorScreen {
             }
             MonitorMsg::ShowNumbers(active) => self.cursor.detailed = Some(active),
             MonitorMsg::Favorite(metric) => {
-                let mut display = cx.shell.settings.display;
-                display.favorite = metric;
+                // Only the favorite changes: a field-wise edit never writes
+                // back another display option from an older copy.
+                let before = cx.shell.settings.clone();
+                let mut after = before.clone();
+                after.display.favorite = metric;
                 Self::request(
                     cx,
-                    AppCommand::UpdateSetting(wfdiag_native_settings::SettingsUpdate::Display(
-                        display,
-                    )),
+                    AppCommand::UpdateSetting(wfdiag_native_settings::SettingsUpdate::Edit {
+                        before: Box::new(before),
+                        after: Box::new(after),
+                    }),
                     "Updating favorite graph",
                 );
             }

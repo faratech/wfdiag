@@ -216,10 +216,13 @@ impl Table {
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .margin(Thickness::new(indent, 0., 0., 0.))
                     .padding(Thickness::uniform(0.))
+                    // The PID tells apart the many parents that share an image
+                    // name (several svchost.exe, say).
                     .automation_name(format!(
-                        "{} {}",
+                        "{} {} PID {}",
                         if e.collapsed { "Expand" } else { "Collapse" },
-                        label
+                        label,
+                        k.pid
                     ))
                     .is_enabled(!self.filtered)
                     .on_click(self.callback(Ui::Branch(k, !e.collapsed)))

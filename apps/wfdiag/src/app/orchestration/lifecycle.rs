@@ -279,13 +279,24 @@ impl WfdiagShell {
         }
     }
 
-    pub(crate) fn blocking_overlay_open(&self) -> bool {
+    /// A dialog that takes the keyboard: Settings, the other dialogs, a
+    /// process review, a clear-History confirmation.
+    pub(crate) fn modal_dialog_open(&self) -> bool {
         self.settings.open
             || self.other_dialog_open()
-            || self.ai.full_scan_consent.is_some()
-            || self.ai.cloud_fallback_consent.is_some()
             || self.processes.modal_open()
             || self.history.clear_confirm
+    }
+
+    /// Anything that should hold back global shortcuts and navigation. The
+    /// assistant's inline offers (a Full Scan or cloud question) count only
+    /// while the panel that shows them is open, and the update toast counts
+    /// while it is up.
+    pub(crate) fn blocking_overlay_open(&self) -> bool {
+        self.modal_dialog_open()
+            || (self.shell.assistant_open
+                && (self.ai.full_scan_consent.is_some()
+                    || self.ai.cloud_fallback_consent.is_some()))
             || self.update_notice.visible
     }
 
@@ -404,7 +415,9 @@ impl WfdiagShell {
                 && self.ai.composer_focused
                 && self.ai.mode == AiMode::Assistant
                 && (self.ai.workflow.is_none() || self.ai.plan_tucked)
-                && !self.blocking_overlay_open(),
+                // The offers the composer answers ("reply Yes or No") and the
+                // update toast must not turn Enter into a new line.
+                && !self.modal_dialog_open(),
         );
     }
 
