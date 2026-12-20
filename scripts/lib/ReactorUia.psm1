@@ -211,20 +211,32 @@ function Start-ReactorCandidate {
         }
     }
 
-    $deadline = (Get-Date).AddSeconds($Seconds)
-    while ((Get-Date) -lt $deadline) {
+    # A candidate that never shows its window is stopped before this throws:
+    # the caller never receives a session, so nothing else would, and a
+    # lingering copy holds the single-instance lock for every later suite.
+    try {
+        $deadline = (Get-Date).AddSeconds($Seconds)
+        while ((Get-Date) -lt $deadline) {
+            $process.Refresh()
+            if ($process.HasExited) {
+                throw "Candidate PID $($process.Id) exited during startup with code $($process.ExitCode)."
+            }
+            if ($process.MainWindowHandle -ne 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 150
+        }
         $process.Refresh()
-        if ($process.HasExited) {
-            throw "Candidate PID $($process.Id) exited during startup with code $($process.ExitCode)."
+        if ($process.MainWindowHandle -eq 0) {
+            throw "Candidate did not acquire a main window within $Seconds seconds."
         }
-        if ($process.MainWindowHandle -ne 0) {
-            break
-        }
-        Start-Sleep -Milliseconds 150
     }
-    $process.Refresh()
-    if ($process.MainWindowHandle -eq 0) {
-        throw "Candidate did not acquire a main window within $Seconds seconds."
+    catch {
+        $process.Refresh()
+        if (-not $process.HasExited) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        }
+        throw
     }
 
     return [pscustomobject]@{

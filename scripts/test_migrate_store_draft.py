@@ -1,14 +1,18 @@
 import copy
+import http.client
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from migrate_store_draft import (
+    AmbiguousStoreOperation,
     MigrationError,
+    StoreApi,
     _assert_media_baseline,
     build_update_payload,
     create_upload_zip,
@@ -514,6 +518,31 @@ class MergeTests(unittest.TestCase):
                 [{"fileName": "legacy.appx", "fileStatus": "Uploaded"}],
                 "WindowsForum_Diagnostics_2.5.6.msixbundle",
             )
+
+
+
+class StoreApiAmbiguityTests(unittest.TestCase):
+    def api(self):
+        api = StoreApi(tenant_id="t", client_id="c", client_secret="s", app_id="a")
+        api._token = "token"
+        api._token_expires_at = float("inf")
+        return api
+
+    def test_a_stalled_response_body_leaves_a_post_ambiguous(self):
+        # The headers arrived and the body read timed out, or the connection
+        # was reset or cut short: the create may have happened.
+        for failure in (
+            TimeoutError("read timed out"),
+            ConnectionResetError("reset"),
+            http.client.IncompleteRead(b"par"),
+        ):
+            with self.subTest(failure=type(failure).__name__), mock.patch(
+                "urllib.request.urlopen", side_effect=failure
+            ):
+                with self.assertRaises(AmbiguousStoreOperation):
+                    self.api().request(
+                        "POST", "/submissions", retry_transient=False
+                    )
 
 
 if __name__ == "__main__":

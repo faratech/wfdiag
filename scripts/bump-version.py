@@ -270,8 +270,17 @@ def main():
     dry_run = args.dry_run
 
     # Validate version format
-    if not re.fullmatch(r'\d+\.\d+\.\d+', new_version):
-        print(f"Error: Invalid version format '{new_version}'. Expected format: X.Y.Z (e.g., 2.1.6)")
+    # No leading zeros (not SemVer), and each part fits an MSIX identity
+    # version part (at most 65535); a bump that fails later would leave the
+    # tree half rewritten.
+    # ASCII digits only, at most five per part: nothing odd reaches int().
+    if not re.fullmatch(r'(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})', new_version) or any(
+        int(part) > 65535 for part in new_version.split('.')
+    ):
+        print(
+            f"Error: Invalid version '{new_version}'. Expected X.Y.Z with no leading zeros "
+            "and each part at most 65535 (e.g., 2.1.6)"
+        )
         sys.exit(1)
 
     # Get project root (go up from scripts/ directory)

@@ -33,6 +33,7 @@ import stat
 import sys
 import time
 from typing import Any
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1178,7 +1179,16 @@ class StoreApi:
                     flush=True,
                 )
                 time.sleep(sleep_for)
-            except urllib.error.URLError as error:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+            ) as error:
+                # A timeout or a reset while the response body is read is not a
+                # URLError; an interrupted body (IncompleteRead) is an
+                # HTTPException. All of them leave a POST ambiguous. A local
+                # OSError (a full disk, say) is none of these and propagates.
                 if not retry_transient:
                     raise AmbiguousStoreOperation(
                         f"Store API {method} had an ambiguous network failure: "

@@ -573,6 +573,21 @@ class ReactorReadinessTests(unittest.TestCase):
             finding.details["incomplete"],
         )
 
+    def test_a_passed_gate_needs_real_evidence_not_blank_entries(self):
+        for evidence in ([""], ["  "], [None], ["evidence/ok.json", ""], "evidence.json"):
+            with self.subTest(evidence=evidence):
+                self.fixture.manifest["cutover_gates"][0]["evidence"] = evidence
+                self.fixture.save_manifest()
+                report = self.fixture.report()
+                gate_id = self.fixture.manifest["cutover_gates"][0]["id"]
+                self.assertTrue(
+                    any(
+                        f.code.endswith(gate_id) and f.severity == "error"
+                        for f in report.findings
+                    ),
+                    [(f.code, f.severity) for f in report.findings if gate_id in f.code],
+                )
+
     def test_passed_backend_surface_requires_evidence(self):
         surface = self.fixture.manifest["backend_parity"][0]
         surface["evidence"] = []
