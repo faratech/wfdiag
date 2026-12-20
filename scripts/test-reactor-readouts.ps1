@@ -204,7 +204,9 @@ foreach ($case in $cases) {
         Start-Sleep -Seconds 1
         if ($case -eq 'live') {
             # The native demand policy suspends graphs in an inactive window.
-            # Focus the owned instance. Never send input to the desktop.
+            # Focus the owned instance. Never send input to the desktop
+            # (the helper's one Alt press on GitHub runners is the only
+            # exception).
             Set-ReactorForeground -Process $session.process
             # Any control of the owned window will do; the first-run home
             # always offers this one.
@@ -255,7 +257,8 @@ foreach ($case in $cases) {
             Wait-ReadoutText 'Received '
         } elseif ($case -eq 'local') {
             # Select the owned validation process. Never open its path,
-            # send keyboard input, or record other process names in evidence.
+            # send keyboard input (beyond Set-ReactorForeground's Alt press on
+            # GitHub runners), or record other process names in evidence.
             # The process list only reads while the window is in front.
             Set-ReactorForeground -Process $session.process
             Invoke-ReadoutButton 'Performance'
