@@ -543,7 +543,9 @@ impl DiagnosticsScreen {
                     110.,
                 ),
             ],
-            390.,
+            // On one line when there is room; stacked on narrow windows so
+            // the headline keeps its width.
+            (width(env) - 56. - 36. - 300.).clamp(120., 390.),
             8.,
             HorizontalAlignment::Right,
         );
