@@ -1207,7 +1207,7 @@ def _check_named_gates(
         gate = gates[gate_id]
         status = gate.get("status")
         evidence = gate.get("evidence")
-        if status == "passed" and isinstance(evidence, list) and evidence:
+        if status == "passed" and _is_real_evidence(evidence):
             report.add(
                 f"{code_prefix}.{gate_id}",
                 "pass",
@@ -1218,7 +1218,7 @@ def _check_named_gates(
             report.add(
                 f"{code_prefix}.{gate_id}",
                 "error",
-                "A passed gate must include non-empty evidence",
+                "A passed gate must include evidence: a list of non-blank strings",
             )
         elif status == "blocked":
             report.add(
@@ -1234,6 +1234,15 @@ def _check_named_gates(
                 "Gate status must be 'blocked' or 'passed'",
                 actual=status,
             )
+
+
+def _is_real_evidence(evidence: Any) -> bool:
+    """A non-empty list whose items all name something (no blank, no null)."""
+    return (
+        isinstance(evidence, list)
+        and bool(evidence)
+        and all(isinstance(item, str) and item.strip() for item in evidence)
+    )
 
 
 def _check_backend_parity(

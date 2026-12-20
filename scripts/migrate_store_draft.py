@@ -33,6 +33,7 @@ import stat
 import sys
 import time
 from typing import Any
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1178,7 +1179,10 @@ class StoreApi:
                     flush=True,
                 )
                 time.sleep(sleep_for)
-            except urllib.error.URLError as error:
+            except (OSError, http.client.HTTPException) as error:
+                # URLError is an OSError, and so are a timeout or a reset while
+                # the response body is read; an interrupted body (IncompleteRead)
+                # is an HTTPException. All of them leave a POST ambiguous.
                 if not retry_transient:
                     raise AmbiguousStoreOperation(
                         f"Store API {method} had an ambiguous network failure: "

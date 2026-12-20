@@ -43,7 +43,10 @@ def _reactor_pin() -> dict:
     try:
         return json.loads(baseline.read_text(encoding="utf-8"))["reactor_pin"]
     except (OSError, json.JSONDecodeError, KeyError) as error:
-        raise SystemExit(f"cannot read reactor pin from {baseline}: {error}") from error
+        # Exit 2 means "could not run"; exit 1 is the informational
+        # "something external is actionable", which a harness tolerates.
+        print(f"cannot read reactor pin from {baseline}: {error}", file=sys.stderr)
+        raise SystemExit(2) from error
 
 
 _PIN = _reactor_pin()

@@ -299,8 +299,10 @@ if ($Suite -contains "gates") {
         exitCode = $code
         note = "exit 1 = actionable external change (informational for the owner)"
     }
-    if ($code -eq 2) {
-        $summary.failures.Add("gates/external failed to run")
+    # 0 and 1 are results; anything else (2 = could not run, 3 = no Python, a
+    # crash) is the check itself failing, which must not read as a pass.
+    if ($code -ne 0 -and $code -ne 1) {
+        $summary.failures.Add("gates/external failed to run (exit $code)")
     }
 }
 
