@@ -145,6 +145,15 @@ pub fn health_view(overview: &ScanOverview, issues: &[Issue], elevated: bool) ->
             "No problems found, but some checks didn't finish".to_owned()
         };
         (Tone::Limited, text)
+    } else if !worth_a_look.is_empty() {
+        // Informational findings are not problems, but "healthy" would say
+        // there is nothing to look at while a card below says otherwise.
+        let things = if worth_a_look.len() == 1 {
+            "1 thing is worth a look".to_owned()
+        } else {
+            format!("{} things are worth a look", worth_a_look.len())
+        };
+        (Tone::Healthy, format!("No problems found, but {things}"))
     } else {
         (Tone::Healthy, "Your PC looks healthy".to_owned())
     };
@@ -404,6 +413,35 @@ mod tests {
         assert_eq!(
             chips,
             ["2 need attention", "1 worth a look", "1 looks good"]
+        );
+    }
+
+    #[test]
+    fn informational_findings_are_not_called_healthy() {
+        let issues = vec![issue(
+            "startup_bloat",
+            IssueSeverity::Info,
+            IssueStatus::Detected,
+        )];
+        let view = health_view(&overview(1, 0, vec![]), &issues, false);
+        assert_eq!(view.attention.len(), 0);
+        assert_eq!(view.worth_a_look.len(), 1);
+        assert_eq!(
+            view.headline,
+            "No problems found, but 1 thing is worth a look"
+        );
+        assert_eq!(view.tone, Tone::Healthy);
+        let two = vec![
+            issue("startup_bloat", IssueSeverity::Info, IssueStatus::Detected),
+            issue(
+                "hosts_file_modified",
+                IssueSeverity::Info,
+                IssueStatus::Detected,
+            ),
+        ];
+        assert_eq!(
+            health_view(&overview(2, 0, vec![]), &two, false).headline,
+            "No problems found, but 2 things are worth a look"
         );
     }
 

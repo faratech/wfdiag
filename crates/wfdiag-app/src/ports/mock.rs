@@ -278,6 +278,7 @@ impl SystemProvider for MockSystemProvider {
 #[derive(Clone, Debug, Default)]
 pub struct MemorySettingsStorage {
     document: Arc<Mutex<Option<Vec<u8>>>>,
+    fail_saves: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MemorySettingsStorage {
@@ -291,6 +292,12 @@ impl MemorySettingsStorage {
     pub fn seed(&self, bytes: Vec<u8>) {
         *lock(&self.document) = Some(bytes);
     }
+
+    /// Make every save fail (or succeed again), like a full or locked disk.
+    pub fn fail_saves(&self, fail: bool) {
+        self.fail_saves
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl SettingsStorage for MemorySettingsStorage {
@@ -299,6 +306,9 @@ impl SettingsStorage for MemorySettingsStorage {
     }
 
     fn save(&self, serialized: &[u8]) -> Result<(), SettingsError> {
+        if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SettingsError::Storage("the disk is full".into()));
+        }
         *lock(&self.document) = Some(serialized.to_vec());
         Ok(())
     }

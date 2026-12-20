@@ -77,9 +77,11 @@ pub mod size {
         const GB: f64 = MB * 1024.0;
         #[allow(clippy::cast_precision_loss)]
         let value = bytes as f64;
-        if value >= GB {
+        // Pick the unit from the rounded figure, so 1,073,689,395 bytes read
+        // "1.0 GB" and not "1024 MB".
+        if value >= GB || (value / MB).round() >= 1024.0 {
             format!("{:.1} GB", value / GB)
-        } else if value >= MB {
+        } else if value >= MB || (value / KB).round() >= 1024.0 {
             format!("{:.0} MB", value / MB)
         } else if value >= KB {
             format!("{:.0} KB", value / KB)
@@ -90,6 +92,13 @@ pub mod size {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn a_figure_just_under_the_next_unit_uses_that_unit() {
+            assert_eq!(super::format_bytes(1_073_689_395), "1.0 GB");
+            assert_eq!(super::format_bytes(1_048_571), "1 MB");
+            assert_eq!(super::format_bytes(1_047_000), "1022 KB");
+        }
+
         #[test]
         fn formats_each_magnitude() {
             assert_eq!(super::format_bytes(6_657_199_309), "6.2 GB");

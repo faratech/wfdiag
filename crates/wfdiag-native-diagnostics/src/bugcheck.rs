@@ -481,10 +481,12 @@ pub fn format_code(code: u32) -> String {
 /// codes whose documentation says so.
 const fn address_parameter(code: u32) -> Option<usize> {
     match code {
-        // 0x50 (PAGE_FAULT_IN_NONPAGED_AREA): Arg4 is reserved; the referenced
-        // address lives in Arg1 (2026-09-03 audit).
+        // 0x50 (PAGE_FAULT_IN_NONPAGED_AREA): Arg1 is the memory that was
+        // referenced (a data address that is almost never inside a driver
+        // image), Arg3 the address of the instruction that referenced it, and
+        // Arg4 the type of page fault (Microsoft Learn, bug check 0x50).
         0x0000_000A | 0x0000_00D1 => Some(3),
-        0x0000_0050 => Some(0),
+        0x0000_0050 => Some(2),
         0x0000_001E | 0x0000_003B | 0x0000_007E => Some(1),
         _ => None,
     }
@@ -743,6 +745,25 @@ mod tests {
         let no_address_code = with_driver_list(header_64(0x124, [0, 0, 0, 0]), false);
         let header = parse_dump_header(&no_address_code).unwrap();
         assert!(faulting_module(&no_address_code, &header).is_none());
+    }
+
+    #[test]
+    fn page_fault_in_nonpaged_area_blames_the_driver_that_ran_the_instruction() {
+        // Arg1 is the bad data address, Arg3 the instruction that touched it.
+        let bytes = with_driver_list(
+            header_64(0x50, [0xFFFF_9000_0000_0008, 0, 0xFFFF_F801_0000_1234, 2]),
+            false,
+        );
+        let header = parse_dump_header(&bytes).unwrap();
+        assert_eq!(
+            faulting_module(&bytes, &header).as_deref(),
+            Some("nvlddmkm.sys")
+        );
+        // An address in a driver's range in Arg1 (the data address) is no
+        // evidence about who ran the instruction.
+        let data_only = with_driver_list(header_64(0x50, [0xFFFF_F801_0000_1234, 0, 0, 2]), false);
+        let header = parse_dump_header(&data_only).unwrap();
+        assert!(faulting_module(&data_only, &header).is_none());
     }
 
     #[test]

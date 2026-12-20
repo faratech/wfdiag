@@ -2668,10 +2668,12 @@ impl AppService {
                     || self.snapshot.settings.preferred_ai_provider != next.preferred_ai_provider);
             let outcome = self.settings_save(Box::new(next.clone()));
             if outcome.is_accepted() {
-                // The repaired document is the base from here: later edits
-                // are field updates on top of it (the worker writes this save
-                // first), and the read model shows it at once.
-                self.settings_unreadable = false;
+                // The read model shows the repaired document at once, and
+                // later edits build on it. The file counts as repaired only
+                // when the worker confirms the write (`SettingsOutcome::Saved`
+                // clears the flag): a failed save leaves it unreadable, so the
+                // next edit repairs it again instead of failing on a field
+                // update against a corrupt document.
                 self.snapshot.settings = next.clone();
                 if choosing {
                     let _ = self.set_provider_preference(next.preferred_ai_provider);
@@ -4046,6 +4048,9 @@ impl AppService {
         }
         match fact {
             Ok(SettingsOutcome::Loaded(settings)) => {
+                // The document read back: it is not unreadable any more
+                // (for example after the person fixed the file by hand).
+                self.settings_unreadable = false;
                 self.apply_loaded_settings((*settings).clone());
                 self.queue
                     .push(AppEvent::Settings(SettingsFact::Loaded { settings }));
