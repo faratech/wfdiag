@@ -204,7 +204,8 @@ foreach ($case in $cases) {
             Wait-ReadoutText "CPU $dot Example $dot 00:01:00 UTC"
             Save-ReadoutFixture 'graphs'
             Expand-ReactorSection $root 'More graph options'
-            Invoke-ReadoutButton 'Show resource overview'
+            # The resource overview is shown by default.
+            $null = Wait-UniqueUiaButton -Root $root -Name 'Hide resource overview' -AllowOffscreen -Deadline (Get-Date).AddSeconds(15)
             Invoke-ReadoutButton 'Pin peak'
             Wait-ReadoutText "CPU $dot Pinned example $dot 00:00:35 UTC"
             Wait-ReadoutText '91.0%'
@@ -278,7 +279,8 @@ foreach ($case in $cases) {
             Wait-ReadoutText ('Disk active time '+[char]0x00b7+' Live')
             Invoke-ReadoutButton 'Pin sample' 35
             Expand-ReactorSection $root 'More graph options'
-            Invoke-ReadoutButton 'Show resource overview'
+            # The resource overview is shown by default.
+            $null = Wait-UniqueUiaButton -Root $root -Name 'Hide resource overview' -AllowOffscreen -Deadline (Get-Date).AddSeconds(15)
             Invoke-ReadoutButton 'Inspect Disk latency'
             Invoke-ReadoutButton '2m'
             Wait-ReadoutText 'Disk latency'

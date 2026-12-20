@@ -370,16 +370,16 @@ function Set-OwnedCandidatePage {
 
     $navigationName = @{
         diagnostics = "Diagnostics"
-        monitor = "Performance"
-        processes = "Performance"
+        monitor = "Live Monitor"
+        processes = "Processes"
         ai = "AI Analysis"
         issues = "Issues"
         history = "History"
     }[$Page]
     $headingName = @{
         diagnostics = "Diagnostics"
-        monitor = "Performance"
-        processes = "Performance"
+        monitor = "Live Monitor"
+        processes = "Processes"
         ai = "AI Analysis"
         issues = "Issues"
         history = "History"

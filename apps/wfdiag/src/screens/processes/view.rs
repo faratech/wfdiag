@@ -1176,22 +1176,16 @@ impl Desk {
     /// "Using the most right now": the five busiest apps, with processes
     /// grouped the way a person recognises them. Rows below stay per process.
     fn top_apps(&self, env: &ShellEnv<'_>) -> Option<View> {
-        use wfdiag_app::domain::app_groups::group_by_app;
+        use wfdiag_app::domain::app_groups::busiest;
         use wfdiag_native_issues::guidance::readings::bytes_text;
         let p = env.palette;
-        let groups = group_by_app(self.workspace.frame.data.rows.iter());
-        if groups.is_empty() {
+        let busy = busiest(self.workspace.frame.data.rows.iter(), 5);
+        if busy.is_empty() {
             return None;
         }
-        let rows: Vec<View> = groups
+        let rows: Vec<View> = busy
             .iter()
-            .take(5)
             .map(|group| {
-                let count = if group.keys.len() > 1 {
-                    format!(" · {} processes", group.keys.len())
-                } else {
-                    String::new()
-                };
                 Grid::new()
                     .columns([
                         GridLength::Star(1.),
@@ -1201,7 +1195,7 @@ impl Desk {
                     .margin(Thickness::xy(0., 4.))
                     .children((
                         TextBlock::new()
-                            .text(format!("{}{count}", group.name))
+                            .text(group.name.as_ref())
                             .font_size(crate::widgets::typography::BODY)
                             .foreground(p.text)
                             .text_trimming(TextTrimming::CharacterEllipsis),
