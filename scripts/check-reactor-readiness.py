@@ -67,7 +67,7 @@ WINDOWS_062_SHELL_DIRECTORIES = (
     "apps/wfdiag/src/platform/",
 )
 # Cargo.lock carries 0.101 for all workspace crates, plus 0.62 transitively
-# via third-party dependencies (process-wrap, iana-time-zone). Any family
+# via a third-party dependency (iana-time-zone). Any family
 # outside this set means an unexpected windows-core generation appeared.
 ALLOWED_WINDOWS_CORE_LOCK_FAMILIES = {
     "0.62",

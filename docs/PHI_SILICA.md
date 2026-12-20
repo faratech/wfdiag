@@ -476,7 +476,8 @@ Provider gotchas encoded in the clients (don't relearn these):
   same `agent-client-protocol` crate (initialize → session/new →
   session/prompt; agent_message_chunk streams as deltas; permission
   requests are rejected — Q&A only; scrub `CLAUDECODE` or the adapter
-  refuses to start; the crate is pinned at 1.x — 2.0 rewrites the
+  refuses to start; the crate is a 5.x release (the workspace
+  `Cargo.toml` holds the version) — a major bump changes the
   transport/handler layer and needs a deliberate migration).
   `claude -p --output-format json --max-turns 2` is the fallback both when
   npx is missing AND when the ACP adapter fails before any text streamed
