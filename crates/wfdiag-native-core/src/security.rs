@@ -706,6 +706,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn trusted_folders_ignore_the_environment() {
+        // A same-user override of SystemRoot, WINDIR or ProgramFiles must not
+        // move a trusted program. The probe runs in a child process, because
+        // the environment of a running test cannot be changed safely.
+        const PROBE: &str = "WFDIAG_TRUSTED_FOLDER_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            let root = windows_root();
+            assert!(
+                !root.starts_with(r"C:\wfdiag-planted"),
+                "windows_root() followed the environment: {root:?}"
+            );
+            assert!(!program_files().starts_with(r"C:\wfdiag-planted"));
+            assert!(trusted_system_program("cmd").unwrap().starts_with(&root));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "security::tests::trusted_folders_ignore_the_environment",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .env("SystemRoot", r"C:\wfdiag-planted\windows")
+            .env("WINDIR", r"C:\wfdiag-planted\windows")
+            .env("ProgramFiles", r"C:\wfdiag-planted\programs")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the probe saw a planted folder");
+    }
+
+    #[test]
     fn test_command_whitelist() {
         let executor = SecureCommandExecutor::new();
 
