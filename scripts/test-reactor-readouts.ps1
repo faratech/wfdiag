@@ -24,8 +24,27 @@ $cases = if ($Scenario -eq 'all') { 'clear','low','timeout','risk','denied','unc
 if ($CheckMeterColors -and 'clear' -notin $cases) { throw 'Meter colors require the clear scenario.' }
 if ($MeasureCursor -and 'replay' -notin $cases) { throw 'Cursor timing requires the replay scenario.' }
 
+# When a step cannot find its control, keep a capture of the owned window
+# and its status lines with the evidence, so a runner-only failure can be
+# read afterwards. Only the validation window is captured.
+function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
+    try {
+        $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
+        $null = & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -WindowOnly -OutputPath (Join-Path $Folder "missing-$safe.png") -WaitSeconds 1
+        $lines = @(foreach ($prefix in @("Monitoring", "Waiting", "Reading", "Process inventory", "Live monitoring", "0 of")) {
+            Find-UiaElementsByNamePrefix -Root $root -Prefix $prefix -AllowOffscreen | ForEach-Object { $_.record.name }
+        })
+        [IO.File]::WriteAllLines((Join-Path $Folder "missing-$safe.txt"), [string[]]$lines)
+    } catch { }
+}
+
 function Invoke-ReadoutButton([string]$Name, [int]$Seconds = 15) {
-    $control = Wait-UniqueUiaButton -Root $root -Name $Name -AllowOffscreen -Deadline (Get-Date).AddSeconds($Seconds)
+    try {
+        $control = Wait-UniqueUiaButton -Root $root -Name $Name -AllowOffscreen -Deadline (Get-Date).AddSeconds($Seconds)
+    } catch {
+        Save-MissingControlEvidence $dir $Name
+        throw
+    }
     Invoke-UiaButtonElement -Element $control.element
     Start-Sleep -Milliseconds 350
 }

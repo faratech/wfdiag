@@ -699,7 +699,10 @@ public static class WfForegroundNative {
         }
         Start-Sleep -Milliseconds 150
     } while ((Get-Date) -lt $deadline)
-    throw "The validation window (PID $($Process.Id)) could not be brought to the front."
+    # Say only whether another window holds the foreground: no other
+    # process names go into the evidence.
+    $other = if ([WfForegroundNative]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'no window is' } else { 'another window is' }
+    throw "The validation window (PID $($Process.Id)) could not be brought to the front; $other in front."
 }
 
 function Find-UiaElementsByNamePrefix {
