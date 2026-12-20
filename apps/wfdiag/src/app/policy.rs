@@ -524,26 +524,6 @@ pub(crate) fn set_provider_setup_model(
     }
 }
 
-pub(crate) fn set_provider_key_value(
-    settings: &mut AppSettings,
-    provider: ProviderKeyId,
-    value: Option<String>,
-) {
-    match provider {
-        ProviderKeyId::OpenAI => settings.open_ai_api_key = value,
-        ProviderKeyId::Anthropic => settings.anthropic_api_key = value,
-        ProviderKeyId::Gemini => settings.gemini_api_key = value,
-        ProviderKeyId::DeepSeek => settings.deepseek_api_key = value,
-        ProviderKeyId::Custom => settings.custom_api_key = value,
-    }
-}
-
-pub(crate) fn strip_provider_key_values(settings: &mut AppSettings) {
-    for provider in ProviderKeyId::ALL {
-        set_provider_key_value(settings, provider, None);
-    }
-}
-
 pub(crate) fn non_empty_provider_draft(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
