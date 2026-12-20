@@ -609,14 +609,14 @@ try {
                 -Deadline (Get-Date).AddSeconds(10) | Out-Null
 
             $beforeDialog = @(Get-TopLevelWindowsByNamePattern -Pattern "Export Diagnostic Report" -OwnerRoot $root)
-            # All tools must stage a destination before any save picker. This
+            # The tool search must stage a destination before any save picker. This
             # fixture supplies a fixed result and has no live assessment.
-            $null = Invoke-UiaButtonByName -Root $root -Name "All tools" -Deadline (Get-Date).AddSeconds(10)
+            $null = Invoke-UiaButtonByName -Root $root -Name "Search all tools" -Deadline (Get-Date).AddSeconds(10)
             $null = Set-UiaTextValue -Root $root -AutomationName "Search tools" -Value "Export Report" -Deadline (Get-Date).AddSeconds(10)
-            $null = Invoke-UiaButtonByName -Root $root -Name "Share or save" -Deadline (Get-Date).AddSeconds(10)
+            $null = Invoke-UiaButtonByName -Root $root -Name "Share report" -Deadline (Get-Date).AddSeconds(10)
             $save = Wait-UniqueUiaButton -Root $root -Name ("Save report"+[char]0x2026) -Deadline (Get-Date).AddSeconds(10) -AllowOffscreen
             if (@(Get-TopLevelWindowsByNamePattern -Pattern "Export Diagnostic Report" -OwnerRoot $root).Count -ne $beforeDialog.Count) {
-                throw "All tools opened a file picker before the explicit save action."
+                throw "The tool search opened a file picker before the explicit save action."
             }
             Invoke-UiaButtonElement -Element $save.element
             $dialog = Wait-NewTopLevelWindow -NamePattern "Export Diagnostic Report" `
@@ -655,7 +655,7 @@ try {
             # Invoke pattern. Close the exact observed picker and verify it goes away.
             Close-ExactTopLevelWindow -Window $dialog -OwnerRoot $root -Deadline (Get-Date).AddSeconds(5)
             $dialog = $null
-            $null = Wait-UniqueUiaButton -Root $root -Name "All tools" -Deadline (Get-Date).AddSeconds(10)
+            $null = Wait-UniqueUiaButton -Root $root -Name "Search all tools" -Deadline (Get-Date).AddSeconds(10)
 
             $unavailable = Find-UiaElementsByNamePrefix -Root $root `
                 -Prefix "The selected export format is not available"

@@ -75,7 +75,11 @@ impl WfdiagShell {
             self.settings.draft = submitted;
             return true;
         }
-        if self.settings.loading || self.settings.saving || self.settings.save_epoch.is_some() {
+        if self.settings.loading
+            || self.settings.saving
+            || self.settings.applying
+            || self.settings.save_epoch.is_some()
+        {
             self.shell.status = "Settings are already being saved…".to_string();
             return false;
         }
@@ -157,26 +161,8 @@ impl WfdiagShell {
         }
         self.settings.draft.preferred_ai_provider = wire;
         self.settings.save_error = None;
-        self.shell.status = format!(
-            "{} selected as active provider · press Save to apply",
-            provider_display_name(provider)
-        );
-    }
-
-    pub(crate) fn cancel_settings(&mut self, epoch: u64) {
-        if !self.settings_dialog_is_current(epoch) || self.settings.saving {
-            return;
-        }
-        self.settings.draft = self.shell.settings.clone();
-        self.settings.provider_key_drafts = Default::default();
-        self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
-        window::set_close_to_tray(self.shell.settings.close_to_tray);
-        self.settings.save_error = None;
-        let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
-        self.settings.open = false;
-        self.cancel_provider_model_request();
-        self.cancel_subscription_auth();
-        self.cancel_subscription_install();
+        self.shell.status = format!("{} is now the assistant", provider_display_name(provider));
+        self.apply_settings_now(self.settings.epoch);
     }
 
     fn windows_ai_action(&mut self, command: AppCommand) {
@@ -194,13 +180,17 @@ impl WfdiagShell {
         if !self.settings_dialog_is_current(epoch) {
             return;
         }
-        if !self.settings.loading && !self.settings.saving && action.changes_draft() {
+        let changes_draft = action.changes_draft();
+        if !self.settings.loading && !self.settings.saving && changes_draft {
             self.settings.save_error = None;
         }
+        // Settings apply as they change: every edit is written at once.
+        let apply = changes_draft && !self.settings.loading && !self.settings.saving;
 
         match action {
-            SettingsDialogAction::Cancel => self.cancel_settings(epoch),
-            SettingsDialogAction::Save => self.request_settings_save(epoch),
+            SettingsDialogAction::Cancel | SettingsDialogAction::Save => {
+                self.close_settings(epoch);
+            }
             _ if self.settings.loading || self.settings.saving => {}
             SettingsDialogAction::ReviewWindowsAi(engine) => {
                 self.windows_ai_action(AppCommand::ReviewOnDeviceSetup(engine))
@@ -407,73 +397,110 @@ impl WfdiagShell {
                 self.settings.draft.show_notifications = value;
             }
         }
+        if apply {
+            self.apply_settings_now(epoch);
+        }
     }
 
-    pub(crate) fn request_settings_save(&mut self, epoch: u64) {
-        if !self.settings_dialog_is_current(epoch) || self.settings.ondevice_setup.busy() {
+    /// Close Settings. Changes were applied as they were made; one still
+    /// waiting to be written goes now, and a draft that could not be written
+    /// (its error was shown) is dropped.
+    pub(crate) fn close_settings(&mut self, epoch: u64) {
+        if !self.settings_dialog_is_current(epoch) || self.settings.saving {
             return;
         }
-        if matches!(
-            self.settings.ondevice_setup,
-            wfdiag_app::snapshot_ai::OnDeviceSetup::Review(_)
-        ) {
-            let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
+        if self.settings.apply_pending && !self.settings.applying {
+            self.settings.apply_pending = false;
+            let keys = std::mem::take(&mut self.settings.pending_keys);
+            self.dispatch_settings_apply(keys);
+        }
+        if !self.settings.applying {
+            self.settings.draft = self.shell.settings.clone();
+            self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
+            window::set_close_to_tray(self.shell.settings.close_to_tray);
+        }
+        // A key still on its way keeps its value until its write lands.
+        if !self.settings.applying_keys && !self.settings.pending_keys {
+            self.settings.provider_key_drafts = Default::default();
+        }
+        self.settings.save_error = None;
+        let _ = self.dispatch(AppCommand::CancelOnDeviceSetup);
+        self.settings.open = false;
+        self.cancel_provider_model_request();
+        self.cancel_subscription_auth();
+        self.cancel_subscription_install();
+    }
+
+    /// A key row's Save: commit the staged key now, or right after the write
+    /// in flight.
+    fn commit_keys_now(&mut self) {
+        if self.settings.applying {
+            self.settings.apply_pending = true;
+            self.settings.pending_keys = true;
+        } else {
+            self.dispatch_settings_apply(true);
+        }
+    }
+
+    /// Write the draft now, or once the write in flight finishes.
+    pub(crate) fn apply_settings_now(&mut self, epoch: u64) {
+        if !self.settings_dialog_is_current(epoch)
+            || self.settings.loading
+            || self.settings.saving
+            || self.settings.ondevice_setup.busy()
+        {
+            return;
         }
         let gate = ondevice_preference_gate(
             &self.settings.draft.preferred_ai_provider,
             self.ai.provider_status.as_ref(),
             self.ai.status_loading,
         );
-        // A previously selected device model can be unavailable when
-        // switching AI off. Keep admission checks for a new selection.
         if (self.settings.draft.ai_enabled
             || self.settings.draft.preferred_ai_provider
                 != self.shell.settings.preferred_ai_provider)
             && let Err(reason) = gate.validate()
         {
             self.settings.save_error = Some(reason);
-            self.shell.status =
-                "Settings were not saved · the selected on-device model is not ready".to_string();
             return;
         }
-        if self.shell.deterministic_visual {
-            self.shell.settings = self.settings.draft.clone();
-            crate::app::policy::strip_provider_key_values(&mut self.shell.settings);
-            self.settings.draft = self.shell.settings.clone();
-            self.settings.provider_key_drafts = Default::default();
-            window::set_close_to_tray(self.shell.settings.close_to_tray);
-            self.settings.open = false;
-            self.settings.save_error = None;
-            self.shell.status = "Settings saved".to_string();
-            self.show_notice(NoticeRequest::new(
-                NoticeKind::Success,
-                "Settings saved",
-                "Your preferences were stored",
-            ));
+        if self.settings.applying {
+            self.settings.apply_pending = true;
             return;
         }
-        if self.settings.loading || self.settings.saving {
-            return;
-        }
+        self.dispatch_settings_apply(false);
+    }
 
-        // SaveSettings is the transaction. Queueing a second credential
-        // command here could reapply a key after a failed save rolled back.
-        let submitted = self
-            .settings
-            .provider_key_drafts
-            .submission(&self.settings.draft);
+    /// One write of the draft. With `keys`, the row's staged key goes with
+    /// it as one transaction; otherwise stored keys are left exactly as
+    /// they are.
+    pub(crate) fn dispatch_settings_apply(&mut self, keys: bool) {
+        let submitted = if keys {
+            self.settings
+                .provider_key_drafts
+                .submission(&self.settings.draft)
+        } else {
+            self.settings.draft.keeping_keys_of(&self.shell.settings)
+        };
+        if self.shell.deterministic_visual {
+            self.shell.settings = submitted;
+            crate::app::policy::strip_provider_key_values(&mut self.shell.settings);
+            if keys {
+                self.settings.provider_key_drafts = Default::default();
+            }
+            window::set_close_to_tray(self.shell.settings.close_to_tray);
+            return;
+        }
         match self.dispatch(AppCommand::SaveSettings(Box::new(submitted))) {
             DispatchOutcome::Accepted { .. } => {
-                self.settings.save_epoch = Some(epoch);
-                self.settings.saving = true;
+                self.settings.applying = true;
+                self.settings.applying_keys = keys;
                 self.settings.save_error = None;
             }
             outcome => {
-                window::set_close_to_tray(self.shell.settings.close_to_tray);
                 if let Some(reason) = outcome.rejection() {
                     self.settings.save_error = Some(rejection_text(reason));
                 }
-                self.shell.status = "Settings were not saved".to_string();
             }
         }
     }
@@ -514,12 +541,14 @@ impl WfdiagShell {
                 self.shell.status = "Enter an API key first".to_string();
                 return;
             }
-            self.shell.status = "API key staged · press Save to commit".to_string();
+            self.shell.status = "Saving API key…".to_string();
+            self.commit_keys_now();
         } else {
             self.settings
                 .provider_key_drafts
                 .remove(provider, &mut self.settings.draft);
-            self.shell.status = "API key removal staged · press Save to commit".to_string();
+            self.shell.status = "Removing API key…".to_string();
+            self.commit_keys_now();
         }
         self.settings.save_error = None;
     }
@@ -903,6 +932,26 @@ impl WfdiagShell {
             SettingsEvent::Loaded { settings } => {
                 self.adopt_persisted_settings(&settings, true);
             }
+            SettingsEvent::Saved { settings } if self.settings.applying => {
+                self.settings.applying = false;
+                self.adopt_persisted_settings(&settings, !self.settings.open);
+                if std::mem::take(&mut self.settings.applying_keys) {
+                    // The key is stored: wipe the typed value and show the
+                    // stored indicators.
+                    self.settings.provider_key_drafts = Default::default();
+                    self.settings.draft = self.settings.draft.keeping_keys_of(&settings);
+                    self.shell.status = "API key saved".to_string();
+                }
+                if settings.ai_enabled {
+                    let _ = self.dispatch(AppCommand::SetProviderPreference {
+                        preference: settings.preferred_ai_provider.clone(),
+                    });
+                }
+                if std::mem::take(&mut self.settings.apply_pending) {
+                    let keys = std::mem::take(&mut self.settings.pending_keys);
+                    self.dispatch_settings_apply(keys);
+                }
+            }
             SettingsEvent::Saved { settings } => {
                 self.settings.saving = false;
                 let closes_dialog = self
@@ -960,6 +1009,10 @@ impl WfdiagShell {
                 }
                 self.settings.saving = false;
                 self.settings.save_epoch = None;
+                self.settings.applying = false;
+                self.settings.applying_keys = false;
+                self.settings.apply_pending = false;
+                self.settings.pending_keys = false;
                 window::set_close_to_tray(self.shell.settings.close_to_tray);
                 self.settings.save_error = Some(error);
                 self.shell.status = "Settings were not saved".to_string();

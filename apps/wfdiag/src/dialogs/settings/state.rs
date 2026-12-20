@@ -31,6 +31,14 @@ pub(crate) struct SettingsDialog {
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,
     pub(crate) save_error: Option<String>,
+    /// A change is being written; edits keep going into the draft.
+    pub(crate) applying: bool,
+    /// The write in flight carries a key from its row's Save.
+    pub(crate) applying_keys: bool,
+    /// Another change arrived while a write was in flight.
+    pub(crate) apply_pending: bool,
+    /// The waiting write also carries a key from its row's Save.
+    pub(crate) pending_keys: bool,
 
     // ---- provider setup ---------------------------------------------------
     pub(crate) provider_key_drafts: ProviderKeyDrafts,
@@ -61,6 +69,10 @@ impl SettingsDialog {
             saving: false,
             error: None,
             save_error: None,
+            applying: false,
+            applying_keys: false,
+            apply_pending: false,
+            pending_keys: false,
             provider_key_drafts: Default::default(),
             provider_setup_index,
             provider_catalogs: (0..PROVIDER_SETUP_LABELS.len())

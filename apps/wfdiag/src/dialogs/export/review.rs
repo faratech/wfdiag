@@ -646,8 +646,8 @@ pub(crate) fn share_button(
     let sender = vc.sender();
     Button::new()
         .tone(p, Tone::Secondary)
-        .automation_name("Share or save")
-        .content("Share or save  ▾")
+        .automation_name("Share report")
+        .content("Share report  ▾")
         .menu(Menu::new(
             REPORT_OPTIONS.map(|(tag, label, _)| MenuItem::item(tag, label)),
             move |key: Key| {

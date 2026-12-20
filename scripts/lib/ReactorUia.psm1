@@ -789,7 +789,7 @@ function Expand-ReactorSection {
 function Invoke-ReactorMenuChoice {
     param([Parameter(Mandatory=$true)]$Root, [Parameter(Mandatory=$true)][ValidateSet('Save report','Share to WindowsForum','The PC is slow','The internet keeps dropping')][string]$Destination)
     $recording = $Destination -in @('The PC is slow', 'The internet keeps dropping')
-    $label = if ($recording) { 'Record a problem' } else { 'Share or save' }
+    $label = if ($recording) { 'Record a problem' } else { 'Share report' }
     $menu = Wait-UniqueUiaButton -Root $Root -Name $label -AllowOffscreen -Deadline (Get-Date).AddSeconds(20)
     Invoke-UiaButtonElement -Element $menu.element
     $name = if ($recording) { $Destination } else { $Destination + [char]0x2026 }

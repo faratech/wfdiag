@@ -323,7 +323,7 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn("postArrowFocus", palette)
         actions = _source("test-reactor-action-regressions.ps1")
         start = actions.index('-AutomationName "Search tools"')
-        stage = actions.index('-Name "Share or save"', start)
+        stage = actions.index('-Name "Share report"', start)
         self.assertLess(stage, actions.index('Invoke-UiaButtonElement -Element $save.element', stage))
         self.assertIn("before the explicit save action", actions)
         for name in ("ai-flows", "readouts", "remediation", "roadmap"):

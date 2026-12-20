@@ -498,7 +498,7 @@ try {
     $null = Wait-RoadmapText "No matching guides"
     Invoke-RoadmapButton "Clear symptom search"
     $null = Find-RoadmapButton "All problems"
-    Invoke-RoadmapButton "All tools"
+    Invoke-RoadmapButton "Search all tools"
     $null = Set-UiaTextValue -Root $root -AutomationName "Search tools" -Value "blue screen" -Deadline (Get-Date).AddSeconds(15)
     Invoke-RoadmapButton ("Open guide " + [char]0x00b7 + " Crashes or freezing")
     $null = Wait-RoadmapText "1 matching guide"

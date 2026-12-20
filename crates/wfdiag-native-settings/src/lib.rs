@@ -406,6 +406,21 @@ impl AppSettings {
         }
     }
 
+    /// This document as a change that applies at once: no key values, and
+    /// the stored-key indicators of `saved`, so it neither claims nor drops a
+    /// key. Keys commit through their own row's Save.
+    #[must_use]
+    pub fn keeping_keys_of(&self, saved: &Self) -> Self {
+        let mut settings = self.clone();
+        let mut saved = saved.clone();
+        for provider in ProviderKeyId::ALL {
+            let (field, configured) = settings.key_fields(provider);
+            *field = None;
+            *configured = *saved.key_fields(provider).1;
+        }
+        settings
+    }
+
     /// Non-secret indicators in the order used by the provider fields.
     #[must_use]
     pub const fn provider_key_flags(&self) -> [bool; ProviderKeyId::ALL.len()] {
@@ -1329,6 +1344,23 @@ fn reap_worker(worker: thread::JoinHandle<()>, done: Option<mpsc::Sender<()>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applying_at_once_keeps_the_stored_keys() {
+        let saved = AppSettings {
+            open_ai_api_key_set: true,
+            ..AppSettings::default()
+        };
+        let mut draft = saved.clone();
+        draft.auto_save = !saved.auto_save;
+        draft.open_ai_api_key_set = false;
+        draft.anthropic_api_key_set = true;
+        draft.gemini_api_key = Some("typed".into());
+        let applied = draft.keeping_keys_of(&saved);
+        assert_eq!(applied.auto_save, draft.auto_save);
+        assert_eq!(applied.provider_key_flags(), saved.provider_key_flags());
+        assert!(applied.gemini_api_key.is_none());
+    }
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::time::Duration;

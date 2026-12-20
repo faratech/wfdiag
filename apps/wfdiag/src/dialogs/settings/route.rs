@@ -78,10 +78,8 @@ impl WfdiagShell {
                     }
                     None => tasks.push(task_id.clone()),
                 }
-                self.shell.status = format!(
-                    "Quick Scan customization: {} tasks selected · press Save to apply",
-                    tasks.len()
-                );
+                self.shell.status = format!("Quick Scan runs {} checks", tasks.len());
+                self.apply_settings_now(self.settings.epoch);
             }
             SettingsMsg::Open => self.open_settings(),
             SettingsMsg::OpenSection(section) => self.open_settings_at(section, None),
