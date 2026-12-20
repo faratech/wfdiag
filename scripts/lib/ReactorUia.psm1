@@ -649,7 +649,9 @@ every method, a simulated key press included (2026-12-20).
 function Set-ReactorForeground {
     param(
         [Parameter(Mandatory = $true)][Diagnostics.Process]$Process,
-        [int]$Seconds = 10
+        # Longer than the step waits that follow, so a slow hand-off of focus
+        # on a busy runner is not mistaken for a refusal.
+        [int]$Seconds = 30
     )
 
     if (-not ("WfReactorFocus" -as [type])) {
