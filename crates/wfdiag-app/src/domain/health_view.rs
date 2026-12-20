@@ -25,6 +25,8 @@ pub enum Tone {
     Healthy,
     /// Nothing needs attention, but some checks did not run.
     Limited,
+    /// Nothing needs attention, but there are informational findings.
+    Notes,
     /// No check produced a verdict.
     NothingVerified,
 }
@@ -136,6 +138,8 @@ pub fn health_view(overview: &ScanOverview, issues: &[Issue], elevated: bool) ->
         };
         (Tone::Attention, things)
     } else if has_limits(overview) {
+        // Checks that did not run come first: that caveat changes what "no
+        // problems" means, and the informational cards are still listed below.
         let text = if skipped > 0 {
             format!(
                 "No problems found, but {} didn't run",
@@ -153,7 +157,7 @@ pub fn health_view(overview: &ScanOverview, issues: &[Issue], elevated: bool) ->
         } else {
             format!("{} things are worth a look", worth_a_look.len())
         };
-        (Tone::Healthy, format!("No problems found, but {things}"))
+        (Tone::Notes, format!("No problems found, but {things}"))
     } else {
         (Tone::Healthy, "Your PC looks healthy".to_owned())
     };
@@ -430,7 +434,7 @@ mod tests {
             view.headline,
             "No problems found, but 1 thing is worth a look"
         );
-        assert_eq!(view.tone, Tone::Healthy);
+        assert_eq!(view.tone, Tone::Notes);
         let two = vec![
             issue("startup_bloat", IssueSeverity::Info, IssueStatus::Detected),
             issue(

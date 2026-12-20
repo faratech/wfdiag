@@ -481,6 +481,7 @@ fn a_failed_repair_of_an_unreadable_settings_file_is_tried_again() {
         "the settings load to fail",
     );
 
+    let original_notifications = h.service.snapshot().settings.show_notifications;
     let edit = |h: &support::Harness| {
         let before = h.service.snapshot().settings.clone();
         let mut after = before.clone();
@@ -500,6 +501,11 @@ fn a_failed_repair_of_an_unreadable_settings_file_is_tried_again() {
     assert!(
         serde_json::from_slice::<serde_json::Value>(&storage.document().unwrap()).is_err(),
         "the file is still the corrupt one"
+    );
+    assert_eq!(
+        h.service.snapshot().settings.show_notifications,
+        original_notifications,
+        "the change that was not saved is not shown as made"
     );
 
     // The disk has room again: the next change repairs the file.
