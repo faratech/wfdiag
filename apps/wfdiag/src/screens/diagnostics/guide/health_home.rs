@@ -524,6 +524,16 @@ impl DiagnosticsScreen {
                     120.,
                 ),
                 (
+                    // Quick, full or chosen checks: one click from here.
+                    Button::new()
+                        .tone(p, Tone::Ghost)
+                        .automation_name("Scan options")
+                        .on_click(link(vc, Tab::Scope))
+                        .content("Scan options")
+                        .into(),
+                    120.,
+                ),
+                (
                     Button::new()
                         .tone(p, Tone::Secondary)
                         .automation_name("Scan again")
@@ -533,7 +543,9 @@ impl DiagnosticsScreen {
                     110.,
                 ),
             ],
-            260.,
+            // On one line when there is room; stacked on narrow windows so
+            // the headline keeps its width.
+            (width(env) - 56. - 36. - 300.).clamp(120., 390.),
             8.,
             HorizontalAlignment::Right,
         );
