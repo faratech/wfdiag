@@ -166,8 +166,18 @@ impl Desk {
         self.send(cx, Command::View(Box::new(d)));
     }
     fn persist(&mut self, cx: &mut ScreenCx<'_>) {
+        // A field-wise edit of the process preferences only: the table's copy
+        // of the settings must not write back another group from an older state.
+        let before = cx.shell.settings.clone();
+        let mut after = before.clone();
+        let mut preferences = self.settings.clone();
+        preferences.normalize();
+        after.processes = preferences;
         let outcome = cx.dispatch(AppCommand::UpdateSetting(
-            wfdiag_native_settings::SettingsUpdate::Processes(Box::new(self.settings.clone())),
+            wfdiag_native_settings::SettingsUpdate::Edit {
+                before: Box::new(before),
+                after: Box::new(after),
+            },
         ));
         cx.report_rejection(&outcome);
         self.send_view(cx);

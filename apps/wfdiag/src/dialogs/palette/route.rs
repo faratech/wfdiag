@@ -39,8 +39,10 @@ impl WfdiagShell {
             share: self.export_ready(),
             assistant: self.shell.settings.ai_enabled,
             preview: self.shell.deterministic_visual,
+            // The rail collapses by the width the page gets beside a docked
+            // assistant panel, the same width the view uses.
             compact_sidebar: crate::app::policy::navigation_rail_forced_collapsed(
-                self.shell.window_size.width / self.shell.accessibility.text_scale,
+                self.shell.page_width(self.shell.accessibility.text_scale),
             ),
             recording,
         }

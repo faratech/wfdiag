@@ -64,4 +64,22 @@ impl ShellState {
     pub(crate) fn reduce_motion(&self) -> bool {
         self.accessibility.reduce_motion || self.settings.display.reduce_motion
     }
+
+    /// The width the open assistant panel takes beside the page, or 0 when it
+    /// is closed or, below 900 px, fills the content area instead.
+    pub(crate) fn docked_assistant_width(&self) -> f64 {
+        if self.assistant_open && self.window_size.width >= 900. {
+            crate::app::consts::ASSISTANT_PANEL_WIDTH.min((self.window_size.width / 2.).max(320.))
+        } else {
+            0.
+        }
+    }
+
+    /// The width the page itself gets, in logical (text-scale 1) pixels: the
+    /// window less the docked panel. Layout breakpoints and the availability
+    /// of the sidebar command both follow it.
+    pub(crate) fn page_width(&self, text_scale: f64) -> f64 {
+        let docked = self.docked_assistant_width();
+        (self.window_size.width - if docked > 0. { docked + 8. } else { 0. }) / text_scale
+    }
 }

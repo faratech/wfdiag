@@ -102,7 +102,7 @@ fn more_help(env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> Option<Vi
             crate::widgets::chrome::estimated_label_width(label, 14., 40.),
         ));
     };
-    let idle = issues.active_run.is_none() && !env.scan.busy;
+    let idle = !fixes_blocked(env);
     if idle && safe_fix_plan(&issues.issues, env.is_admin, MAX_BATCH_ACTIONS).action_count() > 0 {
         add(
             "Fix the safe ones for me",
@@ -231,13 +231,15 @@ impl DiagnosticsScreen {
         if !health.attention.is_empty() {
             home.push(section_header(p, "Needs attention", "Most important first"));
             for (i, problem) in health.attention.iter().enumerate() {
-                home.push(problem_view(env, vc, problem, i == 0));
+                let shared = shares_fix_label(&health, problem);
+                home.push(problem_view(env, vc, problem, i == 0, shared));
             }
         }
         if !health.worth_a_look.is_empty() {
             home.push(section_header(p, "Worth a look", "Not urgent"));
             for problem in &health.worth_a_look {
-                home.push(problem_view(env, vc, problem, false));
+                let shared = shares_fix_label(&health, problem);
+                home.push(problem_view(env, vc, problem, false, shared));
             }
         }
         if !health.attention.is_empty() || !health.worth_a_look.is_empty() {
@@ -715,11 +717,36 @@ impl DiagnosticsScreen {
     }
 }
 
+/// Fixes cannot start on a list that is not the visible scan's, or while a
+/// scan or another fix is running (the Issues page applies the same rule).
+fn fixes_blocked(env: &ShellEnv<'_>) -> bool {
+    !env.issues.projection_current(env.scan.session_id)
+        || env.issues.active_run.is_some()
+        || env.issues.busy
+        || env.scan.busy
+}
+
+/// Another visible problem offers the same fix label, so a button named only
+/// by it would be ambiguous to assistive technology and UI Automation.
+fn shares_fix_label(health: &Health, problem: &ProblemCard) -> bool {
+    let Some(fix) = &problem.fix else {
+        return false;
+    };
+    health
+        .attention
+        .iter()
+        .chain(&health.worth_a_look)
+        .filter(|other| other.fix.as_ref().is_some_and(|f| f.label == fix.label))
+        .count()
+        > 1
+}
+
 fn problem_view(
     env: &ShellEnv<'_>,
     vc: &mut ViewContext<WfdiagShell>,
     problem: &ProblemCard,
     primary: bool,
+    shared_label: bool,
 ) -> View {
     let p = env.palette;
     let (ink, wash) = severity_colors(p, problem.severity);
@@ -764,7 +791,12 @@ fn problem_view(
                     Tone::Secondary
                 },
             )
-            .automation_name(fix.label.clone())
+            .automation_name(if shared_label {
+                format!("{} · {}", fix.label, problem.title)
+            } else {
+                fix.label.clone()
+            })
+            .is_enabled(!fixes_blocked(env))
             .on_click(vc.message(Message::Issues(IssuesMsg::RunRemediation(request))))
             .content(fix.label.clone());
         body.push(flow_rows(
@@ -936,6 +968,7 @@ impl DiagnosticsScreen {
                                     },
                                 )
                                 .automation_name(option.choice.label.clone())
+                                .is_enabled(!fixes_blocked(env))
                                 .on_click(
                                     vc.message(Message::Issues(IssuesMsg::RunRemediation(request))),
                                 )
