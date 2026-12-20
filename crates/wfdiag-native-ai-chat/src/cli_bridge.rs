@@ -84,10 +84,8 @@ fn workdir_candidates() -> Vec<PathBuf> {
 
 #[cfg(windows)]
 async fn windows_cwd_is_spawnable(directory: &Path) -> bool {
-    let system32 = std::env::var_os("SystemRoot").map_or_else(
-        || PathBuf::from(r"C:\Windows\System32"),
-        |root| PathBuf::from(root).join("System32"),
-    );
+    // From the OS: SystemRoot is an environment variable the user's own code can set.
+    let system32 = wfdiag_native_core::security::windows_root().join("System32");
     let mut command = tokio::process::Command::new(system32.join("cmd.exe"));
     command.args(["/d", "/c", "cd"]);
     command.current_dir(directory);
@@ -170,10 +168,7 @@ pub async fn resolve_cli(
 fn lookup_command() -> tokio::process::Command {
     #[cfg(windows)]
     {
-        let system32 = std::env::var_os("SystemRoot").map_or_else(
-            || PathBuf::from(r"C:\Windows\System32"),
-            |root| PathBuf::from(root).join("System32"),
-        );
+        let system32 = wfdiag_native_core::security::windows_root().join("System32");
         tokio::process::Command::new(system32.join("where.exe"))
     }
     #[cfg(not(windows))]

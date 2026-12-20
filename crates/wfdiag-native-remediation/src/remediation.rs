@@ -1111,16 +1111,25 @@ fn clear_windows_temp(cancel: &CancellationToken) -> anyhow::Result<FixResult> {
     clear_directory(&windows_temp_dir(), cancel)
 }
 
-/// Whether `dir` is a folder this cleanup may empty: one named `Temp` or
-/// `Tmp` (a drive root has no name, so it never qualifies). `TEMP`/`TMP` are ordinary settings, and
-/// Windows falls back to the user profile when both are missing, so a person
-/// with `TEMP=D:\` (or none) must never have the top of that drive emptied.
+/// Whether `dir` (already resolved) is a folder this cleanup may empty: one
+/// named `Temp` or `Tmp`, or a numeric session folder inside one (Remote
+/// Desktop gives each session `...\Temp\2`). A drive root has no name, so it
+/// never qualifies. `TEMP`/`TMP` are ordinary settings, and Windows falls back
+/// to the user profile when both are missing, so a person with `TEMP=D:\` (or
+/// none) must never have the top of that drive emptied.
 fn is_temp_style_directory(dir: &std::path::Path) -> bool {
-    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    resolved
+    let named = |path: &std::path::Path| {
+        path.file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp")
+            })
+    };
+    let session_folder = dir
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp"))
+        .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+    named(dir) || (session_folder && dir.parent().is_some_and(named))
 }
 
 /// Delete everything inside `temp` (never `temp` itself); items in use by
@@ -1129,13 +1138,17 @@ fn clear_directory(
     temp: &std::path::Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<FixResult> {
-    if !is_temp_style_directory(temp) {
+    // Resolve once: the check and every delete use the same folder, so a
+    // junction named Temp cannot point the cleanup somewhere else.
+    let resolved = temp.canonicalize().unwrap_or_else(|_| temp.to_path_buf());
+    if !is_temp_style_directory(&resolved) {
         anyhow::bail!(
             "Nothing was deleted: {} is not a folder named Temp or Tmp. Point the TEMP and TMP \
              settings at one, or empty it yourself.",
-            temp.display()
+            resolved.display()
         );
     }
+    let temp = resolved.as_path();
     let mut removed = 0u32;
     let mut skipped = 0u32;
     let entries = std::fs::read_dir(temp)
@@ -1496,6 +1509,25 @@ mod tests {
         let root = base.ancestors().last().unwrap().to_path_buf();
         assert!(!is_temp_style_directory(&root), "a drive root has no name");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn temp_cleanup_accepts_numbered_session_folders_inside_temp() {
+        // Remote Desktop and Azure Virtual Desktop hosts: ...\Temp\2
+        assert!(is_temp_style_directory(std::path::Path::new(
+            "/u/AppData/Local/Temp/2"
+        )));
+        assert!(is_temp_style_directory(std::path::Path::new(
+            "/u/AppData/Local/TEMP"
+        )));
+        assert!(is_temp_style_directory(std::path::Path::new("/tmp")));
+        assert!(!is_temp_style_directory(std::path::Path::new(
+            "/u/Documents/2"
+        )));
+        assert!(!is_temp_style_directory(std::path::Path::new(
+            "/u/Temp/notes"
+        )));
+        assert!(!is_temp_style_directory(std::path::Path::new("/")));
     }
 
     #[test]
