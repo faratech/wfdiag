@@ -54,8 +54,7 @@ pub(crate) struct Palette {
     /// Secondary body text (descriptions, unselected nav labels).
     pub(crate) secondary: Color,
     pub(crate) muted: Color,
-    /// The one telemetry series colour: every metric has its own chart, so a
-    /// hue per metric carried no information.
+    /// Default series ink. Related resource graphs share an accent.
     pub(crate) series: Color,
     pub(crate) series_fill: Color,
     /// Chart gridlines.
@@ -63,6 +62,74 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
+    /// Preserve diagnostic status colors for findings. Use a consistent
+    /// graph accent per resource family, with system ink in contrast mode.
+    pub(crate) fn resource(self, metric: wfdiag_native_settings::Metric) -> Self {
+        use wfdiag_native_settings::Metric;
+        if self.series == self.text {
+            return self;
+        }
+        let light = self.ground.r > 127;
+        let series = match metric {
+            Metric::Memory | Metric::Commit | Metric::Network => {
+                if light {
+                    Color::rgb(0, 116, 118)
+                } else {
+                    Color::rgb(79, 202, 196)
+                }
+            }
+            Metric::Gpu | Metric::Npu | Metric::Latency => {
+                if light {
+                    Color::rgb(107, 74, 180)
+                } else {
+                    Color::rgb(178, 149, 249)
+                }
+            }
+            _ => self.series,
+        };
+        Self { series, ..self }
+    }
+
+    /// Follow the user's Windows contrast colors. Diagnostic state is also
+    /// written as text and drawn with different symbols. Don't reconstruct
+    /// red, green or amber status hues in this mode.
+    pub(crate) fn contrast(c: crate::platform::accessibility::Contrast) -> Self {
+        let fg = c.foreground;
+        let bg = c.background;
+        Self {
+            ground: bg,
+            panel: bg,
+            card: bg,
+            card_strong: bg,
+            subtle_hover: bg,
+            selected: bg,
+            track: c.inactive,
+            border: fg,
+            border_strong: c.link,
+            dim: bg,
+            active: bg,
+            accent: c.link,
+            accent_fill: c.highlight,
+            accent_fill_hover: c.highlight,
+            accent_fill_pressed: c.highlight,
+            on_accent: c.highlighted_text,
+            accent_surface: c.highlight,
+            accent_on_surface: c.highlighted_text,
+            ok: fg,
+            ok_bg: bg,
+            warn: fg,
+            warn_bg: bg,
+            err: fg,
+            err_bg: bg,
+            info_bg: bg,
+            text: fg,
+            secondary: fg,
+            muted: fg,
+            series: fg,
+            series_fill: fg,
+            grid_line: c.inactive,
+        }
+    }
     pub(crate) fn for_theme(theme: WindowTheme) -> Self {
         if theme == WindowTheme::Light {
             Self {
@@ -199,5 +266,40 @@ impl Palette {
         .into_iter()
         .map(|(key, color)| (key, [color.a, color.r, color.g, color.b]))
         .collect()
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+    use crate::platform::accessibility::Contrast;
+    #[test]
+    fn contrast_palette_uses_the_users_text_and_highlight_pairs() {
+        for invert in [true, false] {
+            let (fg, bg) = if invert {
+                (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255))
+            } else {
+                (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0))
+            };
+            let c = Contrast {
+                background: bg,
+                foreground: fg,
+                link: Color::rgb(32, 136, 217),
+                highlight: Color::rgb(32, 48, 86),
+                highlighted_text: Color::rgb(255, 236, 31),
+                inactive: Color::rgb(123, 123, 123),
+            };
+            let p = Palette::contrast(c);
+            assert!(
+                p.card == bg && p.panel == bg && p.text == fg && p.secondary == fg && p.muted == fg
+            );
+            assert!(
+                p.series == fg && p.track != p.series && p.ok == fg && p.err == fg && p.warn == fg
+            );
+            assert!(p.accent_fill == c.highlight && p.on_accent == c.highlighted_text);
+            for metric in wfdiag_app::domain::telemetry::METRICS {
+                assert!(p.resource(metric).series == fg);
+            }
+        }
     }
 }

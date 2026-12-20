@@ -31,6 +31,10 @@ pub struct CloudFallbackPrompt {
 pub struct FullScanRequest {
     /// The scan the request was attributed to.
     pub source_scan_id: String,
+    /// Opaque to hosts. Two identical requests on the same scan are separate decisions.
+    pub(crate) turn: Option<crate::ids::RequestId>,
+    /// Current local scan scope and storage policy, separate from model text.
+    pub scope: String,
     /// Why the model wants more evidence.
     pub reason: String,
 }
@@ -44,9 +48,36 @@ pub struct StagedProposalRequest {
     pub issue_id: Option<String>,
 }
 
+/// Local source times for the scan available to one request. These labels
+/// never enter the provider prompt, support package or scan history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanSource {
+    /// Original committed session time, preserved across rechecks.
+    pub scanned: wfdiag_native_issues::Timestamp,
+    /// A recheck updates only some checks, never the time of all the others.
+    pub rechecked: Option<wfdiag_native_issues::Timestamp>,
+    /// Count of task results in the committed snapshot.
+    pub results: usize,
+}
+impl ScanSource {
+    /// Describe where to look for the local measurements.
+    #[must_use]
+    pub fn label(self) -> String {
+        let mut label = format!("Scan · {} UTC", self.scanned.format("%Y-%m-%d %H:%M:%S"));
+        if let Some(later) = self.rechecked {
+            label.push_str(" · Recheck ");
+            label.push_str(&later.format("%Y-%m-%d %H:%M:%S"));
+            label.push_str(" UTC");
+        }
+        label
+    }
+}
+
 /// The agentic-chat read model.
 #[derive(Clone, Debug, Default)]
 pub struct ChatSnapshot {
+    /// The scan available when the turn was admitted, including after fallback.
+    pub source: Option<ScanSource>,
     /// A turn is streaming.
     pub streaming: bool,
     /// The provider handling the current or last turn, as a wire id.
@@ -142,6 +173,8 @@ pub struct AiSnapshot {
     pub summary_only: bool,
     /// Agentic chat.
     pub chat: ChatSnapshot,
+    /// Local review and progress for the assistant's proposed steps.
+    pub workflow: Option<crate::domain::workflow::Workflow>,
     /// The scan report.
     pub report: ReportSnapshot,
     /// Per-task interpretations, keyed by task id.
@@ -156,9 +189,22 @@ pub struct AiSnapshot {
     pub preparation_error: Option<String>,
 }
 
+/// Identifies a single disclosure. A delayed dialog callback cannot
+/// authorize the next request, even to the very same server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewTicket(pub(crate) u64);
+
 /// User-visible scope of one AI request. Never contains credentials.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiReview {
+    /// Identity of the request displayed on screen.
+    pub ticket: ReviewTicket,
+    /// The server's origin, excluding URL credentials, path and query.
+    pub origin: Option<String>,
+    /// Initial state of the opt-in checkbox.
+    pub remember_next: bool,
+    /// Time of the committed scan, when this review has scan context.
+    pub source: Option<ScanSource>,
     /// Plain-language processing location. Never includes a raw endpoint.
     pub destination: &'static str,
     /// Provider selected for this request.

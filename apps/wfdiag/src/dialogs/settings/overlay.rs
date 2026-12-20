@@ -118,7 +118,36 @@ impl SettingsDialog {
                     .any(|draft| !draft.is_empty());
             let (dialog_width, dialog_height) =
                 settings_dialog_size(env.window_size.width, env.window_size.height);
+            let help = crate::widgets::chrome::flow_rows(
+                vec![
+                    (
+                        crate::widgets::buttons::popup_button(env.palette, false)
+                            .content("Keyboard shortcuts")
+                            .automation_name("Keyboard shortcuts")
+                            .on_click(vc.message(Message::Shortcuts(
+                                crate::dialogs::shortcuts_help::state::ShortcutHelpMsg::Show,
+                            )))
+                            .into(),
+                        177.,
+                    ),
+                    (
+                        crate::widgets::buttons::popup_button(env.palette, false)
+                            .content("About")
+                            .automation_name("About")
+                            .on_click(vc.message(Message::About(
+                                crate::dialogs::about::state::AboutMsg::Open,
+                            )))
+                            .into(),
+                        91.,
+                    ),
+                ],
+                (dialog_width / env.text_scale - 204.).max(200.),
+                8.,
+                HorizontalAlignment::Left,
+            );
             settings_dialog(
+                env.text_scale,
+                help,
                 env.palette,
                 env.theme,
                 section,
@@ -218,6 +247,12 @@ impl SettingsDialog {
                 vc.callback(move |value| {
                     Message::Settings(SettingsMsg::Dialog {
                         epoch,
+                        action: SettingsDialogAction::RememberSharingChanged(value),
+                    })
+                }),
+                vc.callback(move |value| {
+                    Message::Settings(SettingsMsg::Dialog {
+                        epoch,
                         action: SettingsDialogAction::CloudFallbackSelectionChanged(value),
                     })
                 }),
@@ -309,6 +344,8 @@ impl SettingsDialog {
                 vc.callback(|value| Message::Settings(SettingsMsg::ClearProviderKey(value))),
                 catalog,
                 vc.callback(|value| Message::Settings(SettingsMsg::ToggleQuickScanTask(value))),
+                crate::dialogs::settings::view::graph_preview(env, &self.draft, section),
+                vc.callback(move |action| Message::Settings(SettingsMsg::Dialog { epoch, action })),
             )
         } else {
             crate::widgets::chrome::empty_view()

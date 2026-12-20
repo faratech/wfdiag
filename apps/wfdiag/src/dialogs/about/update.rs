@@ -22,7 +22,7 @@ impl WfdiagShell {
     }
 
     pub(crate) fn open_about(&mut self) {
-        if self.about.open || self.settings.open || self.settings.saving {
+        if self.other_dialog_open() || self.processes.modal_open() || self.settings.saving {
             return;
         }
         self.next_about_dialog_epoch();

@@ -104,13 +104,15 @@ impl From<wfdiag_native_monitor::ProcessPage> for ProcessPage {
     }
 }
 
-impl From<&wfdiag_native_monitor::NetworkConnection> for NetworkConnection {
-    fn from(connection: &wfdiag_native_monitor::NetworkConnection) -> Self {
+impl From<wfdiag_native_monitor::NetworkConnection> for NetworkConnection {
+    fn from(connection: wfdiag_native_monitor::NetworkConnection) -> Self {
         Self {
-            protocol: connection.protocol.clone(),
-            local_addr: connection.local_addr.clone(),
-            remote_addr: connection.remote_addr.clone(),
-            status: connection.status.clone(),
+            pid: connection.pid,
+            process_name: connection.process_name,
+            protocol: connection.protocol,
+            local_addr: connection.local_addr,
+            remote_addr: connection.remote_addr,
+            status: connection.status,
         }
     }
 }
@@ -167,8 +169,17 @@ impl MonitorHandle for WindowsMonitorHandle {
         let (sender, receiver) = oneshot::channel();
         let runtime = monitor_io_runtime()?;
         runtime.spawn(async move {
-            let connections = wfdiag_native_monitor::get_network_connections().await;
-            let _ = sender.send(connections.iter().map(NetworkConnection::from).collect());
+            let result = wfdiag_native_monitor::get_network_connections()
+                .await
+                .map(|capture| crate::ports::monitor::NetworkTable {
+                    rows: capture
+                        .rows
+                        .into_iter()
+                        .map(NetworkConnection::from)
+                        .collect(),
+                    missing: capture.missing,
+                });
+            let _ = sender.send(result);
         });
         Ok(receiver)
     }
@@ -367,6 +378,8 @@ pub fn windows_ports_with(
             wfdiag_native_monitor::local_capacity,
         )),
         monitor: Arc::new(WindowsMonitor),
+        processes: Arc::new(wfdiag_native_monitor::WindowsProcesses),
+        process_control: Arc::new(wfdiag_native_remediation::process_windows::WindowsControl),
         elevation: elevation.unwrap_or_else(|| Arc::new(UnsupportedElevation)),
         environment: Arc::new(SystemEnvironment),
         update_throttle: overrides.update_throttle.unwrap_or_else(|| {

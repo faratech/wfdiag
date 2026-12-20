@@ -150,21 +150,6 @@ pub(crate) fn segmented(palette: Palette, segments: Vec<View>) -> View {
         .into()
 }
 
-pub(crate) fn nav_section(label: &'static str, expanded: bool, palette: Palette) -> View {
-    if expanded {
-        Border::new()
-            .margin(Thickness::new(10.0, 18.0, 10.0, 6.0))
-            .content(section_label(palette, label))
-            .into()
-    } else {
-        Border::new()
-            .height(1.0)
-            .margin(Thickness::new(14.0, 12.0, 14.0, 11.0))
-            .background(palette.border)
-            .into()
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn nav_button(
     palette: Palette,
@@ -176,6 +161,7 @@ pub(crate) fn nav_button(
     shortcut: Option<String>,
     action: Callback<()>,
     enabled: bool,
+    focus: Option<&ElementRef<Button>>,
 ) -> View {
     let content: View = if expanded {
         let badge: View = if let Some(value) = badge {
@@ -327,6 +313,12 @@ pub(crate) fn nav_button(
         })
         .content(content);
 
+    let button = if let Some(reference) = focus {
+        button.element_ref(reference)
+    } else {
+        button
+    };
+
     // An icon-only rail item names itself on hover, with its shortcut, as
     // the Store shell's collapsed-rail tooltips do.
     if expanded {
@@ -477,14 +469,6 @@ pub(crate) fn page_header_with(
                         .content(trailing),
                 )),
         )
-        .into()
-}
-
-pub(crate) fn placed(view: impl Into<View>, column: i32, row: i32) -> View {
-    Border::new()
-        .grid_column(column)
-        .grid_row(row)
-        .content(view)
         .into()
 }
 

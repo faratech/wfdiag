@@ -46,8 +46,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SW_HIDE,
     SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, UnhookWindowsHookEx, WA_INACTIVE, WH_KEYBOARD,
-    WM_ACTIVATE, WM_CLOSE, WM_ENDSESSION, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE,
-    WM_WINDOWPOSCHANGED,
+    WM_ACTIVATE, WM_CLOSE, WM_ENDSESSION, WM_NCDESTROY, WM_NULL, WM_SETTINGCHANGE, WM_SHOWWINDOW,
+    WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_WINDOWPOSCHANGED,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIcon, DestroyIcon, HICON, MF_GRAYED, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
@@ -208,6 +208,12 @@ static EXIT_FLUSH: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 /// former 50 ms Reactor polling task without allowing a busy producer to
 /// flood the Win32 queue.
 static UI_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Read the latest accessibility settings on the UI thread after a change.
+pub(crate) fn take_display_change() -> bool {
+    DISPLAY_CHANGED.swap(false, Ordering::AcqRel)
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct KeyboardHookState {
@@ -1121,6 +1127,11 @@ unsafe extern "system" fn tray_subclass_proc(
         }
         WM_SIZE => {
             set_lifecycle_flag(FLAG_MINIMIZED, wparam.0 as u32 == SIZE_MINIMIZED);
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+            if !DISPLAY_CHANGED.swap(true, Ordering::AcqRel) {
+                let _ = post_ui_wake();
+            }
         }
         WM_ACTIVATE => {
             let activation = (wparam.0 & 0xffff) as u32;

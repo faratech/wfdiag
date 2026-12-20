@@ -106,6 +106,11 @@ impl ActionReviewDialog {
         }
         if outcome.is_accepted() && result == ContentDialogResult::Primary {
             cx.status("Revalidating the reviewed remediation…");
+            // Keep step progress, Stop and the subsequent evidence in view
+            // when a repair was reviewed from an area such as Storage.
+            if cx.shell.page == crate::app::state::Page::Diagnostics {
+                cx.effect(Effect::Transition(crate::app::state::Page::Issues));
+            }
         } else {
             cx.report_rejection(&outcome);
         }

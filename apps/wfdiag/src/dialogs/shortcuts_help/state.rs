@@ -11,11 +11,14 @@ pub(crate) struct ShortcutHelpDialog {
 
 /// The rows the dialog prints, in display order.
 pub(crate) const SHORTCUT_ROWS: &[(&str, &str)] = &[
-    ("Ctrl+K", "Open the command palette"),
+    ("Ctrl+K", "Search or browse All tools"),
     ("Ctrl+1 … Ctrl+6", "Switch between screens"),
     ("Ctrl+Shift+Q", "Run a Quick Scan"),
     ("Ctrl+Shift+F", "Run a Full Scan"),
     ("Ctrl+R", "Refresh"),
+    ("Ctrl+N / Ctrl+P", "Next or previous process match"),
+    ("Ctrl+Space", "Tag or untag the selected process"),
+    ("Ctrl+Enter", "Review process controls"),
     ("Enter", "Send the chat message (Shift+Enter adds a line)"),
     ("Ctrl+/", "Show this shortcut list"),
     ("Esc", "Close dialogs and overlays"),

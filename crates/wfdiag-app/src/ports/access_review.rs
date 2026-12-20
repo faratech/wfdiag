@@ -103,3 +103,131 @@ pub fn ports() -> AppPorts {
     ports.diagnostics = Arc::new(ReviewChecks::default());
     ports
 }
+
+/// Controlled outcomes for the isolated Storage validation journey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageScenario {
+    /// Capacity rises above the threshold.
+    Clear,
+    /// Space improves but remains below the threshold.
+    Low,
+    /// The command completes but the check times out.
+    Timeout,
+    /// A physical device reports an independent warning.
+    Risk,
+    /// Physical status is unavailable without administrator access.
+    Denied,
+    /// The same letter now refers to a replacement disk.
+    Replaced,
+    /// The measured free space did not change.
+    Unchanged,
+    /// A second volume remains below the rule threshold.
+    OtherLow,
+}
+
+struct StorageChecks {
+    scenario: StorageScenario,
+    recorder: super::mock_ai::MockActions,
+}
+
+impl DiagnosticExecutor for StorageChecks {
+    fn available_tasks(&self) -> Vec<DiagnosticTask> {
+        [
+            ("logical_disk", "Logical Disks"),
+            ("disk_usage", "Disk Space Breakdown"),
+            ("chkdsk", "Disk Check"),
+        ]
+        .into_iter()
+        .map(|(id, name)| DiagnosticTask {
+            id: id.into(),
+            name: name.into(),
+            description: "Isolated storage fixture".into(),
+            category: "Storage".into(),
+            admin_required: id == "chkdsk",
+        })
+        .collect()
+    }
+
+    fn execute(&self, id: String) -> DiagnosticFuture<'_> {
+        Box::pin(async move {
+            use serde_json::json;
+            const GIB: u64 = 1 << 30;
+            let after = !self.recorder.executed().is_empty();
+            let free = if !after || self.scenario == StorageScenario::Unchanged {
+                24
+            } else if self.scenario == StorageScenario::Low {
+                36
+            } else {
+                64
+            };
+            let serial = if after && self.scenario == StorageScenario::Replaced {
+                "DEADBEEF"
+            } else {
+                "0011ABCD"
+            };
+            let d_free = if self.scenario == StorageScenario::OtherLow {
+                72
+            } else {
+                682
+            };
+            let failed = after && id == "logical_disk" && self.scenario == StorageScenario::Timeout;
+            let rows = match id.as_str() {
+                "logical_disk" => json!([
+                    {"Name":"C:","VolumeName":"Validation","VolumeSerialNumber":serial,"SystemName":"TEST-PC","FileSystem":"NTFS","FreeSpace":free*GIB,"Size":512*GIB},
+                    {"Name":"D:","VolumeName":"Archive","VolumeSerialNumber":"2233EFAB","SystemName":"TEST-PC","FileSystem":"NTFS","FreeSpace":d_free*GIB,"Size":1024*GIB}]),
+                "disk_usage" => {
+                    json!({"drive":"C:","measured_at":"2025-06-15T15:06:40Z","total_bytes":512*GIB,"free_bytes":free*GIB,"budget_exhausted":false,"consumers":[{"id":"user_temp","bytes":(68-free)*GIB,"label":"Temporary files","remediation":"clear_temp_files","reclaimable":true,"access_denied":false,"truncated":false,"missing":false}]})
+                }
+                "chkdsk" => {
+                    json!({"disks":[{"Model":"Isolated NVMe","DeviceId":"0","HealthStatus":0,"OperationalStatus":[if self.scenario==StorageScenario::Risk{5}else{2}]}]})
+                }
+                _ => serde_json::Value::Null,
+            };
+            DiagnosticOutput {
+                output: if failed {
+                    String::new()
+                } else {
+                    rows.to_string()
+                },
+                success: !failed && !rows.is_null(),
+                error: failed.then(|| "Timed out reading volume capacity".into()),
+                duration_ms: 1,
+            }
+        })
+    }
+}
+
+/// Build a fully isolated service with real policy and a recording-only executor.
+#[must_use]
+pub fn storage_ports(
+    scenario: StorageScenario,
+    theme: &str,
+    display: wfdiag_native_settings::DisplayOptions,
+) -> AppPorts {
+    let mock = MockPorts::new();
+    if scenario == StorageScenario::Denied {
+        mock.system.set_info(Ok(wfdiag_native_system::SystemInfo {
+            is_admin: false,
+            computer_name: "TEST-PC".into(),
+            os_version: "Windows 11".into(),
+        }));
+    }
+    // Only display choices cross the marker boundary. All permissions and
+    // workers are fixed by the isolated fixture.
+    mock.settings_storage.seed(
+        serde_json::json!({
+            "theme":theme, "display":display, "autoSave":true, "retainHistory":true,
+            "autoFixSafeIssues":false, "assistantMayRunSafeFixes":false,
+            "scanOnStartup":false, "showNotifications":false, "closeToTray":false,
+            "aiEnabled":false, "networkTestsEnabled":false, "networkGroundingEnabled":false
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let mut ports = mock.to_ports();
+    ports.diagnostics = Arc::new(StorageChecks {
+        scenario,
+        recorder: mock.ai.actions,
+    });
+    ports
+}

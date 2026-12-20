@@ -58,7 +58,9 @@ impl SnapshotChanges {
     /// The updates read model changed.
     pub const UPDATES: Self = Self(1 << 9);
     /// Every domain needs synchronization, including the initial frame.
-    pub const ALL: Self = Self((1 << 12) - 1);
+    pub const ALL: Self = Self((1 << 13) - 1);
+    /// Process inventory, approvals and local results.
+    pub const PROCESSES: Self = Self(1 << 12);
     /// Whether the supplied domain needs synchronization.
     #[must_use]
     pub const fn contains(self, domain: Self) -> bool {
@@ -104,6 +106,17 @@ pub struct HistorySnapshot {
     pub trends: Vec<TaskTrend>,
 }
 
+/// Loading and freshness are independent from the system graphs.
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionStatus {
+    /// A socket capture is pending.
+    pub loading: bool,
+    /// Arrival time of the last successful table in Unix seconds.
+    pub captured_at: Option<i64>,
+    /// Which parts could not be read, or why a refresh failed.
+    pub notice: Option<String>,
+}
+
 /// Live-monitoring read model.
 #[derive(Clone, Debug, Default)]
 pub struct MonitorSnapshot {
@@ -124,7 +137,9 @@ pub struct MonitorSnapshot {
     /// The most recent process page.
     pub process_page: Option<ProcessPage>,
     /// The most recent network-connection list.
-    pub connections: Option<Vec<NetworkConnection>>,
+    pub connections: Option<std::sync::Arc<[NetworkConnection]>>,
+    /// Read state of the connection table.
+    pub connection_status: ConnectionStatus,
     /// The most recently answered process detail.
     pub process_detail: Option<ProcessDetail>,
 }
@@ -146,6 +161,8 @@ pub struct UpdateSnapshot {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default)]
 pub struct AppSnapshot {
+    /// Process lifetimes and operation state. Never persisted.
+    pub processes: crate::domain::processes::Workspace,
     /// The persisted settings document, loaded synchronously at start.
     pub settings: AppSettings,
     /// A settings load or save is in flight.

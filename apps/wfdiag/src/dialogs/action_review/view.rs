@@ -39,12 +39,12 @@ pub(crate) fn action_review_presentation(
     };
     let primary_label = if admin_blocked {
         "Restart as Administrator".to_string()
+    } else if repair {
+        "Continue to confirmation".to_string()
     } else if batch {
         format!("Run these {} actions", proposal.actions.len())
     } else if schedules_restart {
         "Schedule restart".to_string()
-    } else if repair {
-        "Run repair once".to_string()
     } else {
         "Run once".to_string()
     };
@@ -99,12 +99,12 @@ mod tests {
     fn action_review_labels_and_admin_gate_match_the_shipping_contract() {
         let restart = action_proposal("restart_system", None, ApprovalScope::Exact);
         let restart_ui = action_review_presentation(&restart, true);
-        assert_eq!(restart_ui.primary_label, "Schedule restart");
+        assert_eq!(restart_ui.primary_label, "Continue to confirmation");
         assert!(restart_ui.schedules_restart);
 
         let repair = action_proposal("dism_restorehealth", None, ApprovalScope::Exact);
         let repair_ui = action_review_presentation(&repair, true);
-        assert_eq!(repair_ui.primary_label, "Run repair once");
+        assert_eq!(repair_ui.primary_label, "Continue to confirmation");
         assert!(!repair_ui.admin_blocked);
         let blocked_ui = action_review_presentation(&repair, false);
         assert_eq!(blocked_ui.primary_label, "Restart as Administrator");
@@ -118,7 +118,7 @@ mod tests {
         );
         let batch_ui = action_review_presentation(&batch, true);
         assert_eq!(batch_ui.title, "Review 2 actions");
-        assert_eq!(batch_ui.primary_label, "Run these 2 actions");
+        assert_eq!(batch_ui.primary_label, "Continue to confirmation");
     }
 
     // The staged-review staleness guard moved into

@@ -5,19 +5,11 @@
 //! a `# Errors` section would only restate it.
 #![allow(clippy::missing_errors_doc)]
 
+pub use crate::DiagnosticTask;
+#[cfg(windows)]
 use crate::native_diagnostics::NativeDiagnostics;
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::Path;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DiagnosticTask {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub category: String,
-    pub admin_required: bool,
-}
+#[cfg(windows)]
+use std::{fs, path::Path};
 
 pub use wfdiag_native_issues::TaskResult;
 
@@ -420,6 +412,7 @@ pub fn get_all_tasks() -> Vec<DiagnosticTask> {
 }
 
 // Synchronous wrapper for running diagnostic tasks (used by OpenAI integration)
+#[cfg(windows)]
 pub fn run_diagnostic_task_sync(task_id: &str) -> Result<TaskResult, String> {
     // Use block_in_place to run the async function in the current runtime
     tokio::task::block_in_place(|| {
@@ -431,6 +424,7 @@ pub fn run_diagnostic_task_sync(task_id: &str) -> Result<TaskResult, String> {
     })
 }
 
+#[cfg(windows)]
 pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
     run_scoped_task(
         task_id,
@@ -445,6 +439,7 @@ pub async fn run_diagnostic_task(task_id: &str) -> TaskResult {
 // would only hide which ids are handled. `as_millis()` never exceeds u64 for a
 // single task run.
 #[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+#[cfg(windows)]
 pub(crate) async fn run_scoped_task(
     task_id: &str,
     permitted: crate::network_path::ProbePermit,
@@ -481,7 +476,7 @@ pub(crate) async fn run_scoped_task(
             "disk_partition" => diagnostics.run_wmi_query("Win32_DiskPartition", None),
             "logical_disk" => diagnostics.get_native_disk_space(),
             "disk_fragmentation" => diagnostics.get_disk_fragmentation(),
-            "system_devices" => diagnostics.run_wmi_query("Win32_SystemDevices", None),
+            "system_devices" => diagnostics.system_devices(),
             "network_adapter" => NativeDiagnostics::network_adapters(adapter_fields),
             "printer" => diagnostics.run_wmi_query("Win32_Printer", None),
             "environment" => diagnostics.run_wmi_query("Win32_Environment", None),
@@ -489,9 +484,7 @@ pub(crate) async fn run_scoped_task(
             "power_status" => diagnostics.run_wmi_custom_query(
                 "SELECT BatteryStatus, EstimatedChargeRemaining, EstimatedRunTime, TimeOnBattery FROM Win32_Battery", None,
             ),
-            "media_devices" => diagnostics.run_wmi_custom_query(
-                "SELECT Name, PNPClass, Status, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass='MEDIA' OR PNPClass='AudioEndpoint' OR PNPClass='Bluetooth'", None,
-            ),
+            "media_devices" => diagnostics.media_devices(),
             "startup_command" => diagnostics.run_wmi_query("Win32_StartupCommand", None),
             "system_driver" => diagnostics.run_wmi_query("Win32_SystemDriver", None),
             "systeminfo" => diagnostics.get_native_system_info(),
@@ -624,6 +617,7 @@ pub(crate) async fn run_scoped_task(
     result
 }
 
+#[cfg(windows)]
 fn run_command(cmd: &str, args: &[&str]) -> TaskResult {
     // Use secure command execution
     let executor = wfdiag_native_core::security::SecureCommandExecutor::new();
@@ -657,11 +651,7 @@ fn decode_command_output(bytes: &[u8]) -> String {
     wfdiag_native_core::security::decode_windows_output(bytes)
 }
 
-#[cfg(not(windows))]
-fn decode_command_output(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).to_string()
-}
-
+#[cfg(windows)]
 fn read_hosts_file() -> TaskResult {
     let hosts_path = Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts");
 

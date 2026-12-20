@@ -13,7 +13,10 @@ use wfdiag_ui_core::SystemStats;
 pub const RECORD_SECONDS: usize = 120;
 /// The maximum number of distinct markers in a recording.
 pub const MAX_MARKS: usize = RecordingNote::MAX_MARKS;
-const ALERT_SECONDS: u8 = 15;
+pub(crate) const ALERT_SECONDS: u8 = 15;
+pub(crate) const BUSY_PERCENT: f32 = 90.;
+pub(crate) const LATENCY_MS: f32 = 50.;
+pub(crate) const GPU_PERCENT: f32 = 95.;
 const ALERT_COOLDOWN: i64 = 600;
 
 fn consecutive(previous: i64, current: i64) -> bool {
@@ -21,7 +24,8 @@ fn consecutive(previous: i64, current: i64) -> bool {
 }
 
 fn usable(s: &SystemStats) -> bool {
-    s.memory_total_gb.is_finite()
+    !s.cpu_unavailable
+        && s.memory_total_gb.is_finite()
         && s.memory_total_gb > 0.0
         && (0.0..=100.0).contains(&s.cpu_utilization)
         && (0.0..=100.0).contains(&s.memory_utilization)
@@ -86,10 +90,15 @@ pub struct PerformanceView {
     pub minimized: MinimizedRecording,
     /// A bounded recording is in progress.
     pub recording: bool,
+    /// Time observed from the current recording window.
+    pub elapsed_seconds: u64,
     /// Number of usable one-second samples.
     pub samples: usize,
     /// Number of user marks.
     pub marks: usize,
+    /// User-selected instants on the active or just-completed recording.
+    /// A mark isn't a resource sample and may sit over a gap.
+    pub mark_times: Vec<Timestamp>,
     /// Looking for matching local events.
     pub checking_events: bool,
     /// The last completed report.
@@ -139,12 +148,12 @@ impl Resource {
             Self::Ram => s.memory_utilization >= f32::from(HIGH_USAGE_PERCENT),
             Self::Gpu => s
                 .gpu_utilization
-                .is_some_and(|v| v.is_finite() && v >= 95.0),
+                .is_some_and(|v| v.is_finite() && v >= GPU_PERCENT),
             Self::Disk => {
                 s.disk_busy_percent
-                    .is_some_and(|v| v.is_finite() && v >= 90.0)
+                    .is_some_and(|v| v.is_finite() && v >= BUSY_PERCENT)
                     || s.disk_latency_ms
-                        .is_some_and(|v| v.is_finite() && v >= 50.0)
+                        .is_some_and(|v| v.is_finite() && v >= LATENCY_MS)
             }
         }
     }
@@ -230,7 +239,7 @@ struct Sample {
     gpu: Option<f32>,
     busy: Option<f32>,
     latency: Option<f32>,
-    network: f64,
+    network: Option<f64>,
     pressure: [bool; 4],
     top_cpu: Option<Leader>,
     top_ram: Option<Leader>,
@@ -266,7 +275,11 @@ impl Sample {
             gpu: s.gpu_utilization.filter(|n| n.is_finite() && *n >= 0.),
             busy: s.disk_busy_percent.filter(|n| n.is_finite() && *n >= 0.),
             latency: s.disk_latency_ms.filter(|n| n.is_finite() && *n >= 0.),
-            network: (s.network_upload_kb + s.network_download_kb).max(0.0),
+            network: (!s.network_unavailable
+                && s.network_upload_kb >= 0.
+                && s.network_download_kb >= 0.)
+                .then_some(s.network_upload_kb + s.network_download_kb)
+                .filter(|n| n.is_finite()),
             pressure: Resource::ALL.map(|r| r.under_pressure(s)),
             top_cpu: top(|p| p.cpu_percent, "% CPU"),
             top_ram: top(|p| p.memory_percent, "% memory"),
@@ -285,12 +298,13 @@ impl Sample {
             |v| format!("{v:.1} ms/transfer"),
         );
         let mut text = format!(
-            "CPU {:.0}% · memory {:.0}% · {} · {} · {latency} · network {:.0} KB/s",
+            "CPU {:.0}% · memory {:.0}% · {} · {} · {latency} · network {}",
             self.cpu,
             self.memory,
             pct("GPU", self.gpu),
             pct("disk busy", self.busy),
             self.network
+                .map_or_else(|| "unavailable".into(), |rate| format!("{rate:.0} KiB/s"))
         );
         for process in [&self.top_cpu, &self.top_ram, &self.top_gpu]
             .into_iter()
@@ -438,9 +452,15 @@ impl Recorder {
             let network_peak = self
                 .samples
                 .iter()
-                .map(|row| row.network)
-                .fold(0.0_f64, f64::max);
-            lines.push(format!("Network peak {network_peak:.0} KB/s (sent and received). Process readings alone cannot establish the cause."));
+                .filter_map(|row| row.network)
+                .reduce(f64::max);
+            let rate = network_peak.map_or_else(
+                || "Network unavailable".into(),
+                |n| format!("Network peak {n:.0} KiB/s (sent and received)"),
+            );
+            lines.push(format!(
+                "{rate}. Process readings alone cannot establish the cause."
+            ));
             if !self.marks.is_empty() {
                 lines.push(format!(
                     "Marked slowdowns · {}. Select a mark to compare the ten seconds on each side.",

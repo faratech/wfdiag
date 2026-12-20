@@ -3,10 +3,6 @@
 #![deny(unsafe_code)]
 
 use crate::app::state::Page;
-#[cfg(feature = "validation")]
-use crate::screens::processes::view::ProcessViewRow;
-#[cfg(feature = "validation")]
-use wfdiag_native_projection::process_identity::ProcessIdentity;
 // `ActionRequest` stays ungated: the `LiveTestFixture::permits_actions`
 // signature (not validation-gated) names it.
 use wfdiag_native_remediation::broker::ActionRequest;
@@ -136,6 +132,8 @@ impl VisualState {
 pub(crate) enum LiveTestFixture {
     #[cfg(feature = "validation")]
     AccessReview,
+    #[cfg(feature = "validation")]
+    StorageReview(wfdiag_app::ports::access_review::StorageScenario),
     DeviceManager,
     ExportFallback,
     AdminRelaunch,
@@ -149,6 +147,38 @@ impl LiveTestFixture {
         match value {
             #[cfg(feature = "validation")]
             "access-review" => Some(Self::AccessReview),
+            #[cfg(feature = "validation")]
+            "storage-clear" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Clear,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-low" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Low,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-timeout" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Timeout,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-risk" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Risk,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-denied" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Denied,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-replaced" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Replaced,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-unchanged" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::Unchanged,
+            )),
+            #[cfg(feature = "validation")]
+            "storage-otherlow" => Some(Self::StorageReview(
+                wfdiag_app::ports::access_review::StorageScenario::OtherLow,
+            )),
             "device-manager" => Some(Self::DeviceManager),
             "export-fallback" => Some(Self::ExportFallback),
             "admin-relaunch" => Some(Self::AdminRelaunch),
@@ -161,6 +191,14 @@ impl LiveTestFixture {
     }
 
     pub(crate) fn permits_actions(self, actions: &[ActionRequest]) -> bool {
+        #[cfg(feature = "validation")]
+        if let Self::StorageReview(scenario) = self {
+            // This branch has no catalog executor, only a recorder. Never
+            // grant even a simulated action for an unrelated issue.
+            use wfdiag_app::ports::access_review::StorageScenario;
+            return !matches!(scenario, StorageScenario::Risk | StorageScenario::Denied)
+                && matches!(actions,[only] if only.issue_id.as_deref()==Some("low_disk_space")&&only.remediation_id=="clear_temp_files");
+        }
         self == Self::DeviceManager
             && !actions.is_empty()
             && actions
@@ -224,9 +262,43 @@ pub(crate) fn fixture_258_system_info() -> SystemInfo {
     }
 }
 
+/// A known cursor target and a gap in the screenshot-only fixture.
+/// No runtime or collector runs in this mode.
+#[cfg(feature = "validation")]
+pub(crate) fn fixture_trace() -> (SystemStats, wfdiag_app::domain::telemetry::History) {
+    let mut history = wfdiag_app::domain::telemetry::History::default();
+    let mut s = fixture_system_stats();
+    let load = [
+        18_u32, 21, 19, 12, 13, 15, 11, 8, 9, 21, 45, 77, 50, 72, 59, 67, 42, 18, 33, 41, 26, 17,
+        16, 18, 16, 13, 14, 18, 20, 26, 48, 18, 80, 66, 72, 91, 61, 72, 65, 24, 12, 14, 9, 11, 16,
+        10, 17, 20, 18, 14, 26, 12, 9, 18, 26, 12, 16, 18, 30, 16, 10,
+    ];
+    for (i, &value) in load.iter().enumerate() {
+        if (16..=18).contains(&i) {
+            continue;
+        }
+        s.timestamp = i as i64;
+        s.capture_id = (i + 1) as u64;
+        s.cpu_utilization = value as f32;
+        s.per_cpu_available = true;
+        s.per_cpu_utilization = (0..12)
+            .map(|i| s.cpu_utilization + if i % 2 == 0 { 4. } else { -4. })
+            .collect();
+        s.disk_busy_percent = Some(load[(i + 11) % load.len()] as f32);
+        s.disk_latency_ms = Some(value as f32 / 8.);
+        s.disk_read_bps = Some(f64::from(value) * 16_384.);
+        s.disk_write_bps = Some(f64::from(load[(i + 5) % load.len()]) * 2_048.);
+        s.network_download_kb = f64::from(load[(i + 21) % load.len()]) * 12.;
+        s.gpu_utilization = Some(load[(i + 23) % load.len()] as f32);
+        history.push_stats(&s);
+    }
+    (s, history)
+}
+
 #[cfg(feature = "validation")]
 pub(crate) fn fixture_system_stats() -> SystemStats {
     SystemStats {
+        accelerators: Default::default(),
         cpu_utilization: 10.3,
         per_cpu_utilization: vec![10.3; 12],
         cpu_frequency: 2_980,
@@ -241,6 +313,8 @@ pub(crate) fn fixture_system_stats() -> SystemStats {
         disk_utilization: 64.3,
         disk_busy_percent: None,
         disk_latency_ms: None,
+        disk_read_bps: None,
+        disk_write_bps: None,
         disk_read_bytes: 0,
         disk_write_bytes: 0,
         disks: Vec::new(),
@@ -260,6 +334,9 @@ pub(crate) fn fixture_system_stats() -> SystemStats {
         npu_memory_total_mb: 0.0,
         top_processes: Vec::new(),
         capture_id: 0,
+        cpu_unavailable: false,
+        per_cpu_available: false,
+        network_unavailable: false,
         timestamp: 0,
     }
 }
@@ -269,9 +346,9 @@ pub(crate) fn fixture_system_stats() -> SystemStats {
 pub(crate) struct ProcessFixture258 {
     pub(crate) name: &'static str,
     pub(crate) pid: u32,
-    pub(crate) cpu: f64,
-    pub(crate) memory: &'static str,
-    pub(crate) memory_percent: f64,
+    pub(crate) cpu: f32,
+    pub(crate) memory: u64,
+    pub(crate) memory_percent: f32,
     pub(crate) status: &'static str,
     pub(crate) threads: u32,
 }
@@ -282,7 +359,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "firefox.exe",
         pid: 36840,
         cpu: 2.3,
-        memory: "127.9 MB",
+        memory: 134_112_870,
         memory_percent: 0.2,
         status: "Running",
         threads: 40,
@@ -291,7 +368,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "vmmemWSL",
         pid: 13884,
         cpu: 2.3,
-        memory: "14.81 GB",
+        memory: 15_902_116_413,
         memory_percent: 23.3,
         status: "Running",
         threads: 104,
@@ -300,7 +377,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "WorkloadsSessionHost.exe",
         pid: 21428,
         cpu: 2.2,
-        memory: "48.3 MB",
+        memory: 50_646_221,
         memory_percent: 0.1,
         status: "Running",
         threads: 8,
@@ -309,7 +386,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "System",
         pid: 4,
         cpu: 1.2,
-        memory: "10.6 MB",
+        memory: 11_114_906,
         memory_percent: 0.0,
         status: "Running",
         threads: 597,
@@ -318,7 +395,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "Taskmgr.exe",
         pid: 18736,
         cpu: 0.9,
-        memory: "208.1 MB",
+        memory: 218_208_666,
         memory_percent: 0.3,
         status: "Running",
         threads: 24,
@@ -327,7 +404,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "dwm.exe",
         pid: 2692,
         cpu: 0.9,
-        memory: "194.4 MB",
+        memory: 203_843_174,
         memory_percent: 0.3,
         status: "Running",
         threads: 18,
@@ -336,7 +413,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "msedgewebview2.exe",
         pid: 30728,
         cpu: 0.6,
-        memory: "131.6 MB",
+        memory: 137_992_602,
         memory_percent: 0.2,
         status: "Running",
         threads: 18,
@@ -345,7 +422,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "firefox.exe",
         pid: 10892,
         cpu: 0.6,
-        memory: "26.1 MB",
+        memory: 27_367_834,
         memory_percent: 0.0,
         status: "Running",
         threads: 11,
@@ -354,7 +431,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "Paltalk.exe",
         pid: 24468,
         cpu: 0.6,
-        memory: "345.9 MB",
+        memory: 362_702_438,
         memory_percent: 0.5,
         status: "Running",
         threads: 89,
@@ -363,7 +440,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "firefox.exe",
         pid: 33984,
         cpu: 0.5,
-        memory: "310.8 MB",
+        memory: 325_897_421,
         memory_percent: 0.5,
         status: "Running",
         threads: 53,
@@ -372,7 +449,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "WindowsTerminal.exe",
         pid: 25396,
         cpu: 0.4,
-        memory: "175.4 MB",
+        memory: 183_920_230,
         memory_percent: 0.3,
         status: "Running",
         threads: 21,
@@ -381,7 +458,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "WorkloadsSessionHost.exe",
         pid: 22104,
         cpu: 0.4,
-        memory: "150.8 MB",
+        memory: 158_125_261,
         memory_percent: 0.2,
         status: "Running",
         threads: 25,
@@ -390,7 +467,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "audiodg.exe",
         pid: 2832,
         cpu: 0.4,
-        memory: "32.3 MB",
+        memory: 33_869_005,
         memory_percent: 0.0,
         status: "Running",
         threads: 35,
@@ -399,7 +476,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "msedgewebview2.exe",
         pid: 39200,
         cpu: 0.3,
-        memory: "326.1 MB",
+        memory: 341_940_634,
         memory_percent: 0.5,
         status: "Running",
         threads: 17,
@@ -408,7 +485,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "svchost.exe",
         pid: 9852,
         cpu: 0.3,
-        memory: "104.6 MB",
+        memory: 109_681_050,
         memory_percent: 0.2,
         status: "Running",
         threads: 9,
@@ -417,7 +494,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "MsMpEng.exe",
         pid: 5772,
         cpu: 0.3,
-        memory: "513.6 MB",
+        memory: 538_548_634,
         memory_percent: 0.8,
         status: "Running",
         threads: 62,
@@ -426,7 +503,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "Discord.exe",
         pid: 21100,
         cpu: 0.2,
-        memory: "736.4 MB",
+        memory: 772_171_366,
         memory_percent: 1.1,
         status: "Running",
         threads: 592,
@@ -435,7 +512,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "SystemSettings.exe",
         pid: 19340,
         cpu: 0.2,
-        memory: "96.8 MB",
+        memory: 101_502_157,
         memory_percent: 0.2,
         status: "Running",
         threads: 21,
@@ -444,7 +521,7 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
         name: "PhoneExperienceHost.exe",
         pid: 17364,
         cpu: 0.2,
-        memory: "142.7 MB",
+        memory: 149_631_795,
         memory_percent: 0.2,
         status: "Running",
         threads: 32,
@@ -453,13 +530,13 @@ pub(crate) const PROCESS_ROWS_258: [ProcessFixture258; 19] = [
 
 #[cfg(feature = "validation")]
 impl ProcessFixture258 {
-    pub(crate) fn virtual_memory(self) -> &'static str {
+    pub(crate) fn virtual_memory(self) -> u64 {
         match self.pid {
-            13884 => "18.42 GB",
-            21100 => "2.31 GB",
-            5772 => "1.27 GB",
-            33984 | 36840 => "1.14 GB",
-            _ => "684.0 MB",
+            13884 => 19_778_324_398,
+            21100 => 2_480_343_613,
+            5772 => 1_363_652_116,
+            33984 | 36840 => 1_224_065_679,
+            _ => 717_225_984,
         }
     }
 
@@ -471,49 +548,67 @@ impl ProcessFixture258 {
         (self.pid as u64 % 1_200).saturating_add(self.threads as u64 * 3)
     }
 
-    pub(crate) fn read(self) -> &'static str {
+    pub(crate) fn read(self) -> u64 {
         match self.pid {
-            4 => "6.81 GB",
-            13884 => "2.07 GB",
-            5772 => "1.42 GB",
-            _ => "148.3 MB",
+            4 => 7_312_181_821,
+            13884 => 2_222_645_576,
+            5772 => 1_524_713_390,
+            _ => 155_503_821,
         }
     }
 
-    pub(crate) fn written(self) -> &'static str {
+    pub(crate) fn written(self) -> u64 {
         match self.pid {
-            4 => "1.72 GB",
-            13884 => "614.6 MB",
-            21100 => "284.2 MB",
-            _ => "42.1 MB",
+            4 => 1_846_835_937,
+            13884 => 644_454_810,
+            21100 => 298_005_299,
+            _ => 44_145_050,
         }
     }
 }
 
+/// Frozen Store observations feed the shipping virtual table. No live
+/// worker, authority or made-up creation timestamps in visual fixtures.
+/// Approximate byte counts above are derived from the rounded reference.
 #[cfg(feature = "validation")]
-impl From<ProcessFixture258> for ProcessViewRow {
-    fn from(process: ProcessFixture258) -> Self {
-        Self {
-            row_key: format!(
-                "process:{}:{}",
-                process.pid,
-                ProcessIdentity::UNKNOWN_START_TIME
-            ),
-            name: process.name.to_string(),
-            pid: process.pid,
-            start_time: ProcessIdentity::UNKNOWN_START_TIME,
-            cpu: process.cpu,
-            memory: process.memory.to_string(),
-            memory_percent: process.memory_percent,
-            virtual_memory: process.virtual_memory().to_string(),
-            status: process.status.to_string(),
-            threads: process.threads,
-            handles: process.handles(),
-            cpu_time_secs: process.cpu_time_secs(),
-            read: process.read().to_string(),
-            written: process.written().to_string(),
-        }
+pub(crate) fn process_inventory() -> wfdiag_app::domain::processes::Workspace {
+    use wfdiag_app::domain::processes::{Workspace, core::*};
+    let mut capture = Capture::default();
+    for entry in PROCESS_ROWS_258 {
+        capture.samples.push(Sample {
+            key: Key {
+                pid: entry.pid,
+                created: 0,
+            },
+            name: Name::new(entry.name),
+            working_set: entry.memory,
+            virtual_bytes: entry.virtual_memory(),
+            threads: entry.threads,
+            handles: entry.handles(),
+            cpu_ticks: entry.cpu_time_secs() * 10_000_000,
+            read: entry.read(),
+            written: entry.written(),
+            state: if entry.status == "Running" {
+                State::Running
+            } else {
+                State::Unknown
+            },
+            ..Sample::default()
+        });
     }
+    let mut data = Inventory::default();
+    data.rebuild(&mut capture, &Inventory::default(), false)
+        .expect("fixed validation process reference");
+    for (row, entry) in data.rows.iter_mut().zip(PROCESS_ROWS_258) {
+        row.cpu = Some(entry.cpu);
+        row.memory = Some(entry.memory_percent);
+    }
+    let mut list = Projection::default();
+    Projector::default().project(&data, &Query::default(), &mut list);
+    let mut workspace = Workspace::default();
+    workspace.frame.data = data.into();
+    workspace.frame.list = list.into();
+    workspace
 }
 
 // The fixture data these tests pin exists only in validation builds.
@@ -524,6 +619,14 @@ mod tests {
         action_run_status_text, machine_card_accessibility_name, privilege_label,
     };
 
+    #[test]
+    fn process_fixture_uses_the_virtual_table_without_inventing_lifetimes() {
+        let view = process_inventory();
+        assert_eq!(view.frame.list.entries.len(), PROCESS_ROWS_258.len());
+        assert_eq!(view.frame.list.keys(&view.frame.data).count(), 0);
+        assert!(view.frame.inspection.is_none());
+        assert!(!view.needs_exit_review());
+    }
     #[test]
     fn remediation_partial_fixture_is_terminal_and_keeps_failed_step_detail() {
         let run = remediation_partial_visual_run();

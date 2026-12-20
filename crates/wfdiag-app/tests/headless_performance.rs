@@ -80,11 +80,13 @@ fn recording_captures_marks_links_nearby_hangs_and_releases_process_demand() {
     assert!(view.attached);
     assert_eq!(view.samples, 7);
     let report = view.report.as_ref().unwrap();
+    assert_eq!(view.mark_times.len(), 1);
+    assert_eq!(view.mark_times, report.marks);
     for item in [
         "CPU pressure",
         "app.exe",
         "GPU unavailable",
-        "12 KB/s",
+        "12 KiB/s",
         "1.7 ms/transfer",
         "Marked",
     ] {

@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use wfdiag_native_ai_provider::{AIProvider, compat_caps};
 
-use crate::engine::turn_plan;
+use crate::engine::{TurnPrompt, run_with_prompt, turn_plan};
 use crate::tools::summarize_tool_arguments;
 use crate::workers::{ActiveRequestSlot, WorkerWake, reap_worker, send_worker_event};
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
     ChatMessage, ChatProvider, ChatRole, DeltaPayload, DonePayload, ErrorPayload, ProposalPayload,
     ProviderUse, ScanCoverage, ScanRequestPayload, ToolCall, ToolExecutor, ToolFuture, ToolPayload,
     ToolSpec, TurnStatus, build_system_prompt, completed_scan_request_reason, plan_context,
-    run_chat_turn, truncate_output,
+    truncate_output,
 };
 
 /// Stable engine session id. A native shell keeps one conversation.
@@ -140,6 +140,23 @@ pub trait ChatTurnTools: Send + 'static {
     /// A reviewed summary turn must have no additional evidence or tools.
     fn summary_only(&self, _evidence: &Self::Evidence) -> bool {
         false
+    }
+
+    /// For an initial reviewed explanation only, the local assessment
+    /// using the same facts. Do not send it with the initial question.
+    fn reviewed_assessment<'a>(&self, _evidence: &'a Self::Evidence) -> Option<&'a str> {
+        None
+    }
+
+    /// Local completion summary, used only if a provider asks again for
+    /// the Full Scan that just completed.
+    fn full_scan_receipt(&self, _evidence: &Self::Evidence) -> String {
+        "The Full Scan finished. Review the new findings and skipped checks in PC health.".into()
+    }
+
+    /// Optional isolated plan generation. No chat history or tools are in scope.
+    fn planning_instructions<'a>(&self, _evidence: &'a Self::Evidence) -> Option<&'a str> {
+        None
     }
 
     /// Bounded catalog of the tools this turn may expose to the model.
@@ -781,12 +798,45 @@ fn turn_caps(
 }
 
 struct WorkerState<R: ProviderResolver, T: ChatTurnTools> {
+    // The reviewed question is already visible to this conversation.
+    // Keep it across history eviction and retire it with the session.
+    reviewed: Option<String>,
     resolver: R,
     tools: T,
     messages: Vec<ChatMessage>,
 }
 
 impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
+    fn sync_review_scope(&mut self, evidence: &T::Evidence, prompt: &str) -> bool {
+        let summary_only = self.tools.summary_only(evidence);
+        // The facade resets the session first. Defend that boundary here
+        // too, even if a future host switches modes without a reset.
+        if summary_only != self.reviewed.is_some() {
+            self.messages.clear();
+            self.reviewed = summary_only.then(|| prompt.to_owned());
+        }
+        summary_only
+    }
+
+    fn retire_answered_offer(&mut self, evidence: &T::Evidence, prompt: &str) -> Option<String> {
+        if self.reviewed.is_some() || self.tools.scan_coverage(evidence) != ScanCoverage::Full {
+            return None;
+        }
+        let start = self
+            .messages
+            .iter()
+            .rposition(|m| m.role == ChatRole::User)?;
+        if self.messages[start].content != prompt
+            || crate::engine::latest_scan_offer(true, &self.messages).is_none()
+        {
+            return None;
+        }
+        // The original question will be sent exactly once with the current
+        // measurements. Do not replay stale quick-scan tool results.
+        self.messages.truncate(start);
+        Some(self.tools.full_scan_receipt(evidence))
+    }
+
     async fn run_turn(
         &mut self,
         emitter: &WorkerEmitter,
@@ -795,41 +845,55 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         evidence: T::Evidence,
         cancel: CancellationToken,
     ) {
-        let ChatRoute {
-            provider,
-            fallback_from,
-            allow_fallback,
-            ..
-        } = route;
+        if let Some(instructions) = self.tools.planning_instructions(&evidence) {
+            self.plan_turn(emitter, prompt, route, instructions, cancel)
+                .await;
+            return;
+        }
+        let summary_only = self.sync_review_scope(&evidence, &prompt);
         if cancel.is_cancelled() {
-            emitter.cancel_once(provider);
+            emitter.cancel_once(route.provider);
             return;
         }
         let Some(resolved) = self.resolve_or_finish(route, &cancel, emitter).await else {
             return;
         };
-        let summary_only = self.tools.summary_only(&evidence);
-        let catalog = self.tools.catalog(&evidence);
-        let caps = turn_caps(
-            resolved.caps(provider),
-            self.tools.network_grounding_enabled(&evidence),
-            &catalog.specs(),
-        );
-        let tools_enabled = caps.supports_tools && !summary_only;
-        let system = self.system_for_turn(&evidence, &prompt, caps, summary_only);
-        let message_id = format!("chat_{}", emitter.request_id);
-        let mut provider_use = ProviderUse::for_provider(provider, fallback_from)
-            .with_requested_model(resolved.requested_model.as_deref());
-        let specs = if tools_enabled {
-            catalog.specs()
+        let mut caps = resolved.caps(route.provider);
+        let receipt = self.retire_answered_offer(&evidence, &prompt);
+        let standard;
+        let (context, catalog) = if let Some(summary) = self.reviewed.as_deref() {
+            // Do not ask for the catalog, network preferences or additional
+            // evidence on any provider in a reviewed session.
+            caps.supports_tools = false;
+            let assessment = self.tools.reviewed_assessment(&evidence);
+            (
+                TurnPrompt::Reviewed {
+                    summary,
+                    assessment,
+                },
+                None,
+            )
         } else {
-            Vec::new()
+            let available = self.tools.catalog(&evidence);
+            caps = turn_caps(
+                caps,
+                self.tools.network_grounding_enabled(&evidence),
+                &available.specs(),
+            );
+            standard = self.system_for_turn(&evidence, &prompt, caps, receipt.is_some());
+            let context = TurnPrompt::diagnostic(&standard, receipt.as_deref());
+            (context, caps.supports_tools.then_some(available))
         };
-        // The turn loop derives this same plan and reports a budget that
-        // cannot hold the fixed text; no tool runs in that case.
-        let tool_result_chars =
-            turn_plan(caps, &system, &specs).map_or(0, |plan| plan.tool_result_chars);
-        let bounded_executor = tools_enabled.then(|| {
+        let tools_enabled = catalog.is_some();
+        let message_id = format!("chat_{}", emitter.request_id);
+        let mut provider_use = ProviderUse::for_provider(route.provider, route.fallback_from)
+            .with_requested_model(resolved.requested_model.as_deref());
+        let specs = catalog
+            .as_ref()
+            .map_or_else(Vec::new, BoundedToolCatalog::specs);
+        let bounded_executor = catalog.map(|catalog| {
+            let tool_result_chars =
+                turn_plan(caps, context.system(), &specs).map_or(0, |plan| plan.tool_result_chars);
             BoundedToolExecutor::new(
                 catalog,
                 self.tools
@@ -843,38 +907,25 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         };
         let turn_message_start = self.messages.len();
         self.messages.push(ChatMessage::user(prompt));
-        let outcome = run_chat_turn(
+        let outcome = run_with_prompt(
             &mut provider_use,
             caps,
             resolved.chat.as_ref(),
             CHAT_SESSION_ID,
             &message_id,
             &mut self.messages,
-            &system,
+            context,
             &specs,
             tool_executor,
             emitter,
             cancel.clone(),
-            allow_fallback,
+            route.allow_fallback,
         )
         .await;
         match outcome {
-            Ok(TurnStatus::Completed { .. }) => {
-                if !summary_only
-                    && let Some(reason) = completed_scan_request_reason(
-                        tools_enabled,
-                        self.tools.scan_coverage(&evidence),
-                        &self.messages,
-                    )
-                {
-                    emitter.scan_request(&ScanRequestPayload {
-                        session_id: CHAT_SESSION_ID.to_string(),
-                        message_id,
-                        source_scan_id: self.tools.scan_session_id(&evidence),
-                        kind: "full".to_string(),
-                        reason,
-                        question: "Would you like me to run the Full Scan?".to_string(),
-                    });
+            Ok(TurnStatus::Completed { finish_reason }) => {
+                if !summary_only && finish_reason == "stop" {
+                    self.emit_scan_request(emitter, message_id, &evidence, tools_enabled);
                 }
             }
             Ok(TurnStatus::Cancelled) => {
@@ -896,33 +947,108 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         self.trim_completed_history();
     }
 
+    /// A plan is a separate, tool-free exchange. Drop both the model's
+    /// raw draft and any provider-private replay at the end of this call.
+    async fn plan_turn(
+        &self,
+        emitter: &WorkerEmitter,
+        prompt: String,
+        route: ChatRoute,
+        system: &str,
+        cancel: CancellationToken,
+    ) {
+        if cancel.is_cancelled() {
+            emitter.cancel_once(route.provider);
+            return;
+        }
+        let Some(resolved) = self.resolve_or_finish(route, &cancel, emitter).await else {
+            return;
+        };
+        let mut attribution = ProviderUse::for_provider(route.provider, route.fallback_from)
+            .with_requested_model(resolved.requested_model.as_deref());
+        let mut caps = resolved.caps(route.provider);
+        caps.supports_tools = false;
+        let mut messages = vec![ChatMessage::user(prompt)];
+        let result = run_with_prompt(
+            &mut attribution,
+            caps,
+            resolved.chat.as_ref(),
+            CHAT_SESSION_ID,
+            &format!("plan_{}", emitter.request_id),
+            &mut messages,
+            TurnPrompt::Planning(system),
+            &[],
+            &NoTools,
+            emitter,
+            cancel,
+            false,
+        )
+        .await;
+        if let Err(message) = result {
+            emitter.fail_once(message, "error");
+        }
+    }
+
+    fn emit_scan_request(
+        &self,
+        emitter: &WorkerEmitter,
+        message_id: String,
+        evidence: &T::Evidence,
+        tools_enabled: bool,
+    ) {
+        if let Some(reason) = completed_scan_request_reason(
+            tools_enabled,
+            self.tools.scan_coverage(evidence),
+            &self.messages,
+        ) {
+            emitter.scan_request(&ScanRequestPayload {
+                session_id: CHAT_SESSION_ID.to_string(),
+                message_id,
+                source_scan_id: self.tools.scan_session_id(evidence),
+                kind: "full".to_string(),
+                reason,
+                question: "Would you like me to run the Full Scan?".to_string(),
+            });
+        }
+    }
+
     fn system_for_turn(
         &self,
         evidence: &T::Evidence,
         prompt: &str,
         caps: wfdiag_native_ai_provider::ProviderCaps,
-        summary_only: bool,
+        resumed: bool,
     ) -> String {
-        let mut plan = plan_context(caps.context_budget_chars);
-        let tools = caps.supports_tools && !summary_only;
-        let records = if tools || summary_only {
+        let resume = if resumed {
+            "The approved Full Scan just finished. Answer the original question using its new evidence. Do not ask to run it again.\n"
+        } else {
+            ""
+        };
+        let budget = caps.context_budget_chars.saturating_sub(resume.len());
+        let mut plan = plan_context(budget);
+        let tools = caps.supports_tools;
+        let records = if tools {
             None
         } else {
             // Every tool-free transport gets ranked, complete records. A raw
             // inventory prefix can crowd out both the question and the finding.
-            plan.tool_data_chars =
-                crate::engine::prompt_evidence_budget(caps.context_budget_chars, prompt, &plan);
+            plan.tool_data_chars = crate::engine::prompt_evidence_budget(budget, prompt, &plan);
             Some(
                 self.tools
                     .ondevice_evidence(evidence, prompt, plan.tool_data_chars),
             )
         };
-        build_system_prompt(
+        let system = build_system_prompt(
             tools,
             self.tools.network_grounding_enabled(evidence),
             records.as_deref(),
             &plan,
-        )
+        );
+        if resumed {
+            format!("{resume}{system}")
+        } else {
+            system
+        }
     }
 
     /// Resolve the turn's transport, or stage the one terminal event a
@@ -1025,6 +1151,7 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
             .name("wfdiag-native-chat".to_string())
             .spawn(move || {
                 let mut state = WorkerState {
+                    reviewed: None,
                     resolver,
                     tools,
                     messages: Vec::new(),
@@ -1069,7 +1196,10 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                                 runtime.shutdown_timeout(Duration::from_secs(1));
                             }
                         }
-                        ChatCommand::Reset => state.messages.clear(),
+                        ChatCommand::Reset => {
+                            state.messages.clear();
+                            state.reviewed = None;
+                        }
                     }
                 }
             })?;

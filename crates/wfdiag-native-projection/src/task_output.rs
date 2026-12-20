@@ -531,3 +531,63 @@ mod property_row_tests {
         );
     }
 }
+
+/// One bounded slice of the verbatim local collector output. Advancing
+/// never formats the entire JSON document, even for a very large task.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourcePage<'a> {
+    /// Exact text, on UTF-8 scalar boundaries.
+    pub text: &'a str,
+    /// Zero-based page.
+    pub index: usize,
+    /// Number of available pages.
+    pub count: usize,
+    /// Zero-based byte offset in the original text.
+    pub start: usize,
+    /// Exclusive byte offset.
+    pub end: usize,
+}
+
+impl<'a> SourcePage<'a> {
+    /// Bound each native text block, including a scalar spanning a boundary.
+    pub const SIZE: usize = 16 * 1024;
+    /// Keep an older selection in range when a fresh result is shorter.
+    #[must_use]
+    pub fn read(text: &'a str, wanted: usize) -> Self {
+        let count = text.len().div_ceil(Self::SIZE).max(1);
+        let index = wanted.min(count - 1);
+        let start = text.floor_char_boundary(index * Self::SIZE);
+        let end = text.floor_char_boundary((index + 1).saturating_mul(Self::SIZE).min(text.len()));
+        Self {
+            text: &text[start..end],
+            index,
+            count,
+            start,
+            end,
+        }
+    }
+}
+#[cfg(test)]
+mod source_pages {
+    use super::SourcePage;
+    #[test]
+    fn long_originals_round_trip_including_split_multibyte_values() {
+        for input in [
+            String::new(),
+            "中文💡".repeat(13077),
+            format!("{}éX", "A".repeat(SourcePage::SIZE - 1)),
+            "X".repeat(2 * SourcePage::SIZE),
+        ] {
+            let last = SourcePage::read(&input, usize::MAX);
+            let mut result = String::new();
+            for i in 0..last.count {
+                let page = SourcePage::read(&input, i);
+                assert_eq!(page.start, result.len());
+                assert!(page.text.len() <= SourcePage::SIZE + 3);
+                result.push_str(page.text);
+            }
+            assert_eq!(last.end, input.len());
+            assert_eq!(result, input);
+        }
+    }
+}

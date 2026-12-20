@@ -889,7 +889,7 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
             report.as_array().is_some_and(|disks| {
                 disks
                     .iter()
-                    .all(|disk| det::disk_free_percent(disk).is_some())
+                    .all(|disk| det::DiskSpace::read(disk).is_some())
             })
         }),
         "space_consumers" => ctx.cached_task_json("disk_usage").is_some_and(|report| {
@@ -2023,7 +2023,7 @@ mod tests {
         let mut results = HashMap::from([(
             "logical_disk".into(),
             evidence_row(
-                r#"[{"Name":"C:","FreeSpace":50,"Size":100},{"Name":"D:","FreeSpace":1,"Size":100}]"#,
+                r#"[{"Name":"C:","FreeSpace":50000000000,"Size":100000000000},{"Name":"D:","FreeSpace":1000000000,"Size":100000000000}]"#,
             ),
         )]);
         for drive in [None, Some("C:"), Some("d:")] {

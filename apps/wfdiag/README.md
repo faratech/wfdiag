@@ -215,6 +215,14 @@ native geometry and styling but are not production parity approvals: light/syste
 themes, DPI variants, accessibility modes, and x64 visual evidence still require matched review.
 See `design-qa.md` for the detailed assessment.
 
+## Navigation
+
+PC health, Live Monitor, Processes and History are the four primary entries. The six page shortcuts stay stable. **All tools** (Ctrl+K) uses the local, typed directory in `wfdiag_app::domain::tools`. A selection opens a screen or a control. The screen owns the separate action. Each individual diagnostic has a single entry covering both inspection and running a check. The catalog is built only while the popup is open. See `wfdiag_app::domain::navigation` for labels, saved positions, settings groups and health decisions. Settings uses a section picker at small widths and large text scales. Graphs, scan details, provider setup and advanced process controls open in context.
+
+## Processes
+
+The foreground process worker runs only while the Processes screen is usable. The WinUI table and inspector consume the latest projected view. The process identity is the PID plus its original creation time in 100 ns units. Manager actions require the separate interactive review in the remediation broker. See [using Processes](../../docs/TROUBLESHOOTING.md#manage-running-apps) and [the headless validation guide](../../docs/validation/processes.md).
+
 ## Live backend surfaces (wired)
 
 Beyond the original monitor/diagnostics/process inventory, the following now run against the

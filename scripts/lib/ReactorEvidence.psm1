@@ -175,6 +175,38 @@ function Get-WfdiagRoadmapLayouts {
     [pscustomobject]@{ key = "compact"; theme = "dark"; width = 780; height = 720; allProfiles = $false }
 }
 
+function Assert-WfdiagReadoutEvidence {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$Path,
+        [Parameter(Mandatory=$true)]$Layout,
+        [Parameter(Mandatory=$true)]$Binary
+    )
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing readout evidence." }
+    $report = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($report.version -cne (Get-WfdiagVersion) -or
+        $report.binary.architecture -cne $Binary.architecture -or
+        $report.binary.executableSha256 -cne $Binary.executableSha256 -or
+        $report.binary.peMachine -ne $Binary.peMachine -or
+        $report.binary.executable -cne $Binary.executable) {
+        throw "Readout evidence does not match the candidate."
+    }
+    if ($report.theme -cne $Layout.theme -or $report.width -ne $Layout.width -or $report.height -ne $Layout.height) {
+        throw "Readout evidence does not match the requested layout."
+    }
+    $required = @("clear","low","timeout","risk","denied","unchanged","replaced","otherlow","replay","local","live")
+    if (@($report.results).Count -ne $required.Count) { throw "Incomplete readout evidence." }
+    foreach ($name in $required) {
+        $row = @($report.results | Where-Object { $_.scenario -ceq $name })
+        if ($row.Count -ne 1 -or
+            $row[0].completed -isnot [bool] -or -not $row[0].completed -or
+            $row[0].clean -isnot [bool] -or -not $row[0].clean -or
+            @($row[0].PSObject.Properties.Name | Where-Object { $_ -cnotin @("scenario","clean","completed") }).Count) {
+            throw "Incomplete readout evidence for '$name'."
+        }
+    }
+}
+
 function Assert-WfdiagScanMeasurements {
     param([Parameter(Mandatory=$true)]$Measurement, [string]$Profile)
     $rows = @($Measurement.tasks)
@@ -370,4 +402,4 @@ function Assert-WfdiagWindowsAiObservations {
     }
 }
 
-Export-ModuleMember -Function Get-WfdiagVersion, Get-WfdiagBinaryIdentity, Get-WfdiagStoreApplication, Get-WfdiagLoadedRuntime, Get-WfdiagRoadmapLayouts, Assert-WfdiagRoadmapEvidence, New-WfdiagWindowsAiObservations, Assert-WfdiagWindowsAiObservations
+Export-ModuleMember -Function Get-WfdiagVersion, Get-WfdiagBinaryIdentity, Get-WfdiagStoreApplication, Get-WfdiagLoadedRuntime, Get-WfdiagRoadmapLayouts, Assert-WfdiagRoadmapEvidence, Assert-WfdiagReadoutEvidence, New-WfdiagWindowsAiObservations, Assert-WfdiagWindowsAiObservations

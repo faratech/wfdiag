@@ -172,6 +172,7 @@ before running live-provider tests.
 | `about` | `test-reactor-about-parity.ps1` | Current Store build and matching x64 or ARM64 validation build, identity, UI Automation, pixel and focus checks |
 | `flows` | `test-reactor-ai-flows.ps1`, `test-reactor-chat.ps1`, `test-reactor-report.ps1`, `test-reactor-remediation.ps1` | hermetic AI lane (isolated settings + mock provider: streaming chat, mid-stream Stop, the exact-ten tool contract, a real `list_remediations` returning `open_disk_cleanup`, streamed report, forced Regenerate) plus the supplemental live-provider suites |
 | `roadmap` | `test-reactor-roadmap.ps1` | wide light and compact dark guided flows, with separate evidence tied to the executable, architecture and version |
+| `readouts` | `test-reactor-readouts.ps1` | volume selection, simulated action outcomes, chart controls, process identity, display preferences and foreground system readings at both sizes |
 | `visual` | `capture-reactor-variants.ps1` + `check-variants.py` (run-local manifest), `test-reactor-process-refresh-parity.ps1` | theme and reduced-motion variants over deterministic fixtures, the open rendering-defect list, and the Processes refresh triptych |
 | `x64` | `test-reactor-x64.ps1` | Native x64 checks or explicitly identified emulation on ARM64 |
 | `readiness` | `check-reactor-readiness.py` | the manifest gates |
@@ -208,6 +209,27 @@ The **roadmap** suite also runs in **all** and the hosted validation workflow wh
 The accessibility pass uses only validation builds with a fresh test directory. It substitutes in-memory diagnostic and AI ports and exercises the encrypted History worker in this directory. It checks the visible clock and keyboard focus through cancellation, restores an unavailable test record and verifies file hashes. The simulated provider never receives a real request. Live desktop tests then run in a separate profile. Their reports record only catalog task IDs, queue and execution times, outcome categories, elevation and numeric progress. Skips must have zero duration. A timed-out collector stays visible even if the assessment itself completes.
 
 The roadmap suite disables history, automatic fixes, AI and external connectivity tests in a temporary settings file. It checks 13 starting choices on the full profile pass, health navigation, both diagnostic views, recheck feedback, private notes, incident filters, forum replies, sharing exclusions, offline assistance, recorded marks and pressure alerts. It cancels before delivery. The AI suite additionally declines one disclosure, then checks a summary-only conversation with a local mock server. Never approve a real installation, external provider transmission or repair during this test.
+
+## Graphs, storage and repair readouts
+
+Use an interactive Windows desktop with a validation build. Close existing WFDiag instances first. The **readouts** suite is included in **all** and in manual CI when UI suites are requested. It checks a wide light window and a compact dark window against the same binary. Each case has its own settings directory.
+
+~~~powershell
+.\scripts\validate-reactor.ps1 -Suite readouts -Executable $exe
+.\scripts\test-reactor-readouts.ps1 -Executable $exe -Scenario clear -CaptureFixtures -CheckMeterColors -OutputDirectory .\validation-reports\storage-clear
+.\scripts\test-reactor-readouts.ps1 -Executable $exe -Scenario replay -CaptureFixtures -OutputDirectory .\validation-reports\chart-replay
+.\scripts\test-reactor-readouts.ps1 -Executable $exe -Scenario replay -MeasureCursor -OutputDirectory .\validation-reports\chart-timing
+.\scripts\test-reactor-readouts.ps1 -Executable $exe -Scenario live -OutputDirectory .\validation-reports\live-graphs
+~~~
+
+- **clear**, **low**, **unchanged**, **otherlow**, **timeout**, **replaced**, **risk** and **denied** use in-memory services and an isolated History directory. The executor only records the approved request. The control that accepts the simulated repair exists only in that fixture. A first-stage cancellation and both approval decisions are exercised.
+- **clear** can also run `-CheckMeterColors` under the standard light and dark themes at normal text size. It locates the meter by the displayed value and checks its rendered fill before and after selecting another drive and returning. The temporary captures are discarded unless you specify `-CaptureFixtures`. Use the accessible labels and contrast protocol for Windows contrast themes and the large-text bar layout.
+- **replay** uses a fixed, labeled chart with a deliberate gap. UI Automation selects times through the native range control, switches resource and range, visits the measured peak and checks the underlying numbers. Optional `-MeasureCursor` also records the time to set the slider and read the matching accessible label for 54 changes.
+- **local** inspects only the validation process, pins its graph and verifies display preferences in the temporary settings store. Neither this case nor **live** saves a screenshot.
+- **live** needs the foreground window to observe normal sampling. It starts no repair or active connection test. Keep the desktop unlocked and the candidate active. A paused or missing sample cannot satisfy this test. The capture switch never saves a live screen.
+- The combined evidence requires every scenario, correct binary identity, viewport and theme, and clean shutdown. Individual runs help debug a failure. They cannot substitute for a complete suite.
+
+Use the [readout validation guide](../docs/validation/readouts.md) for the workload replay, system counter check, keyboard and contrast pass, and return-visit study.
 
 ## Native Reactor visual capture
 

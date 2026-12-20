@@ -37,6 +37,51 @@ pub enum CloudFallbackPolicy {
     Never,
 }
 
+/// Automatic sharing applies only to the exact AI destination reviewed by
+/// the user. This preference is independent of cloud fallback and all
+/// permissions to act on the PC. No server URL or account identifier is saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiSharing {
+    /// Show the normal disclosure before each applicable request.
+    #[default]
+    Ask,
+    /// Preselect the checkbox on the next disclosure, without authorizing it.
+    RememberNext,
+    /// Skip repeated disclosures for this reviewed provider and route.
+    Remembered {
+        provider: String,
+        destination: String,
+    },
+}
+
+/// Display choices only. These never grant collection, sharing or repair permission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DisplayOptions {
+    pub favorite: Metric,
+    pub compact: bool,
+    pub exact_values: bool,
+    pub reduce_motion: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    #[default]
+    Cpu,
+    Memory,
+    DiskBusy,
+    Latency,
+    DiskRead,
+    DiskWrite,
+    Network,
+    Gpu,
+    Npu,
+    Storage,
+    Commit,
+}
+
 /// Canonical persisted settings schema shared by every `WFDiag` UI shell.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,6 +107,11 @@ pub struct AppSettings {
     /// Expand source links and detailed evidence on the PC health page.
     #[serde(default)]
     pub advanced_diagnostics: bool,
+    #[serde(default)]
+    pub display: DisplayOptions,
+    /// Window layout and cadence, independent of process-action permissions.
+    #[serde(default)]
+    pub processes: wfdiag_process_core::Preferences,
     #[serde(default)]
     pub custom_export_path: Option<String>,
     #[serde(default = "default_true")]
@@ -96,6 +146,8 @@ pub struct AppSettings {
     pub ai_onboarding_seen: bool,
     #[serde(default)]
     pub cloud_fallback_policy: CloudFallbackPolicy,
+    #[serde(default)]
+    pub ai_sharing: AiSharing,
     // Write-only inputs from a typed SaveSettings request. Never hydrate
     // them from a settings file or write them back on unrelated updates.
     #[serde(skip)]
@@ -164,6 +216,8 @@ impl Default for AppSettings {
             show_notifications: true,
             proactive_monitoring: false,
             advanced_diagnostics: false,
+            display: DisplayOptions::default(),
+            processes: wfdiag_process_core::Preferences::default(),
             custom_export_path: None,
             retain_history: true,
             history_limit: default_history_limit(),
@@ -175,6 +229,7 @@ impl Default for AppSettings {
             assistant_may_run_safe_fixes: false,
             ai_onboarding_seen: false,
             cloud_fallback_policy: CloudFallbackPolicy::Ask,
+            ai_sharing: AiSharing::Ask,
             open_ai_api_key: None,
             open_ai_model: None,
             anthropic_api_key: None,
@@ -235,6 +290,7 @@ impl AppSettings {
     /// runtime snapshot made the Export command fail despite the visible
     /// selection.
     pub fn normalize_persisted_values(&mut self) {
+        self.processes.normalize();
         self.export_format = match self.export_format.trim().to_ascii_lowercase().as_str() {
             "json" => "json",
             // A legacy "pdf" choice meant "something printable": HTML prints
@@ -716,6 +772,8 @@ pub enum SettingsUpdate {
     ShowNotifications(bool),
     ProactiveMonitoring(bool),
     AdvancedDiagnostics(bool),
+    Display(DisplayOptions),
+    Processes(Box<wfdiag_process_core::Preferences>),
     CloseToTray(bool),
     PreferredAiProvider(String),
     NetworkGrounding(bool),
@@ -723,6 +781,7 @@ pub enum SettingsUpdate {
     AutoFixSafeIssues(bool),
     AssistantMayRunSafeFixes(bool),
     CloudFallbackPolicy(CloudFallbackPolicy),
+    AiSharing(AiSharing),
     AiOnboardingSeen(bool),
     ProviderModel {
         provider: String,
@@ -748,6 +807,11 @@ impl SettingsUpdate {
             Self::ShowNotifications(value) => settings.show_notifications = value,
             Self::ProactiveMonitoring(value) => settings.proactive_monitoring = value,
             Self::AdvancedDiagnostics(value) => settings.advanced_diagnostics = value,
+            Self::Display(value) => settings.display = value,
+            Self::Processes(mut value) => {
+                value.normalize();
+                settings.processes = *value;
+            }
             Self::CloseToTray(value) => settings.close_to_tray = value,
             Self::PreferredAiProvider(value) => settings.preferred_ai_provider = value,
             Self::NetworkGrounding(value) => settings.network_grounding_enabled = value,
@@ -756,6 +820,7 @@ impl SettingsUpdate {
             Self::AssistantMayRunSafeFixes(value) => settings.assistant_may_run_safe_fixes = value,
             Self::AiOnboardingSeen(value) => settings.ai_onboarding_seen = value,
             Self::CloudFallbackPolicy(value) => settings.cloud_fallback_policy = value,
+            Self::AiSharing(value) => settings.ai_sharing = value,
             Self::ProviderModel { provider, model } => {
                 let model = model.and_then(|value| {
                     let trimmed = value.trim();
@@ -1722,6 +1787,97 @@ mod tests {
         assert!(loaded.anthropic_api_key.is_none());
         assert!(loaded.open_ai_api_key_set);
         assert!(loaded.anthropic_api_key_set);
+    }
+
+    #[test]
+    fn display_preferences_round_trip_independently_of_every_permission() {
+        let (service, _, _) = service();
+        let original = AppSettings {
+            ai_enabled: false,
+            network_tests_enabled: false,
+            auto_fix_safe_issues: false,
+            assistant_may_run_safe_fixes: false,
+            proactive_monitoring: false,
+            retain_history: false,
+            auto_save: false,
+            ..AppSettings::default()
+        };
+        service.save(&original).unwrap();
+        let display = DisplayOptions {
+            favorite: Metric::Latency,
+            compact: true,
+            exact_values: true,
+            reduce_motion: true,
+        };
+        let updated = service.update(SettingsUpdate::Display(display)).unwrap();
+        let restored = service.load_nonsecret_settings().unwrap();
+        assert_eq!(restored.display, display);
+        assert_eq!(updated.display, display);
+        let mut expected = original;
+        expected.display = display;
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        let old: AppSettings =
+            serde_json::from_str(r#"{"theme":"dark","networkTestsEnabled":false}"#).unwrap();
+        assert_eq!(old.display, DisplayOptions::default());
+        assert!(!old.network_tests_enabled);
+    }
+    #[test]
+    fn process_views_round_trip_without_adding_private_data_or_authority() {
+        use wfdiag_process_core::{Column, Mode, Preferences, Speed};
+        let (store, _, _) = service();
+        let original = AppSettings {
+            theme: "light".into(),
+            history_limit: 6,
+            ai_enabled: false,
+            ..AppSettings::default()
+        };
+        store.save(&original).unwrap();
+        let mut prefs = Preferences {
+            mode: Mode::Tree,
+            speed: Speed::Fast,
+            ..Preferences::default()
+        };
+        let first = prefs.tree.columns[0];
+        prefs.tree.columns.extend([first, first]);
+        prefs.tree.columns[0].width = u16::MAX;
+        prefs.tree.sort_by(Column::Gpu);
+        let update = store
+            .update(SettingsUpdate::Processes(Box::new(prefs)))
+            .unwrap();
+        let saved = store.load().unwrap();
+        assert_eq!(update.processes, saved.processes);
+        assert_eq!(saved.processes.mode, Mode::Tree);
+        assert_eq!(saved.processes.speed, Speed::Fast);
+        assert_eq!(saved.processes.tree.columns[0].width, 640);
+        assert_eq!(
+            saved
+                .processes
+                .tree
+                .columns
+                .iter()
+                .filter(|s| s.column == Column::Name)
+                .count(),
+            1
+        );
+        assert_eq!(saved.processes.tree.sort, Column::Gpu);
+        assert_eq!(saved.processes.list, Preferences::default().list);
+        let mut expected = original;
+        expected.processes = saved.processes.clone();
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        let document = serde_json::to_value(&saved).unwrap();
+        let view = document["processes"].as_object().unwrap();
+        assert_eq!(view.len(), 5);
+        for key in ["mode", "speed", "list", "tree", "io"] {
+            assert!(view.contains_key(key));
+        }
+        let previous: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(previous.processes, Preferences::default());
     }
 
     #[test]

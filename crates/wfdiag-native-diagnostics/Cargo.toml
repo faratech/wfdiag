@@ -30,6 +30,7 @@ wfdiag-native-monitor = { workspace = true }
 winreg = { workspace = true }
 windows = { workspace = true, features = [
     "ApplicationModel",
+    "System",
     "Foundation",
     "Foundation_Collections",
     "Management_Deployment",

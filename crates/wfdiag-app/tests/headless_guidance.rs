@@ -10,6 +10,19 @@ use wfdiag_app::{
 use wfdiag_native_diagnostics::ScanKind;
 use wfdiag_native_issues::guidance::{Area, Symptom};
 
+// Reference, recovery and timeline tests below use the same NTFS volume.
+// Keep both WMI string and numeric shapes in the fixture set.
+fn known_disk(free: impl Into<serde_json::Value>) -> TaskScript {
+    let free = free.into();
+    TaskScript::ok(
+        serde_json::json!([{
+            "Name": "C:", "SystemName": "TEST-PC", "VolumeSerialNumber": "A90BD053",
+            "FileSystem": "NTFS", "Size": "100000", "FreeSpace": free,
+        }])
+        .to_string(),
+    )
+}
+
 fn setup() -> MockPorts {
     let mut ports = MockPorts::new();
     ports.executor = ScriptedExecutor::with_tasks(&[
@@ -22,10 +35,7 @@ fn setup() -> MockPorts {
         "media_devices",
         "boot_performance",
     ]);
-    ports.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"2500"}]"#),
-    );
+    ports.executor.script("logical_disk", known_disk("2500"));
     ports
 }
 
@@ -256,10 +266,7 @@ fn a_health_area_refresh_keeps_other_results_and_full_scan_scope() {
         .unwrap()
         .result
         .clone();
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","FreeSpace":"90000","Size":"100000"}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk("90000"));
     let overlay = scan(
         &mut h,
         AppCommand::StartTargetedScan {
@@ -728,10 +735,7 @@ fn failed_and_skipped_rechecks_keep_prior_readings_until_a_verified_recovery() {
     let coverage = case.rechecks.last().unwrap().coverage.as_ref().unwrap();
     assert_eq!(coverage.incomplete, ["logical_disk"]);
     assert_eq!(coverage.previous[0].at, original);
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","FreeSpace":"50000","Size":"100000"}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk("50000"));
     scan(&mut h, targeted(&["logical_disk"]));
     let case = h.service.snapshot().guidance.current.as_ref().unwrap();
     let last = case.rechecks.last().unwrap();
@@ -865,10 +869,7 @@ fn resume_compares_against_selected_disk_session_even_after_a_network_scan() {
     let source = scan(&mut h, start(Symptom::Space));
     h.mocks.environment.advance(2500);
     scan(&mut h, start(Symptom::Internet));
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"50000"}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk("50000"));
     h.mocks.environment.advance(2500);
     scan(
         &mut h,
@@ -1003,10 +1004,7 @@ fn consecutive_saves_expire_the_reference_without_another_history_visit() {
 #[test]
 fn known_good_compares_original_readings_survives_relaunch_and_respects_clear() {
     let mut h = boot_with("pick_known_good", setup());
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"90000"}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk("90000"));
     let first = scan(&mut h, start(Symptom::Space));
     let choose = |id| AppCommand::SetKnownGood { session_id: id };
     assert!(
@@ -1033,10 +1031,7 @@ fn known_good_compares_original_readings_survives_relaunch_and_respects_clear() 
             .session_id,
         first
     );
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":"100000","FreeSpace":"3000"}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk("3000"));
     scan(&mut h, AppCommand::RecheckCase);
     assert!(
         h.service
@@ -1409,10 +1404,7 @@ fn a_disk_only_recheck_cannot_clear_a_cached_crash_at_the_thirty_day_boundary() 
         "minidump",
         TaskScript::ok(serde_json::json!({"dumps":[{"created":crash}]}).to_string()),
     );
-    ports.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":100000,"FreeSpace":1000}]"#),
-    );
+    ports.executor.script("logical_disk", known_disk(1000));
     let mut h = boot_with("cached_crash", ports);
     let id = scan(
         &mut h,
@@ -1435,10 +1427,7 @@ fn a_disk_only_recheck_cannot_clear_a_cached_crash_at_the_thirty_day_boundary() 
     h.mocks.environment.advance(2000);
     // Temp count is sampled independently on every detection request.
     h.mocks.environment.set_temp_file_count(Some(101));
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":100000,"FreeSpace":65000}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk(65000));
     let rerun = |source: &str| AppCommand::StartTargetedScan {
         task_ids: vec![source.into()],
     };
@@ -1841,10 +1830,7 @@ fn rejecting_a_replacement_keeps_the_saved_reference_and_its_comparison() {
     h.mocks.environment.advance(2000);
     let good = scan(&mut h, start(Symptom::Space));
     h.mocks.environment.advance(2000);
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","Size":100000,"FreeSpace":73000}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk(73000));
     scan(&mut h, start(Symptom::Space));
     let choose = |h: &mut Harness, session: &str| {
         assert!(
@@ -1949,12 +1935,7 @@ fn timeline_dates_changes_from_their_own_evidence_without_duplicate_recoveries()
     scan(&mut h, start(Symptom::Space));
     h.mocks.environment.advance(2000);
     let disk = |h: &mut Harness, free| {
-        h.mocks.executor.script(
-            "logical_disk",
-            TaskScript::ok(
-                serde_json::json!([{"Name":"C:","Size":100_000,"FreeSpace":free}]).to_string(),
-            ),
-        );
+        h.mocks.executor.script("logical_disk", known_disk(free));
     };
     disk(&mut h, 73_000);
     scan(&mut h, start(Symptom::Space));
@@ -2112,6 +2093,16 @@ fn storage_growth_uses_the_selected_known_good_scan_and_stays_out_of_raw_changes
     mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
     let mut h = boot_with("storage_growth", mocks);
     let run = |h: &mut Harness, n: u64| {
+        h.mocks.executor.script(
+            "logical_disk",
+            TaskScript::ok(
+                serde_json::json!([{
+                    "Name":"C:", "SystemName":"TEST-PC", "VolumeSerialNumber":"1234ABCD",
+                    "Size":90000, "FileSystem":"NTFS", "FreeSpace":50000-n
+                }])
+                .to_string(),
+            ),
+        );
         let value = serde_json::json!({"drive":"C:","total_bytes":90000,"free_bytes":50000-n,
             "measured_at": format!("2026-12-15T0{}:00:00Z", n/100),"consumers":[
             {"id":"downloads","label":"Downloads","bytes":n,"truncated":false,"access_denied":false,"missing":false}
@@ -2147,6 +2138,21 @@ fn storage_growth_uses_the_selected_known_good_scan_and_stays_out_of_raw_changes
             .iter()
             .any(|c| c.text.contains("Downloads"))
     );
+    // A same-size replacement at the same letter must not inherit growth.
+    h.mocks.executor.script(
+        "logical_disk",
+        TaskScript::ok(
+            serde_json::json!([{
+                "Name":"C:", "SystemName":"TEST-PC", "VolumeSerialNumber":"5555AAAB",
+                "Size":90000, "FileSystem":"NTFS", "FreeSpace":49200
+            }])
+            .to_string(),
+        ),
+    );
+    scan(&mut h, start(Symptom::Space));
+    let replaced = h.service.snapshot().guidance.storage.as_ref().unwrap();
+    assert!(replaced.partial);
+    assert_eq!(replaced.growth, Vec::<String>::new());
     h.shutdown(Duration::from_secs(2));
 }
 
@@ -2345,10 +2351,7 @@ fn the_health_lead_uses_the_measured_rule_and_a_failed_check_is_historical() {
     assert!(
         matches!(missing.next,HealthAction::FollowUp(offer) if offer.label.contains("Recheck"))
     );
-    h.mocks.executor.script(
-        "logical_disk",
-        TaskScript::ok(r#"[{"Name":"C:","FreeSpace":100,"Size":100000}]"#),
-    );
+    h.mocks.executor.script("logical_disk", known_disk(100));
     scan(&mut h, rerun("logical_disk"));
     assert!(brief(&h).evidence.contains("less than a minute"));
     h.shutdown(Duration::from_secs(2));

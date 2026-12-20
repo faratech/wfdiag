@@ -19,7 +19,7 @@ use crate::screens::diagnostics::state::DiagnosticsMsg;
 use crate::screens::history::state::HistoryMsg;
 use crate::screens::issues::state::IssuesMsg;
 use crate::screens::monitor::state::MonitorMsg;
-use crate::screens::processes::state::{ProcessQueryOrigin, ProcessesMsg};
+use crate::screens::processes::state::ProcessesMsg;
 use wfdiag_app::AppEvent;
 use wfdiag_app::ports::monitor::ProcessSortKey;
 use wfdiag_native_issues::next_steps::InAppAction;
@@ -57,6 +57,7 @@ impl WfdiagShell {
                         self.report_notification_failure(error);
                     }
                 }
+                Effect::OpenWorkflowControl(target) => self.open_tool(target, context),
                 Effect::Transition(page) => {
                     self.transition_to_page(page);
                 }
@@ -144,12 +145,33 @@ impl WfdiagShell {
         route_screen!(self, context, monitor.update(message));
     }
 
+    pub(crate) fn resolve_task_exit(
+        &mut self,
+        leaving: Option<&[wfdiag_app::domain::processes::core::Key]>,
+        context: &ComponentContext<Self>,
+    ) {
+        use crate::screens::processes::state::Exit;
+        self.sync_task_exit_state();
+        if let Some(target) = self.processes.finish_exit(leaving) {
+            match target {
+                Exit::Close => {
+                    self.close_for_real(context, super::lifecycle::Successor::NextLaunch);
+                }
+                Exit::Elevate => self.request_admin_relaunch(),
+            }
+        }
+    }
+
     pub(crate) fn route_processes(
         &mut self,
         message: ProcessesMsg,
         context: &ComponentContext<Self>,
     ) {
-        route_screen!(self, context, processes.update(message));
+        if let ProcessesMsg::LeaveSuspended(keys) = &message {
+            self.resolve_task_exit(Some(keys), context);
+        } else {
+            route_screen!(self, context, processes.update(message));
+        }
     }
 
     pub(crate) fn route_ai(&mut self, message: AiMsg, context: &ComponentContext<Self>) {
@@ -208,6 +230,12 @@ impl WfdiagShell {
         message: DiagnosticsMsg,
         context: &ComponentContext<Self>,
     ) {
+        if matches!(
+            message,
+            DiagnosticsMsg::Section(_) | DiagnosticsMsg::Inspect(_)
+        ) {
+            self.navigator.panel = None;
+        }
         route_screen!(self, context, diagnostics.update(message));
     }
 
@@ -228,7 +256,6 @@ impl WfdiagShell {
     pub(crate) fn request_issue_refresh(&mut self, context: &ComponentContext<Self>) -> bool {
         let mut effects = Vec::new();
         let accepted = {
-            let live_paused = self.monitor.paused;
             let scan = ScanFacts {
                 busy: self.diagnostics.busy(),
                 has_results: !self.diagnostics.results.is_empty(),
@@ -236,11 +263,9 @@ impl WfdiagShell {
             };
             let mut cx = crate::app::screen::ScreenCx::new(
                 &self.shell,
-                live_paused,
                 scan,
                 self.app.as_mut(),
                 &mut effects,
-                context,
             );
             self.issues.request_refresh(&mut cx)
         };
@@ -273,29 +298,17 @@ impl WfdiagShell {
         route_screen!(self, context, history.request_list());
     }
 
-    /// Ask the Processes screen for a page from shell-owned orchestration
-    /// (navigation, the lifecycle resume, and the Refresh command).
-    pub(crate) fn request_process_page(
-        &mut self,
-        context: &ComponentContext<Self>,
-        debounce_filter: bool,
-    ) {
-        route_screen!(
-            self,
-            context,
-            processes.request_page(ProcessQueryOrigin::User, debounce_filter)
-        );
+    /// Start or update the one foreground process reader.
+    pub(crate) fn open_processes(&mut self, context: &ComponentContext<Self>) {
+        route_screen!(self, context, processes.open());
     }
 
-    /// Hand one engine fact to every screen that owns part of it.
-    ///
-    /// A screen sees the whole [`AppEvent`] and matches only the variants it
-    /// owns, which is what lets two screens split a single event (the monitor
-    /// tick belongs to Monitor; the process page it carries belongs to
-    /// Processes) without either knowing the other exists.
+    /// Hand one engine fact to every interested screen.
     pub(crate) fn fan_out_app_event(&mut self, event: &AppEvent, context: &ComponentContext<Self>) {
         route_screen!(self, context, monitor.on_app_event(event));
-        route_screen!(self, context, processes.on_app_event(event));
+        if let AppEvent::Processes(n) = event {
+            self.processes.notice(n);
+        }
         route_screen!(self, context, history.on_app_event(event));
         route_screen!(self, context, diagnostics.on_app_event(event));
         route_screen!(self, context, issues.on_app_event(event));

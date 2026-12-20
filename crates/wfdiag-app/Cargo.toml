@@ -12,6 +12,7 @@ publish.workspace = true
 validation = ["wfdiag-native-phi/validation", "wfdiag-native-ai-provider/validation", "wfdiag-native-diagnostics/validation"]
 
 [dependencies]
+wfdiag-process-core.workspace = true
 wfdiag-native-chatgpt.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 wfdiag-native-diagnostics = { workspace = true }
@@ -30,9 +31,15 @@ wfdiag-native-phi = { workspace = true }
 wfdiag-ui-core = { workspace = true }
 tokio-util = { workspace = true }
 serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+sha2 = { workspace = true }
+url = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 wfdiag-native-monitor = { workspace = true }
+
+[dev-dependencies]
+wfdiag-native-projection = { workspace = true }
 
 [lints]
 workspace = true

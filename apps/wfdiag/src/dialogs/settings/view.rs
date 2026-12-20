@@ -32,6 +32,8 @@ use windows_reactor::*;
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn settings_dialog(
+    text_scale: f64,
+    help: View,
     palette: Palette,
     theme: WindowTheme,
     section: SettingsSection,
@@ -65,6 +67,7 @@ pub(crate) fn settings_dialog(
     max_concurrent_tasks_changed: Callback<Option<f64>>,
     ai_enabled_changed: Callback<bool>,
     preferred_ai_provider_changed: Callback<Option<usize>>,
+    remember_sharing_changed: Callback<bool>,
     cloud_fallback_changed: Callback<Option<usize>>,
     network_grounding_changed: Callback<bool>,
     network_tests_changed: Callback<bool>,
@@ -93,6 +96,8 @@ pub(crate) fn settings_dialog(
     key_clear: Callback<usize>,
     scan_catalog: &[DiagnosticTask],
     toggle_quick_task: Callback<String>,
+    display_preview: View,
+    edit_display: Callback<crate::app::message::SettingsDialogAction>,
 ) -> View {
     let actions: View = StackPanel::new()
         .orientation(Orientation::Horizontal)
@@ -156,12 +161,15 @@ pub(crate) fn settings_dialog(
         ))
         .into();
 
-    let rail = settings_section_rail(palette, section, &select_section);
+    let compact = SettingsSection::use_picker(dialog_size.0, text_scale);
+    let rail = settings_section_rail(palette, section.parent(), &select_section);
     let body = settings_content(
+        select_section.clone(),
+        help,
         palette,
         theme,
         section,
-        settings_body_size(dialog_size),
+        settings_body_size(dialog_size, compact),
         settings,
         ondevice_preference_gate,
         provider_status,
@@ -179,6 +187,8 @@ pub(crate) fn settings_dialog(
         editable,
         scan_catalog,
         toggle_quick_task,
+        display_preview,
+        edit_display,
         provider_key_drafts,
         provider_keys_set,
         key_draft_changed,
@@ -193,6 +203,7 @@ pub(crate) fn settings_dialog(
         max_concurrent_tasks_changed,
         ai_enabled_changed,
         preferred_ai_provider_changed,
+        remember_sharing_changed,
         cloud_fallback_changed,
         network_grounding_changed,
         network_tests_changed,
@@ -213,14 +224,39 @@ pub(crate) fn settings_dialog(
         cancel_subscription_install,
         provider_text_changed,
     );
-    let middle: View = Grid::new()
-        .grid_row(1)
-        .columns([
-            GridLength::Pixel(SETTINGS_RAIL_WIDTH),
-            GridLength::Star(1.0),
-        ])
-        .children((rail, Border::new().grid_column(1).content(body)))
-        .into();
+    let middle: View = if compact {
+        let select = select_section.clone();
+        let current = SettingsSection::ALL
+            .iter()
+            .position(|s| *s == section.parent());
+        let picker = ComboBox::new()
+            .automation_name("Settings sections")
+            .items_source(SettingsSection::ALL.map(SettingsSection::label))
+            .selected_index(current)
+            .margin(Thickness::xy(16., 4.))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .on_selection_changed(move |n: Option<usize>| {
+                if n != current
+                    && let Some(v) = n.and_then(|i| SettingsSection::ALL.get(i))
+                {
+                    select.call(*v);
+                }
+            });
+        Grid::new()
+            .grid_row(1)
+            .rows([
+                GridLength::Pixel(SETTINGS_PICKER_HEIGHT),
+                GridLength::Star(1.),
+            ])
+            .children((picker, Border::new().grid_row(1).content(body)))
+            .into()
+    } else {
+        Grid::new()
+            .grid_row(1)
+            .columns([GridLength::Pixel(SETTINGS_RAIL_WIDTH), GridLength::Star(1.)])
+            .children((rail, Border::new().grid_column(1).content(body)))
+            .into()
+    };
 
     Border::new()
         .grid_row_span(2)
@@ -318,6 +354,7 @@ pub(crate) fn settings_dialog(
         .into()
 }
 
+const SETTINGS_PICKER_HEIGHT: f64 = 50.;
 const SETTINGS_RAIL_WIDTH: f64 = 184.0;
 const SETTINGS_HEADER_HEIGHT: f64 = 52.0;
 const SETTINGS_FOOTER_HEIGHT: f64 = 56.0;
@@ -420,77 +457,72 @@ pub(crate) fn settings_quick_scan_tasks_section(
                 .map(|id| (*id).to_string())
                 .collect()
         });
-    let rows: Vec<KeyedView> = catalog
-        .iter()
-        .map(|task| {
-            let checked = effective.iter().any(|id| id == &task.id);
-            let toggle = toggle_task.clone();
-            let task_id = task.id.clone();
-            let admin_note = if task.admin_required {
-                Some(" · admin")
-            } else {
-                None
-            };
-            let note_text = admin_note.map(|note| format!("{}{}", task.description, note));
-            let hint: View = note_text
-                .as_deref()
-                .map(|hint| {
-                    View::from(
-                        TextBlock::new()
-                            .text(hint)
-                            .font_size(CAPTION)
-                            .foreground(palette.muted),
+    let rows = wfdiag_app::domain::navigation::check_groups(catalog, &effective)
+        .into_iter()
+        .map(|group| {
+            let label = format!(
+                "{} · {} of {} selected",
+                group.label,
+                group.selected,
+                group.tasks.len()
+            );
+            let checks = group
+                .tasks
+                .into_iter()
+                .map(|task| {
+                    let checked = effective.contains(&task.id);
+                    let toggle = toggle_task.clone();
+                    let id = task.id.clone();
+                    let label = if task.admin_required {
+                        format!("{} · Administrator", task.name)
+                    } else {
+                        task.name.clone()
+                    };
+                    KeyedView::new(
+                        task.id.clone(),
+                        CheckBox::new()
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .content(
+                                TextBlock::new()
+                                    .text(label)
+                                    .font_size(BODY)
+                                    .foreground(palette.text)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            )
+                            .automation_name(format!("Quick Scan task: {}", task.name))
+                            .automation_help_text(&task.description)
+                            .is_checked(checked)
+                            .is_enabled(editable)
+                            .on_click(move || toggle.call(id.clone()))
+                            .tooltip(&task.description),
                     )
                 })
-                .unwrap_or_else(crate::widgets::chrome::empty_view);
+                .collect::<Vec<_>>();
             KeyedView::new(
-                task.id.clone(),
-                Border::new()
-                    .padding(Thickness::xy(0.0, 6.0))
-                    .border_brush(palette.border)
-                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Star(1.0), GridLength::Auto])
-                            .column_spacing(12.0)
-                            .children((
-                                Border::new()
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .content(StackPanel::new().spacing(1.0).children((
-                                        TextBlock::new().text(task.name.clone()).font_size(BODY),
-                                        hint,
-                                    ))),
-                                Border::new()
-                                    .grid_column(1)
-                                    .height(28.0)
-                                    .margin(Thickness::new(0.0, 0.0, 4.0, 0.0))
-                                    .horizontal_alignment(HorizontalAlignment::Right)
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .content(
-                                        CheckBox::new()
-                                            .is_checked(checked)
-                                            .is_enabled(editable)
-                                            .automation_name(format!(
-                                                "Quick Scan task: {}",
-                                                task.name
-                                            ))
-                                            .on_is_checked_changed(move |_| {
-                                                toggle.call(task_id.clone());
-                                            }),
-                                    ),
-                            )),
-                    ),
+                group.label,
+                Expander::new()
+                    .automation_name(format!("Quick Scan group: {}", group.label))
+                    .header(
+                        TextBlock::new()
+                            .text(label)
+                            .font_size(BODY)
+                            .foreground(palette.text)
+                            .text_wrapping(TextWrapping::Wrap),
+                    )
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .content(StackPanel::new().spacing(3.).keyed_children(checks)),
             )
         })
-        .collect();
+        .collect::<Vec<_>>();
     StackPanel::new()
         .spacing(4.0)
         .children((
             settings_intro(
                 palette,
-                "Choose which diagnostics a customized Quick Scan runs. Detection-only tasks stay included automatically; an empty selection restores the defaults.",
+                "Open a category to choose checks. Required checks stay included. Clearing every selection restores the defaults.",
             ),
-            StackPanel::new().keyed_children(rows),
+            StackPanel::new().spacing(6.).keyed_children(rows),
         )).into()
 }
 
@@ -1173,11 +1205,11 @@ fn settings_provider_selector_caption(palette: Palette, caption: Option<String>)
 
 /// The scrolling body's size: the dialog less its header, footer, border and
 /// the section rail beside it.
-fn settings_body_size(dialog_size: (f64, f64)) -> (f64, f64) {
+fn settings_body_size(dialog_size: (f64, f64), compact: bool) -> (f64, f64) {
     let chrome_h = SETTINGS_HEADER_HEIGHT + SETTINGS_FOOTER_HEIGHT + 2.0;
     (
-        (dialog_size.0 - SETTINGS_RAIL_WIDTH - 2.0).max(1.0),
-        (dialog_size.1 - chrome_h).max(1.0),
+        (dialog_size.0 - if compact { 0. } else { SETTINGS_RAIL_WIDTH } - 2.0).max(1.0),
+        (dialog_size.1 - chrome_h - if compact { SETTINGS_PICKER_HEIGHT } else { 0. }).max(1.0),
     )
 }
 
@@ -1223,12 +1255,151 @@ fn settings_combo(name: &'static str) -> ComboBox {
         .height(CONTROL_HEIGHT)
         .automation_name(name)
 }
+/// Preview only the current in-memory window. A preference edit never
+/// acquires a sampler or changes the user's live cursor.
+pub(super) fn graph_preview(
+    env: &crate::app::screen::ShellEnv<'_>,
+    settings: &AppSettings,
+    section: SettingsSection,
+) -> View {
+    use crate::widgets::cards;
+    use wfdiag_app::domain::telemetry;
+    if section != SettingsSection::Display {
+        return crate::widgets::chrome::empty_view();
+    }
+    let display = settings.display;
+    let t = env.telemetry;
+    let p = env.palette;
+    let metric = display.favorite;
+    let window = &t.history;
+    let mut preview =
+        vec![cards::title(p, format!("Preview · {}", telemetry::name(metric))).into()];
+    let graph = t.cursor.trace(window, metric);
+    if let Some(s) = t.cursor.selected(window)
+        && let Some(value) = s.value(metric)
+    {
+        preview.push(
+            cards::caption(
+                p,
+                format!(
+                    "{} · {} UTC",
+                    telemetry::label(metric, Some(value)),
+                    telemetry::time(s.timestamp)
+                ),
+            )
+            .into(),
+        );
+        if graph.points.iter().any(|entry| entry.1.is_some()) {
+            preview.push(
+                Border::new()
+                    .height(if display.compact { 58. } else { 96. })
+                    .content(cards::trace(
+                        p.resource(metric),
+                        &graph,
+                        telemetry::guide(metric),
+                        None,
+                        false,
+                    ))
+                    .into(),
+            );
+        }
+        if display.exact_values
+            && let Some(raw) = s.exact(metric)
+        {
+            preview.push(
+                cards::caption(p, raw)
+                    .is_text_selection_enabled(true)
+                    .into(),
+            );
+        }
+    } else {
+        preview.push(cards::caption(p,
+            "No reading in this window. When a counter is available, its graph appears in Live Monitor. This preview collects no additional data."
+        ).into());
+    }
+    cards::box_view(
+        p,
+        StackPanel::new().spacing(6.).children(preview),
+        display.compact,
+    )
+}
+
+fn display_settings(
+    palette: Palette,
+    display: wfdiag_native_settings::DisplayOptions,
+    editable: bool,
+    preview: View,
+    edit: Callback<crate::app::message::SettingsDialogAction>,
+) -> View {
+    use crate::app::message::SettingsDialogAction as Action;
+    use wfdiag_app::domain::telemetry::{METRICS, name};
+    let switch = |title, enabled, f: fn(bool) -> Action| {
+        let cb = edit.clone();
+        settings_toggle(
+            enabled,
+            editable,
+            title,
+            Callback::new(move |value| cb.call(f(value))),
+        )
+    };
+    let favorite = edit.clone();
+    let choices = settings_combo("Favorite graph")
+        .items_source(METRICS.map(name))
+        .selected_index(METRICS.iter().position(|m| *m == display.favorite))
+        .is_enabled(editable)
+        .on_selection_changed(move |index: Option<usize>| {
+            if let Some(metric) = index.and_then(|i| METRICS.get(i)) {
+                favorite.call(Action::FavoriteChart(*metric));
+            }
+        });
+    StackPanel::new()
+        .children((
+            settings_row(
+                palette,
+                "Favorite graph",
+                Some("Start Live Monitor on this resource."),
+                choices,
+            ),
+            settings_row(
+                palette,
+                "Show exact values",
+                Some("Open measurement details by default. Raw task output remains available."),
+                switch(
+                    "Show exact values",
+                    display.exact_values,
+                    Action::ShowExactValues,
+                ),
+            ),
+            settings_row(
+                palette,
+                "Compact readouts",
+                Some("Reduce chart height and spacing without shrinking text."),
+                switch("Compact readouts", display.compact, Action::CompactReadouts),
+            ),
+            settings_row(
+                palette,
+                "Reduce graph motion",
+                Some("Open graphs pinned. Return to live follows new readings without animation."),
+                switch(
+                    "Reduce graph motion",
+                    display.reduce_motion,
+                    Action::ReducedGraphMotion,
+                ),
+            ),
+            Border::new()
+                .margin(Thickness::new(0., 16., 0., 0.))
+                .content(preview),
+        ))
+        .into()
+}
 
 /// The width every right-hand settings control shares.
 const SETTINGS_CONTROL_WIDTH: f64 = 260.0;
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn settings_content(
+    select_section: Callback<SettingsSection>,
+    help: View,
     palette: Palette,
     theme: WindowTheme,
     section: SettingsSection,
@@ -1250,6 +1421,8 @@ pub(crate) fn settings_content(
     editable: bool,
     scan_catalog: &[DiagnosticTask],
     toggle_quick_task: Callback<String>,
+    display_preview: View,
+    edit_display: Callback<crate::app::message::SettingsDialogAction>,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
     key_draft_changed: Callback<(usize, String)>,
@@ -1264,6 +1437,7 @@ pub(crate) fn settings_content(
     max_concurrent_tasks_changed: Callback<Option<f64>>,
     ai_enabled_changed: Callback<bool>,
     preferred_ai_provider_changed: Callback<Option<usize>>,
+    remember_sharing_changed: Callback<bool>,
     cloud_fallback_changed: Callback<Option<usize>>,
     network_grounding_changed: Callback<bool>,
     network_tests_changed: Callback<bool>,
@@ -1284,6 +1458,16 @@ pub(crate) fn settings_content(
     cancel_subscription_install: Callback<()>,
     provider_text_changed: Callback<(usize, String)>,
 ) -> View {
+    let jump = |target: SettingsSection, caption: &str| {
+        let select = select_section.clone();
+        Button::new()
+            .tone(palette, Tone::Secondary)
+            .automation_name(target.label())
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Left)
+            .content(caption.to_owned())
+            .on_click(move || select.call(target))
+    };
     let rows: View = match section {
         SettingsSection::General => {
             let theme_index = match theme {
@@ -1291,9 +1475,7 @@ pub(crate) fn settings_content(
                 WindowTheme::Light => 1,
                 WindowTheme::Dark => 2,
             };
-            let export_format_index =
-                selected_setting_index(&settings.export_format, &["text", "json", "html"]);
-            StackPanel::new()
+            StackPanel::new().spacing(7.)
                 .children((
                     settings_row(
                         palette,
@@ -1304,22 +1486,6 @@ pub(crate) fn settings_content(
                             .selected_index(Some(theme_index))
                             .is_enabled(editable)
                             .on_selection_changed(theme_changed),
-                    ),
-                    settings_row(
-                        palette,
-                        "Export format",
-                        None,
-                        settings_combo("Export format")
-                            .items_source(["Text", "JSON", "HTML (print or save as PDF)"])
-                            .selected_index(export_format_index)
-                            .is_enabled(editable)
-                            .on_selection_changed(export_format_changed),
-                    ),
-                    settings_row(
-                        palette,
-                        "Auto-save scans",
-                        Some("Keep every completed scan in History"),
-                        settings_toggle(settings.auto_save, editable, "Auto-save scans", auto_save_changed),
                     ),
                     settings_row(
                         palette,
@@ -1334,6 +1500,25 @@ pub(crate) fn settings_content(
                     ),
                     settings_row(
                         palette,
+                        "Close to tray",
+                        Some("Closing the window keeps the app running in the system tray"),
+                        settings_toggle(settings.close_to_tray, editable, "Close to tray", close_to_tray_changed),
+                    ),
+                    jump(SettingsSection::Display,"Display and graphs  ›"),
+                    help,
+                )).into()
+        }
+        SettingsSection::Scans=>{
+            let export_format_index=selected_setting_index(&settings.export_format,&["text","json","html"]);
+            StackPanel::new().spacing(6.).children((
+                    settings_row(
+                        palette,
+                        "Auto-save scans",
+                        Some("Keep every completed scan in History"),
+                        settings_toggle(settings.auto_save, editable, "Auto-save scans", auto_save_changed),
+                    ),
+                    settings_row(
+                        palette,
                         "Scan on startup",
                         Some("Run a Quick Scan each time the app opens"),
                         settings_toggle(
@@ -1342,12 +1527,6 @@ pub(crate) fn settings_content(
                             "Scan on startup",
                             scan_on_startup_changed,
                         ),
-                    ),
-                    settings_row(
-                        palette,
-                        "Close to tray",
-                        Some("Closing the window keeps the app running in the system tray"),
-                        settings_toggle(settings.close_to_tray, editable, "Close to tray", close_to_tray_changed),
                     ),
                     settings_row(
                         palette,
@@ -1362,6 +1541,20 @@ pub(crate) fn settings_content(
                     ),
                     settings_row(
                         palette,
+                        "Export format",
+                        None,
+                        settings_combo("Export format")
+                            .items_source(["Text", "JSON", "HTML (print or save as PDF)"])
+                            .selected_index(export_format_index)
+                            .is_enabled(editable)
+                            .on_selection_changed(export_format_changed),
+                    ),
+                jump(SettingsSection::QuickScanTasks,"Choose Quick Scan tasks  ›"),
+                Expander::new().header("Scan performance")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .content(settings_row(
+                        palette,
                         "Max concurrent tasks",
                         Some("How many checks a scan runs at once"),
                         NumberBox::new()
@@ -1374,16 +1567,23 @@ pub(crate) fn settings_content(
                             .automation_name("Max concurrent tasks")
                             .on_value_changed(max_concurrent_tasks_changed)
                             .horizontal_alignment(HorizontalAlignment::Right),
-                    ),
-                ))
-                .into()
+                    ))
+            )).into()
         }
+        SettingsSection::Display => display_settings(palette, settings.display, editable, display_preview,edit_display),
         SettingsSection::AiAssistant => {
             // Do not display Auto for a saved explicit preview choice.
             let provider_index = AI_PROVIDER_IDS.iter().position(|id| id.eq_ignore_ascii_case(&settings.preferred_ai_provider));
             let provider_labels = provider_selector_labels(provider_status, provider_status_loading);
             let provider_caption =
                 provider_selector_caption(&settings.preferred_ai_provider, provider_status);
+            let sharing_hint=match &settings.ai_sharing {
+                wfdiag_native_settings::AiSharing::Remembered{provider,..}=>format!(
+                    "Remembered for {} at one destination. Turn off and save to forget this approval.",
+                    crate::app::policy::provider_display_name_from_wire(provider)
+                ),
+                _=>"Remember the provider and destination you approve next. A different destination always asks again.".into(),
+            };
             let cloud_fallback_index = Some(match settings.cloud_fallback_policy {
                 CloudFallbackPolicy::Ask => 0,
                 CloudFallbackPolicy::Allow => 1,
@@ -1393,7 +1593,7 @@ pub(crate) fn settings_content(
                 .children((
                     settings_intro(
                         palette,
-                        "Choose how AI is used across Assistant, Scan Report, and issue explanations. Provider credentials are managed under Providers.",
+                        "Choose which service can help explain findings or prepare a report. Review your cloud preferences before sending data.",
                     ),
                     settings_row(
                         palette,
@@ -1414,7 +1614,14 @@ pub(crate) fn settings_content(
                         ),
                         settings_ondevice_preference_status(palette, ondevice_preference_gate),
                         settings_provider_selector_caption(palette, provider_caption),
+                        jump(SettingsSection::Providers,"Set up a provider  ›"),
                     )),
+                    settings_row(
+                        palette,
+                        "Remember AI sharing approval",
+                        Some(&sharing_hint),
+                        settings_toggle(settings.ai_sharing != wfdiag_native_settings::AiSharing::Ask, editable, "Remember AI sharing approval", remember_sharing_changed),
+                    ),
                     settings_row(
                         palette,
                         "Cloud fallback",
@@ -1512,7 +1719,7 @@ pub(crate) fn settings_content(
             .children((
                 settings_intro(
                     palette,
-                    "Configure credentials for any provider here — independent of which one is active. Local providers keep prompts on this PC; subscription and API providers receive only the question and selected diagnostic context.",
+                    "Select a provider to configure its account, model or key. Setting up a provider does not make it active.",
                 ),
                 settings_row(
                     palette,
@@ -1617,6 +1824,21 @@ pub(crate) fn settings_content(
         ),
     };
 
+    let rows: View = if section.parent() == section {
+        rows
+    } else {
+        StackPanel::new()
+            .spacing(12.)
+            .children((
+                jump(
+                    section.parent(),
+                    &format!("‹  Back to {}", section.parent().label()),
+                ),
+                rows,
+            ))
+            .into()
+    };
+
     // Keyed by section: a new section mounts a fresh viewer, so it opens at
     // the top instead of inheriting the previous section's scroll offset.
     Grid::new()
@@ -1641,7 +1863,7 @@ pub(crate) fn settings_content(
 pub(crate) fn settings_row(
     palette: Palette,
     label: &'static str,
-    hint: Option<&'static str>,
+    hint: Option<&str>,
     control: impl Into<View>,
 ) -> View {
     Border::new()
@@ -1667,11 +1889,7 @@ pub(crate) fn settings_row(
         .into()
 }
 
-pub(crate) fn settings_label(
-    palette: Palette,
-    label: &'static str,
-    hint: Option<&'static str>,
-) -> View {
+pub(crate) fn settings_label(palette: Palette, label: &'static str, hint: Option<&str>) -> View {
     let title = TextBlock::new()
         .text(label)
         .font_size(BODY)

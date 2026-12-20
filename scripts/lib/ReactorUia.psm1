@@ -759,7 +759,59 @@ function New-CombinedImage {
     }
 }
 
+# Follow a named disclosure in the candidate window. Require one live
+# ExpandCollapse peer, never click a coordinate or a different application.
+function Expand-ReactorSection {
+    param([Parameter(Mandatory=$true)]$Root, [Parameter(Mandatory=$true)][string]$Name, [int]$Seconds = 15)
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
+    do {
+        $controls = @($Root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition) | Where-Object {
+            $_.Current.IsEnabled -and $_.Current.ProcessId -eq $Root.Current.ProcessId -and
+            $_.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty)
+        })
+        if ($controls.Count -eq 1) {
+            $peer = $controls[0]
+            if ($peer.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsScrollItemPatternAvailableProperty)) {
+                $peer.GetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+            }
+            $expander = $peer.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($expander.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Collapsed) {
+                $expander.Expand()
+            }
+            if ($expander.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) {return}
+        }
+        Start-Sleep -Milliseconds 120
+    } while ((Get-Date) -lt $deadline)
+    throw "No unique expanded section named '$Name' in the candidate."
+}
+
+function Invoke-ReactorMenuChoice {
+    param([Parameter(Mandatory=$true)]$Root, [Parameter(Mandatory=$true)][ValidateSet('Save report','Share to WindowsForum','Internet dropout')][string]$Destination)
+    $label = if ($Destination -eq 'Internet dropout') { 'Record' } else { 'Share or save' }
+    $menu = Wait-UniqueUiaButton -Root $Root -Name $label -AllowOffscreen -Deadline (Get-Date).AddSeconds(20)
+    Invoke-UiaButtonElement -Element $menu.element
+    $name = if ($label -eq 'Record') { $Destination } else { $Destination + [char]0x2026 }
+    $limit = (Get-Date).AddSeconds(12)
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
+    do {
+        $items = @($Root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition) | Where-Object {
+            $_.Current.ProcessId -eq $Root.Current.ProcessId -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and
+            $_.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and
+            $_.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
+        })
+        if ($items.Count -eq 1) {
+            Invoke-UiaButtonElement -Element $items[0]
+            return
+        }
+        Start-Sleep -Milliseconds 120
+    } while ((Get-Date) -lt $limit)
+    throw "No unique output menu item '$name' in the candidate."
+}
+
 Export-ModuleMember -Function @(
+    "Expand-ReactorSection",
+    "Invoke-ReactorMenuChoice",
     "Write-JsonFile",
     "Resolve-ReactorTestTarget",
     "Start-ReactorTestTarget",

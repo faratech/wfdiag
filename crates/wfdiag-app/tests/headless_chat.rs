@@ -1106,6 +1106,7 @@ fn live_stats_require_active_sampling_and_a_recent_capture() {
     let sample = wfdiag_ui_core::SystemStats {
         timestamp: h.mocks.environment.now().secs,
         cpu_utilization: 99.,
+        network_unavailable: true,
         memory_total_gb: 16.,
         memory_utilization: 40.,
         ..Default::default()
@@ -1118,6 +1119,10 @@ fn live_stats_require_active_sampling_and_a_recent_capture() {
     let json: serde_json::Value = serde_json::from_str(&current.content).unwrap();
     assert_eq!(json["sample_age_seconds"], 0);
     assert_eq!(json["cpu_utilization"], 99.);
+    assert!(json.get("network_upload_kb").is_none());
+    assert!(json.get("network_download_kb").is_none());
+    assert!(json.get("gpu_memory_used_mb").is_none());
+    assert!(json.get("storage_used_percent").is_none());
     h.service
         .dispatch(AppCommand::SetMonitorDemand { active: false });
     let paused = ask(&mut h);
@@ -1192,6 +1197,7 @@ fn general_chat_waits_to_use_evidence_until_projection_and_recognizes_rollback()
     h.commit_scan();
     assert!(h.service.dispatch(AppCommand::RefreshIssues).is_accepted());
     let general = ask_without_tools(&mut h, "What does a low disk space warning mean?");
+    assert!(h.service.snapshot().ai.chat.source.is_none());
     assert!(general.contains("SCAN_SCOPE kind=none"));
     assert!(!general.contains("2.50%"));
     h.pump_until(
@@ -1217,6 +1223,13 @@ fn general_chat_waits_to_use_evidence_until_projection_and_recognizes_rollback()
         "scan restored",
     );
     let restored = ask_without_tools(&mut h, "How full is my drive?");
+    let source = h
+        .service
+        .scan_source()
+        .expect("the original source was restored");
+    assert_eq!(h.service.snapshot().ai.chat.source, Some(source));
+    assert_eq!(source.rechecked, None);
+    assert!(source.label().ends_with(" UTC"));
     assert!(restored.contains("2.50%") && restored.contains("low_disk_space"));
     h.shutdown(Duration::from_secs(2));
 }

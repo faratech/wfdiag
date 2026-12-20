@@ -314,7 +314,29 @@ impl ExportState {
                     )
                 })
                 .collect();
-            rows.push(flow_rows(checks, 438.0, 6.0, HorizontalAlignment::Left));
+            let selected = sections
+                .iter()
+                .filter(|&&s| selection.includes(s))
+                .map(|s| s.label())
+                .collect::<Vec<_>>()
+                .join(", ");
+            rows.push(
+                Expander::new()
+                    .automation_name("Included sections")
+                    .header(crate::widgets::cards::caption(
+                        p,
+                        format!("Included · {selected}"),
+                    ))
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .content(flow_rows(
+                        checks,
+                        (env.readout_width() - 58.).clamp(170., 386.),
+                        6.0,
+                        HorizontalAlignment::Left,
+                    ))
+                    .into(),
+            );
         }
         if review.editing
             && let Some(draft) = &review.forum
@@ -346,6 +368,25 @@ impl ExportState {
             }
             let position = review.position;
             let page = position.show(payload);
+            rows.push(
+                crate::widgets::cards::caption(
+                    p,
+                    format!(
+                        "{} · Document {} of {} · {} B of UTF-8 text",
+                        selection.privacy.label(),
+                        position.document + 1,
+                        page.documents,
+                        page.bytes
+                    ),
+                )
+                .is_text_selection_enabled(true)
+                .into(),
+            );
+            rows.push(crate::widgets::cards::bar(
+                p,
+                100. * (position.page + 1) as f64 / page.pages as f64,
+                p.series,
+            ));
             let mut nav = vec![
                 TextBlock::new()
                     .font_size(CAPTION)
@@ -564,4 +605,57 @@ fn editor(
         );
     }
     rows
+}
+
+/// The same choices in the compact menu and the dedicated destination.
+pub(crate) const REPORT_OPTIONS: [(&str, &str, &str); 5] = [
+    (
+        "export",
+        "Save report…",
+        "Choose a file format and location",
+    ),
+    (
+        "copy-diagnostic-report",
+        "Copy report…",
+        "Prepare a summary for the clipboard",
+    ),
+    (
+        "share",
+        "Share to WindowsForum…",
+        "Review the text for a forum post",
+    ),
+    (
+        "email",
+        "Email report…",
+        "Prepare a draft in your email app",
+    ),
+    (
+        "support-package",
+        "Save support package…",
+        "Review files for technical support",
+    ),
+];
+
+/// The destination supplies the appropriate review. No delivery happens
+/// when the user opens this menu or selects an output.
+pub(crate) fn share_button(
+    p: crate::widgets::palette_colors::Palette,
+    vc: &mut ViewContext<WfdiagShell>,
+) -> View {
+    use crate::widgets::buttons::{Tone, Toned};
+    let sender = vc.sender();
+    Button::new()
+        .tone(p, Tone::Secondary)
+        .automation_name("Share or save")
+        .content("Share or save  ▾")
+        .menu(Menu::new(
+            REPORT_OPTIONS.map(|(tag, label, _)| MenuItem::item(tag, label)),
+            move |key: Key| {
+                if let Some(tag) = key.as_str() {
+                    let _ = sender.send(Message::Shell(crate::app::shell_msg::ShellMsg::Navigate(
+                        Some(tag.to_string()),
+                    )));
+                }
+            },
+        ))
 }

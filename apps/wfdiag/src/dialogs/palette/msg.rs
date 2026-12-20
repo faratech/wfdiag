@@ -23,6 +23,7 @@ pub(crate) enum PaletteMsg {
     },
     QueryChanged(String),
     ActiveChanged(usize),
-    /// Execute one palette entry by its tag.
-    Command(String),
+    CloseFocused(bool),
+    /// Only presentation and navigation requests are valid here.
+    Select(wfdiag_app::domain::tools::Choice),
 }

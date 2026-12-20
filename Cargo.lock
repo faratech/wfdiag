@@ -2770,9 +2770,12 @@ dependencies = [
 name = "wfdiag-app"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
+ "url",
  "wfdiag-native-ai-analysis",
  "wfdiag-native-ai-chat",
  "wfdiag-native-ai-provider",
@@ -2784,10 +2787,12 @@ dependencies = [
  "wfdiag-native-issues",
  "wfdiag-native-monitor",
  "wfdiag-native-phi",
+ "wfdiag-native-projection",
  "wfdiag-native-remediation",
  "wfdiag-native-settings",
  "wfdiag-native-system",
  "wfdiag-native-update",
+ "wfdiag-process-core",
  "wfdiag-ui-core",
 ]
 
@@ -2954,9 +2959,11 @@ dependencies = [
  "serde_json",
  "tokio",
  "wfdiag-native-core",
+ "wfdiag-process-core",
  "wfdiag-ui-core",
  "windows 0.101.0",
  "winreg",
+ "zeroize",
 ]
 
 [[package]]
@@ -2995,6 +3002,8 @@ dependencies = [
  "tokio-util",
  "wfdiag-native-core",
  "wfdiag-native-issues",
+ "wfdiag-native-monitor",
+ "wfdiag-process-core",
  "wfdiag-remediation-catalog",
  "wfdiag-ui-core",
  "windows 0.101.0",
@@ -3007,6 +3016,7 @@ dependencies = [
  "dirs",
  "serde",
  "serde_json",
+ "wfdiag-process-core",
  "windows 0.101.0",
  "zeroize",
 ]
@@ -3032,6 +3042,15 @@ dependencies = [
  "tokio",
  "wfdiag-native-settings",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "wfdiag-process-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

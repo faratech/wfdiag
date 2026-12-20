@@ -117,6 +117,139 @@ impl HistoryScreen {
         }
     }
 
+    fn saved_details(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> Option<View> {
+        let id = self.selected_id.as_ref()?;
+        let scan = self.summaries.iter().find(|s| s.id == *id)?;
+        let p = env.palette;
+        let timeline = self
+            .saved_timeline
+            .as_ref()
+            .filter(|value| value.matches(&scan.id, scan.timestamp));
+        let mut details = vec![
+            crate::widgets::cards::title(p, history_display_label(scan)).into(),
+            crate::widgets::cards::caption(
+                p,
+                format!("Saved {} · {}", history_timestamp(scan), scan.computer_name),
+            )
+            .into(),
+            crate::widgets::cards::caption(
+                p,
+                format!(
+                    "{} checks collected · {} gaps · {}",
+                    scan.success_count,
+                    scan.failure_count,
+                    format_diagnostic_duration(scan.duration_ms)
+                ),
+            )
+            .into(),
+        ];
+        if scan.task_count > 0 {
+            details.push(crate::widgets::cards::bar(
+                p,
+                100. * scan.success_count as f64 / scan.task_count as f64,
+                p.series,
+            ));
+        }
+        details.push(
+            Button::new()
+                .tone(p, Tone::Secondary)
+                .content(if timeline.is_some() {
+                    "Close timeline"
+                } else {
+                    "Timeline"
+                })
+                .automation_name(if timeline.is_some() {
+                    "Close timeline"
+                } else {
+                    "Open saved timeline"
+                })
+                .on_click(vc.message(Message::History(HistoryMsg::Timeline(timeline.is_none()))))
+                .into(),
+        );
+        if let Some(value) = timeline {
+            if value.unavailable {
+                details.push(crate::widgets::cards::caption(p,"The selected scan could not be verified. Refresh History and select it again.").foreground(p.warn).into());
+            } else if let Some(rows) = &value.rows {
+                if rows.is_empty() {
+                    details.push(
+                        crate::widgets::cards::caption(
+                            p,
+                            "This scan has no saved timeline events.",
+                        )
+                        .into(),
+                    );
+                }
+                for item in rows {
+                    details.push(
+                        Expander::new()
+                            .header(crate::widgets::cards::caption(
+                                p,
+                                format!(
+                                    "{} · {} · {}",
+                                    if item.at.secs > 0 {
+                                        item.at.format("%Y-%m-%d %H:%M UTC")
+                                    } else {
+                                        "Time unavailable".into()
+                                    },
+                                    item.source.label(),
+                                    item.title
+                                ),
+                            ))
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                            .content(
+                                crate::widgets::cards::caption(p, &item.detail)
+                                    .is_text_selection_enabled(true),
+                            )
+                            .into(),
+                    );
+                }
+            } else {
+                details
+                    .push(crate::widgets::cards::caption(p, "Reading this saved timeline…").into());
+            }
+        }
+        // Only a current, matching result can use the current-result export
+        // routes. A historical selection must never export a different scan.
+        if env.guidance.retained
+            && env.scan.overview.is_some()
+            && env
+                .guidance
+                .current
+                .as_ref()
+                .is_some_and(|case| case.session_id == scan.id && case.at == scan.timestamp)
+            && env.scan.session_id == Some(scan.id.as_str())
+        {
+            details.push(crate::dialogs::export::review::share_button(p, vc));
+        }
+        let mut options = Vec::new();
+        if let Some(controls) = self.reference_controls(env, vc) {
+            if self.delete_review.is_some() || self.reference_error.is_some() || self.deleting {
+                details.push(controls);
+            } else {
+                options.push(controls);
+            }
+        }
+        options.push(history_tags_section(
+            p,
+            &self.tag_draft,
+            self.ack_busy,
+            vc.callback(|value| Message::History(HistoryMsg::TagDraftChanged(value))),
+            vc.message(Message::History(HistoryMsg::SaveTags)),
+        ));
+        details.push(
+            env.navigator
+                .disclosure(
+                    wfdiag_app::domain::navigation::Panel::Session,
+                    "Session options",
+                    vc,
+                )
+                .content(StackPanel::new().spacing(8.).children(options))
+                .into(),
+        );
+        Some(StackPanel::new().spacing(7.).children(details).into())
+    }
+
     fn reference_controls(
         &self,
         env: &ShellEnv<'_>,
@@ -127,6 +260,70 @@ impl HistoryScreen {
         }
         let p = env.palette;
         let mut items: Vec<View> = vec![];
+        if env.guidance.retained
+            && !env.scan.busy
+            && self.selected_id.as_deref() == env.scan.session_id
+            && env
+                .guidance
+                .current
+                .as_ref()
+                .is_some_and(|case| Some(case.session_id.as_str()) == env.scan.session_id)
+            && !env.guidance.source_differences.is_empty()
+        {
+            let changes = env
+                .guidance
+                .source_differences
+                .iter()
+                .map(|row| crate::widgets::evidence::delta_view(p, row, vc))
+                .collect::<Vec<_>>();
+            items.push(
+                Expander::new()
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .automation_name("Changes in the active session")
+                    .header(crate::widgets::cards::title(
+                        p,
+                        format!("Active session · {} changed sources", changes.len()),
+                    ))
+                    .content(StackPanel::new().spacing(8.).children(changes))
+                    .into(),
+            );
+        }
+        if let Some(saved) = self
+            .selected_id
+            .as_ref()
+            .and_then(|id| self.summaries.iter().find(|s| s.id == *id))
+            && let Some(case) = env
+                .guidance
+                .current
+                .iter()
+                .filter(|_| env.guidance.retained)
+                .chain(&env.guidance.recent)
+                .find(|c| c.session_id == saved.id && c.at == saved.timestamp)
+        {
+            if let Some(i) = case.attempts.len().checked_sub(1)
+                && let Some(summary) = crate::widgets::receipt::result(p, case, i, true)
+            {
+                items.push(crate::widgets::cards::title(p, "Last saved action").into());
+                items.push(summary);
+            }
+            items.push(
+                Button::new()
+                    .tone(p, Tone::Secondary)
+                    .automation_name("Resume selected session")
+                    .content(if case.checklist.is_empty() {
+                        "Resume and recheck"
+                    } else {
+                        "Review saved checklist"
+                    })
+                    .on_click(vc.message(Message::Diagnostics(
+                        crate::screens::diagnostics::state::DiagnosticsMsg::Resume(
+                            case.session_id.clone(),
+                        ),
+                    )))
+                    .into(),
+            );
+        }
         if let Some(error) = &self.reference_error {
             items.push(
                 TextBlock::new()
@@ -145,6 +342,17 @@ impl HistoryScreen {
                     .into(),
             );
         }
+        items.push(
+            Button::new()
+                .tone(p, Tone::Secondary)
+                .content("All saved sessions and notes")
+                .on_click(vc.message(Message::Diagnostics(
+                    crate::screens::diagnostics::state::DiagnosticsMsg::Section(
+                        crate::screens::diagnostics::state::GuideTab::Cases,
+                    ),
+                )))
+                .into(),
+        );
         let mut action = |label: &str, id| {
             items.push(
                 Button::new()
@@ -220,12 +428,31 @@ impl HistoryScreen {
             })
             .is_enabled(enabled)
             .on_click(vc.message(Message::History(action)));
+        let verify: View = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(12.0)
+            .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+            .children((status, act))
+            .into();
+        if state.active() || self.unreadable > 0 {
+            return Some(verify);
+        }
+        use crate::screens::diagnostics::state::{DiagnosticsMsg, GuideTab};
+        let link = |tab| Message::Diagnostics(DiagnosticsMsg::Section(tab));
         Some(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(12.0)
-                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
-                .children((status, act))
+            StackPanel::new()
+                .spacing(8.)
+                .children((
+                    Button::new()
+                        .tone(env.palette, Tone::Secondary)
+                        .content("Reliability timeline")
+                        .on_click(vc.message(link(GuideTab::Timeline))),
+                    Button::new()
+                        .tone(env.palette, Tone::Secondary)
+                        .content("Sessions and notes")
+                        .on_click(vc.message(link(GuideTab::Cases))),
+                    verify,
+                ))
                 .into(),
         )
     }
@@ -252,12 +479,12 @@ impl HistoryScreen {
             env.visual_state == VisualState::HistoryEmpty,
             &self.summaries,
             self.unreadable,
-            self.verification_controls(env, vc),
+            self.verification_controls(env, vc)
+                .map(|view| (view, self.verification.active())),
             &self.filter,
             self.selected_id.as_deref(),
             self.label_draft.as_str(),
             self.label_editing,
-            self.tag_draft.as_str(),
             self.comparison.as_ref(),
             self.comparing,
             self.comparison_error.as_deref(),
@@ -275,8 +502,6 @@ impl HistoryScreen {
             vc.message(Message::History(HistoryMsg::CancelLabelEdit)),
             vc.callback(|value| Message::History(HistoryMsg::LabelDraftChanged(value))),
             vc.message(Message::History(HistoryMsg::SaveLabel)),
-            vc.callback(|value| Message::History(HistoryMsg::TagDraftChanged(value))),
-            vc.message(Message::History(HistoryMsg::SaveTags)),
             vc.callback(Message::History),
             vc.message(Message::History(HistoryMsg::ToggleClearConfirm(true))),
             vc.message(Message::History(HistoryMsg::ClearConfirmed)),
@@ -286,7 +511,13 @@ impl HistoryScreen {
             self.trends_loading,
             self.trends_error.as_deref(),
             vc.message(Message::History(HistoryMsg::RequestTrends)),
-            self.reference_controls(env, vc),
+            self.saved_details(env, vc),
+            env.navigator.disclosure(
+                wfdiag_app::domain::navigation::Panel::History,
+                "History tools",
+                vc,
+            ),
+            env.navigator.panel == Some(wfdiag_app::domain::navigation::Panel::Session),
         )
     }
 }
@@ -300,12 +531,11 @@ pub(crate) fn history_page(
     fixture_empty: bool,
     summaries: &[ScanSummary],
     unreadable: usize,
-    verification: Option<View>,
+    verification: Option<(View, bool)>,
     filter: &str,
     selected_id: Option<&str>,
     selected_label: &str,
     label_editing: bool,
-    selected_tags: &str,
     comparison: Option<&ComparisonSummary>,
     comparison_loading: bool,
     comparison_error: Option<&str>,
@@ -323,8 +553,6 @@ pub(crate) fn history_page(
     cancel_label_edit: Callback<()>,
     label_changed: Callback<String>,
     save_label: Callback<()>,
-    tag_changed: Callback<String>,
-    save_tags: Callback<()>,
     detail_event: Callback<HistoryMsg>,
     clear_request: Callback<()>,
     clear_confirmed: Callback<()>,
@@ -335,6 +563,8 @@ pub(crate) fn history_page(
     trends_error: Option<&str>,
     load_trends: Callback<()>,
     reference_controls: Option<View>,
+    tools: crate::app::navigation::Disclosure,
+    open_session: bool,
 ) -> View {
     #[cfg(feature = "validation")]
     if deterministic_visual {
@@ -355,7 +585,6 @@ pub(crate) fn history_page(
         selected_id,
         selected_label,
         label_editing,
-        selected_tags,
         comparison,
         comparison_loading,
         comparison_error,
@@ -373,8 +602,6 @@ pub(crate) fn history_page(
         cancel_label_edit,
         label_changed,
         save_label,
-        tag_changed,
-        save_tags,
         detail_event,
         clear_request,
         clear_confirmed,
@@ -385,6 +612,8 @@ pub(crate) fn history_page(
         trends_error,
         load_trends,
         reference_controls,
+        tools,
+        open_session,
     )
 }
 
@@ -412,6 +641,7 @@ fn history_actions(
         refresh_button = refresh_button.on_click(refresh);
     }
     children.push(refresh_button.into());
+    let show_clear = clear_request.is_some();
     let mut clear_button = Button::new()
         .tone(palette, Tone::Danger)
         .is_enabled(clear_enabled)
@@ -425,7 +655,9 @@ fn history_actions(
     if let Some(clear_request) = clear_request {
         clear_button = clear_button.on_click(clear_request);
     }
-    children.push(clear_button.into());
+    if show_clear {
+        children.push(clear_button.into());
+    }
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(8.0)
@@ -531,12 +763,11 @@ pub(crate) fn history_live_page(
     narrow: bool,
     summaries: &[ScanSummary],
     unreadable: usize,
-    verification: Option<View>,
+    verification: Option<(View, bool)>,
     filter: &str,
     selected_id: Option<&str>,
     selected_label: &str,
     label_editing: bool,
-    selected_tags: &str,
     comparison: Option<&ComparisonSummary>,
     comparison_loading: bool,
     comparison_error: Option<&str>,
@@ -554,8 +785,6 @@ pub(crate) fn history_live_page(
     cancel_label_edit: Callback<()>,
     label_changed: Callback<String>,
     save_label: Callback<()>,
-    tag_changed: Callback<String>,
-    save_tags: Callback<()>,
     detail_event: Callback<HistoryMsg>,
     clear_request: Callback<()>,
     clear_confirmed: Callback<()>,
@@ -566,6 +795,8 @@ pub(crate) fn history_live_page(
     trends_error: Option<&str>,
     load_trends: Callback<()>,
     reference_controls: Option<View>,
+    tools: crate::app::navigation::Disclosure,
+    open_session: bool,
 ) -> View {
     let needle = filter.trim().to_ascii_lowercase();
     let filtered = summaries
@@ -634,7 +865,11 @@ pub(crate) fn history_live_page(
         .into();
 
     let selected_scan = selected_id.and_then(|id| summaries.iter().find(|scan| scan.id == id));
-    let mut pane_sections = vec![history_live_comparison(
+    let mut pane_sections = Vec::new();
+    if let Some(controls) = reference_controls {
+        pane_sections.push(controls);
+    }
+    let comparison_view = history_live_comparison(
         palette,
         selected_id,
         latest_id,
@@ -655,33 +890,24 @@ pub(crate) fn history_live_page(
         label_changed,
         save_label,
         detail_event,
-    )];
-    if let Some(controls) = reference_controls {
-        pane_sections.push(controls);
-    }
+    );
     if selected_scan.is_some() {
-        pane_sections.push(history_tags_section(
-            palette,
-            selected_tags,
-            ack_busy,
-            tag_changed,
-            save_tags,
-        ));
+        pane_sections.push(comparison_view);
     }
-    pane_sections.push(history_trends_section(
+    let trends_view = history_trends_section(
         palette,
         trends,
         trends_loading,
         trends_error,
         Some(load_trends),
-    ));
+    );
     let pane = history_pane(pane_sections);
 
     let count = if unreadable > 0 && needle.is_empty() {
         format!("{} available · {unreadable} unreadable", summaries.len())
     } else if needle.is_empty() {
         format!(
-            "{} scan{} · select one to compare with the latest",
+            "{} scan{} · select a saved session",
             summaries.len(),
             if summaries.len() == 1 { "" } else { "s" }
         )
@@ -712,16 +938,51 @@ pub(crate) fn history_live_page(
             (!narrow).then(|| filter_box.clone()),
             Some(refresh),
             !loading,
-            Some(clear_request),
-            !loading && !ack_busy && counts.any(),
+            None,
+            false,
         ),
     )];
     if let Some(warning) = counts.warning() {
         page_children.push(history_notice(palette, warning));
     }
+    if open_session && selected_scan.is_none() {
+        page_children.push(
+            crate::widgets::cards::caption(
+                palette,
+                if summaries.is_empty() {
+                    "Session options are available after a scan is saved."
+                } else {
+                    "Select a saved scan to see its session options."
+                },
+            )
+            .into(),
+        );
+    }
     let mut flush_top = unreadable == 0;
-    if let Some(verification) = verification {
-        page_children.push(verification);
+    if let Some((verification, verifying)) = verification {
+        let mut options = vec![trends_view];
+        if verifying || unreadable > 0 || loading {
+            page_children.push(verification);
+        } else {
+            options.insert(0, verification);
+        }
+        if counts.any() {
+            options.push(
+                Button::new()
+                    .tone(palette, Tone::Danger)
+                    .is_enabled(!loading && !ack_busy && !verifying)
+                    .content("Clear all history…")
+                    .automation_name("Clear history")
+                    .on_click(clear_request)
+                    .into(),
+            );
+        }
+        page_children.push(
+            Border::new()
+                .margin(Thickness::new(0., 0., 0., 12.))
+                .content(tools.content(StackPanel::new().spacing(8.).children(options)))
+                .into(),
+        );
         flush_top = false;
     }
     if narrow {
@@ -744,14 +1005,22 @@ pub(crate) fn history_live_page(
         ));
         flush_top = false;
     }
-    page_children.push(history_split(
-        palette,
-        fill_height,
-        narrow,
-        flush_top,
-        sessions,
-        pane,
-    ));
+    if selected_scan.is_some() {
+        if narrow {
+            page_children.extend([pane, sessions]);
+        } else {
+            page_children.push(history_split(
+                palette,
+                fill_height,
+                false,
+                flush_top,
+                sessions,
+                pane,
+            ));
+        }
+    } else {
+        page_children.push(sessions);
+    }
 
     let page = StackPanel::new().children(page_children);
     if clear_confirm_open {
@@ -1181,6 +1450,13 @@ pub(crate) fn history_live_comparison(
                     output_changed,
                     comparison.new_failures.len(),
                     comparison.new_successes.len(),
+                ),
+                StackPanel::new().spacing(9.).children(
+                    comparison
+                        .readings
+                        .iter()
+                        .map(|d| crate::widgets::evidence::datum(palette, d))
+                        .collect::<Vec<View>>(),
                 ),
                 changes,
             ))
@@ -1789,26 +2065,34 @@ fn history_trends_section(
                             .map_or_else(|| trend.task_id.clone(), |task| task.name.clone());
                         KeyedView::new(
                             index,
-                            Grid::new()
-                                .height(26.0)
-                                .columns([GridLength::Star(1.0), GridLength::Auto])
-                                .children((
-                                    TextBlock::new()
-                                        .text(task_label)
-                                        .font_size(CAPTION)
-                                        .text_trimming(TextTrimming::CharacterEllipsis)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                    TextBlock::new()
-                                        .text(format!(
-                                            "{} of {} scans",
-                                            trend.failed, trend.scans_considered
-                                        ))
-                                        .grid_column(1)
-                                        .font_family(MONOSPACE_FONT)
-                                        .font_size(LABEL)
-                                        .foreground(palette.err)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                )),
+                            StackPanel::new().spacing(3.).children((
+                                Grid::new()
+                                    .height(26.0)
+                                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                                    .children((
+                                        TextBlock::new()
+                                            .text(task_label)
+                                            .font_size(CAPTION)
+                                            .text_trimming(TextTrimming::CharacterEllipsis)
+                                            .vertical_alignment(VerticalAlignment::Center),
+                                        TextBlock::new()
+                                            .text(format!(
+                                                "{} of {} scans",
+                                                trend.failed, trend.scans_considered
+                                            ))
+                                            .grid_column(1)
+                                            .font_family(MONOSPACE_FONT)
+                                            .font_size(LABEL)
+                                            .foreground(palette.err)
+                                            .vertical_alignment(VerticalAlignment::Center),
+                                    )),
+                                crate::widgets::cards::bar(
+                                    palette,
+                                    trend.failed as f64 * 100.
+                                        / (trend.scans_considered.max(1) as f64),
+                                    palette.err,
+                                ),
+                            )),
                         )
                     })
                     .collect();

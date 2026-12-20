@@ -28,6 +28,19 @@ pub(crate) fn usable_reading(id: &str, output: &str) -> bool {
         .is_ok_and(|value| Reading::parsed(id, &value) != Reading::Incomplete)
 }
 
+/// Local single-source label. A clean quick flag cannot stand in for a
+/// deep check. The combined verdict remains the job of `ImageHealth`.
+pub(crate) fn reading_label(id: &str, value: &serde_json::Value) -> (&'static str, Option<bool>) {
+    match Reading::parsed(id, value) {
+        Reading::Healthy if id == QUICK => ("No corruption flag", None),
+        Reading::Healthy => ("No damage reported", Some(true)),
+        Reading::Repairable => ("Repairable damage", Some(false)),
+        Reading::Corrupted => ("Corruption reported", Some(false)),
+        Reading::NonRepairable => ("Not repairable by DISM", Some(false)),
+        Reading::Absent | Reading::Incomplete => ("Unverified", None),
+    }
+}
+
 impl Reading {
     fn read(ctx: &DetectCtx<'_>, id: &str) -> Self {
         let Some(result) = ctx.results.get_task_result(id) else {

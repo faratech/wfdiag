@@ -8,20 +8,27 @@ pub mod applications;
 mod confidence;
 pub use confidence::{Conclusion, Confidence, confidence};
 mod evidence;
+pub mod facts;
 mod feedback;
 pub use feedback::{Checkpoint, SymptomAnswer, SymptomFeedback};
 mod focus;
 pub use focus::{DeviceKey, DeviceKind, FocusEvidence};
 mod incidents;
+pub mod inspect;
+pub mod outcomes;
 pub use incidents::{
-    IncidentAction, IncidentBrowser, IncidentNext, IncidentReport, IncidentRow, TimelineSource,
+    IncidentAction, IncidentBar, IncidentBrowser, IncidentNext, IncidentPlot, IncidentReport,
+    IncidentRow, TimelineSource,
 };
+pub mod readings;
+pub mod receipts;
 mod rechecks;
 mod search;
 pub use search::{SymptomQuery, guide_from_tag};
 mod sessions;
 mod storage;
-pub use storage::{ConsumerId, StorageComparison, StorageReading};
+mod summary;
+pub use storage::{ConsumerId, LocationChange, StorageComparison, StorageReading};
 mod trends;
 pub use rechecks::{CheckNotice, Coverage, Reading};
 pub use trends::{BatteryReading, Trend, trends};

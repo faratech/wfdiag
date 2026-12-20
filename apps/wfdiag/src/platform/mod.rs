@@ -4,6 +4,7 @@
 //! directly. The rest of the shell reaches Windows only through these files so
 //! a future Reactor-native equivalent is a localized swap.
 
+pub(crate) mod accessibility;
 pub(crate) mod crash;
 pub(crate) mod external;
 pub(crate) mod focus;

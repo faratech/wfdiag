@@ -51,6 +51,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "UI_Notifications",
+    "UI_ViewManagement",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_RemoteDesktop",

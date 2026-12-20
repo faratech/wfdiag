@@ -602,14 +602,23 @@ try {
             $root = Get-ReactorUiaRoot -Process $session.process
             Invoke-UiaButtonByName -Root $root -Name "Open Settings" `
                 -Deadline (Get-Date).AddSeconds(10) | Out-Null
+            $null = Invoke-UiaButtonByName -Root $root -Name 'Scans & privacy' -Deadline (Get-Date).AddSeconds(10)
             $selection = Wait-ExportFormatSelection -Root $root -Expected $case.expected `
                 -Deadline (Get-Date).AddSeconds($StepWaitSeconds)
             Invoke-UiaButtonByName -Root $root -Name "Close Settings" `
                 -Deadline (Get-Date).AddSeconds(10) | Out-Null
 
             $beforeDialog = @(Get-TopLevelWindowsByNamePattern -Pattern "Export Diagnostic Report" -OwnerRoot $root)
-            Invoke-UiaButtonByName -Root $root -Name "Export Report" `
-                -Deadline (Get-Date).AddSeconds(10) | Out-Null
+            # All tools must stage a destination before any save picker. This
+            # fixture supplies a fixed result and has no live assessment.
+            $null = Invoke-UiaButtonByName -Root $root -Name "All tools" -Deadline (Get-Date).AddSeconds(10)
+            $null = Set-UiaTextValue -Root $root -AutomationName "Search tools" -Value "Export Report" -Deadline (Get-Date).AddSeconds(10)
+            $null = Invoke-UiaButtonByName -Root $root -Name "Share or save" -Deadline (Get-Date).AddSeconds(10)
+            $save = Wait-UniqueUiaButton -Root $root -Name ("Save report"+[char]0x2026) -Deadline (Get-Date).AddSeconds(10) -AllowOffscreen
+            if (@(Get-TopLevelWindowsByNamePattern -Pattern "Export Diagnostic Report" -OwnerRoot $root).Count -ne $beforeDialog.Count) {
+                throw "All tools opened a file picker before the explicit save action."
+            }
+            Invoke-UiaButtonElement -Element $save.element
             $dialog = Wait-NewTopLevelWindow -NamePattern "Export Diagnostic Report" `
                 -ExcludedHandles @($beforeDialog | ForEach-Object { [int]$_.hwnd }) `
                 -RequiredProcessId $session.process.Id -OwnerRoot $root `
@@ -646,7 +655,7 @@ try {
             # Invoke pattern. Close the exact observed picker and verify it goes away.
             Close-ExactTopLevelWindow -Window $dialog -OwnerRoot $root -Deadline (Get-Date).AddSeconds(5)
             $dialog = $null
-            $null = Wait-UniqueUiaButton -Root $root -Name "Export Report" -Deadline (Get-Date).AddSeconds(10)
+            $null = Wait-UniqueUiaButton -Root $root -Name "All tools" -Deadline (Get-Date).AddSeconds(10)
 
             $unavailable = Find-UiaElementsByNamePrefix -Root $root `
                 -Prefix "The selected export format is not available"
@@ -709,6 +718,10 @@ try {
             }
         Assert-NoWebViewModules -Process $session.process
         $root = Get-ReactorUiaRoot -Process $session.process
+        $null = Invoke-UiaButtonByName -Root $root -Name "PC health" -Deadline (Get-Date).AddSeconds(10)
+        $null = Invoke-UiaButtonByName -Root $root -Name "Explore PC details" -Deadline (Get-Date).AddSeconds(10)
+        $tools = Wait-UniqueUiaButton -Root $root -Name "Maintenance" -Deadline (Get-Date).AddSeconds(10) -AllowOffscreen
+        Invoke-UiaButtonElement -Element $tools.element
         $deviceAction = Wait-UniqueUiaButton -Root $root `
             -Deadline (Get-Date).AddSeconds($StepWaitSeconds) `
             -Name "Run Open Device Manager" -AllowOffscreen

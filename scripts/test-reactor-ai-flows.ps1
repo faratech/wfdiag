@@ -239,7 +239,7 @@ function Send-ComposerText {
     $root = Get-ReactorUiaRoot -Process $process
 
     # Navigating to AI starts discovery. A page override alone does not.
-    $null = Invoke-UiaButtonByName -Root $root -Name "AI Analysis" -Deadline (Get-Date).AddSeconds(15)
+    $null = Invoke-UiaButtonByName -Root $root -Name "Ask AI" -Deadline (Get-Date).AddSeconds(15)
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(30) `
         -Prefix "AI provider: Custom endpoint" -RequiredSubstring "mock-model"
     $evidence.providerReady = $true
@@ -295,16 +295,16 @@ function Send-ComposerText {
 
     # --- 4. Report generation + forced regeneration ----------------------------
     $diagnosticsPage = Wait-UniqueUiaButton -Root $root `
-        -Deadline (Get-Date).AddSeconds(10) -Name "Diagnostics"
+        -Deadline (Get-Date).AddSeconds(10) -Name "PC health"
     Invoke-UiaButtonElement -Element $diagnosticsPage.element
     $scan = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "Quick Scan"
+        -Name "Run quick scan"
     Invoke-UiaButtonElement -Element $scan.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(180) `
         -Prefix "Quick Scan complete"
 
     $aiPage = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
-        -Name "AI Analysis"
+        -Name "Ask AI"
     Invoke-UiaButtonElement -Element $aiPage.element
     $reportTab = Wait-UniqueUiaButton -Root $root -Deadline (Get-Date).AddSeconds(10) `
         -Name "Scan Report"
@@ -369,7 +369,9 @@ function Send-ComposerText {
     }
 
     # A cancelled case review must leave the mock request count unchanged.
-    $null = Invoke-UiaButtonByName -Root $root -Name "Diagnostics" -Deadline (Get-Date).AddSeconds(15)
+    $null = Invoke-UiaButtonByName -Root $root -Name "PC health" -Deadline (Get-Date).AddSeconds(15)
+    Expand-ReactorSection $root "Scan details"
+    $null = Invoke-UiaButtonByName -Root $root -Name "Assessment details" -Deadline (Get-Date).AddSeconds(15)
     $explain = Wait-UniqueUiaButton -Root $root -Name "Explain simply" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $explain.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Built-in explanation"
@@ -382,6 +384,7 @@ function Send-ComposerText {
     $null = Invoke-UiaButtonByName -Root $root -Name "Cancel AI request" -Deadline (Get-Date).AddSeconds(10)
     $back = Wait-UniqueUiaButton -Root $root -Name "Back to PC health" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $back.element
+    Expand-ReactorSection $root "Checks and session tools"
     $investigate = Wait-UniqueUiaButton -Root $root -Name "Investigate" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $investigate.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Investigate this Windows problem"

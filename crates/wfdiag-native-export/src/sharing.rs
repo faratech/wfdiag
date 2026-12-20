@@ -460,6 +460,8 @@ pub struct PreviewPosition {
 }
 
 pub struct PreviewPage<'a> {
+    /// UTF-8 size of the exact reviewed document, independent of page breaks.
+    pub bytes: usize,
     pub label: &'static str,
     pub text: &'a str,
     pub pages: usize,
@@ -491,6 +493,7 @@ impl PreviewPosition {
         let text = &body[body.floor_char_boundary(start)
             ..body.floor_char_boundary((start + 4096).min(body.len()))];
         PreviewPage {
+            bytes: body.len(),
             label,
             text,
             pages,
@@ -736,6 +739,7 @@ mod tests {
         }
         let input = "€😄".repeat(5109);
         let report = ExportPayload::Report(input.clone());
+        assert_eq!(pos.show(&report).bytes, input.len());
         let joined = (0..pos.show(&report).pages)
             .map(|page| PreviewPosition { document: 0, page }.show(&report).text)
             .collect::<String>();

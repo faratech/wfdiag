@@ -180,6 +180,10 @@ pub struct AppPorts {
     pub ollama_setup: Arc<dyn wfdiag_native_ai_chat::ollama_setup::Backend>,
     /// Starts live system monitoring.
     pub monitor: Arc<dyn MonitorPort>,
+    /// Visible process workspace and private, local detail requests.
+    pub processes: Arc<dyn wfdiag_process_core::Source>,
+    /// A native target can act only with the broker's one-use permit.
+    pub process_control: Arc<dyn wfdiag_native_remediation::broker::process::Backend>,
     /// Relaunches elevated.
     pub elevation: Arc<dyn ElevationPort>,
     /// Clock and temporary-directory inputs.

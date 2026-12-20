@@ -55,7 +55,7 @@ impl WfdiagShell {
             return true;
         }
         self.shell.status = if self.issues.error.is_some() {
-            "Refresh Issues before sharing this scan".to_string()
+            "Refresh Findings before sharing this scan".to_string()
         } else {
             "Wait for the scan and issue checks to finish".to_string()
         };

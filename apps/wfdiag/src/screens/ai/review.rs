@@ -53,6 +53,20 @@ impl AiScreen {
                 .foreground(p.secondary)
                 .into(),
         ];
+        if let Some(origin) = &review.origin {
+            rows.insert(
+                2,
+                TextBlock::new()
+                    .text(origin)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true)
+                    .foreground(p.secondary)
+                    .into(),
+            );
+        }
+        if let Some(source) = review.source {
+            rows.push(crate::widgets::cards::caption(p, source.label()).into());
+        }
         if let Some(prompt) = &review.prompt {
             rows.push(
                 Border::new()
@@ -68,9 +82,24 @@ impl AiScreen {
                     .into(),
             );
         }
-        let cancel = vc.message(Message::Ai(AiMsg::ReviewRequest(false)));
+        let ticket = review.ticket;
+        let sharing = if ready {
+            let label = "Don’t ask again for this provider and destination";
+            StackPanel::new().spacing(3.).children((
+                CheckBox::new()
+                    .content(TextBlock::new().text(label).text_wrapping(TextWrapping::Wrap))
+                    .automation_name(label)
+                    .is_checked(self.remember_sharing)
+                    .on_click(vc.message(Message::Ai(AiMsg::RememberSharing(ticket, !self.remember_sharing)))),
+                crate::widgets::cards::caption(p,
+                    "Applies to future chats, plans, reports and analysis. Turn off in Settings → Assistant. Actions keep their own reviews."),
+            )).into()
+        } else {
+            empty_view()
+        };
+        let cancel = vc.message(Message::Ai(AiMsg::ReviewRequest(ticket, false)));
         let confirm = if ready {
-            AiMsg::ReviewRequest(true)
+            AiMsg::ReviewRequest(ticket, true)
         } else {
             AiMsg::OpenAssistantSetup
         };
@@ -89,20 +118,27 @@ impl AiScreen {
                     } else {
                         "Open AI setup"
                     })
-                    .content(if ready { "Send once" } else { "Set up AI" })
+                    .content(if !ready {
+                        "Set up AI"
+                    } else if self.remember_sharing {
+                        "Send and remember"
+                    } else {
+                        "Send once"
+                    })
                     .on_click(vc.message(Message::Ai(confirm))),
             ));
         dialog_host(
             ContentDialog::new()
                 .title(review.purpose)
                 .is_open(true)
-                .on_closed(vc.callback(|_| Message::Ai(AiMsg::ReviewRequest(false))))
+                .on_closed(vc.callback(move |_| Message::Ai(AiMsg::ReviewRequest(ticket, false))))
                 .content(
                     StackPanel::new().width(438.0).spacing(16.0).children((
                         ScrollViewer::new()
-                            .max_height((env.window_size.height - 220.0).clamp(152.0, 540.0))
+                            .max_height((env.window_size.height - 322.0).clamp(114.0, 435.0))
                             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                             .content(StackPanel::new().spacing(10.0).children(rows)),
+                        sharing,
                         buttons,
                     )),
                 ),

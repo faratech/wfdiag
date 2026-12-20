@@ -13,7 +13,7 @@ use crate::screens::ai::view::report_provider_attribution;
 use crate::screens::diagnostics::state::DiagnosticsMsg;
 use crate::screens::issues::state::{IssuesMsg, IssuesScreen};
 use crate::widgets::badges::{status_dot, status_pill, tag};
-use crate::widgets::buttons::{Tone, Toned, accent_icon_label};
+use crate::widgets::buttons::{Tone, Toned};
 use crate::widgets::chrome::{
     estimated_label_width, fa_icon_label, flow_rows, page_header, page_header_with, section_label,
 };
@@ -28,7 +28,7 @@ use wfdiag_native_ai_analysis::ValidatedFixPlan;
 use wfdiag_native_issues::auto_fix::safe_fix_plan;
 use wfdiag_native_issues::correlation::{cause_hint, likely_cause};
 use wfdiag_native_issues::next_steps::{
-    DO_THIS_FIRST_LIMIT, InAppAction, NextStep, do_this_first, in_app_action,
+    DO_THIS_FIRST_LIMIT, InAppAction, in_app_action, ranked_issues,
 };
 use wfdiag_native_issues::overview::{CheckGap, ScanOverview};
 use wfdiag_native_issues::projection::{IssueCounts, project_issues, unknown_check_hint};
@@ -41,6 +41,57 @@ use wfdiag_native_remediation::runtime::{
 use windows_reactor::*;
 
 impl IssuesScreen {
+    pub(crate) fn maintenance_view(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        selected: Option<&str>,
+    ) -> View {
+        let p = env.palette;
+        let mut items=vec![
+            crate::widgets::cards::title(p,"Maintenance tools").into(),
+            crate::widgets::cards::caption(p,"Optional Windows tools and repairs. Choose one to review its scope and permissions.").into(),
+        ];
+        if self.active_run.is_some() || !self.run_history.is_empty() {
+            items.push(action_run_panel(
+                p,
+                self.active_run.as_ref(),
+                &self.run_history,
+                &self.expanded_runs,
+                &self.verifications,
+                vc.message(Message::Issues(IssuesMsg::CancelActionRun)),
+                vc.callback(|(id, expanded)| {
+                    Message::Issues(IssuesMsg::RunExpandedChanged {
+                        run_id: id,
+                        expanded,
+                    })
+                }),
+            ));
+        }
+        let selected = selected.and_then(|id| self.maintenance.iter().find(|r| r.id == id));
+        let rows = selected.map_or(self.maintenance.as_slice(), std::slice::from_ref);
+        items.push(maintenance_card(
+            p,
+            rows,
+            vc.callback(|r| Message::Issues(IssuesMsg::RunRemediation(r))),
+        ));
+        if selected.is_some() {
+            items.push(
+                Button::new()
+                    .tone(p, Tone::Ghost)
+                    .content("All maintenance tools")
+                    .automation_name("All maintenance tools")
+                    .on_click(vc.message(Message::Diagnostics(
+                        crate::screens::diagnostics::state::DiagnosticsMsg::Section(
+                            crate::screens::diagnostics::state::GuideTab::Maintenance,
+                        ),
+                    )))
+                    .into(),
+            );
+        }
+        StackPanel::new().spacing(12.).children(items).into()
+    }
+
     /// Paint the page from the screen's own state plus the chrome's env.
     ///
     /// `competing_action_busy` folds in the review dialogs, which are the
@@ -51,8 +102,25 @@ impl IssuesScreen {
         competing_action_busy: bool,
         vc: &mut ViewContext<WfdiagShell>,
     ) -> View {
+        let result = env
+            .guidance
+            .current
+            .as_ref()
+            .filter(|case| {
+                Some(case.session_id.as_str()) == env.scan.session_id
+                    && env.scan.overview.is_some()
+                    && self.active_run.is_none()
+            })
+            .and_then(|case| latest_result(env, vc, case));
         issues_page(
             env.palette,
+            result,
+            env.guidance.current.as_deref().filter(|c| {
+                Some(c.session_id.as_str()) == env.scan.session_id
+                    && !env.scan.busy
+                    && env.scan.overview.is_some()
+            }),
+            vc.callback(|id| Message::Diagnostics(DiagnosticsMsg::Inspect(id))),
             env.theme,
             &self.issues,
             &self.maintenance,
@@ -94,9 +162,108 @@ impl IssuesScreen {
     }
 }
 
+fn latest_result(
+    env: &ShellEnv<'_>,
+    vc: &mut ViewContext<WfdiagShell>,
+    case: &wfdiag_native_issues::guidance::Case,
+) -> Option<View> {
+    use crate::screens::diagnostics::state::GuideTab;
+    use crate::widgets::cards;
+    use wfdiag_native_issues::guidance::{Outcome, SymptomAnswer};
+
+    let p = env.palette;
+    let index = case.attempts.len().checked_sub(1)?;
+    let result = crate::widgets::receipt::result(
+        p,
+        case,
+        index,
+        env.narrow || env.settings.display.compact,
+    )?;
+    let mut body = vec![result];
+    let button = |caption: &str, action| {
+        Button::new()
+            .tone(p, Tone::Secondary)
+            .automation_name(caption)
+            .content(caption.to_owned())
+            .on_click(vc.message(Message::Diagnostics(action)))
+            .into()
+    };
+    let width = env.window_size.width - if env.pane_expanded { 300. } else { 136. };
+    if !env.scan.busy
+        && let Some(checkpoint) = case.action_checkpoint(index)
+    {
+        body.push(cards::caption(p, checkpoint.label()).into());
+        let answers = SymptomAnswer::ALL
+            .into_iter()
+            .map(|answer| {
+                (
+                    button(
+                        answer.label(),
+                        DiagnosticsMsg::RateRecheck(checkpoint.clone(), answer),
+                    ),
+                    if answer == SymptomAnswer::NotTried {
+                        168.
+                    } else {
+                        110.
+                    },
+                )
+            })
+            .collect();
+        body.push(cards::caption(p, "Did that help? Your answer records how the PC feels. The measured result stays separate.").into());
+        body.push(flow_rows(answers, width, 6., HorizontalAlignment::Left));
+    }
+    let mut links = vec![];
+    if !env.scan.busy
+        && case.checklist.is_empty()
+        && matches!(
+            case.measured_outcome(index),
+            Some(
+                Outcome::Unverified
+                    | Outcome::StillDetected
+                    | Outcome::ToolOpened
+                    | Outcome::AwaitingRecheck
+            )
+        )
+    {
+        links.push((
+            button("Recheck without repair", DiagnosticsMsg::Recheck),
+            210.,
+        ));
+    }
+    if let Some(receipt) = case.receipt(index)
+        && let Some(evidence) = &receipt.evidence
+        && case
+            .insights
+            .measurements
+            .facts
+            .contains_key(&evidence.source)
+        && !env.scan.busy
+    {
+        links.push((
+            button(
+                "Inspect verification evidence",
+                DiagnosticsMsg::Inspect(evidence.source.clone()),
+            ),
+            236.,
+        ));
+    }
+    links.push((
+        button(
+            "Open session timeline",
+            DiagnosticsMsg::Section(GuideTab::Timeline),
+        ),
+        198.,
+    ));
+    body.push(flow_rows(links, width, 6., HorizontalAlignment::Left));
+    Some(StackPanel::new().spacing(8.).children(body).into())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn issues_page(
     palette: Palette,
+    latest_result: Option<View>,
+    evidence: Option<&wfdiag_native_issues::guidance::Case>,
+    view_evidence: Callback<String>,
     theme: WindowTheme,
     issues: &[Issue],
     maintenance: &[RemediationSummary],
@@ -136,12 +303,10 @@ pub(crate) fn issues_page(
         return issues_empty_page(
             palette,
             theme,
-            maintenance,
             has_committed_evidence,
             detection_pending,
             detection_error,
             quick_scan,
-            run_remediation,
             active_action_run,
             action_run_history,
             action_expanded_runs,
@@ -168,8 +333,7 @@ pub(crate) fn issues_page(
             .text(issues_meta_text(&projection.counts, projection_current))
             .font_size(CAPTION)
             .foreground(palette.muted)
-            .text_wrapping(TextWrapping::NoWrap)
-            .text_trimming(TextTrimming::CharacterEllipsis)
+            .text_wrapping(TextWrapping::Wrap)
             .vertical_alignment(VerticalAlignment::Center),
         issues_header_actions(
             palette,
@@ -220,6 +384,9 @@ pub(crate) fn issues_page(
         ));
     }
 
+    if let Some(result) = latest_result {
+        children.push(KeyedView::new("verified-outcome", result));
+    }
     if !is_admin {
         children.push(KeyedView::new(
             "admin-notice",
@@ -269,26 +436,11 @@ pub(crate) fn issues_page(
         }
     }
 
-    // "Do this first" only earns its place when it narrows a longer list:
-    // with DO_THIS_FIRST_LIMIT issues or fewer it repeated every row below.
-    if !action_busy && projection.detected.len() > DO_THIS_FIRST_LIMIT {
-        children.push(KeyedView::new(
-            "do-this-first",
-            next_steps_card(
-                palette,
-                &do_this_first(&projection, DO_THIS_FIRST_LIMIT),
-                is_admin,
-                run_remediation.clone(),
-                show_processes.clone(),
-            ),
-        ));
-    }
-
     if has_detected {
-        // Most severe first. A stable sort keeps the engine's root-cause-
-        // before-symptom order within one severity.
-        let mut detected = projection.detected.clone();
-        detected.sort_by_key(|issue| severity_rank(issue.severity));
+        // Keep the highest priority action in its actual row. A second
+        // action card used to duplicate the first three repair controls.
+        let detected = ranked_issues(&projection);
+        let highlight = !action_busy && detected.len() > DO_THIS_FIRST_LIMIT;
         let last = detected.len().saturating_sub(1);
         let rows = detected
             .iter()
@@ -363,6 +515,11 @@ pub(crate) fn issues_page(
                         issue.severity,
                         &issue.title,
                         &issue.description,
+                        highlight && index == 0,
+                        !is_admin && issue.remediation.as_ref().is_some_and(|r| r.admin_required),
+                        evidence.filter(|_| projection_current).and_then(|case| {
+                            evidence_link(palette, case, &issue.id, &view_evidence)
+                        }),
                         (!recommendation_text.is_empty()).then_some(recommendation_text.as_str()),
                         &tags,
                         action,
@@ -450,27 +607,14 @@ pub(crate) fn issues_page(
             ),
         ));
     }
-    children.push(KeyedView::new(
-        "maintenance",
-        maintenance_card(palette, maintenance, run_remediation),
-    ));
-
-    // #193: pages never nest ScrollViewers. This content overflows the
-    // viewport (issue rows plus eight maintenance rows), and it used to wrap
-    // itself in a viewer nested inside the shell's page host. The inner viewer
-    // was measured with unbounded height by the outer one, so it never
-    // scrolled, while the outer one had its scrollbar hidden — which is why
-    // only the first three maintenance rows were reachable for a standard
-    // user. The host now owns the single, visible viewer; the page returns
-    // plain content.
-    let _ = theme;
+    // The shell's bounded page host handles the entire findings list.
     StackPanel::new()
         .spacing(16.0)
         .keyed_children(children)
         .into()
 }
 
-/// "3 need attention · 2 warnings · 1 info · from the latest scan".
+/// "2 need attention · 2 warnings · 1 info · from the latest scan".
 fn issues_meta_text(counts: &IssueCounts, projection_current: bool) -> String {
     let info = counts
         .detected
@@ -482,12 +626,14 @@ fn issues_meta_text(counts: &IssueCounts, projection_current: bool) -> String {
         } else {
             "No issues detected in completed checks".to_string()
         });
-    } else {
+    } else if let Some(attention) = counts.attention() {
         parts.push(format!(
             "{} need{} attention",
-            counts.detected,
-            if counts.detected == 1 { "s" } else { "" }
+            attention,
+            if attention == 1 { "s" } else { "" }
         ));
+    } else {
+        parts.push("No warnings in completed checks".to_string());
     }
     if counts.critical > 0 {
         parts.push(format!("{} critical", counts.critical));
@@ -516,15 +662,6 @@ fn issues_meta_text(counts: &IssueCounts, projection_current: bool) -> String {
     parts.join(" · ")
 }
 
-const fn severity_rank(severity: IssueSeverity) -> u8 {
-    match severity {
-        IssueSeverity::Critical => 0,
-        IssueSeverity::Warning => 1,
-        IssueSeverity::Info => 2,
-        IssueSeverity::Ok => 3,
-    }
-}
-
 const fn tier_tag(tier: RemediationTier) -> &'static str {
     match tier {
         RemediationTier::OpenTool => "Opens a tool",
@@ -550,49 +687,45 @@ fn issues_header_actions(
     run_safe_fixes: Callback<()>,
 ) -> View {
     let mut actions: Vec<View> = Vec::with_capacity(3);
-    if has_detected {
-        actions.push(if prioritization_busy {
+    if prioritization_busy || fix_plan_busy {
+        if prioritization_busy {
+            actions.push(
+                Button::new()
+                    .tone(palette, Tone::Secondary)
+                    .on_click(cancel_prioritization)
+                    .automation_name("Cancel issue prioritization")
+                    .content("Cancel prioritization")
+                    .into(),
+            );
+        }
+        if fix_plan_busy {
+            actions.push(
+                Button::new()
+                    .tone(palette, Tone::Secondary)
+                    .on_click(cancel_fix_plan)
+                    .automation_name("Cancel fix plan")
+                    .content("Cancel fix plan")
+                    .into(),
+            );
+        }
+    } else if has_detected && issue_ai_action_enabled(ai_enabled, false) {
+        actions.push(
             Button::new()
                 .tone(palette, Tone::Secondary)
-                .on_click(cancel_prioritization)
-                .automation_name("Cancel issue prioritization")
-                .content(fa_icon_label(FaIcon::Xmark, "Cancel prioritization"))
-                .into()
-        } else {
-            Button::new()
-                .tone(palette, Tone::SecondaryAccentIcon)
-                .is_enabled(issue_ai_action_enabled(ai_enabled, fix_plan_busy))
-                .on_click(prioritize)
-                .automation_name("Prioritize")
-                .content(accent_icon_label(
-                    palette,
-                    FaIcon::RankingStar,
-                    "Prioritize",
-                    issue_ai_action_enabled(ai_enabled, fix_plan_busy),
-                ))
-                .into()
-        });
-        actions.push(if fix_plan_busy {
-            Button::new()
-                .tone(palette, Tone::Secondary)
-                .on_click(cancel_fix_plan)
-                .automation_name("Cancel fix plan")
-                .content(fa_icon_label(FaIcon::Xmark, "Cancel"))
-                .into()
-        } else {
-            Button::new()
-                .tone(palette, Tone::SecondaryAccentIcon)
-                .is_enabled(issue_ai_action_enabled(ai_enabled, prioritization_busy))
-                .on_click(propose_fix_plan)
-                .automation_name("Propose fix plan")
-                .content(accent_icon_label(
-                    palette,
-                    FaIcon::ListCheck,
-                    "Propose fix plan",
-                    issue_ai_action_enabled(ai_enabled, prioritization_busy),
-                ))
-                .into()
-        });
+                .automation_name("Ask AI about findings")
+                .content(fa_icon_label(FaIcon::RankingStar, "Ask AI  ▾"))
+                .menu(Menu::new(
+                    [
+                        MenuItem::item("rank", "Prioritize findings"),
+                        MenuItem::item("plan", "Propose fix plan"),
+                    ],
+                    move |key: Key| match key.as_str() {
+                        Some("rank") => prioritize.call(()),
+                        Some("plan") => propose_fix_plan.call(()),
+                        _ => {}
+                    },
+                )),
+        );
     }
     if safe_fix_count > 0 {
         actions.push(
@@ -694,6 +827,12 @@ pub(crate) fn remediation_step_label(status: remediation::RemediationStepStatus)
 
 pub(crate) fn action_item_run_view(palette: Palette, action: &ActionItemRun) -> View {
     let mut details = Vec::new();
+    if let Some(plan) = wfdiag_native_issues::guidance::outcomes::plan(&action.remediation_id) {
+        details.push(KeyedView::new(
+            "verification-plan",
+            crate::widgets::cards::caption(palette, format!("{} · {}", plan.section, plan.next)),
+        ));
+    }
     if let Some(result) = action.result.as_ref() {
         details.push(KeyedView::new(
             "message",
@@ -985,12 +1124,10 @@ fn panel_heading(palette: Palette, title: &str, caption: &str) -> View {
 pub(crate) fn issues_empty_page(
     palette: Palette,
     theme: WindowTheme,
-    maintenance: &[RemediationSummary],
     has_committed_evidence: bool,
     detection_pending: bool,
     detection_error: Option<&str>,
     quick_scan: Callback<()>,
-    run_remediation: Callback<ActionRequest>,
     active_action_run: Option<&ActionRunSummary>,
     action_run_history: &[ActionRunSummary],
     action_expanded_runs: &HashSet<String>,
@@ -1080,16 +1217,12 @@ pub(crate) fn issues_empty_page(
         crate::widgets::chrome::empty_view()
     };
 
-    // A clean scan still shows all eight always-available maintenance rows,
-    // and the hero plus that catalog is taller than the workspace. #193: the
-    // shell's page host scrolls it — pages never nest ScrollViewers.
     StackPanel::new()
         .spacing(0.0)
         .children((
             page_header(palette, Page::Issues, crate::widgets::chrome::empty_view()),
-            hero,
             action_panel,
-            maintenance_card(palette, maintenance, run_remediation),
+            hero,
         ))
         .into()
 }
@@ -1569,12 +1702,63 @@ fn external_label(label: &str) -> View {
 
 /// One detected issue: severity first, then what is wrong, what to do, and
 /// the two actions. Rows share one bordered container separated by hairlines.
+/// Source links depend on the current assessment. Clicking them never
+/// performs a diagnostic or takes a proposed action.
+fn evidence_link(
+    p: Palette,
+    case: &wfdiag_native_issues::guidance::Case,
+    issue: &str,
+    open: &Callback<String>,
+) -> Option<View> {
+    use crate::widgets::cards;
+    let (source, fact) = case
+        .evidence_sources(issue)
+        .iter()
+        .find_map(|id| Some((*id, case.insights.measurements.facts.get(*id)?)))?;
+    let spec = wfdiag_native_issues::guidance::inspect::spec(source)?;
+    let heading = format!(
+        "Inspect {} · {} UTC",
+        spec.title,
+        fact.at.format("%Y-%m-%d %H:%M:%S")
+    );
+    let mut parts = vec![cards::caption(p, &heading).foreground(p.accent).into()];
+    if fact.historical {
+        parts.push(cards::caption(p, "Historical evidence").into());
+    } else if let Some(row) = fact
+        .rows
+        .iter()
+        .find(|v| v.state == wfdiag_native_issues::guidance::facts::State::Attention)
+    {
+        parts.push(cards::caption(p, format!("{} · {}", row.label, row.value)).into());
+        if let Some(n) = row.percent() {
+            parts.push(cards::bar(p, n, p.warn));
+        }
+    }
+    let callback = open.clone();
+    let id = source.to_owned();
+    Some(
+        Button::new()
+            .tone(p, Tone::Secondary)
+            .automation_name(&heading)
+            .automation_help_text("Inspect the source without collecting new data.")
+            .on_click(move || callback.call(id.clone()))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .padding(Thickness::xy(10., 5.))
+            .content(StackPanel::new().spacing(4.).children(parts))
+            .into(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn issue_row(
     palette: Palette,
     severity: IssueSeverity,
     title: &str,
     description: &str,
+    first: bool,
+    admin_needed: bool,
+    source: Option<View>,
     recommendation: Option<&str>,
     tags: &[String],
     action: Option<IssueAction>,
@@ -1598,6 +1782,20 @@ fn issue_row(
             .horizontal_alignment(HorizontalAlignment::Left)
             .into(),
     ];
+    if admin_needed {
+        middle.push(
+            crate::widgets::cards::caption(
+                palette,
+                "Administrator access is needed to run this action.",
+            )
+            .foreground(palette.warn)
+            .into(),
+        );
+    }
+    let mut details = Vec::new();
+    if let Some(link) = source {
+        details.push(link);
+    }
     if let Some(text) = recommendation {
         middle.push(
             Grid::new()
@@ -1620,7 +1818,7 @@ fn issue_row(
         );
     }
     if !tags.is_empty() {
-        middle.push(
+        details.push(
             Border::new()
                 .margin(Thickness::new(0.0, 2.0, 0.0, 0.0))
                 .content(flow_rows(
@@ -1640,16 +1838,28 @@ fn issue_row(
         );
     }
 
-    let mut actions: Vec<View> = Vec::with_capacity(2);
-    actions.push(
-        Button::new()
-            .tone(palette, Tone::Ghost)
-            .is_enabled(ai_enabled)
-            .on_click(ask_ai)
-            .automation_name("Ask AI")
-            .content(fa_icon_label(FaIcon::CommentDots, "Ask AI"))
-            .into(),
-    );
+    if ai_enabled {
+        details.push(
+            Button::new()
+                .tone(palette, Tone::Ghost)
+                .on_click(ask_ai)
+                .automation_name(format!("Ask AI about {title}"))
+                .content(fa_icon_label(FaIcon::CommentDots, "Ask AI"))
+                .into(),
+        );
+    }
+    if !details.is_empty() {
+        middle.push(
+            Expander::new()
+                .header("Details")
+                .automation_name(format!("Details for {title}"))
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .content(StackPanel::new().spacing(6.).children(details))
+                .into(),
+        );
+    }
+    let mut actions: Vec<View> = Vec::new();
     if let Some(IssueAction {
         label,
         icon,
@@ -1672,34 +1882,18 @@ fn issue_row(
         );
     }
 
+    let mut content = Vec::new();
+    if first {
+        content.push(section_label(palette, "Start here").into());
+    }
+    content.push(severity_pill(palette, severity));
+    content.extend(middle);
+    content.extend(actions);
     Border::new()
-        .padding(Thickness::new(20.0, 16.0, 16.0, 16.0))
+        .padding(Thickness::uniform(16.))
         .border_brush(palette.border)
-        .border_thickness(Thickness::new(0.0, 0.0, 0.0, if last { 0.0 } else { 1.0 }))
-        .content(
-            Grid::new()
-                .columns([
-                    GridLength::Pixel(SEVERITY_COLUMN),
-                    GridLength::Star(1.0),
-                    GridLength::Auto,
-                ])
-                .column_spacing(16.0)
-                .children((
-                    Border::new()
-                        .vertical_alignment(VerticalAlignment::Top)
-                        .content(severity_pill(palette, severity)),
-                    StackPanel::new()
-                        .grid_column(1)
-                        .spacing(6.0)
-                        .children(middle),
-                    StackPanel::new()
-                        .grid_column(2)
-                        .orientation(Orientation::Horizontal)
-                        .spacing(6.0)
-                        .vertical_alignment(VerticalAlignment::Top)
-                        .children(actions),
-                )),
-        )
+        .border_thickness(Thickness::new(0., 0., 0., if last { 0. } else { 1. }))
+        .content(StackPanel::new().spacing(7.).children(content))
         .into()
 }
 
@@ -1794,112 +1988,6 @@ pub(crate) fn issue_check_group(
                 .header(header)
                 .content(StackPanel::new().keyed_children(rows)),
         )
-        .into()
-}
-
-/// "Do this first": the most actionable detected issues, each with its
-/// vetted remediation running through the normal broker path. Shown only
-/// when there are more detected issues than it lists.
-pub(crate) fn next_steps_card(
-    palette: Palette,
-    steps: &[NextStep],
-    is_admin: bool,
-    run_remediation: Callback<ActionRequest>,
-    show_processes: Callback<InAppAction>,
-) -> View {
-    if steps.is_empty() {
-        return crate::widgets::chrome::empty_view();
-    }
-    let rows: Vec<KeyedView> = steps
-        .iter()
-        .map(|step| {
-            // Same rule as the issue rows below: the action stays enabled
-            // for a standard user, because the review dialog it opens is
-            // what offers "Restart as Administrator". (A disabled button
-            // could not even show its tooltip.) The requirement is stated
-            // as visible text instead.
-            let needs_elevation = step.needs_admin && !is_admin;
-            let action: View = match (step.remediation.as_ref(), step.in_app) {
-                (Some(remediation), _) => {
-                    let run = run_remediation.clone();
-                    let request = ActionRequest {
-                        issue_id: Some(step.issue_id.clone()),
-                        remediation_id: remediation.id.clone(),
-                    };
-                    Button::new()
-                        .grid_column(2)
-                        .tone(palette, Tone::Secondary)
-                        .on_click(move || {
-                            run.call(request.clone());
-                        })
-                        .automation_name(format!("{} for {}", remediation.label, step.title))
-                        .content(remediation_button_label(remediation, &remediation.label))
-                        .into()
-                }
-                (None, Some(in_app)) => {
-                    let show = show_processes.clone();
-                    Button::new()
-                        .grid_column(2)
-                        .tone(palette, Tone::Secondary)
-                        .on_click(move || {
-                            show.call(in_app);
-                        })
-                        .automation_name(format!("{} for {}", in_app.label(), step.title))
-                        .content(fa_icon_label(FaIcon::Processes, in_app.label()))
-                        .into()
-                }
-                (None, None) => crate::widgets::chrome::empty_view(),
-            };
-            KeyedView::new(
-                step.issue_id.clone(),
-                Grid::new()
-                    .columns([
-                        GridLength::Pixel(SEVERITY_COLUMN),
-                        GridLength::Star(1.0),
-                        GridLength::Auto,
-                    ])
-                    .column_spacing(16.0)
-                    .children((
-                        Border::new()
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .content(severity_pill(palette, step.severity)),
-                        StackPanel::new()
-                            .grid_column(1)
-                            .spacing(1.0)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .children((
-                                TextBlock::new()
-                                    .text(step.title.clone())
-                                    .font_size(BODY)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_trimming(TextTrimming::CharacterEllipsis),
-                                TextBlock::new()
-                                    .text(if needs_elevation {
-                                        format!("{} · needs administrator", step.why)
-                                    } else {
-                                        step.why.clone()
-                                    })
-                                    .font_size(CAPTION)
-                                    .foreground(palette.muted)
-                                    .text_trimming(TextTrimming::CharacterEllipsis),
-                            )),
-                        action,
-                    )),
-            )
-        })
-        .collect();
-
-    Border::new()
-        .background(palette.card)
-        .border_brush(palette.border)
-        .border_thickness(1.0)
-        .corner_radius(CARD_RADIUS)
-        .padding(Thickness::new(16.0, 14.0, 16.0, 14.0))
-        .automation_name("Do this first")
-        .content(StackPanel::new().spacing(10.0).children((
-            section_label(palette, "Do this first"),
-            StackPanel::new().spacing(8.0).keyed_children(rows),
-        )))
         .into()
 }
 

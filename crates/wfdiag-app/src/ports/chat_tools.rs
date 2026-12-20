@@ -67,6 +67,13 @@ pub struct ChatToolSnapshot {
     /// True for a reviewed, summary-only conversation. Suppresses the
     /// catalog, tool execution and additional scan context in the worker.
     pub mode: EvidenceMode,
+    /// Local, identifier-free text for the approved initial PC health
+    /// answer only. It is never sent with that request. If displayed,
+    /// it becomes part of the conversation for follow-ups.
+    pub reviewed_assessment: Option<String>,
+    /// A planning request has only numbered local options. It never
+    /// shares the regular chat history, evidence or tool executors.
+    pub(crate) planning: Option<Arc<crate::domain::workflow::menu::Menu>>,
     /// Host identity, rendered for the model.
     pub system_overview: Option<String>,
     /// A committed scan with a matching issue projection, when available.
@@ -171,6 +178,34 @@ impl ChatTurnTools for AppChatTools {
 
     fn summary_only(&self, evidence: &Self::Evidence) -> bool {
         evidence.mode == EvidenceMode::SummaryOnly
+    }
+
+    fn reviewed_assessment<'a>(&self, evidence: &'a Self::Evidence) -> Option<&'a str> {
+        evidence.reviewed_assessment.as_deref()
+    }
+
+    fn full_scan_receipt(&self, evidence: &Self::Evidence) -> String {
+        let Some(scan) = evidence.scan.as_ref() else {
+            return "Full Scan results are no longer available.".into();
+        };
+        let total = scan.selected_tasks.len();
+        let collected = scan
+            .results
+            .iter()
+            .filter(|r| r.collected_for(&r.task_id))
+            .count();
+        let detected = evidence
+            .issues
+            .iter()
+            .filter(|i| i.status == IssueStatus::Detected)
+            .count();
+        format!(
+            "WFDiag completed the Full Scan. {collected} of {total} selected checks returned usable readings, with {detected} findings. The assistant repeated the scan request without interpreting the results. Review the new evidence in PC health → Scan details."
+        )
+    }
+
+    fn planning_instructions<'a>(&self, evidence: &'a Self::Evidence) -> Option<&'a str> {
+        evidence.planning.as_ref().map(|m| m.system.as_str())
     }
 
     fn catalog(&self, evidence: &Self::Evidence) -> BoundedToolCatalog {
@@ -386,23 +421,62 @@ impl AppChatToolBackend {
         // Samples arrive once a second. Allow for scheduling and the
         // independently updated slow counters, but never present a stalled
         // monitor or a long-delayed tool call as a live observation.
-        const MAX_SAMPLE_AGE_SECS: i64 = 5;
         let sample = self.snapshot.live_stats.as_ref().ok_or_else(|| {
             "Live monitoring is paused or unavailable. There is no current reading.".to_owned()
         })?;
-        let age = self
-            .ports
-            .clock
-            .now()
-            .secs
-            .checked_sub(sample.timestamp)
-            .filter(|age| (0..=MAX_SAMPLE_AGE_SECS).contains(age))
-            .ok_or_else(|| {
-                "The last monitor sample is stale. Current readings are unavailable.".to_owned()
-            })?;
-        let Ok(serde_json::Value::Object(values)) = serde_json::to_value(sample) else {
+        let now = self.ports.clock.now().secs;
+        let age = crate::domain::telemetry::live_age(sample.timestamp, now).ok_or_else(|| {
+            "The last monitor sample is stale. Current readings are unavailable.".to_owned()
+        })?;
+        let Ok(serde_json::Value::Object(mut values)) = serde_json::to_value(sample) else {
             return Err("The latest monitor reading is unavailable.".to_owned());
         };
+        // The compatibility wire format predates per-counter availability.
+        // A missing baseline must not turn into a reassuring zero here.
+        for (unavailable, keys) in [
+            (
+                sample.cpu_unavailable,
+                &["cpu_utilization", "per_cpu_utilization"][..],
+            ),
+            (
+                sample.network_unavailable,
+                &["network_upload_kb", "network_download_kb"][..],
+            ),
+            (
+                !sample.gpu_available,
+                &[
+                    "gpu_utilization",
+                    "gpu_memory_used_mb",
+                    "gpu_memory_total_mb",
+                ][..],
+            ),
+            (
+                !sample.npu_available,
+                &[
+                    "npu_utilization",
+                    "npu_memory_used_mb",
+                    "npu_memory_total_mb",
+                ][..],
+            ),
+            (sample.swap_total_gb <= 0., &["swap_utilization"][..]),
+            (
+                sample.disks.is_empty()
+                    || sample
+                        .disks
+                        .iter()
+                        .any(|d| !crate::domain::telemetry::current_capacity(d.observed_at, now)),
+                &["storage_used_percent", "disk_utilization", "disks"][..],
+            ),
+        ] {
+            if unavailable {
+                for &key in keys {
+                    values.remove(key);
+                }
+            }
+        }
+        if !sample.per_cpu_available {
+            values.remove("per_cpu_utilization");
+        }
         let mut document = serde_json::Map::new();
         document.insert("sample_age_seconds".into(), age.into());
         document.extend(values);

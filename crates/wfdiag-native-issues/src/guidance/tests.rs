@@ -23,7 +23,8 @@ fn evidence(values: &[(&str, Value)]) -> HashMap<String, TaskResult> {
 fn example() -> Case {
     let results = evidence(&[(
         "logical_disk",
-        json!([{"Name":"C:","FreeSpace":"5000","Size":"100000"}]),
+        json!([{"Name":"C:","FreeSpace":"5000","Size":"100000",
+            "SystemName":"TEST","VolumeSerialNumber":"DEADBEEF","FileSystem":"NTFS"}]),
     )]);
     let ctx = ctx(&results);
     Case::new(
@@ -33,6 +34,42 @@ fn example() -> Case {
         &crate::detect_all_with(&ctx, &|_| None),
         Insights::collect(&ctx),
     )
+}
+
+#[test]
+fn a_device_exception_precedes_an_empty_battery_query_without_saving_its_identifier() {
+    let results = evidence(&[
+        ("power_status", json!([])),
+        (
+            "device_errors",
+            json!([
+                {"Name":"Audio output","PNPClass":"MEDIA","DeviceID":"PRIVATE-ONE","ConfigManagerErrorCode":32,"Status":"Error"},
+                {"Name":"Audio output","PNPClass":"MEDIA","DeviceID":"PRIVATE-TWO","ConfigManagerErrorCode":32,"Status":"Error"}
+            ]),
+        ),
+    ]);
+    let data = ctx(&results);
+    let case = Case::new(
+        "device".into(),
+        data.now,
+        None,
+        &crate::detect_all_with(&data, &|_| None),
+        Insights::collect(&data),
+    );
+    let (summary, _) = case.area_reading(Area::Hardware).unwrap();
+    assert!(summary.value.contains("32"));
+    assert!(summary.device_detail.is_none());
+    let rows = &case.insights.measurements.facts["device_errors"].rows;
+    assert_ne!(rows[0].label, rows[1].label);
+    assert!(
+        rows[0]
+            .device_detail
+            .as_deref()
+            .unwrap()
+            .contains("PRIVATE-ONE")
+    );
+    assert!(!serde_json::to_string(&case).unwrap().contains("PRIVATE-"));
+    assert!(!case.investigation(false).contains("PRIVATE-"));
 }
 
 #[test]
@@ -183,6 +220,14 @@ fn a_postponed_store_package_is_shown_as_postponed_and_never_as_a_failure() {
         .map(|e| e.title.as_str())
         .collect();
     assert_eq!(updates, ["App update postponed"]);
+    let source = &insights.measurements.facts["windows_update_events"];
+    assert_eq!(source.rows[0].value, "0");
+    assert_eq!(source.rows[1].value, "1");
+    let step = &source.updates[0].steps[0];
+    assert_eq!(step.state(), facts::State::Neutral);
+    assert!(step.detail().contains("Postponed"));
+    assert_eq!(source.dataset.items[0].state, facts::State::Neutral);
+    assert!(source.dataset.items[0].value.contains("Postponed"));
     assert!(insights.codes.is_empty(), "not a code worth searching for");
     assert!(insights.details.iter().any(|d| {
         d.title == "Installation events" && d.detail.starts_with("0 successful · 0 failed")
@@ -486,6 +531,7 @@ fn trends_use_independent_measurements_and_never_combine_different_design_capaci
     first.insights.battery = Some(BatteryReading {
         percent: 92,
         design_mwh: Some(50000),
+        identity: Some([4; 32]),
     });
     first.recording = Some(RecordingNote {
         at: first.at,
@@ -510,6 +556,9 @@ fn trends_use_independent_measurements_and_never_combine_different_design_capaci
         rows[0].attention && rows[0].detail.contains("20.0 s") && rows[0].detail.contains("45.0 s")
     );
     assert!(rows[1].attention && rows[1].detail.contains("3 daily"));
+    third.insights.battery.as_mut().unwrap().identity = Some([7; 32]);
+    assert_eq!(trends(&[&first, &second, &third])[1].points, Vec::new());
+    third.insights.battery.as_mut().unwrap().identity = Some([4; 32]);
     assert!(!rows[2].attention && rows[2].detail.contains("two different"));
     third.recording.as_mut().unwrap().at = third.at;
     third.insights.battery.as_mut().unwrap().design_mwh = Some(30000);
@@ -1031,12 +1080,103 @@ fn overlapping_marks_keep_each_event_once_with_bounded_details() {
 
 fn disk_observation(free: &str) -> Insights {
     Insights {
+        measurements: example().insights.measurements,
         observations: vec![Observation {
             source: "logical_disk".into(),
             key: "Free space".into(),
             value: free.into(),
         }],
         ..Insights::default()
+    }
+}
+
+#[test]
+fn a_legacy_reference_can_be_selected_without_creating_an_unverified_delta() {
+    let mut prior = example();
+    prior.insights.measurements = readings::Measurements::default();
+    assert!(prior.has_reference_readings());
+    let mut new = example();
+    new.insights.observations[0].value = "23 GiB".into();
+    assert_eq!(new.shared_readings(&prior), 0);
+    assert_eq!(comparison(&prior, &new), []);
+    assert!(
+        !Case::new("blank".into(), prior.at, None, &[], Insights::default())
+            .has_reference_readings()
+    );
+}
+
+#[test]
+fn a_mount_letter_does_not_link_unrelated_session_or_recheck_readings() {
+    for (field, replacement) in [
+        ("VolumeSerialNumber", json!("DEADCAFE")),
+        ("VolumeSerialNumber", Value::Null),
+        ("FileSystem", json!("ReFS")),
+        ("SystemName", json!("OTHER")),
+        ("Size", json!(200_000)),
+        ("Name", json!("D:")),
+    ] {
+        let mut row = json!({"Name":"C:","FreeSpace":"50000","Size":"100000",
+            "SystemName":"TEST","VolumeSerialNumber":"DEADBEEF","FileSystem":"NTFS"});
+        row[field] = replacement;
+        let source = evidence(&[("logical_disk", json!([row]))]);
+        let data = ctx(&source);
+        let issues = crate::detect_all_with(&data, &|_| None);
+        let mut old = example();
+        let next = Case::new(
+            "next".into(),
+            data.now,
+            Some(Symptom::Space),
+            &issues,
+            Insights::collect(&data),
+        );
+        assert!(comparison(&old, &next).is_empty(), "{field}");
+        assert!(comparison(&next, &old).is_empty(), "{field}");
+        old.recheck(
+            data.now,
+            &issues,
+            next.insights,
+            Coverage {
+                collected: vec!["logical_disk".into()],
+                ..Coverage::default()
+            },
+        );
+        let check = old.rechecks.last().unwrap();
+        assert!(check.changes.is_empty(), "{field}");
+        assert_eq!(check.coverage.as_ref().unwrap().comparable, 0);
+    }
+}
+
+#[test]
+fn a_replacement_battery_cannot_inherit_a_capacity_change_or_a_clearance() {
+    let mut old = example();
+    old.insights.battery = Some(BatteryReading {
+        percent: 50,
+        design_mwh: Some(60_000),
+        identity: Some([1; 32]),
+    });
+    old.insights.observations.push(Observation {
+        source: "battery_report".into(),
+        key: "Full charge vs design".into(),
+        value: "50%".into(),
+    });
+    old.symptom = None;
+    old.rules
+        .iter_mut()
+        .find(|r| r.id == "battery_degraded")
+        .unwrap()
+        .status = IssueStatus::Detected;
+    let mut new = old.clone();
+    new.rules
+        .iter_mut()
+        .find(|r| r.id == "battery_degraded")
+        .unwrap()
+        .status = IssueStatus::Ok;
+    new.insights.battery.as_mut().unwrap().percent = 98;
+    new.insights.observations.last_mut().unwrap().value = "98%".into();
+    assert_eq!(comparison(&old, &new).len(), 2);
+    for identity in [Some([2; 32]), None] {
+        new.insights.battery.as_mut().unwrap().identity = identity;
+        assert_eq!(comparison(&old, &new), []);
     }
 }
 
@@ -1289,4 +1429,512 @@ fn a_new_gap_in_the_source_invalidates_current_advice_but_not_the_action_log() {
         assert!(case.investigation(false).contains(expected.label()));
         assert_eq!(case.attempts[0], step);
     }
+}
+
+#[test]
+fn dated_measurements_stay_attached_when_attempts_roll_over_or_a_session_is_forgotten() {
+    use super::receipts::Execution;
+    let mut case = example();
+    let base = case.clone();
+    for i in 0..40 {
+        case.record_execution(
+            Attempt {
+                at: case.at,
+                boot: None,
+                boot_started: None,
+                issue_id: Some("low_disk_space".into()),
+                action_id: "open_storage_settings".into(),
+                outcome: Outcome::ToolOpened,
+            },
+            &format!("run {i}"),
+            Execution::Opened,
+            &base,
+        );
+    }
+    assert_eq!(case.attempts.len(), 24);
+    assert_eq!(case.receipts.len(), 24);
+    assert_eq!(case.receipt(0).unwrap().run_id, "run 16");
+    assert_eq!(case.receipt(23).unwrap().run_id, "run 39");
+    let mut json = serde_json::to_value(&case).unwrap();
+    let roundtrip: Case = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(roundtrip.receipts, case.receipts);
+    json.as_object_mut().unwrap().remove("receipts");
+    json["insights"]
+        .as_object_mut()
+        .unwrap()
+        .remove("measurements");
+    let legacy: Case = serde_json::from_value(json).unwrap();
+    assert!(legacy.receipt(0).is_none());
+    assert_eq!(legacy.measured_outcome(0), Some(Outcome::ToolOpened));
+    case.forget_session_details();
+    assert_eq!(case.receipts.len(), 0);
+    assert_eq!(case.attempts.len(), 0);
+}
+
+#[test]
+fn a_protection_pair_requires_the_same_fresh_source_and_excludes_private_detail() {
+    use super::receipts::Execution;
+    let report = |days| {
+        let rows = evidence(&[(
+            "defender_health",
+            json!({"defender":{"AMRunningMode":"Normal","AntivirusSignatureAge":days,"DevicePath":"SENSITIVE-LOCATION"}}),
+        )]);
+        Insights::collect(&ctx(&rows))
+    };
+    let mut case = Case::new(
+        "one".into(),
+        Timestamp::from_secs(10),
+        None,
+        &[],
+        report(12),
+    );
+    let before = case.clone();
+    case.record_execution(
+        Attempt {
+            at: Timestamp::from_secs(11),
+            boot: None,
+            boot_started: None,
+            issue_id: Some("defender_definitions_stale".into()),
+            action_id: "update_defender_signatures".into(),
+            outcome: Outcome::AwaitingRecheck,
+        },
+        "test-run",
+        Execution::Completed,
+        &before,
+    );
+    let coverage = |s: &str| Coverage {
+        collected: vec![s.into()],
+        ..Coverage::default()
+    };
+    case.recheck(
+        Timestamp::from_secs(12),
+        &[],
+        report(8),
+        coverage("os_info"),
+    );
+    assert!(
+        case.receipt(0)
+            .unwrap()
+            .metric
+            .as_ref()
+            .unwrap()
+            .after
+            .is_none()
+    );
+    case.recheck(
+        Timestamp::from_secs(13),
+        &[],
+        report(0),
+        coverage("defender_health"),
+    );
+    let pair = case.receipt(0).unwrap().metric.as_ref().unwrap();
+    assert_eq!((pair.before, pair.after), (12, Some(0)));
+    assert_eq!(pair.at, Timestamp::from_secs(10));
+    assert_eq!(
+        case.receipt(0).unwrap().checked_at,
+        Some(Timestamp::from_secs(13))
+    );
+    assert!(
+        !serde_json::to_string(&case)
+            .unwrap()
+            .contains("SENSITIVE-LOCATION")
+    );
+    assert!(!case.investigation(false).contains("test-run"));
+}
+
+#[test]
+fn a_sleep_band_uses_only_an_observed_pair_and_the_same_incident_axis() {
+    let at = Timestamp::from_secs;
+    let rows = evidence(&[(
+        "sleep_history",
+        json!({
+            "incomplete":false, "pair":{"sleep_at":200,"wake_at":300,"kind":"sleep"}
+        }),
+    )]);
+    let case = Case::new(
+        "sleep".into(),
+        at(500),
+        None,
+        &[],
+        Insights::collect(&ctx(&rows)),
+    );
+    let browser = IncidentBrowser::default();
+    let mut events = case.insights.events.clone();
+    let event = |sec, source| TimelineItem {
+        source,
+        at: at(sec),
+        title: "Evidence".into(),
+        detail: String::new(),
+    };
+    events.extend([
+        event(100, TimelineSource::Display),
+        event(500, TimelineSource::Scan),
+    ]);
+    let plot = |items: &[TimelineItem]| {
+        browser
+            .project(items, Some(&case), &[], None, false)
+            .plot
+            .unwrap()
+    };
+    let (band, wake) = plot(&events).sleep.unwrap();
+    assert_eq!(wake, at(300));
+    assert!((band.start - 0.25).abs() < f64::EPSILON);
+    assert!((band.span - 0.25).abs() < f64::EPSILON);
+    assert!(band.label.contains("100 seconds"));
+    assert!(plot(&events[1..]).sleep.is_none());
+    events.push(event(210, TimelineSource::Boot));
+    assert!(plot(&events).sleep.is_none());
+}
+
+#[test]
+fn reviewed_findings_lead_with_the_measured_problem_even_when_fourteen_rules_are_unknown() {
+    use crate::overview::{CheckGap, ScanOverview};
+    let results = evidence(&[(
+        "performance",
+        json!({
+            "cpu_performance":{"LoadPercentage":98, "Name":"SECRET processor"},
+            "memory_performance":{"UsedPercent":47}
+        }),
+    )]);
+    let context = ctx(&results);
+    let mut issues = crate::detect_all_with(&context, &|_| None);
+    // Model the reported mixed scan while retaining the actual CPU detection.
+    assert_eq!(issues.len(), 37);
+    let mut remaining = 22;
+    for issue in &mut issues {
+        if issue.id == "high_cpu_usage" {
+            assert_eq!(issue.status, IssueStatus::Detected);
+        } else if remaining > 0 {
+            issue.status = IssueStatus::Ok;
+            remaining -= 1;
+        } else {
+            issue.status = IssueStatus::Unknown;
+        }
+    }
+    let mut report = ScanOverview::new(&issues, 31, 2, |_| CheckGap::NotRun);
+    report.skipped = 1;
+    report.findings[0].title = "SECRET rendered device".to_owned();
+    report.collection_details.push("SECRET error".to_owned());
+    let mut case = Case::new(
+        "SECRET scan".into(),
+        context.now,
+        None,
+        &issues,
+        Insights::collect(&context),
+    );
+    case.note = "SECRET notes".into();
+    case.insights.codes = vec!["0x80070005".into(), "0xSECRET!!".into()];
+    for beginner in [true, false] {
+        let summary = case.reviewed_question(beginner, Some(&report));
+        assert!(
+            summary.contains("High CPU Usage · Possible contributor · 98.0% at scan"),
+            "{summary}"
+        );
+        assert!(summary.contains("Live Monitor"));
+        assert!(summary.contains("one sample") && summary.contains("cannot prove the cause"));
+        if beginner {
+            assert!(!summary.contains("unassessed"));
+            assert!(!summary.contains("tasks collected"));
+            assert!(!summary.contains("0x80070005"));
+        } else {
+            assert!(summary.contains("31 tasks collected · 2 failed · 0 timed out · 1 skipped"));
+            assert!(summary.contains("23 of 37 assessed · 14 unassessed"));
+            assert!(
+                summary.find("High CPU Usage").unwrap() < summary.find("14 unassessed").unwrap()
+            );
+            assert!(summary.contains("0x80070005"));
+        }
+        for unrelated in [
+            "SECRET",
+            "Recycle Bin",
+            "drive",
+            "delet",
+            "risk",
+            "recovery",
+            "Storage",
+        ] {
+            assert!(!summary.contains(unrelated), "{summary}");
+        }
+    }
+    case.insights
+        .measurements
+        .facts
+        .get_mut("performance")
+        .unwrap()
+        .historical = true;
+    assert!(!case.investigation(true).contains("98.0%"));
+}
+
+#[test]
+fn reviewed_storage_distinguishes_low_space_from_an_item_worth_reviewing() {
+    let mut case = example();
+    case.insights.measurements.volumes[0].label = Some("PRIVATE disk label".into());
+    let summary = case.investigation(true);
+    assert!(
+        summary.contains("Low Disk Space · Observed · 5.0% free"),
+        "{summary}"
+    );
+    assert!(summary.contains("4.9 KiB free of 97.7 KiB"));
+    for excluded in [
+        "PRIVATE",
+        "TEST",
+        "C:",
+        "DEADBEEF",
+        "main drive",
+        "Recycle Bin",
+        "delet",
+    ] {
+        assert!(!summary.contains(excluded));
+    }
+    case.insights.measurements.historical = true;
+    assert!(!case.investigation(true).contains("5.0% free"));
+
+    let results = evidence(&[(
+        "disk_usage",
+        json!({
+            "drive":"D:", "total_bytes":100_u64 << 30, "free_bytes":60_u64 << 30,
+            "consumers":[
+                {"id":"desktop","label":"PRIVATE input","remediation":"open_storage_settings",
+                 "bytes":10_u64 << 30, "missing":false,"truncated":false,"access_denied":false},
+                {"id":"downloads","label":"PRIVATE input","remediation":"open_downloads_folder",
+                 "bytes":20_u64 << 30, "missing":false,"truncated":true,"access_denied":false}
+            ]
+        }),
+    )]);
+    let context = ctx(&results);
+    let case = Case::new(
+        "storage".into(),
+        context.now,
+        None,
+        &crate::detect_all_with(&context, &|_| None),
+        Insights::collect(&context),
+    );
+    let summary = case.investigation(false);
+    assert!(summary.contains("Large Items to Review"), "{summary}");
+    assert!(summary.contains("60.0 GiB free of 100.0 GiB"));
+    assert!(summary.contains("Desktop measured at 10.0 GiB"));
+    assert!(summary.contains("Size alone cannot establish a shortage"));
+    for excluded in [
+        "D:",
+        "PRIVATE",
+        "Downloads",
+        "20.0 GiB",
+        "Low Disk Space",
+        "delet",
+    ] {
+        assert!(!summary.contains(excluded), "{summary}");
+    }
+}
+
+#[test]
+fn reviewed_scope_and_recheck_status_do_not_manufacture_a_problem() {
+    let mut case = example();
+    case.checklist = vec!["performance".into()];
+    let summary = case.investigation(true);
+    assert!(summary.contains("WindowsForum checklist"));
+    assert!(summary.contains("No matching finding"));
+    assert!(!summary.contains("Low Disk Space"));
+    assert!(!summary.contains("5.0% free"));
+    assert!(!summary.contains("Next check"));
+    case.checklist.clear();
+    case.symptom_resolved = true;
+    let summary = case.investigation(false);
+    assert!(summary.contains("marked the symptom resolved"));
+    assert!(!summary.contains("Next check"));
+}
+
+#[test]
+fn reviewed_questions_are_bounded_and_follow_the_report_priority_without_raw_text() {
+    use crate::overview::{CheckGap, ScanOverview};
+    let results = evidence(&[]);
+    let context = ctx(&results);
+    let mut issues = crate::detect_all_with(&context, &|_| None);
+    for issue in &mut issues {
+        issue.status = IssueStatus::Detected;
+        issue.severity = if matches!(issue.id.as_str(), "disk_unhealthy" | "low_disk_space") {
+            IssueSeverity::Critical
+        } else {
+            IssueSeverity::Warning
+        };
+    }
+    let mut report = ScanOverview::new(&issues, 30, 0, |_| CheckGap::NotRun);
+    report
+        .findings
+        .sort_by_key(|row| row.issue_id != "disk_unhealthy");
+    let case = Case::new(
+        "priority".into(),
+        context.now,
+        None,
+        &issues,
+        Insights::collect(&context),
+    );
+    for beginner in [true, false] {
+        let summary = case.reviewed_question(beginner, Some(&report));
+        let first = summary.find(&report.findings[0].title).unwrap();
+        assert!(first < summary.find("Low Disk Space").unwrap());
+        assert!(summary.contains("device warnings"));
+        assert_eq!(summary.contains("37 flagged"), !beginner);
+        assert!(summary.chars().count() <= 950);
+        assert!(!summary.contains("[truncated"));
+    }
+}
+
+#[test]
+fn a_reviewed_breakdown_must_belong_to_the_low_volume_even_at_the_same_letter() {
+    let build = |serial| {
+        let results = evidence(&[
+            (
+                "logical_disk",
+                json!([{"Name":"D:","Size":100_u64<<30,"FreeSpace":4_u64<<30,
+                "SystemName":"PRIVATE","VolumeSerialNumber":serial,"FileSystem":"NTFS"}]),
+            ),
+            (
+                "disk_usage",
+                json!({"drive":"D:", "total_bytes":100_u64<<30, "free_bytes":4_u64<<30,
+                "consumers":[{"id":"desktop","label":"PRIVATE","remediation":"open_storage_settings",
+                "bytes":10_u64<<30, "missing":false,"truncated":false,"access_denied":false}]}),
+            ),
+        ]);
+        let context = ctx(&results);
+        Case::new(
+            "example".into(),
+            context.now,
+            None,
+            &crate::detect_all_with(&context, &|_| None),
+            Insights::collect(&context),
+        )
+    };
+    let mut case = build("ABC123");
+    let matched = case.investigation(true);
+    assert!(
+        matched.contains("On the flagged volume · Desktop measured at 10.0 GiB"),
+        "{matched}"
+    );
+    assert_eq!(matched.matches("4.0 GiB free").count(), 1);
+    assert!(!matched.contains("ABC123") && !matched.contains("PRIVATE"));
+    case.insights.storage = build("DEF456").insights.storage;
+    let changed = case.investigation(true);
+    assert!(changed.contains("4.0% free") && changed.contains("No verified link"));
+    assert!(!changed.contains("Desktop") && !changed.contains("10.0 GiB"));
+    case.insights.measurements.incomplete = true;
+    assert!(!case.investigation(true).contains("4.0% free"));
+}
+
+#[test]
+fn only_assessed_clean_rules_can_be_named_as_passed_in_a_review() {
+    let mut case = example();
+    case.symptom = Some(Symptom::Audio);
+    assert!(!case.investigation(false).contains("Low Disk Space"));
+    case.symptom = None;
+    for row in &mut case.rules {
+        row.status = IssueStatus::Unknown;
+    }
+    let unknown = case.investigation(true);
+    assert!(!unknown.contains("Checked without a warning"));
+    assert!(unknown.contains("lacks conclusive evidence"));
+    assert!(case.investigation(false).contains("0 of 37 assessed"));
+    case.rules
+        .iter_mut()
+        .find(|r| r.id == "high_cpu_usage")
+        .unwrap()
+        .status = IssueStatus::Ok;
+    let summary = case.investigation(true);
+    assert!(summary.contains("Checked without a warning · CPU Usage"));
+    assert!(summary.contains("only part of this area") && !summary.contains("unassessed"));
+    assert!(!summary.contains("Memory Usage") && !summary.contains("Disk Space"));
+}
+
+#[test]
+fn simple_review_keeps_the_warning_while_investigate_can_show_unrelated_information() {
+    let results = evidence(&[
+        (
+            "performance",
+            json!({"cpu_performance":{"LoadPercentage":98}}),
+        ),
+        (
+            "disk_usage",
+            json!({"drive":"E:","total_bytes":100_u64<<30,"free_bytes":60_u64<<30,
+        "consumers":[{"id":"desktop","label":"PRIVATE","remediation":"open_storage_settings",
+        "bytes":10_u64<<30, "missing":false,"truncated":false,"access_denied":false}]}),
+        ),
+    ]);
+    let context = ctx(&results);
+    let case = Case::new(
+        "example".into(),
+        context.now,
+        None,
+        &crate::detect_all_with(&context, &|_| None),
+        Insights::collect(&context),
+    );
+    let simple = case.investigation(true);
+    let details = case.investigation(false);
+    for summary in [&simple, &details] {
+        assert!(summary.contains("High CPU Usage · Possible contributor · 98.0% at scan"));
+        assert!(summary.contains("Record a slowdown") && summary.contains("Mark slowdown"));
+        assert!(!summary.contains("PRIVATE"));
+    }
+    assert!(!simple.contains("Large Items") && !simple.contains("free of"));
+    assert!(!simple.contains("2 flagged"));
+    assert!(details.contains("Large Items") && details.contains("60.0 GiB free of 100.0 GiB"));
+}
+
+#[test]
+fn a_measurement_is_tied_to_the_flagged_metric_and_excludes_local_descriptions() {
+    let results = evidence(&[
+        (
+            "performance",
+            json!({"memory_performance":{"UsedPercent":94,
+            "TotalPageFileMBytes":1000,"AvailablePageFileMBytes":40}}),
+        ),
+        (
+            "battery_report",
+            json!({"battery_summary":{"battery_health_percentage":59,
+            "battery_health_status":"Poor","device":"PRIVATE"}}),
+        ),
+        (
+            "startup_command",
+            Value::Array(vec![json!({"Name":"PRIVATE","Command":"SECRET"}); 20]),
+        ),
+    ]);
+    let context = ctx(&results);
+    let case = Case::new(
+        "example".into(),
+        context.now,
+        None,
+        &crate::detect_all_with(&context, &|_| None),
+        Insights::collect(&context),
+    );
+    let question = case.investigation(false);
+    for value in [
+        "94.0% at scan",
+        "96.0% of the commit limit in use",
+        "59.0% of design capacity",
+        "Startup entries · 20",
+    ] {
+        assert!(question.contains(value), "{value}\n{question}");
+    }
+    assert!(!question.contains("PRIVATE") && !question.contains("SECRET"));
+}
+
+#[test]
+fn a_battery_at_the_threshold_is_not_reported_as_degraded() {
+    let results = evidence(&[(
+        "battery_report",
+        json!({
+            "battery_summary":{"battery_health_percentage":60,"battery_health_status":"Poor"}
+        }),
+    )]);
+    let context = ctx(&results);
+    let issues = crate::detect_all_with(&context, &|_| None);
+    let battery = issues.iter().find(|i| i.id == "battery_degraded").unwrap();
+    assert_eq!(battery.status, IssueStatus::Ok);
+    let case = Case::new(
+        "boundary".into(),
+        context.now,
+        None,
+        &issues,
+        Insights::collect(&context),
+    );
+    let summary = case.investigation(false);
+    assert!(!summary.contains("60.0% of design capacity") && !summary.contains("Poor"));
 }

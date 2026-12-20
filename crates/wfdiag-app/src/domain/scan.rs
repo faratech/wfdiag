@@ -1571,22 +1571,7 @@ pub fn select_scan_tasks(
     catalog
         .iter()
         .filter(|task| task_runnable(task, is_admin, network_tests_enabled))
-        .filter(|task| match scan_kind {
-            ScanKind::Quick => custom_quick_tasks.map_or_else(
-                || QUICK_SCAN_TASK_IDS.contains(&task.id.as_str()),
-                |tasks| {
-                    tasks.iter().any(|task_id| task_id == &task.id)
-                        || QUICK_DETECTION_SOURCE_TASK_IDS.contains(&task.id.as_str())
-                },
-            ),
-            ScanKind::Guided(symptom) => {
-                matches!(task.id.as_str(), "comp_system" | "os_info")
-                    || symptom.guide().checks.contains(&task.id.as_str())
-            }
-            // Only explicit IDs can start a targeted scan or reviewed checklist.
-            ScanKind::Checklist | ScanKind::Targeted => false,
-            ScanKind::Full => true,
-        })
+        .filter(|task| requested(task, scan_kind, custom_quick_tasks))
         .map(|task| task.id.clone())
         .collect()
 }
@@ -1618,7 +1603,7 @@ pub fn task_runnable(task: &DiagnosticTask, is_admin: bool, network_tests_enable
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{select_scan_tasks, task_allowed_by_privacy};
+    use super::{Scope, guide_access, select_scan_tasks, task_allowed_by_privacy};
     use wfdiag_native_diagnostics::{DiagnosticTask, ScanKind};
 
     fn task(id: &str, admin_required: bool) -> DiagnosticTask {
@@ -1661,6 +1646,50 @@ mod selection_tests {
         assert!(!selected.contains(&"os_info".to_string()));
     }
 
+    #[test]
+    fn displayed_scope_and_access_follow_the_real_selection_policy() {
+        let catalog = vec![
+            task("logical_disk", false),
+            task("network_path", false),
+            task("chkdsk", true),
+            task("os_info", false),
+            task("comp_system", false),
+        ];
+        for admin in [false, true] {
+            for online in [false, true] {
+                for full in [true, false] {
+                    let scope = Scope::preview(&catalog, full, admin, None, online);
+                    let kind = if full {
+                        ScanKind::Full
+                    } else {
+                        ScanKind::Quick
+                    };
+                    assert_eq!(
+                        scope.available(),
+                        select_scan_tasks(&catalog, kind, admin, None, online).len()
+                    );
+                }
+                for choice in [
+                    wfdiag_native_issues::guidance::Symptom::Space,
+                    wfdiag_native_issues::guidance::Symptom::Internet,
+                ] {
+                    let info = guide_access(&catalog, choice, admin, online);
+                    let count =
+                        select_scan_tasks(&catalog, ScanKind::Guided(choice), admin, None, online)
+                            .len();
+                    assert!(info.starts_with(&format!("{count} checks")));
+                    assert_eq!(
+                        info.contains("admin access"),
+                        !admin && choice == wfdiag_native_issues::guidance::Symptom::Space
+                    );
+                    assert_eq!(
+                        info.contains("Connection tests on"),
+                        online && choice == wfdiag_native_issues::guidance::Symptom::Internet
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn overview_groups_gaps_and_offers_only_distinct_runnable_sources() {
         use wfdiag_native_issues::{DetectCtx, Timestamp, detect_all_with, overview::CheckGap};
@@ -1763,6 +1792,214 @@ mod selection_tests {
         assert_eq!(
             select_scan_tasks(&catalog, ScanKind::Quick, true, Some(&custom), false),
             ["os_info", "defender_status"]
+        );
+    }
+}
+
+fn requested(
+    task: &DiagnosticTask,
+    scan_kind: ScanKind,
+    custom_quick_tasks: Option<&[String]>,
+) -> bool {
+    match scan_kind {
+        ScanKind::Quick => custom_quick_tasks.map_or_else(
+            || QUICK_SCAN_TASK_IDS.contains(&task.id.as_str()),
+            |tasks| {
+                tasks.iter().any(|task_id| task_id == &task.id)
+                    || QUICK_DETECTION_SOURCE_TASK_IDS.contains(&task.id.as_str())
+            },
+        ),
+        ScanKind::Guided(symptom) => {
+            matches!(task.id.as_str(), "comp_system" | "os_info")
+                || symptom.guide().checks.contains(&task.id.as_str())
+        }
+        // Only explicit IDs can start a targeted scan or reviewed checklist.
+        ScanKind::Checklist | ScanKind::Targeted => false,
+        ScanKind::Full => true,
+    }
+}
+
+/// Scope details for a symptom tile. No change to the task policy or permissions.
+#[must_use]
+pub fn guide_access(
+    catalog: &[DiagnosticTask],
+    symptom: wfdiag_native_issues::guidance::Symptom,
+    admin: bool,
+    network: bool,
+) -> String {
+    let mut eligible = 0;
+    let mut elevated = 0;
+    let mut probe = false;
+    for task in catalog
+        .iter()
+        .filter(|task| requested(task, ScanKind::Guided(symptom), None))
+    {
+        probe |= !task_allowed_by_privacy(&task.id, false);
+        if task_runnable(task, admin, network) {
+            eligible += 1;
+        } else if !admin && task.admin_required {
+            elevated += 1;
+        }
+    }
+    let checks = if eligible == 1 { "check" } else { "checks" };
+    let mut parts = vec![format!("{eligible} {checks}")];
+    if elevated > 0 {
+        parts.push(format!("{elevated} more with admin access"));
+    }
+    if probe {
+        parts.push(
+            if network {
+                "Connection tests on"
+            } else {
+                "Connection tests off"
+            }
+            .into(),
+        );
+    }
+    parts.join(" · ")
+}
+
+/// Read-only preview using exactly the policy that dispatch will evaluate
+/// again. Never expands a custom quick list, consent or a checklist.
+pub struct Scope<'a> {
+    /// Sections in shipping catalog order.
+    pub categories: Vec<&'a str>,
+    /// Each requested check with any reason it cannot run.
+    pub rows: Vec<(&'a DiagnosticTask, Option<&'static str>)>,
+}
+impl<'a> Scope<'a> {
+    /// A preview is not authorization to start a scan.
+    #[must_use]
+    pub fn preview(
+        catalog: &'a [DiagnosticTask],
+        full: bool,
+        admin: bool,
+        custom: Option<&[String]>,
+        network: bool,
+    ) -> Self {
+        let kind = if full {
+            ScanKind::Full
+        } else {
+            ScanKind::Quick
+        };
+        let custom = custom.filter(|tasks| !tasks.is_empty());
+        let mut categories = Vec::new();
+        let mut rows = Vec::new();
+        for task in catalog.iter().filter(|t| requested(t, kind, custom)) {
+            if !categories.contains(&task.category.as_str()) {
+                categories.push(task.category.as_str());
+            }
+            let blocked = if !task_allowed_by_privacy(&task.id, network) {
+                Some("Connection tests off")
+            } else if task.admin_required && !admin {
+                Some("Administrator access")
+            } else {
+                None
+            };
+            rows.push((task, blocked));
+        }
+        Self { categories, rows }
+    }
+
+    /// Number of checks currently eligible.
+    #[must_use]
+    pub fn available(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|(_, reason)| reason.is_none())
+            .count()
+    }
+}
+
+/// A preview for one visual section. Only displayed sources can be selected.
+/// A checklist is deliberately not a source of arbitrary targeted requests.
+impl<'a> Scope<'a> {
+    /// Preserve catalog order and the existing access and network policy.
+    #[must_use]
+    pub fn section(
+        catalog: &'a [DiagnosticTask],
+        area: wfdiag_native_issues::guidance::Area,
+        topic: super::dashboard::Topic,
+        admin: bool,
+        network_enabled: bool,
+        checklist: bool,
+    ) -> Self {
+        let ids = area.display_sources();
+        let mut scope = Self::preview(catalog, true, admin, None, network_enabled);
+        scope
+            .rows
+            .retain(|(task, _)| ids.contains(&task.id) && topic.shows(area, &task.id));
+        if checklist {
+            for (_, blocked) in &mut scope.rows {
+                *blocked = Some("Review the original checklist");
+            }
+        }
+        scope.categories.retain(|category| {
+            scope
+                .rows
+                .iter()
+                .any(|(task, _)| task.category == *category)
+        });
+        scope
+    }
+    /// Never widen the displayed set if access changes between view and click.
+    #[must_use]
+    pub fn permitted(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|(_, reason)| reason.is_none())
+            .map(|(task, _)| task.id.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    use crate::domain::dashboard::Topic;
+    use wfdiag_native_issues::guidance::Area;
+    #[test]
+    fn the_section_request_is_explicit_and_never_inherits_one_time_permission() {
+        let catalog = [
+            "network_adapter",
+            "network_path",
+            "store_apps",
+            "installed_programs",
+            "drivers_list",
+        ]
+        .map(|id| DiagnosticTask {
+            id: id.into(),
+            name: id.into(),
+            category: "Test".into(),
+            description: String::new(),
+            admin_required: id == "store_apps",
+        });
+        let section = |area, topic, admin, enabled, checklist| {
+            Scope::section(&catalog, area, topic, admin, enabled, checklist).permitted()
+        };
+        assert_eq!(
+            section(Area::Performance, Topic::Apps, false, false, false),
+            ["installed_programs"]
+        );
+        assert_eq!(
+            section(Area::Performance, Topic::Apps, true, true, false),
+            ["store_apps", "installed_programs"]
+        );
+        assert_eq!(
+            section(Area::Network, Topic::Overview, true, false, false),
+            ["network_adapter"]
+        );
+        assert_eq!(
+            section(Area::Network, Topic::Overview, true, true, false),
+            ["network_adapter", "network_path"]
+        );
+        assert_eq!(
+            section(Area::Network, Topic::Overview, true, true, true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            section(Area::Hardware, Topic::Drivers, false, false, false),
+            ["drivers_list"]
         );
     }
 }

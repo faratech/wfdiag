@@ -8,6 +8,8 @@ use wfdiag_native_history::{ComparisonSummary, ScanSummary, TaskTrend};
 /// Everything the History page renders.
 #[derive(Default)]
 pub(crate) struct HistoryScreen {
+    pub(crate) saved_timeline: Option<wfdiag_app::domain::history::SavedTimeline>,
+    pub(crate) open_when_listed: Option<(String, wfdiag_native_history::Timestamp)>,
     pub(crate) verification: wfdiag_app::domain::history::VerificationState,
     pub(crate) unreadable: usize,
     pub(crate) summaries: Vec<ScanSummary>,
@@ -46,6 +48,8 @@ pub(crate) enum HistoryMsg {
     Refresh,
     FilterChanged(String),
     Select(String),
+    OpenSaved(String, wfdiag_native_history::Timestamp),
+    Timeline(bool),
     ToggleTaskDetail(String),
     OutputPage {
         task_id: String,

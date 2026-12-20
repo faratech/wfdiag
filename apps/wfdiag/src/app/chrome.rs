@@ -14,19 +14,62 @@ use crate::app::policy::privilege_label;
 use crate::app::screen::ShellEnv;
 use crate::app::shell_msg::ShellMsg;
 use crate::app::state::Page;
-use crate::dialogs::about::state::AboutMsg;
 use crate::dialogs::palette::msg::PaletteMsg;
 use crate::dialogs::settings::msg::SettingsMsg;
-use crate::dialogs::shortcuts_help::state::ShortcutHelpMsg;
 use crate::widgets::badges::status_dot;
 use crate::widgets::buttons::{Tone, Toned};
-use crate::widgets::chrome::{kbd, machine_card, nav_button, nav_section};
+use crate::widgets::chrome::{kbd, machine_card, nav_button};
 use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
 use crate::widgets::typography::{CAPTION, CONTROL_RADIUS, LABEL, MONOSPACE_FONT};
 use windows_reactor::*;
 
 impl WfdiagShell {
+    /// Ongoing operations and elevated process access remain visible
+    /// outside the current page's scroller.
+    pub(crate) fn activity_strip(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<Self>) -> View {
+        let p = env.palette;
+        let mut items = vec![self.monitor.recording_strip(env, vc)];
+        if let Some(plan) = &self.ai.workflow
+            && (self.shell.page != Page::Ai
+                || self.ai.plan_tucked
+                || self.ai.mode != crate::app::state::AiMode::Assistant)
+        {
+            items.push(crate::screens::ai::workflow::return_strip(p, plan, vc));
+        }
+        if self.processes.workspace.admin && self.shell.page != Page::Processes {
+            items.push(
+                Border::new()
+                    .background(p.warn_bg)
+                    .padding(Thickness::xy(14., 5.))
+                    .content(
+                        Grid::new()
+                            .columns([GridLength::Star(1.), GridLength::Auto])
+                            .column_spacing(7.)
+                            .children((
+                                crate::widgets::cards::caption(
+                                    p,
+                                    "Administrator mode is on for process controls",
+                                )
+                                .foreground(p.text)
+                                .vertical_alignment(VerticalAlignment::Center),
+                                Button::new()
+                                    .tone(p, Tone::Secondary)
+                                    .grid_column(1)
+                                    .automation_name("Leave process administrator mode")
+                                    .content("Leave admin mode")
+                                    .is_enabled(self.processes.workspace.busy.is_none())
+                                    .on_click(vc.message(Message::Processes(
+                                        crate::screens::processes::state::Ui::Admin,
+                                    ))),
+                            )),
+                    )
+                    .into(),
+            );
+        }
+        StackPanel::new().children(items).into()
+    }
+
     /// The one-line status bar along the foot of the window.
     ///
     /// It carries only what no page header already shows: the latest status
@@ -102,81 +145,72 @@ impl WfdiagShell {
             .then_some(self.issues.cached_nav_badge_count)
             .flatten()
             .map(|count| count.to_string());
-        let primary_nav = Page::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(index, page)| {
-                KeyedView::new(
-                    page.tag(),
-                    nav_button(
-                        env.palette,
-                        page.icon(),
-                        page.nav_label(),
-                        page == self.shell.page,
-                        env.pane_expanded,
-                        if page == Page::Issues {
-                            issue_badge.as_deref()
-                        } else {
-                            None
-                        },
-                        Some(format!("Ctrl+{}", index + 1)),
-                        vc.message(Message::Shell(ShellMsg::Navigate(Some(
-                            page.tag().to_string(),
-                        )))),
-                        true,
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-
-        let tools_enabled = self.export_ready();
-        let tools_nav = [
-            (FaIcon::FileExport, "Export Report", "export"),
-            (FaIcon::ShareNodes, "Share to Forum", "share"),
-        ]
-        .into_iter()
-        .map(|(symbol, label, tag)| {
-            KeyedView::new(
-                tag,
-                nav_button(
-                    env.palette,
-                    symbol,
-                    label,
-                    false,
-                    env.pane_expanded,
-                    None,
-                    None,
-                    vc.message(Message::Shell(ShellMsg::Navigate(Some(tag.to_string())))),
-                    tools_enabled,
-                ),
+        let current = self.shell.page.section();
+        let item = |page: Page, vc: &mut ViewContext<Self>| {
+            let icon = match page {
+                Page::Diagnostics => FaIcon::Diagnostics,
+                Page::Monitor => FaIcon::Monitor,
+                Page::Processes => FaIcon::Processes,
+                Page::Ai => FaIcon::Ai,
+                Page::Issues => FaIcon::Issues,
+                Page::History => FaIcon::History,
+            };
+            nav_button(
+                env.palette,
+                icon,
+                page.nav_label(),
+                current == page,
+                env.pane_expanded,
+                if page == Page::Diagnostics {
+                    issue_badge.as_deref()
+                } else {
+                    None
+                },
+                Some(format!("Ctrl+{}", page.shortcut())),
+                vc.message(Message::Shell(ShellMsg::Navigate(Some(
+                    page.tag().to_string(),
+                )))),
+                true,
+                (current == page).then_some(&self.navigator.rail),
             )
-        })
-        .collect::<Vec<_>>();
-
-        let mut footer_children: Vec<View> = vec![
+        };
+        let mut primary_nav = Page::PRIMARY
+            .into_iter()
+            .map(|page| KeyedView::new(page.tag(), item(page, vc)))
+            .collect::<Vec<_>>();
+        // Keep one clearly labelled directory beside the four main pages.
+        // On a compact rail the title bar carries the visible label.
+        primary_nav.push(KeyedView::new(
+            "all-tools",
             nav_button(
                 env.palette,
-                FaIcon::Settings,
-                "Settings",
+                FaIcon::List,
+                "All tools",
                 false,
                 env.pane_expanded,
                 None,
-                None,
-                vc.message(Message::Settings(SettingsMsg::Open)),
+                Some("Ctrl+K".into()),
+                vc.message(Message::Palette(PaletteMsg::Toggle)),
                 true,
-            ),
-            nav_button(
-                env.palette,
-                FaIcon::CircleInfo,
-                "About",
-                false,
-                env.pane_expanded,
                 None,
-                None,
-                vc.message(Message::About(AboutMsg::Open)),
-                true,
             ),
-        ];
+        ));
+        let mut footer_children = Vec::new();
+        if env.settings.ai_enabled {
+            footer_children.push(item(Page::Ai, vc));
+        }
+        footer_children.push(nav_button(
+            env.palette,
+            FaIcon::Settings,
+            "Settings",
+            false,
+            env.pane_expanded,
+            None,
+            None,
+            vc.message(Message::Settings(SettingsMsg::Open)),
+            true,
+            None,
+        ));
         if env.pane_expanded {
             footer_children.push(machine_card(
                 env.palette,
@@ -195,11 +229,7 @@ impl WfdiagShell {
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
                     .children((
-                        StackPanel::new().children((
-                            StackPanel::new().spacing(2.0).keyed_children(primary_nav),
-                            nav_section("TOOLS", env.pane_expanded, env.palette),
-                            StackPanel::new().spacing(2.0).keyed_children(tools_nav),
-                        )),
+                        StackPanel::new().spacing(2.).keyed_children(primary_nav),
                         Border::new().grid_row(2).content(pane_footer),
                     )),
             )
@@ -207,8 +237,7 @@ impl WfdiagShell {
     }
 
     /// The title bar: rail toggle and brand on the left, a labelled
-    /// command-palette field in the middle, theme and shortcut help on the
-    /// right. (Settings lives in the rail; a third gear here was redundant.)
+    /// command search in the middle and the native window controls.
     pub(crate) fn title_bar(
         &self,
         env: &ShellEnv<'_>,
@@ -232,6 +261,7 @@ impl WfdiagShell {
             View::from(
                 Button::new()
                     .width(30.0)
+                    .element_ref(&self.palette.sidebar)
                     .tone_sized(palette, Tone::Icon, 28.0)
                     .on_click(vc.message(Message::Shell(ShellMsg::TogglePane)))
                     .automation_name(label)
@@ -243,6 +273,7 @@ impl WfdiagShell {
             )
             .tooltip(label)
         };
+        let roomy = env.window_size.width / env.text_scale >= 860.;
         let left_brand = Border::new()
             .padding(Thickness::new(8.0, 0.0, 0.0, 0.0))
             .vertical_alignment(VerticalAlignment::Center)
@@ -258,7 +289,11 @@ impl WfdiagShell {
                             .height(18.0)
                             .vertical_alignment(VerticalAlignment::Center),
                         TextBlock::new()
-                            .text("WindowsForum Diagnostics")
+                            .text(if !roomy {
+                                "WFDiag"
+                            } else {
+                                "WindowsForum Diagnostics"
+                            })
                             .font_size(CAPTION)
                             .font_weight(FontWeight::SEMI_BOLD)
                             .foreground(palette.text)
@@ -268,13 +303,14 @@ impl WfdiagShell {
 
         let search = Button::new()
             .height(28.0)
-            .min_width(220.0)
-            .max_width(380.0)
+            .min_width(if roomy { 168. } else { 110. })
+            .max_width(310.0)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .on_click(vc.message(Message::Palette(PaletteMsg::Toggle)))
             .element_ref(&self.palette.button_reference)
-            .automation_name("Search or run a command")
+            .automation_name("Search all tools")
+            .automation_help_text("Find a check, setting or tool. Ctrl+K")
             .padding(Thickness::new(10.0, 0.0, 6.0, 0.0))
             .resource_overrides(
                 ResourceOverrides::new()
@@ -302,46 +338,21 @@ impl WfdiagShell {
                             .vertical_alignment(VerticalAlignment::Center),
                         TextBlock::new()
                             .grid_column(1)
-                            .text("Search or run a command")
+                            .text(if env.pane_expanded {
+                                "Search tools"
+                            } else {
+                                "All tools"
+                            })
                             .font_size(CAPTION)
                             .text_trimming(TextTrimming::CharacterEllipsis)
                             .vertical_alignment(VerticalAlignment::Center),
-                        Border::new().grid_column(2).content(kbd(palette, "Ctrl K")),
+                        Border::new().grid_column(2).content(if roomy {
+                            kbd(palette, "Ctrl K")
+                        } else {
+                            crate::widgets::chrome::empty_view()
+                        }),
                     )),
             );
-
-        let (theme_icon, theme_tooltip) = if env.theme == WindowTheme::Dark {
-            (FaIcon::Sun, "Switch to light theme")
-        } else {
-            (FaIcon::Moon, "Switch to dark theme")
-        };
-        let title_actions = StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(2.0)
-            .margin(Thickness::new(0.0, 0.0, 6.0, 0.0))
-            .vertical_alignment(VerticalAlignment::Center)
-            .children((
-                View::from(
-                    Button::new()
-                        .width(30.0)
-                        .tone_sized(palette, Tone::Icon, 28.0)
-                        .on_click(vc.message(Message::Shell(ShellMsg::ToggleTheme)))
-                        .automation_name(theme_tooltip)
-                        .content(icons::path(theme_icon)),
-                )
-                .tooltip(theme_tooltip),
-                View::from(
-                    Button::new()
-                        .width(30.0)
-                        .tone_sized(palette, Tone::Icon, 28.0)
-                        .on_click(vc.message(Message::Shortcuts(ShortcutHelpMsg::Show)))
-                        .automation_name("Keyboard shortcuts")
-                        // Segoe Fluent "Keyboard": the info circle it used to
-                        // share with About said nothing about shortcuts.
-                        .content(FontIcon::new().glyph("\u{E765}").font_size(15.0)),
-                )
-                .tooltip("Keyboard shortcuts (?)"),
-            ));
 
         TitleBar::new()
             .grid_row(0)
@@ -351,11 +362,12 @@ impl WfdiagShell {
             .preferred_height(WindowTitleBarHeight::Standard)
             .title("")
             .subtitle("")
-            .is_back_button_visible(false)
+            .is_back_button_visible(self.navigator.can_return() && self.monitor.visit.is_none())
+            .is_back_button_enabled(!self.diagnostics.busy() && !self.blocking_overlay_open())
+            .on_back_requested(vc.message(Message::Shell(ShellMsg::Back)))
             .is_pane_toggle_button_visible(false)
             .left_header(left_brand)
             .content(search)
-            .right_header(title_actions)
             .into()
     }
 }

@@ -97,8 +97,8 @@ impl WfdiagShell {
     }
 
     pub(crate) fn open_settings(&mut self) {
-        // Always open on General: the UIA suites look up its "Export format"
-        // combo straight after opening, and a remembered section would hide it.
+        // Keep a predictable entry point. Dedicated provider links open
+        // their own subpage and share this draft.
         self.open_settings_at(
             crate::dialogs::settings::state::SettingsSection::General,
             None,
@@ -135,7 +135,7 @@ impl WfdiagShell {
         self.request_provider_model_refresh(false);
     }
 
-    /// Make the provider currently selected in `Settings → Providers` the
+    /// Make the provider currently selected in `Settings → Assistant → Set up a provider` the
     /// draft's preferred AI provider.
     pub(crate) fn activate_setup_provider(&mut self) {
         if !self.settings.open || self.settings.loading || self.settings.saving {
@@ -288,6 +288,14 @@ impl WfdiagShell {
                     }
                 }
             }
+            SettingsDialogAction::RememberSharingChanged(value) => {
+                use wfdiag_native_settings::AiSharing;
+                if !value {
+                    self.settings.draft.ai_sharing = AiSharing::Ask;
+                } else if self.settings.draft.ai_sharing == AiSharing::Ask {
+                    self.settings.draft.ai_sharing = AiSharing::RememberNext;
+                }
+            }
             SettingsDialogAction::CloudFallbackSelectionChanged(Some(index)) => {
                 self.settings.draft.cloud_fallback_policy = match index {
                     1 => CloudFallbackPolicy::Allow,
@@ -379,6 +387,18 @@ impl WfdiagShell {
                     self.settings.draft.max_concurrent_tasks =
                         (value.round() as u32).clamp(1, SETTINGS_MAX_CONCURRENT_TASKS);
                 }
+            }
+            SettingsDialogAction::FavoriteChart(value) => {
+                self.settings.draft.display.favorite = value
+            }
+            SettingsDialogAction::CompactReadouts(value) => {
+                self.settings.draft.display.compact = value
+            }
+            SettingsDialogAction::ShowExactValues(value) => {
+                self.settings.draft.display.exact_values = value
+            }
+            SettingsDialogAction::ReducedGraphMotion(value) => {
+                self.settings.draft.display.reduce_motion = value
             }
             SettingsDialogAction::AutoSaveChanged(value) => {
                 self.settings.draft.auto_save = value;

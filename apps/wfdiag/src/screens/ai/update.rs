@@ -17,7 +17,6 @@ use wfdiag_app::{
     SubscriptionOperation,
 };
 use wfdiag_native_ai_provider::{AIProvider, parse_provider_preference, route_provider};
-use wfdiag_native_diagnostics::ScanKind;
 use wfdiag_native_settings::{ProviderKeyId, SettingsUpdate};
 
 /// How many rendered chat bubbles are kept.
@@ -39,23 +38,29 @@ impl AiScreen {
             AiMsg::CaseHelp(beginner) => {
                 let outcome = cx.dispatch(AppCommand::PrepareCaseHelp { beginner });
                 if outcome.is_accepted() {
-                    cx.status("Review what the assistant will receive");
+                    cx.status("Preparing a summary for the assistant");
                 } else {
                     cx.report_rejection(&outcome);
                 }
             }
-            AiMsg::ReviewRequest(accepted) => {
-                if let Some(review) = self.review.take() {
-                    let outcome = cx.dispatch(AppCommand::ReviewAiRequest { accepted });
+            AiMsg::RememberSharing(ticket, value) => {
+                if self.review.as_ref().is_some_and(|r| r.ticket == ticket) {
+                    self.remember_sharing = value;
+                }
+            }
+            AiMsg::ReviewRequest(ticket, accepted) => {
+                if self.review.as_ref().is_some_and(|r| r.ticket == ticket) {
+                    self.review = None;
+                    let remember = std::mem::take(&mut self.remember_sharing);
+                    let outcome = cx.dispatch(AppCommand::RespondAiReview {
+                        ticket,
+                        accepted,
+                        remember,
+                    });
                     if !outcome.is_accepted() {
                         cx.report_rejection(&outcome);
                     } else if !accepted {
                         cx.status("AI request cancelled");
-                    } else if review.case_help {
-                        self.last_prompt = review.prompt;
-                        self.mode = AiMode::Assistant;
-                        self.chat_input.clear();
-                        cx.effect(Effect::Transition(Page::Ai));
                     }
                 }
             }
@@ -82,6 +87,52 @@ impl AiScreen {
                     cx.status("Finish or cancel the current AI request before starting another");
                 } else {
                     self.begin_chat_send(value, cx);
+                }
+            }
+            AiMsg::ScanReplyChanged(request, value) => {
+                if self.full_scan_consent.as_ref() == Some(&request) {
+                    self.scan_reply = value;
+                }
+            }
+            AiMsg::Plan => {
+                if !self.streaming && !self.summary_only && !self.interaction_blocked() {
+                    self.send_prompt(self.chat_input.clone(), true, cx);
+                }
+            }
+            AiMsg::Workflow(ticket, decision) => {
+                let outcome = cx.dispatch(AppCommand::Workflow { ticket, decision });
+                if outcome.is_accepted() {
+                    if decision == wfdiag_app::domain::workflow::Decision::Close {
+                        self.keep_plan_results();
+                        self.focus_revision = self.focus_revision.wrapping_add(1);
+                    }
+                } else {
+                    cx.report_rejection(&outcome);
+                }
+            }
+            AiMsg::ViewPlanReadings(ticket) => {
+                if self.workflow.as_ref().is_some_and(|p| p.ticket == ticket) {
+                    cx.effect(Effect::OpenWorkflowControl(
+                        wfdiag_app::domain::tools::Target::Results,
+                    ));
+                }
+            }
+            AiMsg::ReturnToPlan => {
+                if self.workflow.is_some() {
+                    self.plan_tucked = false;
+                    self.mode = AiMode::Assistant;
+                    cx.effect(Effect::Transition(Page::Ai));
+                }
+            }
+            AiMsg::SendChat if self.full_scan_consent.is_some() => {
+                if let Some(request) = self.full_scan_consent.clone() {
+                    if let Some(approve) =
+                        wfdiag_app::domain::ai_intent::full_scan_answer(&self.scan_reply)
+                    {
+                        self.answer_full_scan(request, approve, cx);
+                    } else {
+                        cx.status("Please reply Yes or No, or choose a button above.");
+                    }
                 }
             }
             AiMsg::SendChat => {
@@ -124,16 +175,12 @@ impl AiScreen {
                 if self.streaming || self.interaction_blocked() {
                     cx.status("Finish or cancel the current AI request before retrying");
                 } else if let Some(prompt) = self.last_prompt.clone() {
-                    self.begin_chat_send(prompt, cx);
+                    self.send_prompt(prompt, self.retry_as_plan, cx);
                 }
             }
             AiMsg::AllowCloudFallback => self.answer_cloud_fallback(true, cx),
             AiMsg::NeverCloudFallback => self.answer_cloud_fallback(false, cx),
-            AiMsg::ApproveFullScan => self.approve_full_scan(cx),
-            AiMsg::DismissFullScan => {
-                self.full_scan_consent = None;
-                cx.status("Full Scan request dismissed");
-            }
+            AiMsg::AnswerFullScan(request, approve) => self.answer_full_scan(request, approve, cx),
             AiMsg::GenerateReport => self.begin_report_generation(false, cx),
             AiMsg::RegenerateReport => self.begin_report_generation(true, cx),
             AiMsg::CancelReport => self.cancel_report(cx),
@@ -355,6 +402,10 @@ impl AiScreen {
     }
 
     pub(crate) fn begin_chat_send(&mut self, prompt: String, cx: &mut ScreenCx<'_>) {
+        self.send_prompt(prompt, false, cx);
+    }
+
+    fn send_prompt(&mut self, prompt: String, plan: bool, cx: &mut ScreenCx<'_>) {
         let prompt = prompt.trim().to_string();
         if prompt.is_empty() {
             return;
@@ -375,11 +426,19 @@ impl AiScreen {
             cx.status("AI response complete · OpenAI cloud".to_string());
             return;
         }
-        self.last_prompt = Some(prompt.clone());
-        match cx.dispatch(AppCommand::ChatSend {
-            prompt: prompt.clone(),
-        }) {
+        let command = if plan {
+            AppCommand::PrepareWorkflow {
+                prompt: prompt.clone(),
+            }
+        } else {
+            AppCommand::ChatSend {
+                prompt: prompt.clone(),
+            }
+        };
+        match cx.dispatch(command) {
             DispatchOutcome::Accepted { .. } => {
+                self.last_prompt = Some(prompt.clone());
+                self.retry_as_plan = plan;
                 self.answer = None;
                 self.chat_input.clear();
                 self.preparing_label = None;
@@ -445,40 +504,35 @@ impl AiScreen {
         }
     }
 
-    /// Accept the assistant's Full Scan request.
-    ///
-    /// Nothing was started by the engine: it reported that the model asked.
-    /// The scan is dispatched here and the original prompt is re-sent, which
-    /// the engine parks behind the scan and resumes when evidence lands.
-    pub(crate) fn approve_full_scan(&mut self, cx: &mut ScreenCx<'_>) {
-        let Some(consent) = self.full_scan_consent.take() else {
-            return;
-        };
-        if self.streaming {
-            self.full_scan_consent = Some(consent);
-            cx.status(
-                "Wait for the current AI response to finish before starting the Full Scan"
-                    .to_string(),
-            );
+    fn answer_full_scan(&mut self, request: FullScanConsent, approve: bool, cx: &mut ScreenCx<'_>) {
+        if approve
+            && (cx.scan.busy || cx.scan.session_id.as_deref() != Some(&request.source_scan_id))
+        {
+            cx.status("The scan has changed. Please review the current results.");
             return;
         }
-        if cx.scan.busy {
-            self.full_scan_consent = Some(consent);
-            cx.status("Wait for the active scan to finish before starting a Full Scan".to_string());
-            return;
-        }
-        if cx.scan.session_id.as_deref() != Some(consent.source_scan_id.as_str()) {
-            cx.status("The scan changed; ask again before running a Full Scan".to_string());
-            return;
-        }
-        // Both go through the effect queue so the scan is dispatched BEFORE
-        // the prompt: the engine parks the chat behind the running scan and
-        // resumes it when evidence lands.
-        cx.effect(Effect::BeginScan(ScanKind::Full));
-        if !consent.original_prompt.is_empty() {
-            cx.effect(Effect::Dispatch(AppCommand::ChatSend {
-                prompt: consent.original_prompt,
-            }));
+        let result = cx.dispatch(AppCommand::AnswerFullScan { request, approve });
+        if result.is_accepted() {
+            self.scan_reply.clear();
+            self.full_scan_consent = None;
+            self.preparing_label = None;
+            if approve {
+                self.answer = None;
+                self.turn_open = true;
+                // The engine resubmits the original question. Keep the
+                // approval visible here without presenting it as a new prompt.
+                self.push_turn("Run the Full Scan and continue my question.".into());
+                self.set_pinned(true);
+                self.request_scroll_to_bottom(false);
+                cx.status("Full Scan started. Your question will continue with the new results.");
+            } else {
+                cx.status("Full Scan dismissed. No scan was started.");
+                self.focus_revision = self.focus_revision.wrapping_add(1);
+            }
+        } else if let Some(reason) = result.rejection() {
+            cx.status(rejection_text(reason));
+        } else {
+            cx.status("This Full Scan offer is no longer current.");
         }
     }
 
@@ -538,6 +592,10 @@ impl AiScreen {
             wfdiag_app::domain::ai_intent::PendingAiIntent::Chat { prompt } => {
                 let _ = cx.dispatch(AppCommand::ChatSend { prompt });
             }
+            wfdiag_app::domain::ai_intent::PendingAiIntent::AfterFullScan { .. } => {
+                cx.status("Waiting for the approved Full Scan to finish.");
+                return;
+            }
             wfdiag_app::domain::ai_intent::PendingAiIntent::Report { force_refresh } => {
                 let _ = cx.dispatch(AppCommand::GenerateReport { force_refresh });
             }
@@ -551,6 +609,32 @@ impl AiScreen {
 
     fn on_chat_event(&mut self, event: ChatEvent, cx: &mut ScreenCx<'_>) {
         match event {
+            ChatEvent::OpenWorkflowControl {target} => {
+                if self.workflow.as_ref().is_some_and(|plan| plan.phase == wfdiag_app::domain::workflow::Phase::AtControl
+                    && matches!(plan.next().map(|s| &s.operation), Some(wfdiag_app::domain::workflow::Operation::Open(current)) if *current == target))
+                {
+                    self.plan_tucked = matches!(target, wfdiag_app::domain::tools::Target::Page(Page::Ai));
+                    cx.effect(Effect::OpenWorkflowControl(target));
+                }
+            }
+            ChatEvent::LocalPlan { summary } => {
+                self.preparing_label = None;
+                self.turn_open = false;
+                if let Some(message)=self.assistant_message_mut(self.turn) {
+                    message.text.clone_from(&summary);
+                    message.cached_text=Some(std::sync::Arc::from(summary.as_str()));
+                    message.finish_reason=Some("stop".into());
+                }
+                self.answer=Some(summary);
+                cx.status("Review this request before starting");
+            }
+            ChatEvent::SummaryConversation { question } => {
+                self.retry_as_plan = false;
+                self.last_prompt = Some(question);
+                self.mode = AiMode::Assistant;
+                self.chat_input.clear();
+                cx.effect(Effect::Transition(Page::Ai));
+            }
             ChatEvent::Started { provider } => {
                 if !self.turn_open {
                     self.turn_open = true;
@@ -559,6 +643,10 @@ impl AiScreen {
                     if self.pinned_to_bottom {
                         self.request_scroll_to_bottom(false);
                     }
+                }
+                let source = self.source;
+                if let Some(assistant) = self.assistant_message_mut(self.turn) {
+                    assistant.source = source;
                 }
                 cx.status(format!(
                     "Asking the AI assistant · {}…",
@@ -609,16 +697,10 @@ impl AiScreen {
                     issue_id,
                 });
             }
-            ChatEvent::FullScanRequested {
-                source_scan_id,
-                reason,
-            } => {
-                self.full_scan_consent = Some(FullScanConsent {
-                    source_scan_id,
-                    reason,
-                    original_prompt: self.last_prompt.clone().unwrap_or_default(),
-                });
-                cx.status("The AI assistant requested a Full Scan for more evidence");
+            ChatEvent::FullScanRequested { .. } => {
+                // Snapshot synchronization owns the live decision. An older
+                // event in this same batch cannot recreate a stale offer.
+                cx.status("A Full Scan is available. Reply Yes or No.");
             }
             ChatEvent::CloudFallbackRequired { .. } => {
                 cx.status("Local AI was unavailable · cloud permission required");
@@ -763,6 +845,7 @@ impl AiScreen {
         self.turn = self.turn.wrapping_add(1);
         let turn = self.turn;
         self.messages.push(ChatDisplayMessage {
+            source: None,
             turn,
             role: ChatDisplayRole::User,
             text: prompt,
@@ -774,6 +857,7 @@ impl AiScreen {
             proposals: Vec::new(),
         });
         self.messages.push(ChatDisplayMessage {
+            source: None,
             turn,
             role: ChatDisplayRole::Assistant,
             text: String::new(),
@@ -840,6 +924,24 @@ impl AiScreen {
             .collect::<Vec<_>>();
         let cut = wfdiag_native_ai_chat::completed_history_cut(&records, MAX_CHAT_DISPLAY_MESSAGES);
         self.messages.drain(..cut);
+    }
+
+    fn keep_plan_results(&mut self) {
+        let Some(turn) = self.plan_turn.take() else {
+            return;
+        };
+        let Some(plan) = self.workflow.as_ref().filter(|plan| plan.phase.finished()) else {
+            return;
+        };
+        let result = plan.report();
+        if let Some(message) = self.assistant_message_mut(turn) {
+            message.text.clone_from(&result);
+            message.cached_text = Some(std::sync::Arc::from(result.as_str()));
+        }
+        if turn == self.turn {
+            self.answer = Some(result);
+        }
+        self.request_scroll_to_bottom(false);
     }
 
     fn assistant_message_mut(&mut self, turn: u64) -> Option<&mut ChatDisplayMessage> {

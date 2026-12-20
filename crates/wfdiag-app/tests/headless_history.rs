@@ -1556,3 +1556,69 @@ mod recovery {
         assert_eq!(reopen(h, &id).note, "after retry");
     }
 }
+
+#[test]
+fn reading_a_saved_timeline_cannot_replace_an_active_scan_or_replay_a_command() {
+    use wfdiag_app::domain::history::SavedTimeline;
+    let mut harness = boot("timeline_open_only");
+    let (saved, _) = run_scan(&mut harness);
+    let (active, _) = run_scan(&mut harness);
+    assert_ne!(active, saved);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ListHistory)
+            .is_accepted()
+    );
+    harness.pump_for("saved sessions", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Listed { .. }))
+    });
+    let stamp = harness
+        .service
+        .snapshot()
+        .history
+        .summaries
+        .iter()
+        .find(|s| s.id == saved)
+        .unwrap()
+        .timestamp;
+    let mut timeline = SavedTimeline::new(saved.clone(), stamp);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::LoadHistoryScan {
+                scan_id: saved.clone()
+            })
+            .is_accepted()
+    );
+    let batch = harness.pump_for("saved timeline", |e| {
+        matches!(e, AppEvent::History(HistoryEvent::Loaded { .. }))
+    });
+    let record = batch
+        .iter()
+        .find_map(|e| match e {
+            AppEvent::History(HistoryEvent::Loaded { scan }) => Some(scan.as_ref()),
+            _ => None,
+        })
+        .unwrap();
+    timeline.accept(record);
+    assert!(timeline.rows.is_some() && !timeline.unavailable);
+    let mut reused = SavedTimeline::new(
+        saved,
+        wfdiag_native_history::Timestamp::from_secs(stamp.secs + 1),
+    );
+    reused.accept(record);
+    assert!(reused.rows.is_none() && reused.unavailable);
+    let mut switched = SavedTimeline::new(active.clone(), stamp);
+    switched.accept(record);
+    assert!(switched.rows.is_none());
+    assert!(!batch.iter().any(|e| matches!(
+        e,
+        AppEvent::Scan(ScanEvent::Started { .. }) | AppEvent::Action(_) | AppEvent::Export(_)
+    )));
+    assert_eq!(
+        harness.service.snapshot().scan.session_id.as_ref(),
+        Some(&active)
+    );
+    harness.shutdown(Duration::from_secs(2));
+}

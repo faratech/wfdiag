@@ -770,6 +770,7 @@ mod tests {
     fn stats(timestamp: i64) -> UiEvent {
         let utilization = f32::from(i16::try_from(timestamp).expect("small test timestamp"));
         UiEvent::SystemStats(SystemStats {
+            accelerators: std::sync::Arc::default(),
             cpu_utilization: utilization,
             per_cpu_utilization: vec![utilization],
             cpu_frequency: 4_000,
@@ -784,6 +785,8 @@ mod tests {
             disk_utilization: 50.0,
             disk_busy_percent: None,
             disk_latency_ms: None,
+            disk_read_bps: None,
+            disk_write_bps: None,
             disk_read_bytes: 100,
             disk_write_bytes: 200,
             disks: Vec::new(),
@@ -801,6 +804,9 @@ mod tests {
             npu_memory_total_mb: 0.0,
             top_processes: Vec::new(),
             capture_id: 0,
+            cpu_unavailable: false,
+            per_cpu_available: false,
+            network_unavailable: false,
             timestamp,
         })
     }

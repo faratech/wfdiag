@@ -8,6 +8,7 @@
 
 pub mod json_diff;
 pub mod markdown;
+pub mod plots;
 pub mod process_identity;
 pub mod render;
 pub mod task_output;

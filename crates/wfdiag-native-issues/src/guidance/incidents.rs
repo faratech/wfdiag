@@ -18,6 +18,7 @@ pub enum TimelineSource {
     Critical,
     Dump,
     Power,
+    Boot,
     InstallDate,
     Between(Timestamp),
     Recording,
@@ -39,6 +40,7 @@ impl TimelineSource {
             Self::Critical => "System event summary",
             Self::Dump => "Crash dump",
             Self::Power => "Windows power log",
+            Self::Boot => "Boot performance",
             Self::InstallDate => "Installed programs · day only",
             Self::Between(_) => "Between observations",
             Self::Recording | Self::Mark => "Live Monitor",
@@ -49,6 +51,18 @@ impl TimelineSource {
         }
     }
 
+    const fn lane(self) -> &'static str {
+        match self {
+            Self::Dump => "Crash dumps",
+            Self::Critical => "Critical events",
+            Self::Application | Self::Display => "Applications and graphics",
+            Self::Power | Self::Boot => "Power and startup",
+            Self::Update => "Windows Update",
+            Self::Recording | Self::Mark => "Recordings",
+            Self::Action | Self::Recheck | Self::Feedback => "Repairs and follow-up",
+            Self::Legacy | Self::InstallDate | Self::Between(_) | Self::Scan => "Sessions",
+        }
+    }
     const fn task(self) -> Option<&'static str> {
         match self {
             Self::Update => Some("windows_update_events"),
@@ -56,6 +70,7 @@ impl TimelineSource {
             Self::Critical => Some("event_codes_critical"),
             Self::Dump => Some("minidump"),
             Self::Power => Some("sleep_history"),
+            Self::Boot => Some("boot_performance"),
             Self::InstallDate => Some("installed_programs"),
             _ => None,
         }
@@ -64,6 +79,7 @@ impl TimelineSource {
     const fn guide(self) -> Option<Symptom> {
         match self {
             Self::Power => Some(Symptom::Sleep),
+            Self::Boot => Some(Symptom::Startup),
             Self::Display => Some(Symptom::Gaming),
             Self::Update => Some(Symptom::Update),
             Self::Application | Self::Critical | Self::Dump => Some(Symptom::Crash),
@@ -124,6 +140,7 @@ impl Default for IncidentBrowser {
 
 #[derive(Debug)]
 pub struct IncidentRow {
+    pub at: Option<Timestamp>,
     pub time: String,
     pub source: &'static str,
     pub title: String,
@@ -131,6 +148,24 @@ pub struct IncidentRow {
     pub inspect: Option<&'static str>,
 }
 
+/// A mark for one time interval. The jump always uses a real observation,
+/// never the midpoint of an empty interval.
+#[derive(Debug, Default)]
+pub struct IncidentBar {
+    pub records: usize,
+    pub anchor: Option<Timestamp>,
+    pub label: String,
+}
+
+#[derive(Debug)]
+pub struct IncidentPlot {
+    pub lanes: std::collections::BTreeMap<&'static str, Vec<IncidentBar>>,
+    /// An observed sleep interval in this window and its wake anchor.
+    pub sleep: Option<(super::inspect::Band, Timestamp)>,
+    pub start: String,
+    pub end: String,
+    pub bars: Vec<IncidentBar>,
+}
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum IncidentNext {
     Guide(Symptom),
@@ -140,6 +175,7 @@ pub enum IncidentNext {
 
 #[derive(Debug)]
 pub struct IncidentReport {
+    pub plot: Option<IncidentPlot>,
     pub summary: String,
     pub coverage: String,
     pub events: Vec<IncidentRow>,
@@ -337,17 +373,86 @@ impl IncidentBrowser {
             ),
             _ => self.wall(item.at.secs),
         };
-        let inspect = item
-            .source
-            .task()
-            .filter(|_| current.is_some_and(|c| c.insights.events.contains(item)));
+        let inspect = item.source.task().filter(|_| {
+            current.is_some_and(|c| {
+                c.insights.events.contains(item)
+                    || item.source == TimelineSource::Boot
+                        && c.insights.boots.iter().any(|(at, _)| *at == item.at)
+            })
+        });
         IncidentRow {
+            at: (!matches!(
+                item.source,
+                TimelineSource::Between(_) | TimelineSource::InstallDate | TimelineSource::Legacy
+            ))
+            .then_some(item.at),
             time,
             source: item.source.label(),
             title: item.title.clone(),
             detail: item.detail.clone(),
             inspect,
         }
+    }
+
+    /// Rows arrive deduplicated, ordered newest first, with date-only and
+    /// interval entries already separated. Start a new bucket for each
+    /// equal fraction of the actual time axis, including empty spans.
+    fn plot(&self, precise: &[&TimelineItem], current: Option<&Case>) -> Option<IncidentPlot> {
+        let start = precise.last()?.at;
+        let end = precise.first()?.at;
+        let span = end.secs.abs_diff(start.secs);
+        let len = usize::try_from(span.min(11)).ok()? + 1;
+        let empty = || (0..len).map(|_| IncidentBar::default()).collect::<Vec<_>>();
+        let mut bars = empty();
+        let mut lanes = std::collections::BTreeMap::new();
+        for item in precise {
+            let position = u128::from(item.at.secs.abs_diff(start.secs))
+                * u128::try_from(len).ok()?
+                / (u128::from(span) + 1);
+            let i = usize::try_from(position).ok()?;
+            let track = lanes.entry(item.source.lane()).or_insert_with(empty);
+            for bar in [bars.get_mut(i)?, track.get_mut(i)?] {
+                bar.records += 1;
+                if bar.anchor.is_none() {
+                    bar.anchor = Some(item.at);
+                    bar.label = format!("{} · {}", self.wall(item.at.secs), item.source.label());
+                }
+            }
+        }
+        let sleep = current.and_then(|case| {
+            let wake = case.insights.last_wake?;
+            let fact = case.insights.measurements.facts.get("sleep_history")?;
+            let item = fact.dataset.items.iter().find(|i| i.until == Some(wake))?;
+            let entered = item.at?;
+            if fact.historical
+                || !precise
+                    .iter()
+                    .any(|v| v.source == TimelineSource::Power && v.at == entered)
+                || !precise
+                    .iter()
+                    .any(|v| v.source == TimelineSource::Power && v.at == wake)
+                || precise
+                    .iter()
+                    .any(|v| v.source == TimelineSource::Boot && (entered..=wake).contains(&v.at))
+            {
+                return None;
+            }
+            let mut band = super::inspect::Band::timed(item, start, end)?;
+            band.label = format!(
+                "Low power · {} to {} · {} seconds",
+                self.wall(entered.secs),
+                self.wall(wake.secs),
+                wake.secs.checked_sub(entered.secs)?
+            );
+            Some((band, wake))
+        });
+        Some(IncidentPlot {
+            sleep,
+            lanes,
+            start: self.wall(start.secs),
+            end: self.wall(end.secs),
+            bars,
+        })
     }
 
     fn next_check(&self, visible: &[&TimelineItem], covered: bool) -> IncidentNext {
@@ -539,6 +644,20 @@ impl IncidentBrowser {
         expanded: bool,
     ) -> IncidentReport {
         let mut extra = Vec::new();
+        if let Some(case) = current {
+            extra.extend(
+                case.insights
+                    .boots
+                    .iter()
+                    .take(12)
+                    .map(|&(at, ms)| TimelineItem {
+                        source: TimelineSource::Boot,
+                        at,
+                        title: "Windows boot".to_owned(),
+                        detail: format!("Measured startup duration · {ms} ms"),
+                    }),
+            );
+        }
         if let Some(clip) = clip {
             extra.extend(clip.nearby.iter().cloned());
             extra.extend(
@@ -580,6 +699,7 @@ impl IncidentBrowser {
         } else {
             "Nearby events are clues. Timing alone cannot establish the cause."
         };
+        let plot = self.plot(&precise, current);
         let selected = self.order_around_selection(&mut precise);
         let total = precise.len() + uncertain.len();
         let limit = if expanded { 120 } else { 16 };
@@ -594,6 +714,7 @@ impl IncidentBrowser {
                     .len()
                     < direct);
         IncidentReport {
+            plot,
             summary: if total > 120 {
                 format!(
                     "{}\nShowing up to 120 of {total} results. Choose a narrower period for older events.",
@@ -619,6 +740,57 @@ impl IncidentBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marks_use_distinct_reports_and_exact_times_only() {
+        let browser = IncidentBrowser::with_zone(None);
+        let vague = TimelineItem {
+            source: TimelineSource::InstallDate,
+            ..event(123)
+        };
+        let entries = [event(100), event(100), event(140), vague];
+        let view = browser.project(&entries, None, &[], None, false);
+        let plot = view.plot.unwrap();
+        assert_eq!(plot.bars.len(), 12);
+        assert_eq!(plot.bars.iter().map(|b| b.records).sum::<usize>(), 2);
+        assert_eq!(plot.bars[0].anchor, Some(Timestamp::from_secs(100)));
+        assert_eq!(plot.bars[1].anchor, None);
+        assert_eq!(plot.bars[11].anchor, Some(Timestamp::from_secs(140)));
+        assert!(view.uncertain[0].at.is_none());
+        let single = browser
+            .project(&entries[..2], None, &[], None, false)
+            .plot
+            .unwrap();
+        assert_eq!(single.bars.len(), 1);
+        assert_eq!(single.bars[0].records, 1);
+    }
+    #[test]
+    fn aligned_tracks_keep_real_sources_and_exact_anchors() {
+        let mut crash = event(100);
+        crash.source = TimelineSource::Dump;
+        let mut boot = event(110);
+        boot.source = TimelineSource::Boot;
+        let mut later = event(130);
+        later.source = TimelineSource::Action;
+        let records = [&later, &boot, &crash];
+        let graph = IncidentBrowser::default().plot(&records, None).unwrap();
+        assert_eq!(graph.lanes.len(), 3);
+        for (i, bar) in graph.bars.iter().enumerate() {
+            assert_eq!(
+                graph
+                    .lanes
+                    .values()
+                    .map(|lane| lane[i].records)
+                    .sum::<usize>(),
+                bar.records
+            );
+        }
+        assert_eq!(graph.lanes["Crash dumps"][0].anchor, Some(crash.at));
+        assert_eq!(
+            graph.lanes["Repairs and follow-up"].last().unwrap().anchor,
+            Some(later.at)
+        );
+    }
+
     fn event(secs: i64) -> TimelineItem {
         TimelineItem {
             source: TimelineSource::Display,

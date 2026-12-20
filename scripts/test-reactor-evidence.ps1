@@ -76,6 +76,31 @@ try {
         [IO.File]::WriteAllBytes($exe, $header)
         $binary = Get-WfdiagBinaryIdentity -Executable $exe
         foreach ($layout in Get-WfdiagRoadmapLayouts) {
+            $readingsPath = Join-Path $root ("readings-{0}-{1}.json" -f $layout.key, $arch)
+            $readings = [ordered]@{
+                version=$version; binary=$binary; width=$layout.width; height=$layout.height; theme=$layout.theme
+                results=@("clear","low","timeout","risk","denied","unchanged","replaced","otherlow","replay","local","live" |
+                    ForEach-Object { [pscustomobject]@{scenario=$_;completed=$true;clean=$true} })
+            }
+            $checkReadings = {
+                $readings | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $readingsPath -Encoding UTF8
+                Assert-WfdiagReadoutEvidence -Path $readingsPath -Layout $layout -Binary $binary
+            }
+            & $checkReadings
+            $readings.results[0].completed = "true"
+            Assert-Rejected $checkReadings "Incomplete readout evidence"
+            $readings.results[0].completed = $true
+            $readings.results[-1].scenario = "replay"
+            Assert-Rejected $checkReadings "Incomplete readout evidence"
+            $readings.results[-1].scenario = "live"
+            $readings.results[1].clean = $false
+            Assert-Rejected $checkReadings "Incomplete readout evidence"
+            $readings.results[1].clean = $true
+            $readings.width = 1
+            Assert-Rejected $checkReadings "requested layout"
+            $readings.width = $layout.width
+            $readings.binary = [pscustomobject]@{ architecture = $arch; executableSha256 = "wrong" }
+            Assert-Rejected $checkReadings "does not match the candidate"
             $path = Join-Path $root ("guided-{0}-{1}.json" -f $layout.key, $arch)
             $check = { Assert-WfdiagRoadmapEvidence -Path $path -Layout $layout -Binary $binary }
             Assert-Rejected $check "Missing guided-flow evidence"

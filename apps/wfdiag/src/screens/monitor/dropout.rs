@@ -7,10 +7,127 @@ use crate::widgets::{
     chrome::{flow_rows, section_label},
     typography::{BODY, CARD_RADIUS},
 };
-use wfdiag_app::domain::dropout::{Action, MAX_MARKS};
+use wfdiag_app::domain::dropout::{Action, MAX_MARKS, PERIODS, Period};
 use windows_reactor::*;
 
 impl MonitorScreen {
+    /// Each button represents an actual time interval. Rows always have
+    /// the same ordering, so missing probes cannot shift later responses.
+    pub(crate) fn period_chart(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> View {
+        use crate::widgets::cards::{caption, title};
+        let p = env.palette;
+        let state = &self.dropout;
+        let rows = if state.probes { 4 } else { 1 };
+        let latest = state.periods.iter().rposition(|s| s.present());
+        let selected = self.dropout_period.or(latest);
+        let mut columns = vec![GridLength::Pixel(100.)];
+        columns.extend([GridLength::Star(1.); PERIODS]);
+        let mut elements: Vec<View> = vec![];
+        let mut labels = vec![caption(p, "Seconds").height(19.).into()];
+        labels.extend(
+            Period::LABELS
+                .iter()
+                .take(rows)
+                .map(|name| caption(p, name).height(22.).into()),
+        );
+        elements.push(
+            StackPanel::new()
+                .spacing(3.)
+                .vertical_alignment(VerticalAlignment::Center)
+                .children(labels)
+                .into(),
+        );
+        for (i, period) in state.periods.iter().enumerate() {
+            let mut tiles = vec![
+                caption(p, Period::times(i).split('–').next().unwrap_or_default())
+                    .height(19.)
+                    .text_alignment(TextAlignment::Center)
+                    .into(),
+            ];
+            for result in &period.stages[..rows] {
+                let (glyph, ink, bg) = if result.no > 0 {
+                    ("!", p.warn, p.warn_bg)
+                } else if result.missing > 0 {
+                    ("?", p.secondary, p.track)
+                } else if result.yes > 0 {
+                    ("✓", p.ok, p.ok_bg)
+                } else {
+                    ("–", p.muted, p.track)
+                };
+                tiles.push(
+                    Border::new()
+                        .height(22.)
+                        .background(bg)
+                        .corner_radius(3.)
+                        .content(
+                            title(p, glyph)
+                                .font_size(13.)
+                                .foreground(ink)
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                        )
+                        .into(),
+                );
+            }
+            let detail = period.detail(i, state.probes);
+            elements.push(
+                Button::new()
+                    .grid_column((i + 1) as i32)
+                    .tone(p, Tone::Secondary)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .padding(Thickness::xy(2., 4.))
+                    .background(if selected == Some(i) {
+                        p.selected
+                    } else {
+                        p.card
+                    })
+                    .resource_overrides(
+                        crate::widgets::buttons::tone_overrides(p, Tone::Secondary).set(
+                            "ButtonBorderBrush",
+                            if selected == Some(i) {
+                                p.accent
+                            } else if period.marks > 0 {
+                                p.text
+                            } else {
+                                p.border
+                            },
+                        ),
+                    )
+                    .automation_name(format!("Inspect interval {}", Period::times(i)))
+                    .automation_help_text(&detail)
+                    .is_enabled(period.present())
+                    .on_click(vc.message(Message::Monitor(MonitorMsg::InspectPeriod(Some(i)))))
+                    .content(StackPanel::new().spacing(3.).children(tiles))
+                    .tooltip(detail),
+            );
+        }
+        let mut content=vec![
+            Grid::new().columns(columns).column_spacing(3.).children(elements).into(),
+            caption(p,"✓ Response or connection   ! No answer or disconnected   ? Unavailable   – No sample").into(),
+        ];
+        if let Some(i) = selected.filter(|i| *i < PERIODS) {
+            content.push(
+                caption(p, state.periods[i].detail(i, state.probes))
+                    .is_text_selection_enabled(true)
+                    .into(),
+            );
+        }
+        if state.recording && self.dropout_period.is_some() {
+            content.push(
+                Button::new()
+                    .tone(p, Tone::Secondary)
+                    .content("Follow latest interval")
+                    .on_click(vc.message(Message::Monitor(MonitorMsg::InspectPeriod(None))))
+                    .into(),
+            );
+        }
+        StackPanel::new().spacing(6.).children(content).into()
+    }
+
     pub(super) fn dropout_panel(
         &self,
         env: &ShellEnv<'_>,
@@ -26,6 +143,9 @@ impl MonitorScreen {
                 .foreground(p.secondary)
         };
         let mut lines: Vec<View> = vec![section_label(p, "Record an internet dropout").into()];
+        if state.review.is_none() && state.periods.iter().any(|s| s.present()) {
+            lines.push(self.period_chart(env, vc));
+        }
         let mut buttons = vec![];
         let select = vc.callback(|index| Message::Monitor(MonitorMsg::Interruption(index)));
         let mut action = |label: &'static str, a: Action, enabled: bool| {

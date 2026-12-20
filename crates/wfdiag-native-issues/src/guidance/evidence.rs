@@ -4,7 +4,7 @@
 use super::Symptom;
 use super::TimelineSource;
 use crate::evidence::windows_update::{decode_hresult, format_code, parse_error_code};
-use crate::issue_detector::{DefenderAge, definition_age, disk_free_percent, json_u64};
+use crate::issue_detector::{DefenderAge, DiskSpace, definition_age, json_u64};
 use crate::{DetectCtx, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +38,13 @@ pub struct Observation {
 /// Only the local UI and an explicitly private report may display them.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Insights {
+    /// Local display readings. Never export this structure. The reviewed
+    /// AI question can present selected numbers without local identifiers.
+    #[serde(
+        default,
+        skip_serializing_if = "super::readings::Measurements::is_empty"
+    )]
+    pub measurements: super::readings::Measurements,
     /// Bounded flags only, including for a deep check without `CheckHealth`.
     #[serde(default)]
     pub image_health: crate::windows_image::ImageHealth,
@@ -81,7 +88,7 @@ pub(super) fn string(value: &Value) -> Option<String> {
     value.as_str().map(clean).filter(|s| !s.is_empty())
 }
 
-fn time(value: &Value) -> Option<Timestamp> {
+pub(super) fn time(value: &Value) -> Option<Timestamp> {
     let t = if let Some(n) = value.as_i64() {
         Timestamp::from_secs(n)
     } else {
@@ -110,6 +117,7 @@ impl Insights {
     #[must_use]
     pub fn collect(ctx: &DetectCtx<'_>) -> Self {
         let mut out = Self {
+            measurements: super::readings::Measurements::collect(ctx),
             image_health: crate::windows_image::ImageHealth::read(ctx),
             focus: super::FocusEvidence::collect(ctx),
             ..Self::default()
@@ -123,10 +131,9 @@ impl Insights {
         }
         if let Some(rows) = ctx.cached_task_json("logical_disk") {
             for disk in entries(&rows).iter().take(16) {
-                if let (Some((drive, percent)), Some(free)) =
-                    (disk_free_percent(disk), json_u64(&disk["FreeSpace"]))
-                {
-                    let available = crate::evidence::size::format_bytes(free);
+                if let Some(space) = DiskSpace::read(disk) {
+                    let available = super::readings::bytes_text(space.free);
+                    let drive = space.name;
                     out.observe(
                         "logical_disk",
                         format!("Free space on {}", clean(drive)),
@@ -135,7 +142,7 @@ impl Insights {
                     out.detail(
                         Symptom::Space,
                         &format!("{} · {available} free", clean(drive)),
-                        format!("{percent:.1}% of capacity is available."),
+                        format!("Available space is {} of capacity.", space.percentage()),
                     );
                 }
             }
@@ -306,6 +313,9 @@ impl Insights {
             return;
         };
         self.storage = super::StorageReading::parse(&usage);
+        if let Some(reading) = &mut self.storage {
+            reading.identify(&self.measurements);
+        }
         let mut complete = entries(&usage["consumers"])
             .iter()
             .filter(|item| {
@@ -559,17 +569,12 @@ impl Insights {
             format!("{health:.0}%"),
         );
         let history = entries(&summary["battery_capacity_history"]);
-        let design_mwh = history
-            .last()
-            .and_then(|v| v["design_capacity"].as_str())
-            .and_then(|v| v.trim().strip_suffix("mWh"))
-            .map(|s| s.chars().filter(char::is_ascii_digit).collect::<String>())
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|v| *v > 0);
+        let design_mwh = super::facts::battery_design(summary);
         if let Ok(percent) = format!("{health:.0}").parse::<u8>() {
             self.battery = Some(super::BatteryReading {
                 percent,
                 design_mwh,
+                identity: super::facts::battery_identity(summary),
             });
         }
         let text = history
@@ -638,15 +643,13 @@ impl Insights {
         }
         if let Some(drives) = ctx.cached_task_json("logical_disk") {
             for disk in entries(&drives).iter().take(3) {
-                if let (Some((name, _)), Some(bytes)) =
-                    (disk_free_percent(disk), json_u64(&disk["FreeSpace"]))
-                {
+                if let Some(space) = DiskSpace::read(disk) {
                     self.detail(
                         Symptom::Update,
-                        &format!("Free space on {}", clean(name)),
+                        &format!("Free space on {}", clean(space.name)),
                         format!(
                             "{} available for staging and other work. Space needs vary by update.",
-                            crate::evidence::size::format_bytes(bytes)
+                            super::readings::bytes_text(space.free)
                         ),
                     );
                 }

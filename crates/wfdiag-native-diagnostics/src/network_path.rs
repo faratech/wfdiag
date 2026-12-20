@@ -54,11 +54,23 @@ impl AdapterFields {
             ),
         };
         let configurations = query(config)?;
-        // Index, unlike the string DeviceID, is shared by both WMI classes.
+        // Index is shared by both WMI classes. Keep the configuration but
+        // leave its hardware fields unknown when either side is ambiguous.
+        let mut counts = std::collections::HashMap::new();
+        for row in &configurations {
+            if let Some(index) = row.get("Index").and_then(Value::as_u64) {
+                *counts.entry(index).or_insert(0_usize) += 1;
+            }
+        }
         let mut links = std::collections::HashMap::new();
         for row in query(adapter)? {
-            if let Some(index) = row.get("Index").and_then(Value::as_u64) {
-                links.entry(index).or_insert(row);
+            if let Some(index) = row.get("Index").and_then(Value::as_u64)
+                && counts.get(&index) == Some(&1)
+            {
+                links
+                    .entry(index)
+                    .and_modify(|item| *item = None)
+                    .or_insert(Some(row));
             }
         }
         let rows = configurations
@@ -67,12 +79,15 @@ impl AdapterFields {
                 if let Some(link) = row
                     .get("Index")
                     .and_then(Value::as_u64)
-                    .and_then(|i| links.get(&i))
+                    .and_then(|i| links.remove(&i).flatten())
+                    && row
+                        .get("SettingID")
+                        .and_then(Value::as_str)
+                        .zip(link.get("GUID").and_then(Value::as_str))
+                        .is_none_or(|(id, guid)| id.eq_ignore_ascii_case(guid))
                 {
                     for (key, value) in link {
-                        if !row.contains_key(key) {
-                            row.insert(key.clone(), value.clone());
-                        }
+                        row.entry(key).or_insert(value);
                     }
                 }
                 if matches!(self, Self::Recording) {
@@ -223,9 +238,63 @@ pub fn assess(probes: Probes) -> NetworkPathReport {
     }
 }
 
+/// The first IPv4 gateway remains the existing ping target. Name a route
+/// only when a single adapter supplies that evidence. A gateway IP reused
+/// by two different interfaces cannot prove a network repair.
+#[cfg(any(windows, test))]
+pub(crate) fn observed_gateway(
+    rows: &[std::collections::HashMap<String, serde_json::Value>],
+) -> (Option<String>, bool, Option<String>) {
+    use serde_json::Value;
+    let mut first = None;
+    let mut interfaces = Vec::new();
+    let mut saw_v6 = false;
+    for row in rows {
+        let Some(gateways) = row.get("DefaultIPGateway") else {
+            continue;
+        };
+        let records = gateways
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(gateways), Vec::as_slice);
+        let mut v4 = false;
+        for addr in records.iter().filter_map(Value::as_str).map(str::trim) {
+            if addr.parse::<std::net::Ipv4Addr>().is_ok() {
+                first.get_or_insert_with(|| addr.to_string());
+                v4 = true;
+            } else if addr.contains(':') {
+                saw_v6 = true;
+            }
+        }
+        if v4 {
+            interfaces.push(row.get("SettingID").and_then(Value::as_str));
+        }
+    }
+    let subject = match interfaces.as_slice() {
+        [Some(v)] => wfdiag_native_issues::guidance::inspect::opaque_id(&[v]),
+        _ => None,
+    };
+    (first, saw_v6, subject)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplicate_or_reassigned_index_cannot_supply_another_link_status() {
+        let rows = AdapterFields::Inventory.collect(|query| {
+            let records = if query.contains("AdapterConfiguration") {
+                r#"[{"Index":1},{"Index":2},{"Index":2},{"Index":3,"SettingID":"old"},{"Index":4,"SettingID":"match"}]"#
+            } else {
+                r#"[{"Index":4,"GUID":"MATCH","NetConnectionStatus":2},{"Index":1,"NetConnectionStatus":2},{"Index":1,"NetConnectionStatus":0},{"Index":2,"NetConnectionStatus":7},{"Index":3,"GUID":"new","NetConnectionStatus":2}]"#
+            };
+            serde_json::from_str(records)
+        }).unwrap();
+        for row in &rows.as_array().unwrap()[..4] {
+            assert!(row.get("NetConnectionStatus").is_none());
+        }
+        assert_eq!(rows[4]["NetConnectionStatus"], 2);
+    }
 
     #[test]
     fn a_local_recording_queries_only_link_fields_and_joins_by_index() {
@@ -330,4 +399,25 @@ mod tests {
         assert_eq!(report.verdict_label, "Connected");
         assert!(TASK_BUDGET >= GATEWAY_PING_TIMEOUT * GATEWAY_PING_ATTEMPTS + TCP_CONNECT_TIMEOUT);
     }
+}
+
+#[test]
+fn a_shared_gateway_is_never_a_device_identity() {
+    let adapter = |token: &str, ip: &str| {
+        std::collections::HashMap::from([
+            ("SettingID".into(), serde_json::json!(token)),
+            ("DefaultIPGateway".into(), serde_json::json!([ip])),
+        ])
+    };
+    let a = adapter("interface-a", "192.0.2.1");
+    let b = adapter("interface-b", "192.0.2.1");
+    let first = observed_gateway(std::slice::from_ref(&a));
+    let next = observed_gateway(std::slice::from_ref(&b));
+    assert_eq!(first.0, next.0);
+    assert!(first.2.is_some() && first.2 != next.2);
+    assert!(observed_gateway(&[a, b]).2.is_none());
+    assert_eq!(
+        observed_gateway(&[adapter("ignored", "2001:db8::1")]),
+        (None, true, None)
+    );
 }

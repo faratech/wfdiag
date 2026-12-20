@@ -155,6 +155,9 @@ pub struct Case {
     pub insights: Insights,
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+    /// Local evidence only. Older scans contain no before/after pair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<super::receipts::Receipt>,
     /// Prefix carried forward from a linked session, excluded from this scan's updates.
     #[serde(default)]
     pub inherited_attempts: usize,
@@ -289,11 +292,13 @@ impl Case {
             rules: issue_states(issues),
             insights,
             attempts: vec![],
+            receipts: vec![],
             inherited_attempts: 0,
             symptom_resolved: false,
             note: String::new(),
             recording: None,
         };
+        case.insights.measurements.stamp(at);
         case.initial_readings();
         case
     }
@@ -305,6 +310,49 @@ impl Case {
             "WindowsForum checklist"
         }
     }
+    /// Materialize only the small comparable subset on the history worker.
+    /// A saved case may have newer checks than the original immutable scan.
+    /// Never relabel an older inventory as the result of one of those checks.
+    pub fn restore_inspection(&mut self, ctx: &crate::DetectCtx<'_>, host: &str, admin: bool) {
+        let scope = super::inspect::Scope::new(host, admin);
+        if scope.is_none() || self.recheck_sequence > self.rechecks.len() as u64 {
+            return;
+        }
+        let mut facts = super::facts::extract_for(ctx, |id| {
+            super::inspect::spec(id).is_some_and(|s| s.change)
+                && !self.rechecks.iter().any(|r| {
+                    r.coverage.as_ref().is_none_or(|c| {
+                        c.collected
+                            .iter()
+                            .chain(c.retryable())
+                            .chain(&c.skipped)
+                            .any(|task| task == id)
+                    })
+                })
+        });
+        facts.retain(|_, entry| {
+            !entry.dataset.partial
+                || entry
+                    .dataset
+                    .items
+                    .iter()
+                    .any(|r| entry.dataset.by_identity(r).is_some())
+        });
+        if facts.is_empty() {
+            return;
+        }
+        self.insights.measurements.scope = scope;
+        for entry in facts.values_mut() {
+            // Prior headings and comparison keys suffice. Values requiring
+            // explicit local disclosure never escape to recent summaries.
+            let data = std::sync::Arc::make_mut(&mut entry.dataset);
+            for record in &mut data.items {
+                record.fields = Vec::new();
+            }
+        }
+        self.insights.measurements.facts = facts;
+    }
+
     /// Project a pre-2.6.3 image check from the original scan without
     /// rewriting History. A later recheck may have superseded those raw
     /// values. In that case do not guess which reading was authoritative.
@@ -366,6 +414,7 @@ impl Case {
     /// Live diagnostic results are still visible in this window.
     pub fn forget_session_details(&mut self) {
         self.attempts.clear();
+        self.receipts.clear();
         self.inherited_attempts = 0;
         self.recheck_sequence = self.recheck_sequence.max(self.rechecks.len() as u64);
         self.rechecks.clear();
@@ -389,6 +438,9 @@ impl Case {
     ) {
         let mut previous = std::mem::replace(&mut self.rules, issue_states(issues));
         let old = std::mem::replace(&mut self.insights, insights);
+        self.insights
+            .measurements
+            .refresh(&old.measurements, at, &coverage);
         // An intervening failed read must not hide a subsequent verified recovery.
         for last in &self.last_readings {
             if coverage.collected.contains(&last.source) {
@@ -412,15 +464,17 @@ impl Case {
         // sample. The previous recheck may have measured a different task.
         let mut observation_starts = Vec::new();
         let mut changes = Vec::new();
+        let subjects = Subjects::between(&old, &self.insights);
         for (change, source) in
-            compare_states(known_pairs(&previous, &self.rules), &old, self).take(12)
+            compare_states(known_pairs(&previous, &self.rules, subjects), &old, self).take(12)
         {
             if change.kind == ChangeKind::Updated {
                 observation_starts.push((changes.len(), self.observed_at(&change, source)));
             }
             changes.push(change);
         }
-        self.record_readings(at, &mut coverage);
+        self.capture_receipts(at, &coverage);
+        self.record_readings(at, &mut coverage, subjects);
         self.recheck_sequence = self
             .recheck_sequence
             .max(self.rechecks.len() as u64)
@@ -451,10 +505,34 @@ impl Case {
         &'a self,
         previous: &'a Self,
     ) -> impl Iterator<Item = (&'a RuleState, &'a RuleState)> {
-        known_pairs(&previous.rules, &self.rules).filter(|(old, new)| {
+        let subjects = Subjects::between(&previous.insights, &self.insights);
+        known_pairs(&previous.rules, &self.rules, subjects).filter(|(old, new)| {
             self.comparable(old, &previous.insights.focus)
                 && self.comparable(new, &self.insights.focus)
         })
+    }
+
+    /// A saved scan can be a reference even when an older collector did
+    /// not record device identities. Only comparing with a second scan
+    /// requires proving that both measurements describe the same subject.
+    #[must_use]
+    pub fn has_reference_readings(&self) -> bool {
+        !self.insights.observations.is_empty()
+            || self.insights.measurements.facts.iter().any(|(id, f)| {
+                !f.historical
+                    && super::inspect::spec(id).is_some_and(|s| s.change)
+                    && f.dataset
+                        .items
+                        .iter()
+                        .any(|r| f.dataset.by_identity(r).is_some())
+            })
+            || self.rules.iter().any(|r| {
+                matches!(r.status, IssueStatus::Detected | IssueStatus::Ok)
+                    && self.comparable(r, &self.insights.focus)
+                    && crate::catalog()
+                        .iter()
+                        .any(|s| s.id == r.id && !s.source_tasks.is_empty())
+            })
     }
 
     /// Ambient checks count alongside shared diagnostic evidence but cannot
@@ -546,6 +624,14 @@ impl Case {
         self.attempts.push(step);
         let oldest = self.attempts.len().saturating_sub(24);
         self.attempts.drain(..oldest);
+        self.receipts.retain_mut(|r| {
+            if let Some(shifted) = r.index.checked_sub(oldest) {
+                r.index = shifted;
+                true
+            } else {
+                false
+            }
+        });
         self.inherited_attempts = self.inherited_attempts.saturating_sub(oldest);
         if oldest != 0 {
             for row in &mut self.rechecks {
@@ -633,7 +719,7 @@ impl Case {
     pub fn reconcile_on_boot(&mut self, requested: &[String], boot: impl Into<Boot>) {
         let boot = boot.into();
         let mut seen = std::collections::HashSet::new();
-        for attempt in self.attempts.iter_mut().rev() {
+        for (index, attempt) in self.attempts.iter_mut().enumerate().rev() {
             let Some(id) = &attempt.issue_id else {
                 continue;
             };
@@ -695,8 +781,17 @@ impl Case {
                 };
                 continue;
             }
+            let unverified = self
+                .receipts
+                .iter()
+                .find(|r| r.index == index)
+                .is_some_and(|r| {
+                    r.changed_target
+                        || (r.before.is_some() && r.after.is_none())
+                        || r.evidence.as_ref().is_some_and(|e| !e.verified())
+                });
             attempt.outcome = match self.rules.iter().find(|r| &r.id == id).map(|r| r.status) {
-                Some(IssueStatus::Ok) => Outcome::Cleared,
+                Some(IssueStatus::Ok) if !unverified => Outcome::Cleared,
                 Some(IssueStatus::Detected) => Outcome::StillDetected,
                 _ => Outcome::Unverified,
             };
@@ -738,10 +833,11 @@ impl Case {
     #[must_use]
     pub fn current_outcome(&self, step: &Attempt) -> Outcome {
         if step.outcome == Outcome::Cleared
-            && !step
-                .issue_id
-                .as_deref()
-                .is_some_and(|id| self.can_verify(id))
+            && (self.target_changed(step)
+                || !step
+                    .issue_id
+                    .as_deref()
+                    .is_some_and(|id| self.can_verify(id)))
         {
             Outcome::Unverified
         } else {
@@ -750,7 +846,8 @@ impl Case {
     }
 
     /// Give the user a useful answer without a model or any network call.
-    /// Only this local view can include measured details and device names.
+    /// Local details and device names stay here. Never use this text
+    /// as the reviewed question.
     #[must_use]
     pub fn local_explanation(&self, beginner: bool) -> String {
         let mut lines = vec![self.title().to_owned()];
@@ -806,67 +903,6 @@ impl Case {
         }
         lines.join("\n\n")
     }
-
-    /// A bounded summary of trusted catalog text. Private notes, timestamps,
-    /// raw evidence and arbitrary names never enter this portable context.
-    #[must_use]
-    pub fn investigation(&self, beginner: bool) -> String {
-        let request = if beginner {
-            "Explain in everyday language. Define technical terms and give one concrete next step."
-        } else {
-            "Investigate this Windows problem. Distinguish observations from hypotheses and say which test could confirm the cause."
-        };
-        let mut parts = vec![request.to_owned(), format!("Problem is {}.", self.title())];
-        for issue in self
-            .rules
-            .iter()
-            .filter(|r| r.status == IssueStatus::Detected && self.relevant(&r.id))
-            .take(8)
-        {
-            parts.push(format!(
-                "Detected {}. {}.",
-                issue.title(),
-                super::confidence(&issue.id, issue.status).label()
-            ));
-        }
-        let checked = self
-            .rules
-            .iter()
-            .filter(|r| matches!(r.status, IssueStatus::Ok | IssueStatus::Detected))
-            .count();
-        parts.push(format!(
-            "Only {checked} of {} checks verified. Unchecked areas are unknown.",
-            self.rules.len()
-        ));
-        if let Some(coverage) = self.rechecks.last().and_then(|r| r.coverage.as_ref()) {
-            parts.push(format!("Latest recheck · {}", coverage.summary()));
-        }
-        for code in self
-            .insights
-            .codes
-            .iter()
-            .filter(|v| {
-                v.strip_prefix("0x").is_some_and(|digits| {
-                    digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-            })
-            .take(4)
-        {
-            parts.push(format!("Diagnostic code {code}."));
-        }
-        if self.symptom_resolved {
-            parts.push("The user marked the symptom resolved.".into());
-        }
-        for step in self.attempts.iter().rev().take(8) {
-            parts.push(format!(
-                "Tried {}. Current assessment is {}.",
-                step.label(),
-                self.current_outcome(step).label()
-            ));
-        }
-        parts.push("Avoid repeating unsuccessful actions. Explain the risks and a recovery option. Do not assume that untested checks passed.".into());
-        parts.join("\n")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -911,14 +947,52 @@ pub fn comparison(previous: &Case, current: &Case) -> Vec<Change> {
         .collect()
 }
 
+/// The same check ID or display label can refer to different hardware.
+/// Apply one comparison policy to the timeline, rule changes, reference
+/// selection and recheck counts. Legacy rows retain their original values.
+#[derive(Clone, Copy)]
+pub(super) struct Subjects {
+    volumes: bool,
+    locations: bool,
+    battery: bool,
+}
+
+impl Subjects {
+    fn between(previous: &Insights, current: &Insights) -> Self {
+        Self {
+            volumes: current.measurements.same_inventory(&previous.measurements),
+            locations: current
+                .storage
+                .as_ref()
+                .zip(previous.storage.as_ref())
+                .is_some_and(|(now, old)| now.matches(old)),
+            battery: current
+                .battery
+                .as_ref()
+                .zip(previous.battery.as_ref())
+                .is_some_and(|(now, old)| now.same_pack(old)),
+        }
+    }
+
+    pub(super) fn matches(self, source_or_rule: &str) -> bool {
+        match source_or_rule {
+            "low_disk_space" | "logical_disk" => self.volumes,
+            "space_consumers" | "disk_usage" => self.locations,
+            "battery_degraded" | "battery_report" => self.battery,
+            _ => true,
+        }
+    }
+}
+
 fn known_pairs<'a>(
     previous: &'a [RuleState],
     current: &'a [RuleState],
+    subjects: Subjects,
 ) -> impl Iterator<Item = (&'a RuleState, &'a RuleState)> {
     let known = |row: &RuleState| matches!(row.status, IssueStatus::Ok | IssueStatus::Detected);
     current.iter().filter_map(move |new| {
         let old = previous.iter().find(|r| r.id == new.id)?;
-        (known(old) && known(new)).then_some((old, new))
+        (known(old) && known(new) && subjects.matches(&new.id)).then_some((old, new))
     })
 }
 
@@ -926,7 +1000,13 @@ fn observed_pairs<'a>(
     previous: &'a Insights,
     current: &'a Insights,
 ) -> impl Iterator<Item = (&'a Observation, &'a Observation)> {
-    current.observations.iter().filter_map(|new| {
+    let subjects = Subjects::between(previous, current);
+    current.observations.iter().filter_map(move |new| {
+        // Driver display names are not identities. Compare them only in
+        // the device-keyed inspection view.
+        if new.source == "drivers_list" || !subjects.matches(&new.source) {
+            return None;
+        }
         let old = previous
             .observations
             .iter()

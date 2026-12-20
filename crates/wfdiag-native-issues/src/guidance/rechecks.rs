@@ -205,7 +205,12 @@ fn reading(
 impl Case {
     /// Replace only readings for sources freshly checked. Preserve the time
     /// of each last usable result across unrelated rechecks and failures.
-    pub(super) fn record_readings(&mut self, at: Timestamp, coverage: &mut Coverage) {
+    pub(super) fn record_readings(
+        &mut self,
+        at: Timestamp,
+        coverage: &mut Coverage,
+        subjects: super::sessions::Subjects,
+    ) {
         let old = self.last_readings.clone();
         let mut collected = Vec::new();
         for task in std::mem::take(&mut coverage.collected) {
@@ -213,14 +218,16 @@ impl Case {
             let undecided =
                 relevant(&task, &self.rules, self.insights.image_health).any(|r| !known(r));
             if let Some(row) = current {
-                if self.last_readings.iter().any(|old| {
-                    old.source == task
-                        && (old
-                            .states
-                            .iter()
-                            .any(|(id, _)| row.states.iter().any(|(new, _)| id == new))
-                            || (old.states.is_empty() && row.states.is_empty()))
-                }) {
+                if subjects.matches(&task)
+                    && self.last_readings.iter().any(|old| {
+                        old.source == task
+                            && (old
+                                .states
+                                .iter()
+                                .any(|(id, _)| row.states.iter().any(|(new, _)| id == new))
+                                || (old.states.is_empty() && row.states.is_empty()))
+                    })
+                {
                     coverage.comparable += 1;
                 }
                 self.last_readings

@@ -43,6 +43,36 @@ impl HistoryScreen {
                 self.filter = value;
             }
             HistoryMsg::Select(scan_id) => self.select_scan(scan_id, cx),
+            HistoryMsg::OpenSaved(id, time) => {
+                self.filter.clear();
+                self.open_when_listed = Some((id, time));
+                cx.effect(crate::app::screen::Effect::Transition(
+                    crate::app::state::Page::History,
+                ));
+                self.request_list(cx);
+            }
+            HistoryMsg::Timeline(show) => {
+                self.saved_timeline = None;
+                if show
+                    && let Some(scan) = self
+                        .selected_id
+                        .as_ref()
+                        .and_then(|id| self.summaries.iter().find(|s| s.id == *id))
+                {
+                    let mut timeline = wfdiag_app::domain::history::SavedTimeline::new(
+                        scan.id.clone(),
+                        scan.timestamp,
+                    );
+                    let result = cx.dispatch(AppCommand::LoadHistoryScan {
+                        scan_id: scan.id.clone(),
+                    });
+                    if !result.is_accepted() {
+                        timeline.unavailable = true;
+                        cx.report_rejection(&result);
+                    }
+                    self.saved_timeline = Some(timeline);
+                }
+            }
             HistoryMsg::ToggleTaskDetail(task_id) => self.toggle_task_detail(task_id, cx),
             HistoryMsg::OutputPage {
                 task_id,
@@ -119,6 +149,8 @@ impl HistoryScreen {
     }
 
     pub(crate) fn select_scan(&mut self, scan_id: String, cx: &mut ScreenCx<'_>) {
+        self.saved_timeline = None;
+        self.open_when_listed = None;
         self.dismiss_delete(cx);
         self.label_draft =
             crate::app::policy::history_label_draft_for_selection(&self.summaries, &scan_id);
@@ -312,6 +344,12 @@ impl HistoryScreen {
         let AppEvent::History(event) = event else {
             return;
         };
+        if let HistoryEvent::Loaded { scan } = event {
+            if let Some(timeline) = &mut self.saved_timeline {
+                timeline.accept(scan);
+            }
+            return;
+        }
         match event.clone() {
             HistoryEvent::VerificationCancelled => {
                 cx.status(self.verification.message().to_string());
@@ -375,7 +413,20 @@ impl HistoryScreen {
                         self.request_trends(cx);
                     }
                 }
-                if let Some(selected) = comparison_refresh_target {
+                if self
+                    .saved_timeline
+                    .as_ref()
+                    .is_some_and(|t| !scans.iter().any(|s| t.matches(&s.id, s.timestamp)))
+                {
+                    self.saved_timeline = None;
+                }
+                if let Some((id, stamp)) = self.open_when_listed.take() {
+                    if scans.iter().any(|s| s.id == id && s.timestamp == stamp) {
+                        self.select_scan(id, cx);
+                    } else {
+                        self.error = Some("The saved scan is no longer available.".into());
+                    }
+                } else if let Some(selected) = comparison_refresh_target {
                     self.request_comparison(selected, cx);
                 } else if !self.label_editing
                     && let Some(selected) = self.selected_id.clone()
@@ -430,6 +481,9 @@ impl HistoryScreen {
                 self.request_list(cx);
             }
             HistoryEvent::Deleted { scan_id } => {
+                if self.selected_id.as_ref() == Some(&scan_id) {
+                    self.saved_timeline = None;
+                }
                 self.ack_busy = false;
                 self.error = None;
                 self.comparing = false;
@@ -452,6 +506,8 @@ impl HistoryScreen {
                 self.request_list(cx);
             }
             HistoryEvent::Cleared => {
+                self.open_when_listed = None;
+                self.saved_timeline = None;
                 self.ack_busy = false;
                 self.error = None;
                 self.selected_id = None;
@@ -523,7 +579,12 @@ impl HistoryScreen {
                     cx.status(format!("Could not clear history · {error}"));
                     cx.notice(NoticeKind::Error, "History not cleared", error);
                 }
-                HistoryRequest::AutoSave | HistoryRequest::Load => {
+                HistoryRequest::Load => {
+                    if let Some(open) = &mut self.saved_timeline {
+                        open.unavailable = true;
+                    }
+                }
+                HistoryRequest::AutoSave => {
                     self.error = Some(error);
                 }
             },

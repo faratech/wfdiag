@@ -179,6 +179,24 @@ pub(crate) fn about_dialog(
                             update_status,
                             action_error,
                             download_row,
+                            Expander::new()
+                                .header(
+                                    TextBlock::new()
+                                        .font_size(CAPTION)
+                                        .text("Third-party notices · htop-win"),
+                                )
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                                .margin(Thickness::new(0., 12., 0., 0.))
+                                .content(
+                                    ScrollViewer::new().max_height(130.).content(
+                                        TextBlock::new()
+                                            .font_size(CAPTION)
+                                            .text(wfdiag_app::domain::processes::core::HTOP_NOTICE)
+                                            .is_text_selection_enabled(true)
+                                            .text_wrapping(TextWrapping::Wrap),
+                                    ),
+                                ),
                             StackPanel::new()
                                 .orientation(Orientation::Horizontal)
                                 .horizontal_alignment(HorizontalAlignment::Center)

@@ -276,7 +276,9 @@ pub enum MonitorEvent {
     /// A newer process query replaced this one before it ran.
     ProcessPageSuperseded,
     /// The current network connections.
-    NetworkConnections(Vec<NetworkConnection>),
+    NetworkConnections(Arc<[NetworkConnection]>),
+    /// The local socket table could not be refreshed.
+    ConnectionError(String),
     /// One process's on-demand detail (the newest request's reply only).
     ProcessDetail(Box<ProcessDetail>),
     /// Sampling was paused or resumed.
@@ -445,6 +447,21 @@ pub enum ChatEvent {
     Started {
         /// The provider handling this attempt, as a wire id.
         provider: String,
+    },
+    /// A specific built-in request was matched locally without contacting AI.
+    LocalPlan {
+        /// Trusted description of the review. No action has started.
+        summary: String,
+    },
+    /// An approved or remembered, summary-only question starts a new chat.
+    SummaryConversation {
+        /// The same limited question supplied to the provider.
+        question: String,
+    },
+    /// The user chose to open a plan step in its normal control surface.
+    OpenWorkflowControl {
+        /// Navigation only, with no embedded command or identity.
+        target: crate::domain::tools::Target,
     },
     /// The turn is queued behind a prerequisite (provider probe, scan).
     Deferred {
@@ -919,6 +936,8 @@ pub enum SubscriptionEvent {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum AppEvent {
+    /// Process workspace changed independently of system telemetry.
+    Processes(crate::domain::processes::Notice),
     /// Sanitized native `ChatGPT` account state or recovery notice.
     ChatGptAccount(wfdiag_native_chatgpt::AccountEvent),
     /// The service finished starting. The snapshot already carries the
@@ -1014,7 +1033,13 @@ impl EventQueue {
     /// survive queue pressure (2026-09-03 audit).
     fn is_control_plane(event: &AppEvent) -> bool {
         match event {
-            AppEvent::Terminated
+            AppEvent::Processes(
+                crate::domain::processes::Notice::ExitReady(_)
+                | crate::domain::processes::Notice::ReviewRelaunch
+                | crate::domain::processes::Notice::Concealed
+                | crate::domain::processes::Notice::Expired,
+            )
+            | AppEvent::Terminated
             | AppEvent::WorkerStopped { .. }
             | AppEvent::ReplyTimedOut { .. } => true,
             AppEvent::Chat(chat) => {
@@ -1090,6 +1115,22 @@ impl EventQueue {
     /// another control-plane event (2026-09-03 audit).
     pub(crate) fn push(&self, event: AppEvent) {
         let mut state = self.state();
+        if matches!(
+            &event,
+            AppEvent::Processes(
+                crate::domain::processes::Notice::Concealed
+                    | crate::domain::processes::Notice::Expired
+            )
+        ) {
+            // A reveal followed by a deselection within the same drain
+            // must not cross the event boundary, even for one frame.
+            state.queue.retain(|queued| {
+                !matches!(
+                    queued,
+                    AppEvent::Processes(crate::domain::processes::Notice::Local(_))
+                )
+            });
+        }
         // Broad invalidation for cross-domain workflows; hot telemetry and
         // token events are isolated so they never clone scan/history data.
         // A scan reports each check twice (it started, it ended), so its
@@ -1100,6 +1141,7 @@ impl EventQueue {
                 SnapshotChanges::SCAN.0
             }
             AppEvent::Monitor(_) => SnapshotChanges::MONITOR.0,
+            AppEvent::Processes(_) => SnapshotChanges::PROCESSES.0,
             AppEvent::Chat(_) => SnapshotChanges::AI_CHAT.0,
             AppEvent::Report(_) => SnapshotChanges::AI_REPORT.0,
             AppEvent::Analysis(_) | AppEvent::Prioritization(_) | AppEvent::FixPlan(_) => {

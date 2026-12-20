@@ -82,10 +82,12 @@ impl ConsumerId {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageReading {
-    drive: String,
-    capacity: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) volume_key: Option<[u8; 32]>,
+    pub(super) drive: String,
+    pub(super) capacity: u64,
     free: Option<u64>,
-    categories: BTreeMap<ConsumerId, u64>,
+    pub(super) categories: BTreeMap<ConsumerId, u64>,
     partial: bool,
     #[serde(default)]
     measured_at: Option<Timestamp>,
@@ -100,6 +102,53 @@ pub struct StorageReading {
 }
 
 impl StorageReading {
+    pub(super) fn identify(&mut self, measurements: &super::readings::Measurements) {
+        self.volume_key = measurements
+            .volume(&self.drive)
+            .filter(|v| {
+                v.capacity == self.capacity && !measurements.incomplete && !measurements.historical
+            })
+            .and_then(super::readings::Volume::key);
+    }
+
+    #[must_use]
+    pub fn belongs_to(&self, volume: &super::readings::Volume) -> bool {
+        self.volume_key.is_some()
+            && self.drive == volume.name
+            && self.capacity == volume.capacity
+            && self.volume_key == volume.key()
+    }
+
+    #[must_use]
+    pub fn ordered(&self) -> Vec<(ConsumerId, u64)> {
+        let mut rows = self
+            .categories
+            .iter()
+            .map(|(&id, &n)| (id, n))
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        rows
+    }
+
+    #[must_use]
+    pub const fn historical(&self) -> bool {
+        self.historical
+    }
+    /// The breakdown's own reading. A volume observed in a different
+    /// collection may be an entirely different device at the same letter.
+    pub(super) fn current_free(&self) -> Option<u64> {
+        self.free
+            .filter(|v| !self.historical && *v <= self.capacity)
+    }
+    #[must_use]
+    pub const fn partial(&self) -> bool {
+        self.partial
+    }
+    #[must_use]
+    pub const fn measured_at(&self) -> Option<Timestamp> {
+        self.measured_at
+    }
+
     pub(super) fn parse(report: &Value) -> Option<Self> {
         let drive = report["drive"]
             .as_str()?
@@ -111,6 +160,7 @@ impl StorageReading {
         let capacity = report["total_bytes"].as_u64().filter(|v| *v > 0)?;
         let free = report["free_bytes"].as_u64().filter(|v| *v <= capacity);
         let mut reading = Self {
+            volume_key: None,
             drive,
             capacity,
             free,
@@ -173,9 +223,17 @@ impl StorageReading {
         let Some(current) = slot else { return };
         current.measured_at.get_or_insert(at);
         current.historical = false;
-        if let Some(old) =
-            previous.filter(|old| old.drive == current.drive && old.capacity == current.capacity)
-        {
+        // A recheck merges old and fresh rows. An earlier logical-disk
+        // record cannot identify the disk just walked at this letter.
+        if !coverage.collected.iter().any(|id| id == "logical_disk") {
+            current.volume_key = None;
+        }
+        if let Some(old) = previous.filter(|old| {
+            current.volume_key.is_some()
+                && old.drive == current.drive
+                && old.capacity == current.capacity
+                && old.volume_key == current.volume_key
+        }) {
             current.missing.clone_from(&old.missing);
             for (&id, &bytes) in &old.categories {
                 current.missing.insert(id, (bytes, old.measured_at));
@@ -230,8 +288,12 @@ impl StorageReading {
         text
     }
 
-    fn matches(&self, previous: &Self) -> bool {
-        self.drive == previous.drive
+    pub(super) fn matches(&self, previous: &Self) -> bool {
+        self.volume_key.is_some()
+            && self.volume_key == previous.volume_key
+            && !self.historical
+            && !previous.historical
+            && self.drive == previous.drive
             && self.capacity == previous.capacity
             && self
                 .categories
@@ -246,7 +308,36 @@ impl StorageReading {
 pub struct StorageComparison {
     pub summary: String,
     pub growth: Vec<String>,
+    /// Complete matching observations in descending order of signed change.
+    pub changes: Vec<LocationChange>,
     pub partial: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocationChange {
+    pub location: ConsumerId,
+    pub before: u64,
+    pub after: u64,
+}
+impl LocationChange {
+    #[must_use]
+    pub fn difference(self) -> i128 {
+        i128::from(self.after) - i128::from(self.before)
+    }
+    #[must_use]
+    pub fn label(self) -> String {
+        use std::cmp::Ordering;
+        let direction = match self.after.cmp(&self.before) {
+            Ordering::Equal => return format!("{} · unchanged", self.location.label()),
+            Ordering::Less => "smaller",
+            Ordering::Greater => "larger",
+        };
+        format!(
+            "{} · {} {direction}",
+            self.location.label(),
+            super::readings::bytes_text(self.after.abs_diff(self.before))
+        )
+    }
 }
 
 impl Case {
@@ -271,6 +362,7 @@ impl Case {
             Some(StorageComparison {
                 summary,
                 growth: Vec::new(),
+                changes: Vec::new(),
                 partial: true,
             })
         };
@@ -296,24 +388,29 @@ impl Case {
                 current.drive
             ));
         };
-        let mut deltas: Vec<_> = current
+        let mut changes: Vec<_> = current
             .categories
             .iter()
             .filter_map(|(id, &now)| {
                 let before = *old.categories.get(id)?;
-                (now > before).then(|| (now - before, *id, before, now))
+                Some(LocationChange {
+                    location: *id,
+                    before,
+                    after: now,
+                })
             })
             .collect();
-        deltas.sort_by_key(|(difference, id, _, _)| (std::cmp::Reverse(*difference), *id));
-        let growth: Vec<_> = deltas
-            .into_iter()
-            .map(|(difference, id, before, now)| {
+        changes.sort_by_key(|row| (std::cmp::Reverse(row.difference()), row.location));
+        let growth: Vec<_> = changes
+            .iter()
+            .filter(|v| v.after > v.before)
+            .map(|v| {
                 format!(
                     "{} grew by {} · {} → {}",
-                    id.label(),
-                    format_bytes(difference),
-                    format_bytes(before),
-                    format_bytes(now)
+                    v.location.label(),
+                    format_bytes(v.after - v.before),
+                    format_bytes(v.before),
+                    format_bytes(v.after)
                 )
             })
             .collect();
@@ -341,6 +438,7 @@ impl Case {
         Some(StorageComparison {
             summary,
             growth,
+            changes,
             partial: old.historical
                 || !current.missing.is_empty()
                 || current.missing_free.is_some()
@@ -369,6 +467,7 @@ mod tests {
         case.insights.storage = StorageReading::parse(
             &json!({"consumers":consumers,"drive":drive,"total_bytes":10000,"free_bytes":100}),
         );
+        case.insights.storage.as_mut().unwrap().volume_key = Some([7; 32]);
         case
     }
 
@@ -437,7 +536,11 @@ mod tests {
         );
         assert_eq!(check(&now), failed);
         let fresh = scan("C:", &[("desktop", 70, false), ("videos", 999, true)]);
-        now.recheck(at(10800), &[], fresh.insights, requested("disk_usage"));
+        let paired = || Coverage {
+            collected: vec!["logical_disk".into(), "disk_usage".into()],
+            ..Coverage::default()
+        };
+        now.recheck(at(10800), &[], fresh.insights, paired());
         let partial = check(&now);
         assert!(partial.summary.contains("03:00:00 UTC"));
         assert!(
@@ -447,13 +550,67 @@ mod tests {
         );
         assert_eq!(partial.growth.len(), 1);
         let all = scan("C:", &[("desktop", 80, false), ("videos", 200, false)]);
-        now.recheck(at(14400), &[], all.insights, requested("disk_usage"));
+        now.recheck(at(14400), &[], all.insights, paired());
         let updated = check(&now);
         assert!(
             !updated.summary.contains("Historical") && updated.summary.contains("04:00:00 UTC")
         );
     }
 
+    #[test]
+    fn a_partial_overlay_cannot_use_a_previous_drive_identity_for_fresh_growth() {
+        let prior = scan("C:", &[("downloads", 11, false)]);
+        let mut current = prior.clone();
+        let fresh = scan("C:", &[("downloads", 22, false)]);
+        current.recheck(
+            Timestamp::from_secs(1400),
+            &[],
+            fresh.insights,
+            Coverage {
+                collected: vec!["disk_usage".into()],
+                failed: vec!["logical_disk".into()],
+                ..Coverage::default()
+            },
+        );
+        assert!(!current.shares_storage(&prior));
+        let comparison = current
+            .storage_comparison(Some(&prior), "Previous")
+            .unwrap();
+        assert!(comparison.partial);
+        assert_eq!(comparison.changes, Vec::new());
+    }
+    #[test]
+    fn comparable_locations_keep_decreases_and_ties_without_unsigned_wrap() {
+        let old = scan(
+            "C:",
+            &[
+                ("desktop", u64::MAX, false),
+                ("downloads", 3, false),
+                ("pictures", 2, false),
+                ("videos", 100, true),
+            ],
+        );
+        let now = scan(
+            "C:",
+            &[
+                ("desktop", 0, false),
+                ("downloads", 3, false),
+                ("pictures", 90, false),
+                ("videos", 10, false),
+            ],
+        );
+        let result = now.storage_comparison(Some(&old), "Reference").unwrap();
+        assert_eq!(
+            result
+                .changes
+                .iter()
+                .map(|v| v.difference())
+                .collect::<Vec<_>>(),
+            [88, 0, -i128::from(u64::MAX)]
+        );
+        assert!(result.changes[1].label().contains("unchanged"));
+        assert!(result.changes[2].label().contains("smaller"));
+    }
     #[test]
     fn order_is_by_growth_and_only_complete_shared_categories_are_used() {
         let old = scan(
@@ -490,6 +647,13 @@ mod tests {
     #[test]
     fn unrelated_missing_duplicate_and_inaccessible_measurements_are_unknown() {
         let now = scan("C:", &[("desktop", 50, false)]);
+        let mut missing = scan("C:", &[("desktop", 1, false)]);
+        missing.insights.storage.as_mut().unwrap().volume_key = None;
+        assert!(!now.shares_storage(&missing));
+        assert!(!missing.shares_storage(&missing));
+        let mut replaced = scan("C:", &[("desktop", 1, false)]);
+        replaced.insights.storage.as_mut().unwrap().volume_key = Some([9; 32]);
+        assert!(!now.shares_storage(&replaced));
         assert!(!now.shares_storage(&scan("D:", &[("desktop", 1, false)])));
         assert!(!now.shares_storage(&scan("C:", &[("desktop", 1, false), ("desktop", 2, false)])));
         for field in ["access_denied", "missing", "truncated"] {

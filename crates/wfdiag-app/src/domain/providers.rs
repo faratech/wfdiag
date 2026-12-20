@@ -8,6 +8,36 @@ use wfdiag_native_ai_provider::{
     AIProvider, AIProviderPreference, AIProviderStatus, parse_provider_preference,
 };
 
+/// Provider setup labels in Settings and All tools. The Windows AI entry covers both runtimes.
+pub const PROVIDER_SETUP_LABELS: [&str; 11] = [
+    "Windows AI (on device)",
+    "Foundry Local (local server)",
+    "Ollama (local server)",
+    "ChatGPT via Codex CLI",
+    "Claude via Claude Code CLI",
+    "OpenAI",
+    "Anthropic Claude",
+    "Google Gemini",
+    "DeepSeek",
+    "Custom OpenAI-compatible endpoint",
+    "ChatGPT plan (Continue with ChatGPT)",
+];
+
+/// Typed provider destinations in the same order as the setup selector.
+pub const PROVIDER_SETUP_PROVIDERS: [AIProvider; 11] = [
+    AIProvider::PhiSilica,
+    AIProvider::FoundryLocal,
+    AIProvider::Ollama,
+    AIProvider::CodexCli,
+    AIProvider::ClaudeCode,
+    AIProvider::OpenAI,
+    AIProvider::Anthropic,
+    AIProvider::Gemini,
+    AIProvider::DeepSeek,
+    AIProvider::CustomOpenAI,
+    AIProvider::ChatGPT,
+];
+
 /// Whether the requested on-device provider may be chosen right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnDevicePreferenceGate {

@@ -4,11 +4,13 @@
 
 use super::{AppService, DispatchOutcome, Generation, RejectReason};
 use crate::{AppEvent, ChatEvent, SnapshotChanges, snapshot_ai::AiReview};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use wfdiag_native_ai_provider::{
     AIProvider, ProviderTrustZone, next_fallback_candidate, parse_provider_preference,
     provider_trust_zone,
 };
-use wfdiag_native_settings::AppSettings;
+use wfdiag_native_settings::{AiSharing, AppSettings, SettingsUpdate};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Subject {
@@ -19,6 +21,7 @@ pub(super) enum Subject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Work {
     Chat(String),
+    Workflow(String),
     Case { question: String, subject: Subject },
     Report(bool),
     Task(String, bool),
@@ -32,7 +35,7 @@ struct Pending {
     generation: Generation,
     settings: AppSettings,
     model: Option<String>,
-    endpoint: Option<String>,
+    destination: AiSharing,
     remote: bool,
     summary_only: bool,
 }
@@ -84,9 +87,11 @@ impl AppService {
     fn question(&self, subject: &Subject) -> Option<String> {
         let view = &self.snapshot.guidance;
         match subject {
-            Subject::Case(beginner) if self.findings_current() => {
-                Some(view.current.as_ref()?.investigation(*beginner))
-            }
+            Subject::Case(beginner) if self.findings_current() => Some(
+                view.current
+                    .as_ref()?
+                    .reviewed_question(*beginner, self.snapshot.scan_overview.as_deref()),
+            ),
             Subject::Application(focus) if view.application.as_ref() == Some(focus) => Some(
                 view.app_report(self.snapshot.monitor.performance.report.as_deref())?
                     .question,
@@ -168,6 +173,67 @@ impl AppService {
                     })
                     .flatten()
             })
+    }
+
+    fn configured_route(&self, provider: AIProvider) -> Option<&str> {
+        let settings = &self.snapshot.settings;
+        match provider {
+            AIProvider::CustomOpenAI => settings.custom_endpoint.as_deref(),
+            AIProvider::FoundryLocal => settings.local_ai_endpoint.as_deref(),
+            AIProvider::Ollama => settings.ollama_endpoint.as_deref(),
+            AIProvider::CodexCli => settings.codex_cli_path.as_deref(),
+            AIProvider::ClaudeCode => settings.claude_cli_path.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Match the entire configured and effective destinations, including
+    /// path, port and remote routing. An origin is only a display label.
+    /// Account switches also retire the shortcut for the signed-in account.
+    fn sharing_destination(&self, provider: AIProvider) -> AiSharing {
+        let account = (provider == AIProvider::ChatGPT)
+            .then_some(self.snapshot.provider_setup.chatgpt.active.as_deref())
+            .flatten();
+        let mut digest = Sha256::new();
+        digest.update(b"wfdiag/ai-sharing/v1");
+        digest.update([u8::from(self.needs_disclosure(provider))]);
+        digest.update([u8::from(
+            self.provider_row(provider).is_some_and(|p| p.remote_model),
+        )]);
+        for part in [
+            self.configured_route(provider),
+            self.reviewed_endpoint(provider),
+            account,
+        ] {
+            if let Some(value) = part {
+                digest.update([1]);
+                digest.update((value.len() as u64).to_le_bytes());
+                digest.update(value.as_bytes());
+            } else {
+                digest.update([0]);
+            }
+        }
+        AiSharing::Remembered {
+            provider: provider.to_string(),
+            destination: digest.finalize().iter().fold(
+                String::with_capacity(64),
+                |mut result, byte| {
+                    let _ = write!(&mut result, "{byte:02x}");
+                    result
+                },
+            ),
+        }
+    }
+
+    fn review_origin(&self, provider: AIProvider) -> Option<String> {
+        if matches!(provider, AIProvider::CodexCli | AIProvider::ClaudeCode) {
+            return None;
+        }
+        let address = self
+            .reviewed_endpoint(provider)
+            .or_else(|| self.configured_route(provider))?;
+        let url = url::Url::parse(address).ok()?;
+        matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
     }
 
     pub(super) fn needs_disclosure(&self, provider: AIProvider) -> bool {
@@ -257,9 +323,14 @@ impl AppService {
                     let local=self.snapshot.guidance.current.as_ref().map(|case|case.local_explanation(*beginner));
                     (title, "These explanations come from built-in checks. You can use them without setting up AI.".to_string(),local)
                 } else {
-                    (title, "This starts a new conversation with the question below and built-in safety instructions. No previous chat, tools, web searches, raw results, device names, recordings or notes are included. Follow-ups stay in summary-only mode.".to_string(),Some(question.clone()))
+                    (title, "This starts a new conversation with the reviewed findings, selected measurements and question shown below, plus built-in instructions. No previous chat, tools, web searches, raw results, device names, recordings or notes are included. Follow-ups stay in summary-only mode.".to_string(),Some(question.clone()))
                 }
             }
+            Work::Workflow(prompt)=>(
+                "Prepare an AI plan",
+                "Only this request and names of WFDiag functions are sent. No chat history, diagnostic results, settings, credentials or live tools are included. Review the proposed steps before starting.".into(),
+                Some(prompt.clone()),
+            ),
             Work::Chat(prompt) if self.snapshot.ai.summary_only=>(
                 "Summary-only follow-up",
                 "Sends this message and the reviewed conversation. No tools, web searches or extra system evidence are available.".into(),
@@ -331,11 +402,35 @@ impl AppService {
         if !case_help && (!self.config.interactive_ai_review || !self.needs_disclosure(provider)) {
             return None;
         }
+        let destination = self.sharing_destination(provider);
+        if provider != AIProvider::None
+            && self.snapshot.settings.ai_enabled
+            && !self.snapshot.provider_loading
+            && self.settings_requests.is_empty()
+            && self.snapshot.settings.ai_sharing == destination
+        {
+            if case_help {
+                let outcome = self.send_reviewed(work, provider);
+                self.ai_review.admitted = None;
+                return Some(outcome);
+            }
+            return None;
+        }
+        let Some(ticket) = self.requests.issue() else {
+            return Some(DispatchOutcome::Rejected(RejectReason::IdentityExhausted));
+        };
         let (purpose, disclosure, prompt) = self.disclosure_text(&work, provider, case_help);
+        let source = if case_help
+            || matches!(work, Work::Workflow(_))
+            || matches!(work, Work::Chat(_)) && self.snapshot.ai.summary_only
+        {
+            None
+        } else {
+            self.scan_source()
+        };
         let model = self.reviewed_model(provider);
-        let endpoint = self.reviewed_endpoint(provider).map(str::to_owned);
         self.ai_review.pending = Some(Pending {
-            endpoint,
+            destination,
             remote: self.needs_disclosure(provider),
             work,
             provider,
@@ -345,6 +440,10 @@ impl AppService {
             summary_only: self.snapshot.ai.summary_only,
         });
         self.snapshot.ai.review = Some(AiReview {
+            ticket: crate::snapshot_ai::ReviewTicket(ticket.get()),
+            origin: self.review_origin(provider),
+            remember_next: self.snapshot.settings.ai_sharing == AiSharing::RememberNext,
+            source,
             destination: self.review_destination(provider),
             provider,
             model,
@@ -368,22 +467,25 @@ impl AppService {
         {
             return false;
         }
-        self.decide_ai_request(false).is_accepted()
+        self.decide_ai_request(false, false).is_accepted()
     }
 
     pub(super) fn retire_chat_review(&mut self) -> bool {
         let waiting = self.ai_review.waiting_case.take().is_some();
-        self.retire_review(|work| matches!(work, Work::Chat(_) | Work::Case { .. })) || waiting
+        self.retire_review(|work| {
+            matches!(work, Work::Chat(_) | Work::Workflow(_) | Work::Case { .. })
+        }) || waiting
     }
 
     /// Retire a disclosure at the start of a revision. The evidence
     /// generation changes only once the worker has finished.
     pub(super) fn retire_scan_reviews(&mut self) {
+        self.retire_scan_offer();
         self.ai_review.waiting_case = None;
         self.retire_review(|_| true);
     }
 
-    pub(super) fn decide_ai_request(&mut self, accepted: bool) -> DispatchOutcome {
+    pub(super) fn decide_ai_request(&mut self, accepted: bool, remember: bool) -> DispatchOutcome {
         let Some(pending) = self.ai_review.pending.take() else {
             return DispatchOutcome::Ignored {
                 detail: "No AI request needs review.",
@@ -391,7 +493,7 @@ impl AppService {
         };
         self.snapshot.ai.review = None;
         self.queue.mark_changes(SnapshotChanges::AI_CHAT);
-        let chat = matches!(pending.work, Work::Chat(_));
+        let chat = matches!(pending.work, Work::Chat(_) | Work::Workflow(_));
         let outcome = if !accepted {
             DispatchOutcome::accepted()
         // A completed assessment can be reviewed while the History worker
@@ -407,7 +509,7 @@ impl AppService {
             || pending.settings != self.snapshot.settings
             || pending.summary_only != self.snapshot.ai.summary_only
             || self.needs_disclosure(pending.provider) != pending.remote
-            || self.reviewed_endpoint(pending.provider) != pending.endpoint.as_deref()
+            || self.sharing_destination(pending.provider) != pending.destination
             || self.reviewed_model(pending.provider) != pending.model
             || self.snapshot.provider_loading
             || !self.snapshot.settings.ai_enabled
@@ -417,13 +519,39 @@ impl AppService {
             self.send_reviewed(pending.work, pending.provider)
         };
         self.ai_review.admitted = None;
+        if accepted && outcome.is_accepted() {
+            if remember {
+                self.save_sharing_choice(pending.destination);
+            } else if pending.settings.ai_sharing == AiSharing::RememberNext {
+                // Unchecking the preselected box means "Send once".
+                self.save_sharing_choice(AiSharing::Ask);
+            }
+        }
         if chat && (!accepted || !outcome.is_accepted()) {
             self.queue.push(AppEvent::Chat(ChatEvent::Cancelled));
         }
         outcome
     }
 
+    fn save_sharing_choice(&mut self, choice: AiSharing) {
+        // No optimistic grant. If persistence fails, keep asking and show
+        // the same failure as for any other settings edit.
+        if !self
+            .settings_update_with_sync(SettingsUpdate::AiSharing(choice), false)
+            .is_accepted()
+        {
+            let error = "The AI sharing preference could not be saved.".to_string();
+            self.snapshot.settings_error = Some(error.clone());
+            self.queue
+                .push(AppEvent::Settings(crate::event::SettingsEvent::Failed {
+                    kind: crate::event::SettingsFailureKind::Update,
+                    error,
+                }));
+        }
+    }
+
     fn send_reviewed(&mut self, work: Work, provider: AIProvider) -> DispatchOutcome {
+        let mut assessment = None;
         let command = match work {
             Work::Case { question, subject } => {
                 // Reset starts a new worker session, so reject a stale
@@ -436,18 +564,30 @@ impl AppService {
                 {
                     return stale();
                 }
+                // Only a freshly approved PC health question can use this
+                // alternative. App-count summaries and follow-ups cannot.
+                if matches!(subject, Subject::Case(_)) {
+                    assessment = self.snapshot.guidance.current.as_ref().map(|case| {
+                        case.reviewed_assessment(self.snapshot.scan_overview.as_deref())
+                    });
+                }
                 let reset = self.chat_reset();
                 if !reset.is_accepted() {
                     return reset;
                 }
                 self.snapshot.ai.summary_only = true;
+                self.queue
+                    .push(AppEvent::Chat(ChatEvent::SummaryConversation {
+                        question: question.clone(),
+                    }));
                 Work::Chat(question)
             }
             other => other,
         };
         self.ai_review.admitted = Some((command.clone(), provider));
         match command {
-            Work::Chat(prompt) => self.begin_chat_turn(prompt),
+            Work::Chat(prompt) => self.begin_chat_turn(prompt, assessment, false),
+            Work::Workflow(prompt) => self.prepare_workflow(&prompt),
             Work::Task(id, refresh) => self.analyze_diagnostic(id, refresh),
             Work::Report(refresh) => self.generate_report(refresh),
             Work::Prioritize(refresh) => self.prioritize_issues(refresh),

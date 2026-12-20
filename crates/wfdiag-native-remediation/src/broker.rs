@@ -461,9 +461,14 @@ impl<'grant> AuthorizedAction<'grant> {
     }
 }
 
+/// Native process operations use the same gate with a separate, typed
+/// review. They are never catalog actions and have no automation origin.
+pub mod process;
+
 /// The staged-proposal store and the approval gate.
 #[derive(Default)]
 pub struct ActionBroker {
+    process: Option<process::Staged>,
     proposals: HashMap<String, StoredProposal>,
 }
 

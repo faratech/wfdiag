@@ -8,6 +8,7 @@
 #   about   - installed Store oracle vs Reactor About-dialog parity
 #   flows   - mandatory hermetic AI plus supplemental live chat/report and remediation
 #   roadmap - wide light and compact dark guided troubleshooting on the candidate
+#   readouts - measured graphs, a real foreground sample and isolated Storage actions
 #   visual  - capture-reactor-variants.ps1 + check-variants.py
 #   x64     - build + validate the x64 candidate (host or CI)
 #   readiness - repository-wide cutover readiness contract
@@ -20,7 +21,7 @@
 
 param(
     [Parameter(ParameterSetName = "Validation")]
-    [ValidateSet("startup", "live-system", "about", "flows", "roadmap", "visual", "x64", "readiness", "gates", "all")]
+    [ValidateSet("startup", "live-system", "about", "flows", "roadmap", "readouts", "visual", "x64", "readiness", "gates", "all")]
     [string[]]$Suite = @("all"),
     # Mandatory: the evidence must name the exact binary under test. A
     # default here pointed at an aarch64 debug exe that x64 hosts cannot
@@ -69,7 +70,7 @@ if ($Store) {
 }
 if ($Suite -contains "all") {
     $Suite = @(
-        "startup", "live-system", "about", "flows", "roadmap", "visual", "x64",
+        "startup", "live-system", "about", "flows", "roadmap", "readouts", "visual", "x64",
         "readiness", "gates"
     )
 }
@@ -181,6 +182,36 @@ if ($Suite -contains "roadmap") {
             $output | Select-Object -Last 12 | ForEach-Object { Write-Host "  $_" }
             if ($result.exitCode -ne 0) { throw "Exited with code $($result.exitCode)." }
             Assert-WfdiagRoadmapEvidence -Path $path -Layout $layout -Binary $binary
+            $result.verified = $true
+        } catch {
+            $summary.failures.Add("$name failed. $($_.Exception.Message)")
+        }
+    }
+}
+
+if ($Suite -contains "readouts") {
+    Import-Module (Join-Path $PSScriptRoot "lib\ReactorEvidence.psm1") -Force -ErrorAction Stop
+    $binary = Get-WfdiagBinaryIdentity -Executable $Executable
+    $summary.binary = $binary
+    if ($ExpectedArchitecture -and $ExpectedArchitecture -cne $binary.architecture) {
+        $summary.failures.Add("Expected $ExpectedArchitecture but the binary is $($binary.architecture).")
+    }
+    foreach ($layout in Get-WfdiagRoadmapLayouts) {
+        $name = "readouts/$($layout.key)"
+        $folder = Join-Path $reportDirectory "readouts-$($layout.key)"
+        $path = Join-Path $folder "readouts.json"
+        $options = @("-Theme", $layout.theme, "-Width", $layout.width, "-Height", $layout.height)
+        $result = [ordered]@{ exitCode = $null; evidence = $path; verified = $false }
+        $summary.suites[$name] = $result
+        try {
+            if (Test-Path -LiteralPath $path) { throw "Refusing to reuse a previous report." }
+            Write-Host "=== $name ==="
+            $script = Join-Path $PSScriptRoot "test-reactor-readouts.ps1"
+            $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Executable $Executable -OutputDirectory $folder @options 2>&1
+            $result.exitCode = $LASTEXITCODE
+            $output | Select-Object -Last 12 | ForEach-Object { Write-Host "  $_" }
+            if ($result.exitCode -ne 0) { throw "Exited with code $($result.exitCode)." }
+            Assert-WfdiagReadoutEvidence -Path $path -Layout $layout -Binary $binary
             $result.verified = $true
         } catch {
             $summary.failures.Add("$name failed. $($_.Exception.Message)")

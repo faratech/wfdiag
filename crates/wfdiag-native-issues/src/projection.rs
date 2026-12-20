@@ -129,6 +129,17 @@ pub struct IssueCounts {
 }
 
 impl IssueCounts {
+    /// Critical findings and warnings. Informational observations remain
+    /// visible in the results without inflating the action count.
+    #[must_use]
+    pub fn attention(self) -> Option<usize> {
+        let count = self
+            .critical
+            .saturating_add(self.warnings)
+            .min(self.detected);
+        (count > 0).then_some(count)
+    }
+
     /// Store behavior: the badge represents detected problems only. Unknown
     /// and skipped checks never turn into a warning badge.
     #[must_use]
@@ -617,6 +628,7 @@ mod tests {
             }
         );
         assert_eq!(projection.counts.nav_badge_count(), Some(3));
+        assert_eq!(projection.counts.attention(), Some(2));
     }
 
     #[test]
@@ -650,6 +662,15 @@ mod tests {
         );
         assert_eq!(one.nav_badge_count(), Some(1));
         assert_eq!(IssueCounts::default().nav_badge_count(), None);
+        assert_eq!(
+            IssueCounts {
+                detected: 2,
+                unknown: 6,
+                ..IssueCounts::default()
+            }
+            .attention(),
+            None
+        );
     }
 
     #[test]
