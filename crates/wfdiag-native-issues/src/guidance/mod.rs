@@ -35,8 +35,8 @@ pub use trends::{BatteryReading, Trend, trends};
 
 pub use evidence::{EvidenceDetail, Insights, Observation, TimelineItem};
 pub use sessions::{
-    Attempt, Boot, Case, Change, ChangeKind, Outcome, PressureRecord, Recheck, RecordingNote,
-    comparison, timeline, timeline_entries,
+    Attempt, Boot, Case, Change, ChangeKind, IssueChanges, Outcome, PressureRecord, Recheck,
+    RecordingNote, comparison, issue_changes, timeline, timeline_entries,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

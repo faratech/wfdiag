@@ -38,6 +38,8 @@ pub(crate) struct HistoryScreen {
     pub(crate) trends_loading: bool,
     pub(crate) trends_error: Option<String>,
     pub(crate) trends_baseline_id: Option<String>,
+    /// Compare the selected scan with "my normal" instead of the scan before it.
+    pub(crate) compare_with_normal: bool,
 }
 
 /// Everything the History page can ask for.
@@ -68,4 +70,5 @@ pub(crate) enum HistoryMsg {
     SaveTags,
     RequestTrends,
     SetKnownGood(Option<String>),
+    CompareWithNormal(bool),
 }

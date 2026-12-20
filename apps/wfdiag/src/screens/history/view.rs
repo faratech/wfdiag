@@ -75,7 +75,7 @@ impl HistoryScreen {
                 .as_ref()
                 .is_some_and(|(selected, _)| selected == id)
             {
-                " This also removes the known-good reference."
+                " It also stops being your normal for comparisons."
             } else {
                 ""
             };
@@ -117,6 +117,104 @@ impl HistoryScreen {
         }
     }
 
+    /// "What changed since the previous scan" (or "my normal"): new
+    /// problems, problems that got worse and fixed ones, in plain words.
+    fn what_changed(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+        selected: &str,
+    ) -> Option<View> {
+        use wfdiag_app::domain::history_changes::{ChangeKind, find_case, history_changes};
+        let p = env.palette;
+        let current = find_case(env.guidance, selected)?;
+        let normal = env
+            .guidance
+            .known_good
+            .as_deref()
+            .filter(|case| case.session_id != selected);
+        // The scan saved just before this one that the app still keeps.
+        let older = self
+            .summaries
+            .iter()
+            .skip_while(|s| s.id != selected)
+            .skip(1)
+            .find_map(|s| find_case(env.guidance, &s.id));
+        let (against, label) = match (self.compare_with_normal, normal, older) {
+            (true, Some(case), _) | (false, Some(case), None) => (case, "my normal"),
+            (_, _, Some(case)) => (case, "the previous scan"),
+            _ => return None,
+        };
+        let changes = history_changes(against, current);
+        let mut rows: Vec<View> = vec![
+            TextBlock::new()
+                .text(format!("What changed since {label}"))
+                .font_size(crate::widgets::typography::SECTION)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .automation_heading_level(AutomationHeadingLevel::Level2)
+                .into(),
+        ];
+        if normal.is_some() && older.is_some() {
+            rows.push(crate::widgets::chrome::segmented(
+                p,
+                vec![
+                    crate::widgets::chrome::segment_button(
+                        p,
+                        "Previous scan",
+                        !self.compare_with_normal,
+                        vc.message(Message::History(HistoryMsg::CompareWithNormal(false))),
+                    ),
+                    crate::widgets::chrome::segment_button(
+                        p,
+                        "My normal",
+                        self.compare_with_normal,
+                        vc.message(Message::History(HistoryMsg::CompareWithNormal(true))),
+                    ),
+                ],
+            ));
+        }
+        for row in &changes.rows {
+            let (ink, wash) = match row.kind {
+                ChangeKind::New => (p.err, p.err_bg),
+                ChangeKind::Worse => (p.warn, p.warn_bg),
+                ChangeKind::Fixed => (p.ok, p.ok_bg),
+            };
+            rows.push(
+                Border::new()
+                    .background(wash)
+                    .corner_radius(crate::widgets::typography::CARD_RADIUS)
+                    .padding(Thickness::new(12., 10., 12., 10.))
+                    .content(
+                        Grid::new()
+                            .columns([GridLength::Pixel(96.), GridLength::Star(1.)])
+                            .children((
+                                TextBlock::new()
+                                    .text(row.kind.label())
+                                    .font_size(crate::widgets::typography::CAPTION)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .foreground(ink),
+                                TextBlock::new()
+                                    .grid_column(1)
+                                    .text(row.title.clone())
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            )),
+                    )
+                    .into(),
+            );
+        }
+        if !changes.summary.is_empty() {
+            rows.push(crate::widgets::cards::caption(p, &changes.summary).into());
+        }
+        Some(
+            StackPanel::new()
+                .spacing(8.)
+                .margin(Thickness::new(0., 8., 0., 4.))
+                .children(rows)
+                .into(),
+        )
+    }
+
     fn saved_details(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> Option<View> {
         let id = self.selected_id.as_ref()?;
         let scan = self.summaries.iter().find(|s| s.id == *id)?;
@@ -149,6 +247,9 @@ impl HistoryScreen {
                 100. * scan.success_count as f64 / scan.task_count as f64,
                 p.series,
             ));
+        }
+        if let Some(changes) = self.what_changed(env, vc, &scan.id) {
+            details.push(changes);
         }
         details.push(
             Button::new()
@@ -336,7 +437,7 @@ impl HistoryScreen {
         if let Some((_, caption)) = &self.known_good {
             items.push(
                 TextBlock::new()
-                    .text(format!("Known-good scan · {caption}"))
+                    .text(format!("My normal · {caption}"))
                     .text_wrapping(TextWrapping::Wrap)
                     .foreground(p.secondary)
                     .into(),
@@ -370,10 +471,10 @@ impl HistoryScreen {
                 .as_ref()
                 .is_none_or(|(marked, _)| marked != id)
         {
-            action("Use original scan as known good", Some(id.clone()));
+            action("Use as my normal", Some(id.clone()));
         }
         if self.known_good.is_some() || self.reference_error.is_some() {
-            action("Clear known-good reference", None);
+            action("Stop using as my normal", None);
         }
         if items.is_empty() {
             return self.delete_controls(env, vc);
@@ -1194,10 +1295,10 @@ pub(crate) fn history_header(palette: Palette, narrow: bool) -> View {
             .margin(Thickness::xy(10.0, 0.0))
             .columns(history_columns(narrow))
             .children((
-                table_header("Timestamp", 0).foreground(palette.muted),
-                table_header("Label", 1).foreground(palette.muted),
-                right("Collected", 2),
-                right("Gaps", 3),
+                table_header("When", 0).foreground(palette.muted),
+                table_header("Name", 1).foreground(palette.muted),
+                right("Checks", 2),
+                right("Didn’t finish", 3),
                 if narrow {
                     empty_view()
                 } else {

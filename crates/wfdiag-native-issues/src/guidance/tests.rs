@@ -1938,3 +1938,39 @@ fn a_battery_at_the_threshold_is_not_reported_as_degraded() {
     let summary = case.investigation(false);
     assert!(!summary.contains("60.0% of design capacity") && !summary.contains("Poor"));
 }
+
+#[test]
+fn issue_changes_name_new_worse_and_fixed_problems_only_when_comparable() {
+    let mut case = example();
+    let tasks = case.pending_tasks();
+    case.reconcile(&tasks);
+    let set = |case: &mut Case, status: IssueStatus, severity: IssueSeverity| {
+        let rule = case
+            .rules
+            .iter_mut()
+            .find(|r| r.id == "low_disk_space")
+            .unwrap();
+        rule.status = status;
+        rule.severity = severity;
+    };
+    set(&mut case, IssueStatus::Ok, IssueSeverity::Critical);
+    let old = case.clone();
+    set(&mut case, IssueStatus::Detected, IssueSeverity::Warning);
+    let changes = issue_changes(&old, &case);
+    assert!(changes.comparable);
+    assert_eq!(changes.new, ["low_disk_space"]);
+    assert_eq!(issue_changes(&case, &old).fixed, ["low_disk_space"]);
+
+    let warning = case.clone();
+    set(&mut case, IssueStatus::Detected, IssueSeverity::Critical);
+    assert_eq!(issue_changes(&warning, &case).worse, ["low_disk_space"]);
+    assert_eq!(issue_changes(&case, &warning).worse, Vec::<String>::new());
+
+    // An unknown result on either side is never counted as a change.
+    set(&mut case, IssueStatus::Unknown, IssueSeverity::Critical);
+    let unknown = issue_changes(&warning, &case);
+    assert_eq!(
+        unknown.new.len() + unknown.fixed.len() + unknown.worse.len(),
+        0
+    );
+}
