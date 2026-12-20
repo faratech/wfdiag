@@ -1111,12 +1111,31 @@ fn clear_windows_temp(cancel: &CancellationToken) -> anyhow::Result<FixResult> {
     clear_directory(&windows_temp_dir(), cancel)
 }
 
+/// Whether `dir` is a folder this cleanup may empty: one named `Temp` or
+/// `Tmp` (a drive root has no name, so it never qualifies). `TEMP`/`TMP` are ordinary settings, and
+/// Windows falls back to the user profile when both are missing, so a person
+/// with `TEMP=D:\` (or none) must never have the top of that drive emptied.
+fn is_temp_style_directory(dir: &std::path::Path) -> bool {
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    resolved
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp"))
+}
+
 /// Delete everything inside `temp` (never `temp` itself); items in use by
 /// running programs are expected and counted as skipped.
 fn clear_directory(
     temp: &std::path::Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<FixResult> {
+    if !is_temp_style_directory(temp) {
+        anyhow::bail!(
+            "Nothing was deleted: {} is not a folder named Temp or Tmp. Point the TEMP and TMP \
+             settings at one, or empty it yourself.",
+            temp.display()
+        );
+    }
     let mut removed = 0u32;
     let mut skipped = 0u32;
     let entries = std::fs::read_dir(temp)
@@ -1441,6 +1460,43 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::RecordingRunner;
     use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("wfdiag-clear-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn temp_cleanup_only_empties_folders_named_temp_or_tmp() {
+        let base = scratch("named");
+        let temp = base.join("Temp");
+        std::fs::create_dir_all(temp.join("inner")).unwrap();
+        std::fs::write(temp.join("a.tmp"), b"x").unwrap();
+        std::fs::write(temp.join("inner").join("b.tmp"), b"x").unwrap();
+        let result = clear_directory(&temp, &CancellationToken::new()).unwrap();
+        assert!(result.success);
+        assert!(temp.exists(), "the folder itself stays");
+        assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn temp_cleanup_refuses_a_folder_that_is_not_a_temp_folder() {
+        // `TEMP=D:\` or a missing TEMP (Windows then uses the profile folder)
+        // must never empty the top of a drive or a user's files.
+        let base = scratch("refused");
+        let documents = base.join("Documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::write(documents.join("thesis.docx"), b"keep").unwrap();
+        let error = clear_directory(&base, &CancellationToken::new()).unwrap_err();
+        assert!(error.to_string().contains("Nothing was deleted"), "{error}");
+        assert!(documents.join("thesis.docx").exists());
+        let root = base.ancestors().last().unwrap().to_path_buf();
+        assert!(!is_temp_style_directory(&root), "a drive root has no name");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn benign_service_states_are_recognized() {
