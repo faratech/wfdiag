@@ -162,7 +162,7 @@ impl AiScreen {
             &env.settings.preferred_ai_provider,
             env.palette,
             env.narrow,
-            ai_runtime_pill_compact(env.window_size.width),
+            ai_runtime_pill_compact(env.page_width),
             env.window_size.height,
             env.visual_state,
             env.deterministic_visual,

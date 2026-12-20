@@ -51,8 +51,8 @@ impl MarkdownStyle {
 impl Default for MarkdownStyle {
     fn default() -> Self {
         Self {
-            body_font_size: 13.0,
-            heading_font_size: 15.0,
+            body_font_size: crate::widgets::typography::BODY,
+            heading_font_size: crate::widgets::typography::SECTION,
             code_font_size: 12.0,
             block_spacing: 8.0,
             list_indent: 14.0,

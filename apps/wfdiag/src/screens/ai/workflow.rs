@@ -130,7 +130,7 @@ fn actions(env: &ShellEnv<'_>, plan: &Workflow, vc: &mut ViewContext<WfdiagShell
             Decision::Stop,
         );
     }
-    let width = (env.window_size.width - if env.narrow { 88. } else { 300. }).clamp(260., 800.);
+    let width = (env.page_width - if env.narrow { 88. } else { 300. }).clamp(260., 800.);
     flow_rows(buttons, width, 8., HorizontalAlignment::Left)
 }
 

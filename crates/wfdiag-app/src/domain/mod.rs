@@ -34,6 +34,7 @@ pub mod subscriptions;
 pub mod telemetry;
 pub mod tools;
 pub mod update;
+pub mod vocabulary;
 pub mod workflow;
 
 pub mod process_timeline;

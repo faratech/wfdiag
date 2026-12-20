@@ -188,7 +188,7 @@ fn latest_result(
             .on_click(vc.message(Message::Diagnostics(action)))
             .into()
     };
-    let width = env.window_size.width - if env.pane_expanded { 300. } else { 136. };
+    let width = env.page_width - if env.pane_expanded { 300. } else { 136. };
     if !env.scan.busy
         && let Some(checkpoint) = case.action_checkpoint(index)
     {

@@ -645,6 +645,7 @@ impl Component for WfdiagShell {
             compact: diagnostics_compact,
             pane_expanded,
             window_size: self.shell.window_size,
+            page_width: self.shell.window_size.width,
             deterministic_visual: self.shell.deterministic_visual,
             visual_state: self.shell.visual_state,
             is_admin: self.shell.is_admin,

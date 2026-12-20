@@ -469,7 +469,7 @@ impl HistoryScreen {
             // Stack the comparison under the table until the label column
             // would keep real room beside it.
             crate::app::policy::history_stacks_comparison(
-                env.window_size.width,
+                env.page_width,
                 env.pane_expanded,
                 COMPARISON_PANE_WIDTH,
                 HISTORY_FIXED_COLUMNS_WIDTH,
