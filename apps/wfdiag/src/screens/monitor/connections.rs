@@ -1,9 +1,7 @@
 //! A bounded, read-only view of the latest local TCP and UDP tables.
 #![deny(unsafe_code)]
 use super::state::{MonitorMsg, MonitorScreen};
-use crate::app::{
-    WfdiagShell, message::Message, screen::ShellEnv, shell_msg::ShellMsg, state::Page,
-};
+use crate::app::{WfdiagShell, message::Message, screen::ShellEnv, state::Page};
 use crate::widgets::{
     badges::dot_status_pill,
     buttons::{Tone, Toned},
@@ -17,21 +15,19 @@ use crate::widgets::{
 };
 use wfdiag_app::{
     domain::{
-        connections::{Filter, local_address, owner},
-        navigation::Panel,
+        connections::{Filter, local_address, owner, plain_status, used_for},
         telemetry,
     },
     ports::monitor::NetworkConnection,
 };
 use windows_reactor::*;
 
-fn columns(scale: f64) -> [GridLength; 5] {
+fn columns(scale: f64) -> [GridLength; 4] {
     [
-        GridLength::Pixel(92. * scale),
         GridLength::Star(1.),
-        GridLength::Star(1.),
-        GridLength::Pixel(124. * scale),
-        GridLength::Star(0.92),
+        GridLength::Star(1.1),
+        GridLength::Pixel(170. * scale),
+        GridLength::Pixel(150. * scale),
     ]
 }
 
@@ -49,19 +45,23 @@ fn row(p: Palette, item: &NetworkConnection, compact: bool, scale: f64) -> View 
     let local = local_address(item);
     let app = owner(item);
     let ink = match item.status.as_str() {
-        "ESTABLISHED" => p.accent,
+        "ESTABLISHED" => p.ok,
         "LISTENING" => p.text,
         _ => p.secondary,
     };
+    let status = plain_status(item);
+    let purpose = used_for(item);
     let content: View = if compact {
         StackPanel::new()
             .spacing(3.)
             .margin(Thickness::xy(12., 8.))
             .children((
                 text(p, &app).font_weight(FontWeight::SEMI_BOLD),
-                text(p, format!("{} · {}", item.protocol, item.status)).foreground(ink),
-                text(p, format!("Local  {local}")).font_family(MONOSPACE_FONT),
-                text(p, format!("Remote  {}", item.remote_addr)).font_family(MONOSPACE_FONT),
+                text(p, format!("{status} · {purpose}")).foreground(ink),
+                text(p, format!("To  {}", item.remote_addr)).font_family(MONOSPACE_FONT),
+                text(p, format!("From  {local} · {}", item.protocol))
+                    .font_family(MONOSPACE_FONT)
+                    .foreground(p.muted),
             ))
             .into()
     } else {
@@ -70,13 +70,20 @@ fn row(p: Palette, item: &NetworkConnection, compact: bool, scale: f64) -> View 
             .min_height(36. * scale)
             .columns(columns(scale))
             .children((
-                cell(&item.protocol, 0).foreground(p.secondary),
-                cell(&local, 1).font_family(MONOSPACE_FONT),
-                cell(&item.remote_addr, 2).font_family(MONOSPACE_FONT),
-                cell(&item.status, 3)
+                cell(&app, 0).font_weight(FontWeight::SEMI_BOLD),
+                StackPanel::new()
+                    .grid_column(1)
+                    .margin(Thickness::xy(10., 6.))
+                    .children((
+                        text(p, &item.remote_addr).font_family(MONOSPACE_FONT),
+                        text(p, format!("from {local} · {}", item.protocol))
+                            .font_family(MONOSPACE_FONT)
+                            .foreground(p.muted),
+                    )),
+                cell(purpose, 2),
+                cell(&status, 3)
                     .foreground(ink)
                     .font_weight(FontWeight::MEDIUM),
-                cell(&app, 4),
             ))
             .into()
     };
@@ -98,11 +105,10 @@ impl MonitorScreen {
             table_header_strip(
                 p,
                 Grid::new().columns(columns(scale)).children((
-                    table_header("Protocol", 0).foreground(p.secondary),
-                    table_header("Local address", 1).foreground(p.secondary),
-                    table_header("Remote address", 2).foreground(p.secondary),
-                    table_header("State", 3).foreground(p.secondary),
-                    table_header("App · PID", 4).foreground(p.secondary),
+                    table_header("App", 0).foreground(p.secondary),
+                    table_header("Connected to", 1).foreground(p.secondary),
+                    table_header("Used for", 2).foreground(p.secondary),
+                    table_header("Status", 3).foreground(p.secondary),
                 )),
             )
         };
@@ -215,13 +221,6 @@ impl MonitorScreen {
             .children((
                 Button::new()
                     .tone(p, Tone::Secondary)
-                    .content("Graphs")
-                    .automation_name("Back to monitor graphs")
-                    .on_click(
-                        vc.message(Message::Shell(ShellMsg::Panel(Panel::Connections, false))),
-                    ),
-                Button::new()
-                    .tone(p, Tone::Secondary)
                     .content(pause)
                     .automation_name(pause)
                     .is_enabled(self.watching_connections)
@@ -243,7 +242,14 @@ impl MonitorScreen {
             dot_status_pill("Live · 2 s", p.ok, p.ok, p.ok_bg)
         };
         let header = page_header_with(p, Page::Monitor, pill, actions);
-        let mut rows = vec![self.connection_search(env, vc)];
+        let mut rows = vec![
+            super::performance_tabs(
+                env,
+                vc,
+                wfdiag_app::domain::navigation::PerformanceTab::Network,
+            ),
+            self.connection_search(env, vc),
+        ];
         let mut detail = match self.connections.total() {
             Some(total) if total == self.connections.count() => format!("{total} endpoints"),
             Some(total) => format!("{} of {total} endpoints", self.connections.count()),

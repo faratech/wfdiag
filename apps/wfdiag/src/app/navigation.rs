@@ -222,6 +222,7 @@ impl WfdiagShell {
                 Message::Shell(
                     ShellMsg::Navigate(_)
                         | ShellMsg::ScanDetails
+                        | ShellMsg::Performance(_)
                         | ShellMsg::Panel(Panel::Connections, true)
                 ) | Message::Native(NativeMsg::GlobalShortcut(_))
                     | Message::Diagnostics(_)
@@ -275,9 +276,14 @@ impl WfdiagShell {
                 Message::Monitor(MonitorMsg::OpenFavorite),
             ) => Anchor::Favorite,
             _ if volume => Anchor::Volume,
-            (Page::Monitor, _, Message::Shell(ShellMsg::Panel(Panel::Connections, true))) => {
-                Anchor::Connections
-            }
+            (
+                Page::Monitor,
+                _,
+                Message::Shell(
+                    ShellMsg::Panel(Panel::Connections, true)
+                    | ShellMsg::Performance(wfdiag_app::domain::navigation::PerformanceTab::Network),
+                ),
+            ) => Anchor::Connections,
             (Page::Monitor, _, _) => Anchor::Metric(
                 self.monitor
                     .cursor
@@ -348,9 +354,12 @@ impl WfdiagShell {
                                     query != &self.diagnostics.symptom_query
                                 }))
                 }
+                // Moving between Overview and Network connections is a new
+                // screen; picking the tab already open is not.
                 Page::Monitor => {
-                    previous.anchor == Anchor::Connections
-                        && self.navigator.panel == Some(Panel::Connections)
+                    previous.panel != self.navigator.panel
+                        && (previous.panel == Some(Panel::Connections)
+                            || self.navigator.panel == Some(Panel::Connections))
                         || from_tools
                             && (previous.recorder != self.monitor.recorder
                                 || previous

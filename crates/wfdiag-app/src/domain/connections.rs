@@ -28,8 +28,8 @@ impl Filter {
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
-            Self::Established => "Established",
-            Self::Listening => "Listening",
+            Self::Established => "Talking now",
+            Self::Listening => "Waiting for others",
             Self::Udp => "UDP",
         }
     }
@@ -136,6 +136,9 @@ fn matches(row: &NetworkConnection, terms: &[&str]) -> bool {
     let state = row.status.to_ascii_lowercase();
     let local = local_address(row).to_ascii_lowercase();
     let remote = row.remote_addr.to_ascii_lowercase();
+    // The words the table shows, so "talking" or "secure web" find rows.
+    let shown = plain_status(row).to_lowercase();
+    let purpose = used_for(row).to_lowercase();
     terms.iter().all(|term| {
         let term = *term;
         if let Some(id) = term.strip_prefix("pid:") {
@@ -153,6 +156,8 @@ fn matches(row: &NetworkConnection, terms: &[&str]) -> bool {
             || remote.contains(term)
             || state.contains(term)
             || protocol.contains(term)
+            || shown.contains(term)
+            || purpose.contains(term)
     })
 }
 
@@ -181,8 +186,93 @@ pub fn owner(row: &NetworkConnection) -> String {
     }
 }
 
+/// A connection's state in plain words. Unknown states are passed through.
+#[must_use]
+pub fn plain_status(row: &NetworkConnection) -> Cow<'_, str> {
+    Cow::Borrowed(match row.status.as_str() {
+        "ESTABLISHED" => "Talking now",
+        "LISTENING" | "LISTEN" => "Waiting for others",
+        "SYN_SENT" | "SYN_RECEIVED" | "SYN_RCVD" => "Connecting",
+        "TIME_WAIT" | "CLOSE_WAIT" | "FIN_WAIT1" | "FIN_WAIT2" | "FIN_WAIT_1" | "FIN_WAIT_2"
+        | "CLOSING" | "LAST_ACK" | "CLOSED" => "Closing",
+        "BOUND" | "" if row.protocol.starts_with("UDP") => "Open",
+        other => return Cow::Owned(other.to_owned()),
+    })
+}
+
+/// What a connection is most likely used for, from the well-known port on
+/// either end. Decided locally from the port number alone: no lookup is made
+/// and nothing leaves the PC.
+#[must_use]
+pub fn used_for(row: &NetworkConnection) -> &'static str {
+    let port = |addr: &str| addr.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+    let remote = port(&row.remote_addr).filter(|p| *p != 0);
+    let local = port(&row.local_addr);
+    for p in remote.into_iter().chain(local) {
+        let use_ = match p {
+            443 | 8443 => "Secure web",
+            80 | 8080 => "Web",
+            53 => "Website lookups",
+            445 | 139 | 137 | 138 => "Shared folders",
+            3389 => "Remote Desktop",
+            5353 | 5355 | 1900 | 3702 => "Finding devices nearby",
+            22 => "Secure remote access",
+            25 | 465 | 587 | 993 | 995 | 143 | 110 => "Email",
+            123 => "Clock sync",
+            67 | 68 | 546 | 547 => "Network address",
+            _ => continue,
+        };
+        return use_;
+    }
+    "Other"
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn states_and_purposes_read_as_plain_words_without_any_lookup() {
+        let row = |protocol: &str, local: &str, remote: &str, status: &str| NetworkConnection {
+            pid: 1,
+            process_name: None,
+            protocol: protocol.into(),
+            local_addr: local.into(),
+            remote_addr: remote.into(),
+            status: status.into(),
+        };
+        let web = row(
+            "TCP",
+            "192.168.1.5:50123",
+            "142.250.80.36:443",
+            "ESTABLISHED",
+        );
+        assert_eq!(super::plain_status(&web), "Talking now");
+        assert_eq!(super::used_for(&web), "Secure web");
+        let share = row("TCP", "0.0.0.0:445", "0.0.0.0:0", "LISTENING");
+        assert_eq!(super::plain_status(&share), "Waiting for others");
+        assert_eq!(super::used_for(&share), "Shared folders");
+        let udp = row("UDP", "0.0.0.0:5353", "*:*", "");
+        assert_eq!(super::plain_status(&udp), "Open");
+        assert_eq!(super::used_for(&udp), "Finding devices nearby");
+        assert_eq!(
+            super::used_for(&row(
+                "TCP",
+                "10.0.0.2:51000",
+                "10.0.0.9:9999",
+                "ESTABLISHED"
+            )),
+            "Other"
+        );
+        assert_eq!(
+            super::plain_status(&row("TCP", "a:1", "b:2", "DELETE_TCB")),
+            "DELETE_TCB"
+        );
+        // Search finds the words the table shows.
+        assert!(super::matches(&web, &["talking"]));
+        assert!(super::matches(&web, &["secure", "web"]));
+        assert!(super::matches(&share, &["shared folders"]));
+        assert!(!super::matches(&share, &["talking"]));
+    }
+
     use super::*;
 
     fn socket(pid: u32, protocol: &str, status: &str) -> NetworkConnection {

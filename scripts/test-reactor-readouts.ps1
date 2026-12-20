@@ -203,8 +203,9 @@ foreach ($case in $cases) {
             $dot=[char]0x00b7
             Wait-ReadoutText "CPU $dot Example $dot 00:01:00 UTC"
             Save-ReadoutFixture 'graphs'
-            Expand-ReactorSection $root 'Graph tools'
-            Invoke-ReadoutButton 'Show resource overview'
+            Expand-ReactorSection $root 'More graph options'
+            # The resource overview is shown by default.
+            $null = Wait-UniqueUiaButton -Root $root -Name 'Hide resource overview' -AllowOffscreen -Deadline (Get-Date).AddSeconds(15)
             Invoke-ReadoutButton 'Pin peak'
             Wait-ReadoutText "CPU $dot Pinned example $dot 00:00:35 UTC"
             Wait-ReadoutText '91.0%'
@@ -235,12 +236,13 @@ foreach ($case in $cases) {
         } elseif ($case -eq 'local') {
             # Select the owned validation process. Never open its path,
             # send keyboard input, or record other process names in evidence.
-            Invoke-ReadoutButton 'Processes'
+            Invoke-ReadoutButton 'Performance'
+            Invoke-ReadoutButton 'All apps and processes'
             $fileName = [IO.Path]::GetFileName($target.Executable)
             $null = Set-UiaTextValue -Root $root -AutomationName 'Filter processes' -Value $fileName -Deadline (Get-Date).AddSeconds(20)
             Invoke-ReadoutButton ($fileName+' PID '+$session.process.Id) 35
             $null = Wait-UniqueUiaButton -Root $root -Name 'Pin process reading' -Deadline (Get-Date).AddSeconds(20) -AllowOffscreen
-            Invoke-ReadoutButton 'View'
+            Invoke-ReadoutButton 'Options'
             Invoke-ReadoutButton 'Refresh processes'
             Invoke-ReadoutButton 'Pin process reading'
             Wait-ReadoutText ('Pinned '+[char]0x00b7+' CPU')
@@ -276,8 +278,9 @@ foreach ($case in $cases) {
             Expand-ReactorSection $root 'Live disk activity'
             Wait-ReadoutText ('Disk active time '+[char]0x00b7+' Live')
             Invoke-ReadoutButton 'Pin sample' 35
-            Expand-ReactorSection $root 'Graph tools'
-            Invoke-ReadoutButton 'Show resource overview'
+            Expand-ReactorSection $root 'More graph options'
+            # The resource overview is shown by default.
+            $null = Wait-UniqueUiaButton -Root $root -Name 'Hide resource overview' -AllowOffscreen -Deadline (Get-Date).AddSeconds(15)
             Invoke-ReadoutButton 'Inspect Disk latency'
             Invoke-ReadoutButton '2m'
             Wait-ReadoutText 'Disk latency'
@@ -291,7 +294,7 @@ foreach ($case in $cases) {
             Expand-ReactorSection $root 'View included and skipped checks'
             Invoke-ReadoutButton 'Show Storage checks'
             Wait-ReadoutText 'Disk Space Breakdown'
-            Invoke-ReadoutButton 'Live Monitor'
+            Invoke-ReadoutButton 'Performance'
             Invoke-ReadoutButton 'Inspect CPU'
             Invoke-ReadoutButton '30s'
             Invoke-ReadoutButton 'Pause'

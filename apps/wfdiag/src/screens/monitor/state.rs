@@ -71,6 +71,14 @@ impl MonitorScreen {
     }
     /// The first frame, including the deterministic screenshot fixtures.
     pub(crate) fn new(visual_state: VisualState, fixture_mode: bool) -> Self {
+        let mut screen = Self::initial(visual_state, fixture_mode);
+        // The resource tiles are the overview's first view; the single large
+        // graph follows the tile that is selected.
+        screen.show_overview = true;
+        screen
+    }
+
+    fn initial(visual_state: VisualState, fixture_mode: bool) -> Self {
         #[cfg(feature = "validation")]
         {
             // Keep the first frame empty until the first real sample would arrive.

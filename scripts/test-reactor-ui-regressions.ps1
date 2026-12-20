@@ -869,10 +869,10 @@ function Invoke-CommandPaletteRegression {
         Wait-UiaElementAbsent -Root $Root -Deadline (Get-Date).AddSeconds(6) `
             -Name "Search tools" -ControlType ([Windows.Automation.ControlType]::Edit) | Out-Null
         $monitorHeading = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-            -Name "Live Monitor" -ControlType ([Windows.Automation.ControlType]::Text)
+            -Name "Performance" -ControlType ([Windows.Automation.ControlType]::Text)
         $evidence.commandPalette.rapidDownEnter = [ordered]@{
             passed = $true
-            expectedDestination = "Live Monitor"
+            expectedDestination = "Performance"
             observedHeading = $monitorHeading.record
         }
     }
@@ -1044,7 +1044,7 @@ function Get-NetworkProtocolCandidates {
             $current = $element.Current
             if ($current.ControlType -ne [Windows.Automation.ControlType]::Text -or
                 $current.IsOffscreen -or
-                [string]$current.Name -notmatch '^(TCP|UDP)(v6)?$') {
+                [string]$current.Name -notmatch ('^from .+ ' + [char]0x00b7 + ' (TCP|UDP)(v6)?$')) {
                 continue
             }
             $record = Get-UiaElementRecord -Element $element
@@ -1085,29 +1085,37 @@ function Wait-NetworkProtocols {
 function Get-NetworkRowCells {
     param(
         [Parameter(Mandatory = $true)]$AllTextRecords,
-        [Parameter(Mandatory = $true)]$ProtocolRecord
+        [Parameter(Mandatory = $true)]$ProtocolRecord,
+        [Parameter(Mandatory = $true)][double]$HeaderLeft
     )
 
+    # The anchor is the "from <local> - <protocol>" line, the second line
+    # of the "Connected to" cell under the remote address. The row's band
+    # runs from the top of that remote address to the bottom of the anchor.
     $protocolBounds = Test-UiaBounds -Bounds $ProtocolRecord.bounds
     if (-not $protocolBounds.valid) {
         return @($ProtocolRecord)
     }
+    $remote = @($AllTextRecords | Where-Object {
+        $candidate = Test-UiaBounds -Bounds $_.bounds
+        $candidate.valid -and
+            [Math]::Abs($candidate.x - $protocolBounds.x) -le $OverlapTolerancePixels -and
+            $candidate.bottom -le ($protocolBounds.y + $OverlapTolerancePixels) -and
+            $candidate.bottom -ge ($protocolBounds.y - $protocolBounds.height)
+    } | Sort-Object { -$_.bounds.y } | Select-Object -First 1)
+    $top = if ($remote.Count) { (Test-UiaBounds -Bounds $remote[0].bounds).y } else { $protocolBounds.y }
+    $bottom = $protocolBounds.bottom
     return @($AllTextRecords | Where-Object {
         $candidate = Test-UiaBounds -Bounds $_.bounds
         if (-not $candidate.valid) {
             return $false
         }
-        $vertical = [Math]::Min($protocolBounds.bottom, $candidate.bottom) -
-            [Math]::Max($protocolBounds.y, $candidate.y)
-        $required = [Math]::Min($protocolBounds.height, $candidate.height) * 0.5
-        # The protocol is the first data column, so its left edge is also the
-        # durable left boundary of this table row. Text in the navigation rail
-        # can share the same y-band (for example, About) but must never be
-        # counted as a connection cell.
-        $insideDataRegion = $candidate.x -ge
-            ($protocolBounds.x - $OverlapTolerancePixels)
-        return $insideDataRegion -and $vertical -ge $required
-    } | Sort-Object { $_.bounds.x })
+        $middle = $candidate.y + $candidate.height / 2
+        # The App column is left of the anchor; text in the navigation rail
+        # can share the band but sits left of the table header.
+        $insideDataRegion = $candidate.x -ge ($HeaderLeft - $OverlapTolerancePixels)
+        return $insideDataRegion -and $middle -ge $top -and $middle -le $bottom
+    } | Sort-Object { $_.bounds.x }, { $_.bounds.y })
 }
 
 function Invoke-NetworkConnectionsRegression {
@@ -1117,7 +1125,7 @@ function Invoke-NetworkConnectionsRegression {
     )
 
     $monitorNav = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
-        -Name "Live Monitor" -ControlType ([Windows.Automation.ControlType]::Button)
+        -Name "Performance" -ControlType ([Windows.Automation.ControlType]::Button)
     Invoke-UiaButtonElement -Element $monitorNav.element
     # The live table must be visible without selecting the Network graph.
     $open = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(10) `
@@ -1144,12 +1152,16 @@ function Invoke-NetworkConnectionsRegression {
     $allTexts = @(Get-VisibleTextDescendants -Root $Root | Where-Object {
         $_.bounds.y -gt $header.record.bounds.y
     })
+    # The table's left edge: its first column heading.
+    $appHeading = Wait-UniqueUiaElement -Root $Root -Deadline (Get-Date).AddSeconds(8) `
+        -Name "APP" -ControlType ([Windows.Automation.ControlType]::Text)
+    $tableLeft = [double](Test-UiaBounds -Bounds $appHeading.record.bounds).x
 
     $rowEvidence = @()
     $rowLayoutItems = @()
     foreach ($protocol in $protocols) {
         $cells = @(Get-NetworkRowCells -AllTextRecords $allTexts `
-            -ProtocolRecord $protocol.record)
+            -ProtocolRecord $protocol.record -HeaderLeft $tableLeft)
         $identity = "$($protocol.record.name)@$($protocol.record.bounds.y)"
         $cellItems = @($cells | ForEach-Object {
             New-UiaLayoutItem -Identity "$($identity):$($_.name)" -Record $_
@@ -1158,23 +1170,29 @@ function Invoke-NetworkConnectionsRegression {
             -TolerancePixels $OverlapTolerancePixels
         Register-UiaLayoutResult -Surface "Network Connections row $identity" `
             -Measurement $cellLayout
+        # App, remote address, "from <local> - <protocol>", Used for, Status.
         if ($cells.Count -ne 5) {
             $failures.Add(
-                "Network Connections row $identity exposed $($cells.Count) vertically aligned text cells; expected exactly 5.")
+                "Network Connections row $identity exposed $($cells.Count) text cells; expected exactly 5.")
         }
 
-        $ordered = $true
-        for ($index = 1; $index -lt $cells.Count; $index++) {
-            if ([double]$cells[$index].bounds.x -le [double]$cells[$index - 1].bounds.x) {
-                $ordered = $false
-                break
+        # Four columns, left to right; the two "Connected to" lines share one.
+        $columns = @()
+        foreach ($cell in $cells) {
+            $x = [double]$cell.bounds.x
+            if (-not @($columns | Where-Object { [Math]::Abs($_ - $x) -le $OverlapTolerancePixels }).Count) {
+                $columns += $x
             }
+        }
+        $ordered = $columns.Count -eq 4
+        for ($index = 1; $ordered -and $index -lt $columns.Count; $index++) {
+            if ($columns[$index] -le $columns[$index - 1]) { $ordered = $false }
         }
         if (-not $ordered) {
             $failures.Add(
                 "Network Connections row $identity does not have strictly increasing cell columns.")
         }
-        if ($cells.Count -eq 4 -and $cellLayout.invalidCount -eq 0) {
+        if ($cells.Count -eq 5 -and $cellLayout.invalidCount -eq 0) {
             $rowLayoutItems += [pscustomobject]@{
                 identity = "network-row:$identity"
                 bounds = Get-UiaBoundsUnion -Records $cells
@@ -1196,9 +1214,10 @@ function Invoke-NetworkConnectionsRegression {
     $evidence.networkConnections.rows = $rowEvidence
     $evidence.networkConnections.rowsLayout = $rowsLayout
     $null = Invoke-UiaButtonByName -Root $Root -Name 'Resume' -Deadline (Get-Date).AddSeconds(8)
-    $null = Invoke-UiaButtonByName -Root $Root -Name 'Back to monitor graphs' -Deadline (Get-Date).AddSeconds(10)
-    Expand-ReactorSection $Root 'Graph tools'
-    $null = Invoke-UiaButtonByName -Root $Root -Name 'Show resource overview' -Deadline (Get-Date).AddSeconds(12)
+    $null = Invoke-UiaButtonByName -Root $Root -Name 'Overview' -Deadline (Get-Date).AddSeconds(10)
+    # The resource overview is shown by default.
+    $null = Wait-UniqueUiaElement -Root $Root -Name 'Inspect Network' `
+        -ControlType ([Windows.Automation.ControlType]::Button) -Deadline (Get-Date).AddSeconds(12)
     $null = Invoke-UiaButtonByName -Root $Root -Name 'Inspect Network' -Deadline (Get-Date).AddSeconds(12)
     $null = Wait-UniqueUiaElement -Root $Root -Name 'Network connections' -ControlType ([Windows.Automation.ControlType]::Button) -Deadline (Get-Date).AddSeconds(8)
 }

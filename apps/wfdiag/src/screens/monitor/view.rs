@@ -403,24 +403,24 @@ impl MonitorScreen {
         let record: View = if show_record {
             Button::new()
                 .tone(env.palette, Tone::Secondary)
-                .automation_name("Record")
-                .content("Record  ▾")
+                .automation_name("Record a problem")
+                .content("Record a problem  ▾")
                 .menu(Menu::new(
                     [
                         MenuItem::item(
                             "performance",
                             if self.performance.report.is_some() {
-                                "Review slowdown"
+                                "Review the slowdown"
                             } else {
-                                "Slowdown"
+                                "The PC is slow"
                             },
                         ),
                         MenuItem::item(
                             "connection",
                             if self.dropout.report.is_some() {
-                                "Review internet dropout"
+                                "Review the internet dropout"
                             } else {
-                                "Internet dropout"
+                                "The internet keeps dropping"
                             },
                         ),
                     ],
@@ -438,12 +438,11 @@ impl MonitorScreen {
             crate::widgets::chrome::empty_view()
         };
         monitor_page(
-            env.navigator
-                .button(crate::app::navigation::Anchor::Connections)
-                .on_click(vc.message(Message::Shell(ShellMsg::Panel(
-                    wfdiag_app::domain::navigation::Panel::Connections,
-                    true,
-                )))),
+            super::performance_tabs(
+                env,
+                vc,
+                wfdiag_app::domain::navigation::PerformanceTab::Overview,
+            ),
             env.navigator.disclosure(
                 wfdiag_app::domain::navigation::Panel::System,
                 "System details",
@@ -467,7 +466,7 @@ impl MonitorScreen {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn monitor_page(
-    open_connections: Button,
+    tabs: View,
     system: crate::app::navigation::Disclosure,
     palette: Palette,
     narrow: bool,
@@ -493,11 +492,6 @@ pub(crate) fn monitor_page(
                 toggle,
             ),
             record,
-            open_connections
-                .tone(palette, Tone::Secondary)
-                .content(fa_icon_label(FaIcon::Globe, "Connections"))
-                .automation_name("Network connections")
-                .automation_help_text("Live netstat · TCP and UDP, ports and owning apps"),
         ));
     let error_notice: Option<View> = error.map(|error| {
         Grid::new()
@@ -542,6 +536,7 @@ pub(crate) fn monitor_page(
         },
         actions,
     )];
+    page_children.push(tabs);
     if let Some(notice) = error_notice {
         page_children.push(
             Border::new()

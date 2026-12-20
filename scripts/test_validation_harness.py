@@ -347,7 +347,7 @@ class ValidationHarnessContractTest(unittest.TestCase):
         self.assertIn('The report leaked an excluded section or local note', roadmap)
         self.assertIn('Invoke-RoadmapButton "Cancel review"', roadmap)
         readouts = _source("test-reactor-readouts.ps1")
-        for group in ["Graph tools", "Live disk activity", "View included and skipped checks"]:
+        for group in ["More graph options", "Live disk activity", "View included and skipped checks"]:
             self.assertIn(f"Expand-ReactorSection $root '{group}'", readouts)
         self.assertIn("Invoke-ReadoutButton 'Return to live'", readouts)
         helpers = _source("lib/ReactorUia.psm1")

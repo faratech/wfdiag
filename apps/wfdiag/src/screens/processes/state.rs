@@ -168,7 +168,8 @@ impl Default for Desk {
             offset: Rc::new(Cell::new(0.)),
             row_height: Rc::new(Cell::new(36.)),
             revision: 0,
-            overview: true,
+            // The overview tab already shows the resource graphs.
+            overview: false,
             tools: None,
             issue_sort: None,
             error: None,
