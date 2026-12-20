@@ -312,7 +312,10 @@ impl SettingsDialog {
                 crate::dialogs::settings::view::graph_preview(env, &self.draft, section),
                 vc.callback(move |action| Message::Settings(SettingsMsg::Dialog { epoch, action })),
             );
+            // The dialog is a whole-window overlay: the wrapper takes its
+            // place in the root grid.
             Border::new()
+                .grid_row_span(2)
                 .on_lost_focus(move |_| commit_text.call(()))
                 .content(body)
                 .into()
