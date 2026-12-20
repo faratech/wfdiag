@@ -569,7 +569,11 @@ impl WfdiagShell {
                     })
                 };
             }
-            Page::Issues => {
+            // Findings is part of PC health: after a scan, refresh re-checks
+            // the problems from the latest completed scan.
+            Page::Issues | Page::Diagnostics
+                if !self.diagnostics.busy() && !self.diagnostics.results.is_empty() =>
+            {
                 self.shell.status = if self.shell.deterministic_visual {
                     "Visual fixture mode · live issue refresh disabled".to_string()
                 } else if self.diagnostics.results.is_empty() {
@@ -586,7 +590,7 @@ impl WfdiagShell {
             Page::History => {
                 self.request_history_list(context);
             }
-            Page::Diagnostics => {
+            Page::Diagnostics | Page::Issues => {
                 self.shell.status = if self.diagnostics.busy() {
                     "A diagnostic scan is already running".to_string()
                 } else {

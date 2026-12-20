@@ -196,9 +196,7 @@ pub fn health_view(overview: &ScanOverview, issues: &[Issue], elevated: bool) ->
             .collect(),
         looks_good: looks_good(issues),
         not_checked,
-        outside_scan: overview
-            .gaps
-            .iter()
+        outside_scan: scoped_gaps(overview)
             .filter(|(_, gap)| *gap == CheckGap::NotRun)
             .count(),
     }
@@ -223,11 +221,18 @@ fn ranked<'a>(overview: &ScanOverview, issues: &'a [Issue]) -> Vec<&'a Issue> {
     out
 }
 
-/// Rules that could not be decided for a reason a person can act on.
-fn gap_count(overview: &ScanOverview) -> usize {
+/// Gaps that belong to this scan's question: every gap for a full scan,
+/// only rules inside the focus for a focused one (as `has_limits` counts).
+fn scoped_gaps(overview: &ScanOverview) -> impl Iterator<Item = &(String, CheckGap)> {
     overview
         .gaps
         .iter()
+        .filter(|(id, _)| overview.focus.is_none_or(|s| s.includes_rule(id)))
+}
+
+/// Rules that could not be decided for a reason a person can act on.
+fn gap_count(overview: &ScanOverview) -> usize {
+    scoped_gaps(overview)
         .filter(|(_, gap)| *gap != CheckGap::NotRun)
         .count()
 }
@@ -239,13 +244,13 @@ fn not_checked(overview: &ScanOverview) -> Option<NotChecked> {
         if gap == CheckGap::NotRun {
             continue;
         }
-        let n = overview.gaps.iter().filter(|(_, g)| *g == gap).count();
+        let n = scoped_gaps(overview).filter(|(_, g)| *g == gap).count();
         if n > 0 {
             total += n;
             parts.push(format!("{n} {}", not_checked_reason(gap, n)));
         }
     }
-    let has = |gap: CheckGap| overview.gaps.iter().any(|(_, g)| *g == gap);
+    let has = |gap: CheckGap| scoped_gaps(overview).any(|(_, g)| *g == gap);
     if total > 0 {
         let were = if total == 1 { "was" } else { "were" };
         return Some(NotChecked {
@@ -256,7 +261,8 @@ fn not_checked(overview: &ScanOverview) -> Option<NotChecked> {
             can_retry: has(CheckGap::Inconclusive),
         });
     }
-    let unfinished = overview.failed + overview.timed_out + overview.inconclusive;
+    let unfinished =
+        overview.failed + overview.timed_out + overview.inconclusive + overview.skipped;
     (unfinished > 0).then(|| NotChecked {
         title: "Some checks didn't finish".to_owned(),
         detail: format!(
@@ -454,6 +460,28 @@ mod tests {
         let view = health_view(&o, &issues, false);
         assert_eq!(view.tone, Tone::Attention);
         assert_eq!(view.headline, "1 thing needs your attention");
+    }
+
+    #[test]
+    fn a_focused_scan_only_counts_gaps_inside_its_focus() {
+        use wfdiag_native_issues::guidance::Symptom;
+        let issues = vec![issue(
+            "no_internet",
+            IssueSeverity::Warning,
+            IssueStatus::Ok,
+        )];
+        let mut o = overview(
+            0,
+            1,
+            vec![("smart_failure_predicted", CheckGap::Administrator)],
+        );
+        o.focus = [Symptom::Internet, Symptom::Battery, Symptom::Update]
+            .into_iter()
+            .find(|s| !s.includes_rule("smart_failure_predicted"));
+        assert!(o.focus.is_some());
+        let view = health_view(&o, &issues, false);
+        assert!(view.not_checked.is_none());
+        assert!(view.chips.iter().all(|c| c.kind != ChipKind::NotChecked));
     }
 
     #[test]

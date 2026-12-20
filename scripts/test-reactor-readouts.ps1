@@ -369,8 +369,8 @@ foreach ($case in $cases) {
                     Wait-ReadoutText '40.0 GiB more free'
                     Wait-ReadoutText ('Command completed '+[char]0x00b7+' Verified clear')
                     Wait-ReadoutText 'No warnings in completed checks'
-                    Wait-ReadoutText 'Did that help?'
-                    Invoke-ReadoutButton 'Same'
+                    Wait-ReadoutText 'Does the PC feel better?'
+                    Invoke-ReadoutButton 'Not yet'
                     Wait-ReadoutText 'You reported Same'
                     Wait-ReadoutText ('Command completed '+[char]0x00b7+' Verified clear')
                 } elseif ($case -eq 'unchanged') {

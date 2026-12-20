@@ -562,14 +562,14 @@ impl DiagnosticsScreen {
         let case = self.active_case()?;
         let index = case.attempts.len().checked_sub(1)?;
         let attempt = case.attempts.get(index)?;
-        let outcome = fix_outcome(case.measured_outcome(index), case.receipt(index));
+        let verdict = case.measured_outcome(index);
+        let outcome = fix_outcome(verdict, case.receipt(index));
+        let catalog_label = wfdiag_native_issues::find_remediation_metadata(&attempt.action_id)
+            .map_or(attempt.action_id.as_str(), |m| m.label);
         let mut rows: Vec<View> = vec![
             cards::caption(
                 p,
-                format!(
-                    "Last fix: {}",
-                    fix_label(&attempt.action_id, &attempt.action_id)
-                ),
+                format!("Last fix: {}", fix_label(&attempt.action_id, catalog_label)),
             )
             .into(),
             title(p, &outcome.headline).font_size(SECTION + 2.).into(),
@@ -581,6 +581,30 @@ impl DiagnosticsScreen {
                     .font_size(CAPTION)
                     .foreground(p.muted)
                     .into(),
+            );
+        }
+        if matches!(
+            verdict,
+            Some(
+                wfdiag_native_issues::guidance::Outcome::ToolOpened
+                    | wfdiag_native_issues::guidance::Outcome::AwaitingRecheck
+                    | wfdiag_native_issues::guidance::Outcome::Unverified
+                    | wfdiag_native_issues::guidance::Outcome::RestartUnverified
+            )
+        ) && !env.scan.busy
+        {
+            rows.push(
+                Button::new()
+                    .tone(p, Tone::Secondary)
+                    .automation_name("Check again")
+                    .on_click(vc.message(Message::Diagnostics(Msg::Recheck)))
+                    .content("Check again")
+                    .into(),
+            );
+        }
+        if let Some(feedback) = case.feedback_for_attempt(index) {
+            rows.push(
+                cards::caption(p, format!("You reported {}", feedback.answer.label())).into(),
             );
         }
         if !env.scan.busy

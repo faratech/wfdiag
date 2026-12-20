@@ -455,6 +455,9 @@ impl DiagnosticsScreen {
                 // and its "Scan details" panel; before one, the landing stays.
                 let results = !self.results.is_empty() && !self.busy();
                 if !(results && self.health_home(env, vc, quick.clone(), &mut views)) {
+                    if let Some(panel) = health_home::run_panel(env, vc, false) {
+                        views.push(panel);
+                    }
                     self.landing(env, vc, quick, &mut views);
                 }
             }

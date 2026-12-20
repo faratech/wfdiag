@@ -30,6 +30,44 @@ impl WfdiagShell {
     pub(crate) fn activity_strip(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<Self>) -> View {
         let p = env.palette;
         let mut items = vec![self.monitor.recording_strip(env, vc)];
+        if let Some(run) = &self.issues.active_run
+            && (self.shell.page != Page::Diagnostics || !self.diagnostics.guide_active(env))
+        {
+            // A running fix is visible from every page, with its Stop.
+            items.push(
+                Border::new()
+                    .background(p.info_bg)
+                    .padding(Thickness::xy(14., 5.))
+                    .content(
+                        Grid::new()
+                            .columns([GridLength::Star(1.), GridLength::Auto])
+                            .column_spacing(7.)
+                            .children((
+                                crate::widgets::cards::caption(
+                                    p,
+                                    format!(
+                                        "Fixing · {}",
+                                        run.current_index
+                                            .and_then(|i| run.actions.get(i))
+                                            .or_else(|| run.actions.first())
+                                            .map_or("a problem", |item| item.label.as_str())
+                                    ),
+                                )
+                                .foreground(p.text)
+                                .vertical_alignment(VerticalAlignment::Center),
+                                Button::new()
+                                    .tone(p, Tone::Secondary)
+                                    .grid_column(1)
+                                    .automation_name("Stop the running fix")
+                                    .content("Stop")
+                                    .on_click(vc.message(Message::Issues(
+                                        crate::screens::issues::state::IssuesMsg::CancelActionRun,
+                                    ))),
+                            )),
+                    )
+                    .into(),
+            );
+        }
         if let Some(plan) = &self.ai.workflow
             && (self.shell.page != Page::Ai
                 || self.ai.plan_tucked
