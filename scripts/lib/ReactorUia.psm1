@@ -639,14 +639,12 @@ public static class WfClickNative {
 Bring the validation window to the foreground and wait until Windows
 reports it there. Live process data only refreshes while the window is in
 front, and a hosted runner does not always hand focus to a new window.
-First the About parity suite's method: attach to the current foreground
-thread and raise only the owned window, with no input. The GitHub ARM64
-runner keeps another window in front against that, so on GitHub runners
-only (GITHUB_ACTIONS=true) one Alt key press follows, which lets Windows
-honour the raise. Nothing is ever sent on a developer's PC (owner
-decision, 2026-12-20). On a runner a failure stops the suite; on a
-developer's PC it is a warning, since Windows may rightly keep the window
-in use in front.
+Same method as the About parity suite: attach to the current foreground
+thread and raise only the owned window. No keyboard or mouse input is sent.
+On a runner (GITHUB_ACTIONS=true) a refusal stops the suite with a clear
+message; on a developer's PC it is a warning, since Windows may rightly
+keep the window in use in front. The GitHub windows-11-arm runner refuses
+every method, a simulated key press included (2026-12-20).
 #>
 function Set-ReactorForeground {
     param(
@@ -654,11 +652,11 @@ function Set-ReactorForeground {
         [int]$Seconds = 10
     )
 
-    if (-not ("WfReactorForeground2" -as [type])) {
+    if (-not ("WfReactorFocus" -as [type])) {
         Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-public static class WfReactorForeground2 {
+public static class WfReactorFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool BringWindowToTop(IntPtr hwnd);
@@ -667,13 +665,6 @@ public static class WfReactorForeground2 {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool AttachThreadInput(uint source, uint target, [MarshalAs(UnmanagedType.Bool)] bool attach);
-    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-    // One Alt press and release: Windows lets the process that sent the
-    // last input choose the foreground window.
-    public static void TapAlt() {
-        keybd_event(0x12, 0, 0, UIntPtr.Zero);
-        keybd_event(0x12, 0, 2, UIntPtr.Zero);
-    }
     // Any window of the owned process counts: MainWindowHandle is only
     // .NET's guess, and an owned popup can hold the foreground.
     public static bool InFront(uint processId) {
@@ -716,32 +707,21 @@ public static class WfReactorForeground2 {
         if ($Process.HasExited) {
             throw "PID $($Process.Id) exited before it could be brought to the front."
         }
-        if ([WfReactorForeground2]::InFront($owner)) {
+        if ([WfReactorFocus]::InFront($owner)) {
             return
         }
         $hwnd = $Process.MainWindowHandle
         [void]$shell.AppActivate([int]$Process.Id)
-        [void][WfReactorForeground2]::Raise($hwnd)
+        [void][WfReactorFocus]::Raise($hwnd)
         # Activation can land a moment after the call returns.
         Start-Sleep -Milliseconds 200
-        if ([WfReactorForeground2]::InFront($owner)) {
+        if ([WfReactorFocus]::InFront($owner)) {
             return
-        }
-        # Only while another window is still confirmed in front, so the
-        # press can never reach WFDiag itself.
-        if ($hosted -and [WfReactorForeground2]::GetForegroundWindow() -ne [IntPtr]::Zero -and
-            -not [WfReactorForeground2]::InFront($owner)) {
-            [WfReactorForeground2]::TapAlt()
-            [void][WfReactorForeground2]::Raise($hwnd)
-            Start-Sleep -Milliseconds 200
-            if ([WfReactorForeground2]::InFront($owner)) {
-                return
-            }
         }
     } while ((Get-Date) -lt $deadline)
     # Say only whether another window holds the foreground: no other
     # process names go into the evidence.
-    $other = if ([WfReactorForeground2]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'no window is' } else { 'another window is' }
+    $other = if ([WfReactorFocus]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'no window is' } else { 'another window is' }
     $message = "The validation window (PID $($Process.Id)) could not be brought to the front; $other in front."
     if ($hosted) {
         throw $message

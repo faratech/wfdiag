@@ -31,7 +31,9 @@ if ($MeasureCursor -and 'replay' -notin $cases) { throw 'Cursor timing requires 
 function Save-MissingControlEvidence([string]$Folder, [string]$Label) {
     try {
         $safe = ($Label -replace '[^A-Za-z0-9]+', '-').Trim('-')
-        $listing = @(Find-UiaElementsByNamePrefix -Root $root -Prefix "Filter processes" -AllowOffscreen).Count -gt 0
+        # The local and live cases never save a screenshot.
+        $listing = $case -in ('live','local') -or
+            @(Find-UiaElementsByNamePrefix -Root $root -Prefix "Filter processes" -AllowOffscreen).Count -gt 0
         if (-not $listing) {
             $null = & (Join-Path $PSScriptRoot "capture-window.ps1") -ProcessId $session.process.Id -WindowOnly -OutputPath (Join-Path $Folder "missing-$safe.png") -WaitSeconds 1
         }
@@ -208,9 +210,7 @@ foreach ($case in $cases) {
         Start-Sleep -Seconds 1
         if ($case -eq 'live') {
             # The native demand policy suspends graphs in an inactive window.
-            # Focus the owned instance. Never send input to the desktop
-            # (the helper's one Alt press on GitHub runners is the only
-            # exception).
+            # Focus the owned instance. Never send input to the desktop.
             Set-ReactorForeground -Process $session.process
             # Any control of the owned window will do; the first-run home
             # always offers this one.
@@ -261,8 +261,7 @@ foreach ($case in $cases) {
             Wait-ReadoutText 'Received '
         } elseif ($case -eq 'local') {
             # Select the owned validation process. Never open its path,
-            # send keyboard input (beyond Set-ReactorForeground's Alt press on
-            # GitHub runners), or record other process names in evidence.
+            # send keyboard input, or record other process names in evidence.
             # The process list only reads while the window is in front.
             Set-ReactorForeground -Process $session.process
             Invoke-ReadoutButton 'Performance'
