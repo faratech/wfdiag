@@ -188,8 +188,10 @@ foreach ($case in $cases) {
             # Focus the owned instance. Never send input to the desktop.
             $activate = New-Object -ComObject WScript.Shell
             [void]$activate.AppActivate([int]$session.process.Id)
-            $storage = Wait-UniqueUiaButton -Root $root -Name 'Storage' -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
-            $storage.element.SetFocus()
+            # Any control of the owned window will do; the first-run home
+            # always offers this one.
+            $anchor = Wait-UniqueUiaButton -Root $root -Name 'Check my PC' -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
+            $anchor.element.SetFocus()
             Start-Sleep -Milliseconds 300
             if ([Windows.Automation.AutomationElement]::FocusedElement.Current.ProcessId -ne $session.process.Id) {
                 throw 'Live chart testing requires the foreground validation window.'
