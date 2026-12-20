@@ -283,7 +283,14 @@ fn finish_streamed_turn(
             }
             None => format!("{name}#{index}"),
         };
-        let arguments: serde_json::Value = serde_json::from_str(&arguments).map_err(|error| {
+        // A tool that takes no arguments may be streamed with an empty
+        // argument string; read that as `{}`, like the other providers do.
+        let arguments = if arguments.trim().is_empty() {
+            "{}"
+        } else {
+            arguments.as_str()
+        };
+        let arguments: serde_json::Value = serde_json::from_str(arguments).map_err(|error| {
             format!("{provider} returned invalid JSON arguments for {name}: {error}")
         })?;
         if !arguments.is_object() {
@@ -663,6 +670,30 @@ mod tests {
             map_finish(OpenAIFinishReason::Stop, false),
             FinishReason::Stop
         );
+    }
+
+    #[test]
+    fn a_tool_streamed_with_empty_arguments_gets_an_empty_object() {
+        let mut pending = BTreeMap::new();
+        pending.insert(
+            0,
+            (
+                Some("call_1".into()),
+                "get_scan_summary".into(),
+                String::new(),
+            ),
+        );
+        let turn = finish_streamed_turn(
+            AIProvider::CustomOpenAI,
+            String::new(),
+            String::new(),
+            Some(OpenAIFinishReason::ToolCalls),
+            pending,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert_eq!(turn.tool_calls[0].arguments, serde_json::json!({}));
     }
 
     #[test]

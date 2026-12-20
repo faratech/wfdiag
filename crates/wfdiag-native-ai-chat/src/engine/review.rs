@@ -4,6 +4,40 @@
 //! in full when the answer clearly contradicts the review. This is a narrow
 //! English-language quality check, not an action authorization mechanism.
 
+/// Words that put a letter and a colon in front of a list item ("Option A:"),
+/// which is a label, not a drive.
+const LABEL_WORDS: &[&str] = &[
+    "option", "choice", "step", "plan", "method", "approach", "case", "scenario", "solution",
+    "reason", "part", "point", "item", "tip", "fix", "idea", "path", "example", "section", "phase",
+    "stage", "question", "answer",
+];
+
+/// A lone letter and a colon ("C:", "(D:\\)"), other than a list label such
+/// as "Option A:" or a "Q:" / "A:" at the start of a line.
+fn mentions_drive_letter(reply: &str) -> bool {
+    reply.match_indices(':').any(|(i, _)| {
+        let head = &reply[..i];
+        let mut before = head.chars().rev();
+        let Some(letter) = before.next().filter(char::is_ascii_alphabetic) else {
+            return false;
+        };
+        if before.next().is_some_and(char::is_alphanumeric) {
+            return false;
+        }
+        let words_before = head[..head.len() - 1].trim_end_matches([' ', '\t']);
+        let line_start = words_before.is_empty() || words_before.ends_with('\n');
+        if line_start && matches!(letter.to_ascii_uppercase(), 'A' | 'Q') {
+            return false;
+        }
+        let previous_word = words_before
+            .rsplit(|c: char| !c.is_alphabetic())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        !LABEL_WORDS.contains(&previous_word.as_str())
+    })
+}
+
 pub(super) fn needs_assessment(approved: &str, reply: &str) -> bool {
     let words = reply
         .split(|c: char| !c.is_alphanumeric())
@@ -15,11 +49,7 @@ pub(super) fn needs_assessment(approved: &str, reply: &str) -> bool {
 
     // No drive letter is disclosed in a PC health review. Claiming that a
     // particular volume is the system drive is especially misleading here.
-    let invented_drive = reply.match_indices(':').any(|(i, _)| {
-        let mut before = reply[..i].chars().rev();
-        before.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && before.next().is_none_or(|c| !c.is_alphanumeric())
-    });
+    let invented_drive = mentions_drive_letter(reply);
 
     // The measurements are binary units. A provider sometimes repeats
     // the number but silently changes GiB to GB.
@@ -94,6 +124,9 @@ mod tests {
             "The scan shows no evidence of low disk space.",
             "There is no evidence that CPU usage stayed high.",
             "Some checks were skipped. Which symptoms have you noticed?",
+            "Option A: compare the readings in Live Monitor.",
+            "Step B: record the slowdown, then Option C: ask for help.",
+            "Q: What changed?\nA: Nothing in the scan.",
         ] {
             assert!(!needs_assessment(approved, useful), "{useful}");
         }

@@ -725,13 +725,37 @@ fn build_windows_update_query(label: &str, value: &Value) -> Option<GroundingQue
         "Windows installed updates hotfix history Microsoft Support".to_string(),
         ids.iter().take(8).cloned().collect::<Vec<_>>().join(" "),
     ];
-    if let Some(description) = sanitized_string_field(value, "Description") {
+    // `Description` is the update's classification ("Security Update"). It is
+    // not in `SAFE_QUERY_FIELDS` because it can hold free text, so only the
+    // closed set of classifications Windows reports may leave the machine.
+    if let Some(description) =
+        sanitized_string_field(value, "Description").filter(|text| is_known_update_kind(text))
+    {
         parts.push(format!("Description {description}"));
     }
     Some(GroundingQuery {
         text: compact_text(&parts.join(" "), MAX_QUERY_CHARS),
         mode: GroundingMode::KnowledgeBase,
     })
+}
+
+/// The classifications `Win32_QuickFixEngineering` gives an installed update.
+const UPDATE_KINDS: &[&str] = &[
+    "Update",
+    "Security Update",
+    "Critical Update",
+    "Hotfix",
+    "Update Rollup",
+    "Service Pack",
+    "Feature Pack",
+    "Definition Update",
+    "Driver",
+];
+
+fn is_known_update_kind(text: &str) -> bool {
+    UPDATE_KINDS
+        .iter()
+        .any(|kind| kind.eq_ignore_ascii_case(text.trim()))
 }
 
 fn build_windows_release_query(label: &str, value: &Value) -> Option<GroundingQuery> {
@@ -1572,6 +1596,31 @@ mod tests {
         assert!(!query.text.contains("person@example.com"), "{}", query.text);
         assert!(!query.text.contains("alice"), "{}", query.text);
         assert!(!query.text.contains("secret"), "{}", query.text);
+    }
+
+    #[test]
+    fn only_a_known_update_classification_is_sent_as_the_description() {
+        for free_text in [
+            "Contoso payroll laptop - Jane's desk",
+            "Update for the CEO's machine",
+            "Security Update (internal build 7)",
+        ] {
+            let data = format!(r#"{{"HotFixID":"KB5094126","Description":"{free_text}"}}"#);
+            let query = build_safe_query("Windows Update History", &data);
+            assert!(query.text.contains("KB5094126"), "{}", query.text);
+            assert!(!query.text.contains("Description"), "{}", query.text);
+            assert!(!query.text.contains("payroll"), "{}", query.text);
+            assert!(!query.text.contains("CEO"), "{}", query.text);
+        }
+        let known = build_safe_query(
+            "Windows Update History",
+            r#"{"HotFixID":"KB5094126","Description":"security update"}"#,
+        );
+        assert!(
+            known.text.contains("Description security update"),
+            "{}",
+            known.text
+        );
     }
 
     #[test]
