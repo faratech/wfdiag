@@ -520,9 +520,6 @@ class MergeTests(unittest.TestCase):
             )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class StoreApiAmbiguityTests(unittest.TestCase):
     def api(self):
@@ -547,3 +544,6 @@ class StoreApiAmbiguityTests(unittest.TestCase):
                         "POST", "/submissions", retry_transient=False
                     )
 
+
+if __name__ == "__main__":
+    unittest.main()

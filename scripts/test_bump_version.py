@@ -16,7 +16,7 @@ class VersionFormatTests(unittest.TestCase):
         )
 
     def test_versions_an_msix_identity_cannot_hold_are_refused_up_front(self):
-        for bad in ("2.6.70000", "70000.1.1", "02.6.3", "2.06.3", "2.6", "2.6.3.1", "v2.6.3"):
+        for bad in ("2.6.70000", "70000.1.1", "02.6.3", "2.06.3", "2.6", "2.6.3.1", "v2.6.3", "2.\uff16.3", "2.6." + "9" * 5000):
             with self.subTest(version=bad):
                 result = self.run_bump(bad)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

@@ -1179,10 +1179,16 @@ class StoreApi:
                     flush=True,
                 )
                 time.sleep(sleep_for)
-            except (OSError, http.client.HTTPException) as error:
-                # URLError is an OSError, and so are a timeout or a reset while
-                # the response body is read; an interrupted body (IncompleteRead)
-                # is an HTTPException. All of them leave a POST ambiguous.
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+            ) as error:
+                # A timeout or a reset while the response body is read is not a
+                # URLError; an interrupted body (IncompleteRead) is an
+                # HTTPException. All of them leave a POST ambiguous. A local
+                # OSError (a full disk, say) is none of these and propagates.
                 if not retry_transient:
                     raise AmbiguousStoreOperation(
                         f"Store API {method} had an ambiguous network failure: "

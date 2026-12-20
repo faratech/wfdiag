@@ -273,7 +273,8 @@ def main():
     # No leading zeros (not SemVer), and each part fits an MSIX identity
     # version part (at most 65535); a bump that fails later would leave the
     # tree half rewritten.
-    if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', new_version) or any(
+    # ASCII digits only, at most five per part: nothing odd reaches int().
+    if not re.fullmatch(r'(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})', new_version) or any(
         int(part) > 65535 for part in new_version.split('.')
     ):
         print(
