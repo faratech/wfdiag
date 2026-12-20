@@ -269,9 +269,9 @@ impl CommandRunner for RealRunner {
                 result = tokio::time::timeout(timeout, child.wait_with_output()) => {
                     result.map_err(|_| {
                         anyhow::anyhow!(
-                            "'{}' timed out after {} minute(s) and was stopped",
+                            "'{}' timed out after {} and was stopped",
                             program,
-                            timeout.as_secs() / 60
+                            describe_timeout(timeout)
                         )
                     })??
                 }
@@ -596,8 +596,13 @@ pub fn remediations() -> &'static [RemediationSpec] {
             run: RunKind::Steps {
                 steps: &[CmdStep {
                     program: "MpCmdRun.exe",
-                    // ScanType 1 = quick scan. A non-zero exit means threats
-                    // were found and handled — not a failed remediation.
+                    // ScanType 1 = quick scan. Exit 0 means no malware, or
+                    // malware found and removed; exit 2 means malware that was
+                    // not removed, a step that needs the person, or scan
+                    // errors (Microsoft Learn, MpCmdRun). So a non-zero exit is
+                    // a result that needs attention, recorded as a failure with
+                    // Defender's own output. (`ignore_failure` only lets a
+                    // sequence go on to its next step; this has none.)
                     args: &["-Scan", "-ScanType", "1"],
                     ignore_failure: true,
                     action_label: "Ran a Microsoft Defender quick scan",
@@ -894,6 +899,17 @@ pub(crate) async fn execute_authorized(
     };
 
     Ok(result)
+}
+
+/// "30 seconds", "1 minute", "30 minutes": a timeout in the unit it was set in.
+fn describe_timeout(timeout: Duration) -> String {
+    let seconds = timeout.as_secs();
+    let plural = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if seconds >= 60 && seconds.is_multiple_of(60) {
+        plural(seconds / 60, "minute")
+    } else {
+        plural(seconds, "second")
+    }
 }
 
 fn command_already_satisfied(detail: &str) -> bool {
@@ -1229,6 +1245,16 @@ fn benign_service_state_output(output: &str) -> bool {
     BENIGN_MARKERS.iter().any(|marker| text.contains(marker))
 }
 
+/// `%SystemRoot%\SoftwareDistribution\Download`, with the Windows folder from
+/// the OS (it need not be `C:\Windows`).
+fn update_download_cache() -> std::path::PathBuf {
+    #[cfg(windows)]
+    let root = wfdiag_native_core::security::windows_root();
+    #[cfg(not(windows))]
+    let root = std::path::PathBuf::from("/windows");
+    root.join("SoftwareDistribution").join("Download")
+}
+
 // Long by nature (stop -> clear -> start with per-step reporting), and the
 // `anyhow::Result` is required by the `RunKind::Custom` fn-pointer signature
 // even though this arm cannot fail early.
@@ -1298,7 +1324,7 @@ fn reset_windows_update(_cancel: &CancellationToken) -> anyhow::Result<FixResult
     };
 
     let mut steps = Vec::new();
-    match run_quiet("net", &["stop", "wuauserv"]) {
+    let stopped = match run_quiet("net", &["stop", "wuauserv"]) {
         Ok((true, _)) => {
             actions_taken.push("Stopped Windows Update service".to_string());
             steps.push(RemediationStepResult {
@@ -1306,6 +1332,7 @@ fn reset_windows_update(_cancel: &CancellationToken) -> anyhow::Result<FixResult
                 status: RemediationStepStatus::Succeeded,
                 detail: None,
             });
+            true
         }
         Ok((false, output)) if benign_service_state_output(&output) => {
             actions_taken.push("Windows Update service was already stopped".to_string());
@@ -1314,21 +1341,40 @@ fn reset_windows_update(_cancel: &CancellationToken) -> anyhow::Result<FixResult
                 status: RemediationStepStatus::Succeeded,
                 detail: Some("Service was already stopped".to_string()),
             });
+            true
         }
-        Ok((false, _)) => steps.push(RemediationStepResult {
-            action: "Stop Windows Update service".to_string(),
-            status: RemediationStepStatus::Failed,
-            detail: Some("Service-control command returned a failure status".to_string()),
-        }),
-        Err(error) => steps.push(RemediationStepResult {
-            action: "Stop Windows Update service".to_string(),
-            status: RemediationStepStatus::Failed,
-            detail: Some(error.to_string()),
-        }),
-    }
+        Ok((false, _)) => {
+            steps.push(RemediationStepResult {
+                action: "Stop Windows Update service".to_string(),
+                status: RemediationStepStatus::Failed,
+                detail: Some("Service-control command returned a failure status".to_string()),
+            });
+            false
+        }
+        Err(error) => {
+            steps.push(RemediationStepResult {
+                action: "Stop Windows Update service".to_string(),
+                status: RemediationStepStatus::Failed,
+                detail: Some(error.to_string()),
+            });
+            false
+        }
+    };
 
-    let download_dir = std::path::Path::new(r"C:\Windows\SoftwareDistribution\Download");
-    match std::fs::read_dir(download_dir) {
+    // The cache is in use while the service runs: clearing it then would
+    // leave a half-reset behind, so a service that did not stop leaves it be.
+    let download_dir = update_download_cache();
+    let cache = if stopped {
+        std::fs::read_dir(&download_dir)
+    } else {
+        steps.push(RemediationStepResult {
+            action: "Clear Windows Update download cache".to_string(),
+            status: RemediationStepStatus::Failed,
+            detail: Some("Not cleared: the Windows Update service did not stop".to_string()),
+        });
+        Err(std::io::Error::other("skipped"))
+    };
+    match cache {
         Ok(entries) => {
             let mut removed = 0;
             let mut failed = 0;
@@ -1361,6 +1407,7 @@ fn reset_windows_update(_cancel: &CancellationToken) -> anyhow::Result<FixResult
                     .then(|| format!("{failed} cache item(s) could not be removed")),
             });
         }
+        Err(_) if !stopped => {}
         Err(error) => steps.push(RemediationStepResult {
             action: "Clear Windows Update download cache".to_string(),
             status: RemediationStepStatus::Failed,
@@ -1490,6 +1537,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    #[test]
+    fn timeouts_are_described_in_the_unit_they_were_set_in() {
+        assert_eq!(describe_timeout(Duration::from_secs(30)), "30 seconds");
+        assert_eq!(describe_timeout(Duration::from_secs(1)), "1 second");
+        assert_eq!(describe_timeout(Duration::from_mins(1)), "1 minute");
+        assert_eq!(describe_timeout(Duration::from_mins(30)), "30 minutes");
+        assert_eq!(describe_timeout(Duration::from_secs(90)), "90 seconds");
+    }
+
+    #[test]
+    fn the_update_cache_is_under_the_windows_folder() {
+        let cache = update_download_cache();
+        assert!(
+            cache.ends_with("SoftwareDistribution/Download"),
+            "{cache:?}"
+        );
     }
 
     #[test]
