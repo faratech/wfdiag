@@ -423,7 +423,7 @@ impl DiagnosticsScreen {
             views.push(panel);
         }
         if matches!(tab, Tab::Area(_) | Tab::Problem(_) | Tab::Maintenance)
-            && let Some(result) = self.recent_fix(env, vc)
+            && let Some(result) = self.recent_fix(env, vc, tab)
         {
             views.push(result);
         }

@@ -579,13 +579,25 @@ impl DiagnosticsScreen {
         &self,
         env: &ShellEnv<'_>,
         vc: &mut ViewContext<WfdiagShell>,
+        tab: crate::screens::diagnostics::state::GuideTab,
     ) -> Option<View> {
+        use crate::screens::diagnostics::state::GuideTab as Tab;
         // Only a fix made in this scan, not one carried over from a
-        // linked session.
+        // linked session, and only on the page it belongs to.
         let case = self.active_case()?;
-        (case.attempts.len() > case.inherited_attempts)
-            .then(|| self.last_fix(env, vc))
-            .flatten()
+        if case.attempts.len() <= case.inherited_attempts {
+            return None;
+        }
+        let issue = case.attempts.last()?.issue_id.as_deref();
+        let belongs = match tab {
+            Tab::Problem(rule) => issue == Some(rule),
+            Tab::Area(area) => {
+                issue.and_then(wfdiag_native_issues::guidance::Area::for_issue) == Some(area)
+            }
+            Tab::Maintenance => issue.is_none(),
+            _ => false,
+        };
+        belongs.then(|| self.last_fix(env, vc)).flatten()
     }
 
     fn last_fix(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> Option<View> {

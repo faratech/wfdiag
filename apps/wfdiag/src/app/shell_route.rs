@@ -61,6 +61,11 @@ impl WfdiagShell {
                     return self.route_shell(ShellMsg::Performance(tab), context);
                 }
                 if let Some(target) = entry.tool() {
+                    // Not available now: say why and keep focus on the rail.
+                    if let Some(reason) = target.unavailable(self.tool_availability()) {
+                        self.shell.status = reason.to_owned();
+                        return;
+                    }
                     self.open_tool(target, context);
                 }
             }
