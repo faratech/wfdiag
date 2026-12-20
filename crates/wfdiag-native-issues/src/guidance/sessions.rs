@@ -957,6 +957,8 @@ pub struct IssueChanges {
     pub new: Vec<String>,
     /// Rule ids detected both times, now at a higher severity.
     pub worse: Vec<String>,
+    /// Rule ids detected both times, now at a lower severity.
+    pub better: Vec<String>,
     /// Rule ids that were detected before and are fine now.
     pub fixed: Vec<String>,
     /// Checks both scans judged the same way.
@@ -983,6 +985,12 @@ pub fn issue_changes(previous: &Case, current: &Case) -> IssueChanges {
                     < crate::next_steps::severity_rank(old.severity) =>
             {
                 out.worse.push(new.id.clone());
+            }
+            (IssueStatus::Detected, IssueStatus::Detected)
+                if crate::next_steps::severity_rank(new.severity)
+                    > crate::next_steps::severity_rank(old.severity) =>
+            {
+                out.better.push(new.id.clone());
             }
             _ => out.unchanged += 1,
         }
