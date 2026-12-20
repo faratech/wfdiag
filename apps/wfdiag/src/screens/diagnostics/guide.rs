@@ -422,6 +422,11 @@ impl DiagnosticsScreen {
         {
             views.push(panel);
         }
+        if matches!(tab, Tab::Area(_) | Tab::Problem(_) | Tab::Maintenance)
+            && let Some(result) = self.recent_fix(env, vc)
+        {
+            views.push(result);
+        }
         if let Some(message) = self.guidance.recovery.message() {
             let mut rows = vec![text(p, message).foreground(p.warn).into()];
             if self.guidance.recovery == wfdiag_app::domain::cases::SessionRecovery::NeedsRetry {

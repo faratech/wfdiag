@@ -371,7 +371,8 @@ function Send-ComposerText {
     # A cancelled case review must leave the mock request count unchanged.
     $null = Invoke-UiaButtonByName -Root $root -Name "PC health" -Deadline (Get-Date).AddSeconds(15)
     Expand-ReactorSection $root "Scan details"
-    $null = Invoke-UiaButtonByName -Root $root -Name "Assessment details" -Deadline (Get-Date).AddSeconds(15)
+    $assessment = Wait-UniqueUiaButton -Root $root -Name "Assessment details" -AllowOffscreen -Deadline (Get-Date).AddSeconds(15)
+    Invoke-UiaButtonElement -Element $assessment.element
     $explain = Wait-UniqueUiaButton -Root $root -Name "Explain simply" -AllowOffscreen -Deadline (Get-Date).AddSeconds(10)
     Invoke-UiaButtonElement -Element $explain.element
     $null = Wait-StatusPrefix -Root $root -Deadline (Get-Date).AddSeconds(15) -Prefix "Built-in explanation"

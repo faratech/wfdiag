@@ -4,9 +4,9 @@ Start in **PC health**. You can check this PC, interpret findings, review repair
 
 ## Find any tool
 
-Use **PC health** for checks, **Live Monitor** for activity, **Processes** for running apps and **History** for saved scans. **Settings** and the optional **Ask AI** assistant are at the bottom of the sidebar.
+The sidebar lists every place in three groups. **Check and fix**: **PC health** (problems and how to fix each one), **Troubleshoot** (start from what you notice), **App crashes**, **Maintenance tools**, **PC details** and **Scan results** (every check with its raw output). **Watch live**: **Performance**, **Apps and processes** and **Network**. **Look back**: **History**. **All tools**, the optional **Ask the assistant** panel and **Settings** are at the bottom.
 
-Select **All tools** below **History**, use the search button in the title bar or press **Ctrl+K**. Open one of the six groups or search across all of them. Try “disk space”, “my PC is slow”, “battery health”, “end task” or “export report”. Use the arrow keys and Enter to open the highlighted choice. Escape closes the directory. **Show all matches** reveals the rest of a long search.
+Select **All tools**, use **Search tools** in the title bar or press **Ctrl+K**. Open one of the six groups or search across all of them. Try “disk space”, “my PC is slow”, “battery health”, “end task” or “export report”. Use the arrow keys and Enter to open the highlighted choice. Escape closes the directory. **Show all matches** reveals the rest of a long search.
 
 | Group | What you can find |
 | --- | --- |
@@ -38,9 +38,9 @@ Before scanning, check whether the result will be saved and whether automatic sa
 
 After a scan, **PC health** shows the verdict and the recommended next step. **Review findings** puts the highest-priority problem first. **Review skipped checks** explains missing evidence. **View results** opens individual measurements.
 
-Expand **Scan details** for the other choices, including **Assessment details**, **All checks**, **Explain findings**, **Share or save**, the next scan and the troubleshooting guides. The recommended action stays at the top. Inside **Assessment details**, use **Checks and session tools** for the timeline, local notes, recording, sharing and an optional AI investigation.
+**Scan details** on PC health holds the other choices, including **Assessment details**, **All checks**, **Explain findings**, **Choose what to share**, the next scan and the troubleshooting guides. The recommended action stays at the top. Inside **Assessment details**, use **Checks and session tools** for the timeline, local notes, recording, sharing and an optional AI investigation.
 
-**Ctrl+1** opens PC health, **Ctrl+2** Live Monitor, **Ctrl+3** Processes, **Ctrl+4** the assistant, **Ctrl+5** Findings and **Ctrl+6** History. **Settings → General** contains Display and graphs, keyboard shortcuts and About. Use **Scans & privacy** for storage, startup, network tests and Quick Scan tasks. **Assistant** contains provider settings and cloud choices. **Automation** contains the two opt-in safe-fix policies. In **Scans & privacy → Choose Quick Scan tasks**, expand a category to change its selections.
+**Ctrl+1** opens PC health, **Ctrl+2** Performance, **Ctrl+3** Apps and processes, **Ctrl+4** the assistant panel, **Ctrl+5** PC health's problems and **Ctrl+6** History. Settings apply as soon as you change them; an API key is saved with the **Save** on its own row. **Settings → General** contains Display and graphs, keyboard shortcuts and About. Use **Scans & privacy** for storage, startup, network tests and Quick Scan tasks. **Assistant** contains provider settings and cloud choices. **Automatic fixes** contains the two opt-in safe-fix policies. In **Scans & privacy → Choose Quick Scan tasks**, expand a category to change its selections.
 
 | If you notice… | Start with | What to look for |
 | --- | --- | --- |
@@ -153,7 +153,7 @@ Select an area to inspect its readings. To collect fresh evidence, choose its **
 
 ## See live connections (netstat)
 
-Open **Live Monitor → Connections** from any graph. You can also press **Ctrl+K** and search for `netstat` or choose **All tools → View activity → Network connections**.
+Select **Network** in the sidebar, or the **Network connections** tab in **Performance**. You can also press **Ctrl+K** and search for `netstat` or choose **All tools → View activity → Network connections**.
 
 The list starts automatically. It shows the current IPv4 and IPv6 TCP connections, listeners and bound UDP endpoints with their local and remote addresses, states, app names when available and process IDs. A dash means Windows did not provide a peer or owner. The app reads local Windows tables without sending network probes.
 

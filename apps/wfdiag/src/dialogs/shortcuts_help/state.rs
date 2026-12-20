@@ -12,7 +12,10 @@ pub(crate) struct ShortcutHelpDialog {
 /// The rows the dialog prints, in display order.
 pub(crate) const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("Ctrl+K", "Search or browse All tools"),
-    ("Ctrl+1 … Ctrl+6", "Switch between screens"),
+    ("Ctrl+1", "PC health"),
+    ("Ctrl+2 / Ctrl+3", "Performance / Apps and processes"),
+    ("Ctrl+4", "Open the assistant panel"),
+    ("Ctrl+5 / Ctrl+6", "PC health problems / History"),
     ("Ctrl+Shift+Q", "Run a Quick Scan"),
     ("Ctrl+Shift+F", "Run a Full Scan"),
     ("Ctrl+R", "Refresh"),

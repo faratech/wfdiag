@@ -277,7 +277,13 @@ impl DiagnosticsScreen {
                         section_header(
                             p,
                             "Looks good",
-                            &format!("{} checks passed", overview.counts.passed),
+                            &format!(
+                                "{} passed",
+                                wfdiag_app::domain::vocabulary::count(
+                                    overview.counts.passed,
+                                    "check"
+                                )
+                            ),
                         ),
                         Button::new()
                             .tone(p, Tone::Ghost)
@@ -494,6 +500,17 @@ impl DiagnosticsScreen {
                 .into(),
             );
         }
+        if self.active_case().is_some_and(|c| !c.checklist.is_empty()) {
+            heading.push(
+                text(
+                    p,
+                    "Only the approved checks ran. Automatic fixes were off for this checklist.",
+                )
+                .font_size(CAPTION)
+                .foreground(p.secondary)
+                .into(),
+            );
+        }
         let actions = flow_rows(
             vec![
                 (
@@ -557,6 +574,21 @@ impl DiagnosticsScreen {
     }
 
     /// The result of the last fix, when it belongs to the visible scan.
+    /// The latest fix of this scan, where a fix can start (an area, a
+    /// problem, Maintenance tools), so its result shows where the person is.
+    pub(super) fn recent_fix(
+        &self,
+        env: &ShellEnv<'_>,
+        vc: &mut ViewContext<WfdiagShell>,
+    ) -> Option<View> {
+        // Only a fix made in this scan, not one carried over from a
+        // linked session.
+        let case = self.active_case()?;
+        (case.attempts.len() > case.inherited_attempts)
+            .then(|| self.last_fix(env, vc))
+            .flatten()
+    }
+
     fn last_fix(&self, env: &ShellEnv<'_>, vc: &mut ViewContext<WfdiagShell>) -> Option<View> {
         let p = env.palette;
         let case = self.active_case()?;
@@ -575,7 +607,11 @@ impl DiagnosticsScreen {
             title(p, &outcome.headline).font_size(SECTION + 2.).into(),
             text(p, outcome.detail).foreground(p.secondary).into(),
         ];
-        if let (Some(before), Some(after)) = (&outcome.before, &outcome.after) {
+        // The measured receipt: what ran, how it was verified, before and
+        // after. Shown in place, not behind a link.
+        if let Some(receipt) = crate::widgets::receipt::result(p, case, index, true) {
+            rows.push(receipt);
+        } else if let (Some(before), Some(after)) = (&outcome.before, &outcome.after) {
             rows.push(
                 text(p, format!("Before: {before} · Now: {after}"))
                     .font_size(CAPTION)
@@ -611,6 +647,8 @@ impl DiagnosticsScreen {
             && let Some(checkpoint) = case.action_checkpoint(index)
             && case.feedback_for_attempt(index).is_none()
         {
+            // Which check the answer is about: the fix, or a later recheck.
+            rows.push(cards::caption(p, checkpoint.label()).into());
             // How the PC feels is recorded next to the measured verdict.
             let answer = |label: &str, value: wfdiag_native_issues::guidance::SymptomAnswer| {
                 (

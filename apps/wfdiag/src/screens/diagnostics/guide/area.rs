@@ -538,7 +538,7 @@ impl DiagnosticsScreen {
             }
         }
         actions.push((
-            button(p, "Live Monitor graphs", navigate(vc, Page::Monitor)),
+            button(p, "Performance graphs", navigate(vc, Page::Monitor)),
             173.,
         ));
         views.push(heading(p, area.label()));
@@ -776,13 +776,15 @@ impl DiagnosticsScreen {
             HorizontalAlignment::Left,
         ));
         self.section_checks(env, vc, Area::Storage, views);
+        // Shown open: the live graph is part of the answer, not a drill-down.
         views.push(
-            Expander::new()
-                .header("Live disk activity")
-                .automation_name("Live disk activity")
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                .content(cards::telemetry(env, vc, Some(Metric::DiskBusy)))
+            StackPanel::new()
+                .spacing(8.)
+                .children((
+                    title(p, "Live disk activity")
+                        .automation_heading_level(AutomationHeadingLevel::Level2),
+                    cards::telemetry(env, vc, Some(Metric::DiskBusy)),
+                ))
                 .into(),
         );
         if let Some(locations) = data.locations {

@@ -492,7 +492,7 @@ impl DiagnosticsScreen {
                     navigate(vc, Page::Issues),
                 ),
                 ResultLink::Share => (
-                    "Share report",
+                    "Choose what to share",
                     "Review a report before sending",
                     link(vc, Tab::Share),
                 ),

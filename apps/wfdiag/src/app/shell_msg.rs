@@ -11,6 +11,8 @@ pub(crate) enum ShellMsg {
     Navigate(Option<String>),
     /// Close the assistant panel.
     CloseAssistant,
+    /// A left-rail entry.
+    Rail(wfdiag_app::domain::navigation::RailEntry),
     /// Open one of the Performance page's tabs.
     Performance(wfdiag_app::domain::navigation::PerformanceTab),
     Back,

@@ -276,7 +276,6 @@ foreach ($case in $cases) {
             Invoke-ReadoutButton 'Done'
         } elseif ($case -eq 'live') {
             # System motion preferences must never silently freeze time.
-            Expand-ReactorSection $root 'Live disk activity'
             Wait-ReadoutText ('Disk active time '+[char]0x00b7+' Live')
             Invoke-ReadoutButton 'Pin sample' 35
             Expand-ReactorSection $root 'More graph options'
@@ -372,7 +371,16 @@ foreach ($case in $cases) {
                 if ($case -eq 'clear') {
                     Wait-ReadoutText '40.0 GiB more free'
                     Wait-ReadoutText ('Command completed '+[char]0x00b7+' Verified clear')
-                    Wait-ReadoutText 'No warnings in completed checks'
+                    # PC health no longer lists the cleared problem; its
+                    # last-fix card carries the same receipt.
+                    Invoke-ReadoutButton 'PC health'
+                    $end=(Get-Date).AddSeconds(15)
+                    do {
+                        $left=@(Find-UiaElementsByNamePrefix -Root $root -Prefix 'A drive is almost full' -AllowOffscreen)
+                        if (!$left.Count) { break }
+                        Start-Sleep -Milliseconds 250
+                    } while ((Get-Date) -lt $end)
+                    if ($left.Count) { throw 'PC health still lists the cleared low-space problem.' }
                     Wait-ReadoutText 'Does the PC feel better?'
                     Invoke-ReadoutButton 'Not yet'
                     Wait-ReadoutText 'You reported Same'
@@ -395,7 +403,7 @@ foreach ($case in $cases) {
                 }
                 Save-ReadoutFixture 'outcome'
                 if ($case -eq 'timeout') {
-                    Invoke-ReadoutButton 'Recheck without repair'
+                    Invoke-ReadoutButton 'Check again'
                     Wait-ReadoutText 'Recheck 2 '
                     Wait-ReadoutText ('Command completed '+[char]0x00b7+' Could not verify')
                     if (@(Get-UiaButtonCandidates -Root $root -Name 'Record simulated action' -AllowOffscreen).Count) {

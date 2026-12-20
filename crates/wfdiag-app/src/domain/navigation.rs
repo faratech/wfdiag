@@ -124,6 +124,145 @@ impl Page {
 }
 
 /// The three tabs of the Performance page. Each is reached by navigation:
+/// A group of entries in the left rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailGroup {
+    /// Scans, problems and the tools that fix them.
+    CheckAndFix,
+    /// What the PC is doing right now.
+    WatchLive,
+    /// Saved scans.
+    LookBack,
+}
+
+impl RailGroup {
+    /// The small heading above the group in the expanded rail.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CheckAndFix => "Check and fix",
+            Self::WatchLive => "Watch live",
+            Self::LookBack => "Look back",
+        }
+    }
+}
+
+/// One entry of the left rail. Every destination the app offers is its own
+/// entry, one click away and always visible: the owner found a three-item
+/// rail too sparse and drill-downs lose people (2026-12-20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailEntry {
+    /// The PC health home.
+    Health,
+    /// Symptom guides: start from what you notice.
+    Troubleshoot,
+    /// Apps that crashed or stopped responding recently.
+    AppCrashes,
+    /// Optional Windows maintenance tools.
+    Maintenance,
+    /// Storage, security, network and the other areas of this PC.
+    PcDetails,
+    /// Every check with its raw result.
+    ScanResults,
+    /// Live processor, memory, disk and network.
+    Performance,
+    /// Apps and processes.
+    Apps,
+    /// Network connections.
+    Network,
+    /// Saved scans.
+    History,
+}
+
+impl RailEntry {
+    /// Every entry, top to bottom.
+    pub const ALL: [Self; 10] = [
+        Self::Health,
+        Self::Troubleshoot,
+        Self::AppCrashes,
+        Self::Maintenance,
+        Self::PcDetails,
+        Self::ScanResults,
+        Self::Performance,
+        Self::Apps,
+        Self::Network,
+        Self::History,
+    ];
+
+    /// The entry's label, also its accessible name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Health => "PC health",
+            Self::Troubleshoot => "Troubleshoot",
+            Self::AppCrashes => "App crashes",
+            Self::Maintenance => "Maintenance tools",
+            Self::PcDetails => "PC details",
+            Self::ScanResults => "Scan results",
+            Self::Performance => "Performance",
+            Self::Apps => "Apps and processes",
+            Self::Network => "Network",
+            Self::History => "History",
+        }
+    }
+
+    /// The group the entry sits in.
+    #[must_use]
+    pub const fn group(self) -> RailGroup {
+        match self {
+            Self::Health
+            | Self::Troubleshoot
+            | Self::AppCrashes
+            | Self::Maintenance
+            | Self::PcDetails
+            | Self::ScanResults => RailGroup::CheckAndFix,
+            Self::Performance | Self::Apps | Self::Network => RailGroup::WatchLive,
+            Self::History => RailGroup::LookBack,
+        }
+    }
+
+    /// The keyboard shortcut of an entry that is one of the six page
+    /// targets.
+    #[must_use]
+    pub const fn page(self) -> Option<Page> {
+        match self {
+            Self::Health => Some(Page::Diagnostics),
+            Self::Performance => Some(Page::Monitor),
+            Self::Apps => Some(Page::Processes),
+            Self::History => Some(Page::History),
+            _ => None,
+        }
+    }
+
+    /// The PC health tool an entry opens; the live entries open their
+    /// Performance tab instead.
+    #[must_use]
+    pub const fn tool(self) -> Option<super::tools::Target> {
+        use super::tools::Target;
+        match self {
+            Self::Health => Some(Target::Page(Page::Diagnostics)),
+            Self::Troubleshoot => Some(Target::Problems),
+            Self::AppCrashes => Some(Target::Applications),
+            Self::Maintenance => Some(Target::Maintenance),
+            Self::PcDetails => Some(Target::Areas),
+            Self::ScanResults => Some(Target::Results),
+            Self::History => Some(Target::Page(Page::History)),
+            Self::Performance | Self::Apps | Self::Network => None,
+        }
+    }
+
+    /// The Performance tab of a live entry.
+    #[must_use]
+    pub const fn performance(self) -> Option<PerformanceTab> {
+        match self {
+            Self::Performance => Some(PerformanceTab::Overview),
+            Self::Apps => Some(PerformanceTab::Apps),
+            Self::Network => Some(PerformanceTab::Network),
+            _ => None,
+        }
+    }
+}
+
 /// Overview is the monitor graphs, Apps is the process list, Network is the
 /// monitor's connections panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +285,7 @@ impl PerformanceTab {
         match self {
             Self::Overview => "Overview",
             Self::Apps => "All apps and processes",
-            Self::Network => "Network connections",
+            Self::Network => "Network",
         }
     }
 
@@ -613,6 +752,37 @@ impl SettingsSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_rail_entry_goes_somewhere_and_reads_once() {
+        let mut labels = std::collections::HashSet::new();
+        for entry in RailEntry::ALL {
+            assert!(labels.insert(entry.label()), "{} twice", entry.label());
+            assert!(
+                entry.tool().is_some() != entry.performance().is_some(),
+                "{} needs exactly one destination",
+                entry.label()
+            );
+        }
+        // The six keyboard targets stay reachable from the rail.
+        for page in [
+            Page::Diagnostics,
+            Page::Monitor,
+            Page::Processes,
+            Page::History,
+        ] {
+            assert!(RailEntry::ALL.iter().any(|e| e.page() == Some(page)));
+        }
+        // Groups are contiguous, so each heading appears once.
+        let groups: Vec<_> = RailEntry::ALL.iter().map(|e| e.group()).collect();
+        let mut seen = Vec::new();
+        for g in groups {
+            if seen.last() != Some(&g) {
+                assert!(!seen.contains(&g));
+                seen.push(g);
+            }
+        }
+    }
     use wfdiag_native_issues::guidance::{GUIDES, Symptom, SymptomQuery};
 
     #[test]

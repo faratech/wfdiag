@@ -29,6 +29,9 @@ impl WfdiagShell {
                 self.go_back(context);
             }
             ShellMsg::Panel(panel, open) => {
+                if panel == wfdiag_app::domain::navigation::Panel::Scan {
+                    self.navigator.scan_closed = !open;
+                }
                 self.navigator.panel = panel.change(self.navigator.panel, open);
                 if open && panel == wfdiag_app::domain::navigation::Panel::Connections {
                     self.navigator.arrival = self.navigator.arrival.wrapping_add(1);
@@ -53,6 +56,14 @@ impl WfdiagShell {
             }
             ShellMsg::Navigate(None) => {}
             ShellMsg::CloseAssistant => self.shell.assistant_open = false,
+            ShellMsg::Rail(entry) => {
+                if let Some(tab) = entry.performance() {
+                    return self.route_shell(ShellMsg::Performance(tab), context);
+                }
+                if let Some(target) = entry.tool() {
+                    self.open_tool(target, context);
+                }
+            }
             ShellMsg::Performance(tab) => {
                 use wfdiag_app::domain::navigation::{Panel, PerformanceTab};
                 match tab {
