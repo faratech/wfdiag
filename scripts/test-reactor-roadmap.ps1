@@ -652,7 +652,7 @@ try {
     $null = Wait-RoadmapText "YOUR ASSESSMENT"
     $report.features += "Offline explanation without provider setup"
     Expand-ReactorSection $root "Checks and session tools"
-    Invoke-RoadmapButton "Investigate"
+    Invoke-RoadmapButton "Ask the assistant about this"
     $null = Wait-RoadmapText "Local preview only"
     $null = Find-RoadmapButton "Open AI setup"
     Set-RoadmapButtonFocus "Cancel AI request"

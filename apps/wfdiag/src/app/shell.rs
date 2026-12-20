@@ -22,6 +22,8 @@ pub(crate) struct ShellState {
     pub(crate) accessibility: crate::platform::accessibility::Preferences,
     // ---- chrome and layout --------------------------------------------
     pub(crate) page: Page,
+    /// The assistant panel beside the page. `Page::Ai` opens it.
+    pub(crate) assistant_open: bool,
     pub(crate) live_test_fixture: Option<LiveTestFixture>,
     pub(crate) theme: WindowTheme,
     pub(crate) effective_color_scheme: ColorScheme,

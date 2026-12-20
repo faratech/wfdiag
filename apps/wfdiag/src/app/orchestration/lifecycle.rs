@@ -388,7 +388,7 @@ impl WfdiagShell {
                 self.begin_diagnostic_scan(ScanKind::Full);
             }
             window::GlobalShortcutCommand::ComposerSend => {
-                if self.shell.page == Page::Ai && self.ai.mode == AiMode::Assistant {
+                if self.shell.assistant_open && self.ai.mode == AiMode::Assistant {
                     self.route_ai(AiMsg::SendChat, context);
                 }
             }
@@ -396,11 +396,12 @@ impl WfdiagShell {
     }
 
     /// Tell the keyboard hook whether a bare Enter belongs to the chat
-    /// composer: only on the Assistant page with no blocking overlay, so no
-    /// other editable in the app can lose its Enter key.
+    /// composer: only while focus is inside it, with the panel open and no
+    /// blocking overlay, so no other editable in the app loses its Enter.
     pub(crate) fn sync_composer_send_arming(&self) {
         window::set_composer_send_armed(
-            self.shell.page == Page::Ai
+            self.shell.assistant_open
+                && self.ai.composer_focused
                 && self.ai.mode == AiMode::Assistant
                 && (self.ai.workflow.is_none() || self.ai.plan_tucked)
                 && !self.blocking_overlay_open(),
@@ -467,6 +468,17 @@ impl WfdiagShell {
     /// here prevents direct actions (AI, scans, tray), navigation, and command
     /// palette commands from leaving a process query alive behind another page.
     pub(crate) fn transition_to_page(&mut self, next: Page) -> bool {
+        // The assistant is a panel beside the current page, not a page.
+        // Where the panel fills the content area (below 900 px), choosing a
+        // page shows that page.
+        if next != Page::Ai && self.shell.window_size.width < 900. {
+            self.shell.assistant_open = false;
+        }
+        if next == Page::Ai {
+            let opened = !self.shell.assistant_open;
+            self.shell.assistant_open = true;
+            return opened;
+        }
         // Findings is part of PC health: Ctrl+5, links and palette entries
         // that name it open PC health, where every problem is listed.
         let next = if next == Page::Issues {

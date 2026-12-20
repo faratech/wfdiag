@@ -76,7 +76,7 @@ impl WfdiagShell {
                             | wfdiag_app::ProviderEvent::PreferenceApplied { .. }
                     );
                     self.apply_provider_event(event);
-                    if refresh_models && self.shell.page == Page::Ai {
+                    if refresh_models && self.shell.assistant_open {
                         self.request_active_provider_model_refresh(false);
                     }
                 }

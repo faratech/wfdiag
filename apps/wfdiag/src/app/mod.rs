@@ -371,7 +371,14 @@ impl Component for WfdiagShell {
             app_events,
             shell: ShellState {
                 accessibility: crate::platform::accessibility::read(),
-                page: initial_page,
+                // The assistant is a panel: a start on its old page opens
+                // the panel over PC health.
+                page: if initial_page == Page::Ai {
+                    Page::Diagnostics
+                } else {
+                    initial_page
+                },
+                assistant_open: initial_page == Page::Ai,
                 live_test_fixture,
                 theme: initial_theme,
                 effective_color_scheme: initial_color_scheme,
@@ -620,7 +627,24 @@ impl Component for WfdiagShell {
                 None
             },
         );
-        let usable_width = self.shell.window_size.width / preferences.text_scale;
+        // The assistant panel docks beside the page while it is open (it
+        // shows its own setup or "turned off" state). Below 900 px the page
+        // would be too narrow beside it, so the panel takes the content area.
+        let assistant_takes_over = self.shell.assistant_open && self.shell.window_size.width < 900.;
+        let assistant_width = if self.shell.assistant_open && !assistant_takes_over {
+            crate::app::consts::ASSISTANT_PANEL_WIDTH
+                .min((self.shell.window_size.width / 2.).max(320.))
+        } else {
+            0.
+        };
+        // Layout breakpoints follow the width the page actually gets.
+        let usable_width = (self.shell.window_size.width
+            - if assistant_width > 0. {
+                assistant_width + 8.
+            } else {
+                0.
+            })
+            / preferences.text_scale;
         let narrow = shell_uses_narrow_layout(usable_width);
         let diagnostics_compact = diagnostics_uses_compact_layout(usable_width);
         let rail_forced_collapsed = navigation_rail_forced_collapsed(usable_width);
@@ -645,7 +669,12 @@ impl Component for WfdiagShell {
             compact: diagnostics_compact,
             pane_expanded,
             window_size: self.shell.window_size,
-            page_width: self.shell.window_size.width,
+            page_width: self.shell.window_size.width
+                - if assistant_width > 0. {
+                    assistant_width + 8.
+                } else {
+                    0.
+                },
             deterministic_visual: self.shell.deterministic_visual,
             visual_state: self.shell.visual_state,
             is_admin: self.shell.is_admin,
@@ -656,7 +685,7 @@ impl Component for WfdiagShell {
             guidance: &self.diagnostics.guidance,
             settings: &self.shell.settings,
             scan: ScanEnv {
-                assistant_source: if self.shell.page == Page::Ai {
+                assistant_source: if self.shell.assistant_open {
                     self.app
                         .as_ref()
                         .and_then(wfdiag_app::AppService::scan_source)
@@ -696,7 +725,7 @@ impl Component for WfdiagShell {
                 .as_ref()
                 .is_some_and(|status| status.active_provider != AIProvider::None);
         let chat_composer_reference = self.ai.composer_reference.clone();
-        let focus_chat_composer = self.shell.page == Page::Ai
+        let focus_chat_composer = self.shell.assistant_open
             && self.ai.mode == AiMode::Assistant
             && self.ai.focus_revision > 0;
         context.use_effect(
@@ -712,7 +741,7 @@ impl Component for WfdiagShell {
         let transcript_observe_ref = self.ai.transcript_reference.clone();
         let pinned_seen = std::rc::Rc::clone(&self.ai.pinned_seen);
         let scroll_sender = context.sender();
-        let observe_transcript = self.shell.page == Page::Ai
+        let observe_transcript = self.shell.assistant_open
             && self.ai.mode == AiMode::Assistant
             && !self.ai.messages.is_empty();
         context.use_effect("chat-transcript-observe", observe_transcript, move || {
@@ -734,7 +763,7 @@ impl Component for WfdiagShell {
             }
         });
         let transcript_scroll_ref = self.ai.transcript_reference.clone();
-        let scroll_chat = self.shell.page == Page::Ai
+        let scroll_chat = self.shell.assistant_open
             && self.ai.mode == AiMode::Assistant
             && self.ai.scroll_revision > 0;
         let animate_scroll = self.ai.scroll_animate && !self.shell.reduce_motion();
@@ -789,7 +818,11 @@ impl Component for WfdiagShell {
                 .view(&env, diagnostic_ai_available, context),
             Page::Monitor => self.monitor.view(&env, context),
             Page::Processes => self.processes.view(&env, context),
-            Page::Ai => self.ai.view(&env, context),
+            // The assistant is a panel now; an old route to its page shows
+            // PC health with the panel open.
+            Page::Ai => self
+                .diagnostics
+                .view(&env, diagnostic_ai_available, context),
             Page::Issues => {
                 let competing_action_busy = self.issues.busy
                     || self.action_review.open()
@@ -914,6 +947,76 @@ impl Component for WfdiagShell {
         });
         self.navigator
             .restore_focus(context, &self.palette.button_reference);
+        let assistant_panel: View = if self.shell.assistant_open {
+            // Filling the content area, the panel gets the window less the
+            // rail and its own 8 px margin.
+            let panel_width = if assistant_takes_over {
+                (self.shell.window_size.width
+                    - if pane_expanded {
+                        crate::app::consts::NAV_RAIL_EXPANDED_WIDTH
+                    } else {
+                        crate::app::consts::NAV_RAIL_COLLAPSED_WIDTH
+                    }
+                    - 8.)
+                    .max(0.)
+            } else {
+                assistant_width
+            };
+            // The panel's own title row comes off the height its workspace
+            // is sized from; the body also scrolls on short windows.
+            let mut panel_size = env.window_size;
+            panel_size.height = (panel_size.height - 52.).max(0.);
+            let panel_env = ShellEnv {
+                page_width: panel_width,
+                narrow: true,
+                window_size: panel_size,
+                ..env
+            };
+            Border::new()
+                .grid_column(2)
+                .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
+                .background(palette.panel)
+                .border_brush(palette.border)
+                .border_thickness(1.0)
+                .corner_radius(crate::widgets::typography::PANEL_RADIUS)
+                .padding(Thickness::new(14.0, 8.0, 14.0, 0.0))
+                .content(
+                    Grid::new()
+                        .rows([GridLength::Auto, GridLength::Star(1.)])
+                        .children((
+                            Grid::new()
+                                .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                                .columns([GridLength::Star(1.0), GridLength::Auto])
+                                .children((
+                                    TextBlock::new()
+                                        .text("Assistant")
+                                        .font_size(crate::widgets::typography::SECTION)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .vertical_alignment(VerticalAlignment::Center)
+                                        .automation_heading_level(AutomationHeadingLevel::Level2),
+                                    crate::widgets::buttons::Toned::tone(
+                                        Button::new(),
+                                        palette,
+                                        crate::widgets::buttons::Tone::Ghost,
+                                    )
+                                    .grid_column(1)
+                                    .automation_name("Close the assistant")
+                                    .on_click(
+                                        context.message(Message::Shell(ShellMsg::CloseAssistant)),
+                                    )
+                                    .content("Close"),
+                                )),
+                            ScrollViewer::new()
+                                .grid_row(1)
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                                .content(self.ai.view(&panel_env, context)),
+                        )),
+                )
+                .into()
+        } else {
+            Border::new().grid_column(2).into()
+        };
         let body = Grid::new()
             .grid_row(1)
             .columns([
@@ -922,10 +1025,28 @@ impl Component for WfdiagShell {
                 } else {
                     crate::app::consts::NAV_RAIL_COLLAPSED_WIDTH
                 }),
-                GridLength::Star(1.0),
+                if assistant_takes_over {
+                    GridLength::Pixel(0.0)
+                } else {
+                    GridLength::Star(1.0)
+                },
+                if assistant_takes_over {
+                    GridLength::Star(1.0)
+                } else {
+                    GridLength::Pixel(assistant_width)
+                },
             ])
             .rows([GridLength::Star(1.0), GridLength::Auto])
-            .children((navigation_rail, content_panel, status_bar));
+            .children((
+                navigation_rail,
+                if assistant_takes_over {
+                    Border::new().grid_column(1)
+                } else {
+                    content_panel
+                },
+                assistant_panel,
+                status_bar,
+            ));
 
         let (settings, subscription_install_dialog) = self.settings.view(
             &env,

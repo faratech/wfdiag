@@ -52,6 +52,7 @@ impl WfdiagShell {
                 }
             }
             ShellMsg::Navigate(None) => {}
+            ShellMsg::CloseAssistant => self.shell.assistant_open = false,
             ShellMsg::Performance(tab) => {
                 use wfdiag_app::domain::navigation::{Panel, PerformanceTab};
                 match tab {

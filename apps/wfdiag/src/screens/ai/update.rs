@@ -25,6 +25,7 @@ const MAX_CHAT_DISPLAY_MESSAGES: usize = 200;
 impl AiScreen {
     pub(crate) fn update(&mut self, message: AiMsg, cx: &mut ScreenCx<'_>) {
         match message {
+            AiMsg::ComposerFocus(focused) => self.composer_focused = focused,
             AiMsg::OpenAssistantSetup => {
                 if self.review.take().is_some() {
                     let _ = cx.dispatch(AppCommand::ReviewAiRequest { accepted: false });
@@ -1007,7 +1008,7 @@ impl AiScreen {
         match event {
             ProviderEvent::Status(status) | ProviderEvent::PreferenceApplied { status, .. } => {
                 self.status_error = None;
-                if cx.shell.page == Page::Ai {
+                if cx.shell.assistant_open {
                     cx.status(if status.active_provider == AIProvider::None {
                         "AI provider check complete · no provider is ready".to_string()
                     } else {
@@ -1026,7 +1027,7 @@ impl AiScreen {
                     return;
                 }
                 self.status_error = Some(error.clone());
-                if cx.shell.page == Page::Ai {
+                if cx.shell.assistant_open {
                     cx.status(format!("AI provider check failed · {error}"));
                 }
             }
@@ -1034,7 +1035,7 @@ impl AiScreen {
                 if let SubscriptionEvent::SignInRequired { provider, .. } = event.as_ref() {
                     // A raised requirement is news: a dismissal no longer applies.
                     self.sign_in_banner_dismissed = None;
-                    if cx.shell.page == Page::Ai {
+                    if cx.shell.assistant_open {
                         cx.status(format!("Sign in to use {provider} · see the banner above"));
                     }
                 }

@@ -127,7 +127,7 @@ function Start-ReactorTestTarget {
         if ($Page -eq "ai") {
             try {
                 $root = Get-ReactorUiaRoot -Process $session.process
-                $null = Invoke-UiaButtonByName -Root $root -Name "AI Analysis" -Deadline (Get-Date).AddSeconds($Seconds)
+                $null = Invoke-UiaButtonByName -Root $root -Name "Ask the assistant" -Deadline (Get-Date).AddSeconds($Seconds)
             }
             catch {
                 $null = Stop-ReactorCandidate -Session $session -ExecutablePaths @($Target.Executable)
@@ -158,7 +158,7 @@ function Start-ReactorTestTarget {
     $process = $owned[0]
     try {
         $Target.Evidence.loadedRuntime = Get-WfdiagLoadedRuntime -StoreApplication $app -Process $process
-        $navigation = if ($Page -eq "ai") { "AI Analysis" } else { "Diagnostics" }
+        $navigation = if ($Page -eq "ai") { "Ask the assistant" } else { "PC health" }
         $root = Get-ReactorUiaRoot -Process $process
         $null = Invoke-UiaButtonByName -Root $root -Name $navigation -Deadline $deadline
         return [pscustomobject]@{ process = $process; startedAt = $started; store = $true }

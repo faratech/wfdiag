@@ -67,6 +67,15 @@ impl AiScreen {
         if let Some(source) = review.source {
             rows.push(crate::widgets::cards::caption(p, source.label()).into());
         }
+        if !matches!(review.provider, wfdiag_native_ai_provider::AIProvider::None) {
+            rows.push(
+                TextBlock::new()
+                    .text(wfdiag_app::snapshot_ai::NEVER_SENT)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .foreground(p.secondary)
+                    .into(),
+            );
+        }
         if let Some(prompt) = &review.prompt {
             rows.push(
                 Border::new()
@@ -84,7 +93,7 @@ impl AiScreen {
         }
         let ticket = review.ticket;
         let sharing = if ready {
-            let label = "Don’t ask again for this provider and destination";
+            let label = "Don’t ask again for this service at this address";
             StackPanel::new().spacing(3.).children((
                 CheckBox::new()
                     .content(TextBlock::new().text(label).text_wrapping(TextWrapping::Wrap))

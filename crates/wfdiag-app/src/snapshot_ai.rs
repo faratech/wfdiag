@@ -221,6 +221,14 @@ pub struct AiReview {
     pub case_help: bool,
 }
 
+/// What no assistant message ever carries, whatever the provider or the
+/// operation: API keys stay in the credential store (a provider's own key
+/// only authenticates its request), and the private fields of the process
+/// inspector stay on this PC. Keep this to guarantees the engine enforces:
+/// a check's output, such as service and startup command lines or the
+/// hosts file, can be part of an analysis, so it is not listed.
+pub const NEVER_SENT: &str = "Never included in the message: API keys, or the private details the process inspector shows you.";
+
 /// The remediation read model.
 #[derive(Clone, Debug, Default)]
 pub struct ActionsSnapshot {

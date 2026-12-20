@@ -9,6 +9,8 @@ pub(crate) enum ShellMsg {
     /// A nav-rail or command-bar tag. `None` is a deselection the rail emits
     /// while it is being rebuilt and is ignored.
     Navigate(Option<String>),
+    /// Close the assistant panel.
+    CloseAssistant,
     /// Open one of the Performance page's tabs.
     Performance(wfdiag_app::domain::navigation::PerformanceTab),
     Back,

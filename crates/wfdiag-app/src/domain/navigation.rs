@@ -77,7 +77,7 @@ impl Page {
         match self {
             Self::Diagnostics => "PC health",
             Self::Monitor | Self::Processes => "Performance",
-            Self::Ai => "Ask AI",
+            Self::Ai => "Ask the assistant",
             Self::Issues => "Findings",
             Self::History => "History",
         }
@@ -96,7 +96,7 @@ impl Page {
             Self::Diagnostics => "Check this PC for common problems",
             Self::Monitor => "What your PC is doing right now",
             Self::Processes => "The apps and processes behind it",
-            Self::Ai => "Ask about this PC or turn the latest scan into a report",
+            Self::Ai => "Questions about this PC, and reports",
             Self::Issues => "Results of the latest assessment",
             Self::History => "Saved scans and troubleshooting sessions",
         }
