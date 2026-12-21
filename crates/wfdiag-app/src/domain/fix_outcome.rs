@@ -5,7 +5,11 @@
 //! receipt measured the same volume both times; most fixes have no number, so
 //! the card falls back to the verdict alone.
 
-use wfdiag_native_issues::guidance::{Outcome, readings::bytes_text, receipts::Receipt};
+use wfdiag_native_issues::guidance::{
+    Outcome,
+    readings::bytes_text,
+    receipts::{Execution, Receipt},
+};
 
 /// What the result card is about to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +26,10 @@ pub enum FixState {
     FinishInWindows,
     /// Takes effect after a restart.
     RestartToFinish,
-    /// The fix failed before changing anything.
-    DidNotRun,
+    /// Only part of the fix completed, and no recheck decided the result.
+    PartlyFinished,
+    /// The fix failed. Whether it changed anything first is not known.
+    DidNotFinish,
     /// The person stopped it.
     Stopped,
 }
@@ -53,7 +59,14 @@ pub fn fix_outcome(verdict: Option<Outcome>, receipt: Option<&Receipt>) -> FixOu
     let before = matched.and_then(|r| free(r.before.as_ref()));
     let after = matched.and_then(|r| r.after.as_ref().and(free(r.after.as_ref())));
     let delta = matched.and_then(Receipt::delta);
+    let partial = receipt.is_some_and(|r| r.execution == Execution::Partial);
     let (state, headline, detail) = match verdict {
+        // Sessions saved by earlier versions recorded a partial run as failed.
+        Some(Outcome::Unverified | Outcome::Failed) if partial => (
+            FixState::PartlyFinished,
+            "Partly finished".to_owned(),
+            "Some of the fix completed, but the result couldn't be checked. You can run it again.",
+        ),
         None | Some(Outcome::AwaitingRecheck) => (
             FixState::Checking,
             "Checking whether that worked…".to_owned(),
@@ -87,9 +100,9 @@ pub fn fix_outcome(verdict: Option<Outcome>, receipt: Option<&Receipt>) -> FixOu
             "It takes effect after Windows restarts. WFDiag checks again afterwards.",
         ),
         Some(Outcome::Failed) => (
-            FixState::DidNotRun,
-            "The fix didn't run".to_owned(),
-            "Nothing was changed. Technical details show what stopped it.",
+            FixState::DidNotFinish,
+            "The fix didn't finish".to_owned(),
+            "Technical details show what stopped it.",
         ),
         Some(Outcome::Cancelled) => (
             FixState::Stopped,
@@ -126,5 +139,9 @@ mod tests {
             fix_outcome(Some(Outcome::ToolOpened), None).state,
             FixState::FinishInWindows
         );
+        // A failed command may have changed something first.
+        let failed = fix_outcome(Some(Outcome::Failed), None);
+        assert_eq!(failed.state, FixState::DidNotFinish);
+        assert!(!failed.detail.contains("Nothing was changed"));
     }
 }

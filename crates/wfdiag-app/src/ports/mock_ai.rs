@@ -733,6 +733,7 @@ pub struct RecordingExecutor {
     calls: Mutex<Vec<String>>,
     fail: Mutex<Option<String>>,
     cancel: Mutex<Option<String>>,
+    partial: Mutex<Option<String>>,
 }
 
 impl RecordingExecutor {
@@ -751,6 +752,12 @@ impl RecordingExecutor {
     pub fn cancel_on(&self, remediation_id: &str) {
         *lock(&self.cancel) = Some(remediation_id.to_string());
     }
+
+    /// Make one remediation id finish only some of its work, as a cleanup
+    /// that skipped files in use does.
+    pub fn partial_on(&self, remediation_id: &str) {
+        *lock(&self.partial) = Some(remediation_id.to_string());
+    }
 }
 
 impl AuthorizedActionExecutor for RecordingExecutor {
@@ -763,6 +770,7 @@ impl AuthorizedActionExecutor for RecordingExecutor {
         lock(&self.calls).push(id.clone());
         let failed = lock(&self.fail).as_deref() == Some(id.as_str());
         let stopped = lock(&self.cancel).as_deref() == Some(id.as_str());
+        let partial = lock(&self.partial).as_deref() == Some(id.as_str());
         Box::pin(async move {
             if stopped || cancel.is_cancelled() {
                 return Ok(FixResult {
@@ -775,9 +783,11 @@ impl AuthorizedActionExecutor for RecordingExecutor {
                 });
             }
             Ok(FixResult {
-                success: !failed,
+                success: !failed && !partial,
                 message: if failed {
                     format!("{id} failed")
+                } else if partial {
+                    format!("{id} partly completed")
                 } else {
                     format!("{id} completed")
                 },
@@ -785,6 +795,8 @@ impl AuthorizedActionExecutor for RecordingExecutor {
                 requires_restart: false,
                 completion_status: if failed {
                     FixCompletionStatus::Failed
+                } else if partial {
+                    FixCompletionStatus::Partial
                 } else {
                     FixCompletionStatus::Succeeded
                 },

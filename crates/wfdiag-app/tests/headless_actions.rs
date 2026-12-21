@@ -466,7 +466,14 @@ fn numeric_space_report(free_gib: u64, key: &str) -> TaskScript {
 }
 
 fn measured_cleanup(label: &str, after: TaskScript) -> Harness {
-    let mut mocks = ai_mocks();
+    measured_cleanup_with(label, after, ai_mocks())
+}
+
+fn measured_cleanup_with(
+    label: &str,
+    after: TaskScript,
+    mut mocks: wfdiag_app::ports::mock::MockPorts,
+) -> Harness {
     mocks.executor = ScriptedExecutor::with_tasks(&["logical_disk", "disk_usage"]);
     mocks
         .executor
@@ -569,6 +576,37 @@ fn receipt_survives_reopen_with_exact_values_and_keeps_symptoms_independent() {
         case.receipt(0).unwrap().delta().as_deref(),
         Some("40.0 GiB more free")
     );
+}
+
+/// Files in use make every real temp cleanup partial. It deleted files, so it
+/// is rechecked and never reported as a fix that changed nothing.
+#[test]
+fn a_partly_completed_cleanup_is_rechecked_and_never_called_unchanged() {
+    use wfdiag_app::domain::fix_outcome::{FixState, fix_outcome};
+    use wfdiag_native_issues::guidance::{Outcome, receipts::Execution};
+    for (label, free, verdict, state) in [
+        ("partial_clear", 64, Outcome::Cleared, FixState::Fixed),
+        (
+            "partial_still_low",
+            36,
+            Outcome::StillDetected,
+            FixState::StillAProblem,
+        ),
+    ] {
+        let mocks = ai_mocks();
+        mocks.ai.actions.executor.partial_on(REPAIR);
+        let h = measured_cleanup_with(label, numeric_space_report(free, "0011ABCD"), mocks);
+        let case = h.service.snapshot().guidance.current.as_ref().unwrap();
+        let receipt = case.receipt(0).unwrap();
+        assert_eq!(receipt.execution, Execution::Partial);
+        assert!(receipt.delta().is_some(), "the recheck measured the volume");
+        assert_eq!(case.measured_outcome(0), Some(verdict));
+        assert_eq!(
+            fix_outcome(case.measured_outcome(0), Some(receipt)).state,
+            state
+        );
+        h.shutdown(Duration::from_secs(2));
+    }
 }
 
 #[test]

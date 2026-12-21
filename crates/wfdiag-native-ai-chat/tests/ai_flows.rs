@@ -187,6 +187,7 @@ async fn run_turn(
         tool_call_id: None,
         tool_name: None,
         tool_result_is_error: false,
+        scan_request: None,
         provider_replay: None,
     }];
     let specs: Vec<ToolSpec> = if tools_enabled {

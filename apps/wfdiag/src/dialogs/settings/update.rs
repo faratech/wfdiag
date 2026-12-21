@@ -390,7 +390,9 @@ impl WfdiagShell {
                 }
             }
             SettingsDialogAction::ProviderTextChanged(field, value) => {
-                let value = (!value.trim().is_empty()).then(|| value.trim().to_string());
+                // Kept as typed: a trimmed value written back into the box
+                // would swallow every space. `send_settings_edit` trims.
+                let value = (!value.is_empty()).then_some(value);
                 let refresh_catalog = matches!(field, 1 | 3 | 5 | 11);
                 match field {
                     1 => self.settings.draft.local_ai_endpoint = value,
@@ -511,6 +513,11 @@ impl WfdiagShell {
         let Some(before) = self.settings.edit_base.take() else {
             return;
         };
+        self.settings.draft.trim_provider_text();
+        if self.settings.draft == before {
+            // Only spaces were typed.
+            return;
+        }
         if self.shell.deterministic_visual {
             let mut next = self.shell.settings.clone();
             next.apply_edit(&before, &self.settings.draft);
@@ -649,9 +656,11 @@ impl WfdiagShell {
         let Some(provider) = provider_setup_provider(self.settings.provider_setup_index) else {
             return;
         };
+        let mut typed = self.settings.draft.clone();
+        typed.trim_provider_text();
         let draft = match provider_catalog_draft(
             self.settings.provider_setup_index,
-            &self.settings.draft,
+            &typed,
             self.settings.provider_key_drafts.values(),
         ) {
             Ok(Some(draft)) => draft,
@@ -968,16 +977,22 @@ impl WfdiagShell {
             }
             SubscriptionEvent::Installed { status } => {
                 self.settings.subscription_install_busy = false;
-                if self.settings.open {
-                    let path = Some(status.path.to_string_lossy().into_owned());
-                    match status.provider {
-                        wfdiag_native_ai_chat::SubscriptionAuthProvider::Codex => {
-                            self.settings.draft.codex_cli_path = path;
-                        }
-                        wfdiag_native_ai_chat::SubscriptionAuthProvider::ClaudeCode => {
-                            self.settings.draft.claude_cli_path = path;
-                        }
+                // Saved like any other change, also when Settings was closed
+                // meanwhile: the installer may have used a folder this
+                // process does not have on its PATH.
+                let before = self.settings.draft.clone();
+                let path = Some(status.path.to_string_lossy().into_owned());
+                match status.provider {
+                    wfdiag_native_ai_chat::SubscriptionAuthProvider::Codex => {
+                        self.settings.draft.codex_cli_path = path;
                     }
+                    wfdiag_native_ai_chat::SubscriptionAuthProvider::ClaudeCode => {
+                        self.settings.draft.claude_cli_path = path;
+                    }
+                }
+                self.note_settings_edit(before);
+                self.send_settings_edit();
+                if self.settings.open {
                     self.request_provider_model_refresh(false);
                 }
                 self.shell.status = format!(

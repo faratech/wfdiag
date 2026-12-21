@@ -78,6 +78,7 @@ use wfdiag_native_remediation::broker::{
     ActionApproval, ActionPrepareInput, ActionRequest, ActionSnapshot,
 };
 use wfdiag_native_remediation::broker::{ActionProposal, MAX_BATCH_ACTIONS};
+use wfdiag_native_remediation::remediation::FixCompletionStatus;
 use wfdiag_native_remediation::runtime::{
     ActionExecution, ActionItemStatus, ActionRunEvent, ActionRunStatus, ActionWorkerEvent,
 };
@@ -2366,16 +2367,17 @@ impl AppService {
         self.action_pending = None;
         self.action_pending_review = None;
         self.record_attempts(&execution);
-        // Only executed, completed actions can have a fix to verify. Opening
-        // Settings hands control back to the user, and a restart is pending.
+        // Only actions that did at least part of their work can have a fix to
+        // verify. Opening Settings hands control back to the user, and a
+        // restart is pending.
         let mut changed = false;
         let mut fixed_issue_ids = Vec::new();
         for item in &execution.items {
             if item.remediation.tier != wfdiag_native_issues::RemediationTier::OpenTool
-                && item
-                    .result
-                    .as_ref()
-                    .is_ok_and(|r| r.success && !r.requires_restart)
+                && item.result.as_ref().is_ok_and(|r| {
+                    (r.success || r.completion_status == FixCompletionStatus::Partial)
+                        && !r.requires_restart
+                })
             {
                 changed = true;
                 fixed_issue_ids.extend(item.issue_id.iter().cloned());

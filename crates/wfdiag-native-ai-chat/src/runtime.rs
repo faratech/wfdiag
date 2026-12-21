@@ -929,7 +929,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         .await;
         match outcome {
             Ok(TurnStatus::Completed { finish_reason }) => {
-                if !summary_only && finish_reason == "stop" {
+                if !summary_only && self.may_offer_scan(&finish_reason, tools_enabled) {
                     self.emit_scan_request(emitter, message_id, &evidence, tools_enabled);
                 }
             }
@@ -991,6 +991,19 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         .await;
         if let Err(message) = result {
             emitter.fail_once(message, "error");
+        }
+    }
+
+    /// An answer given because the tools were used up is complete, and may
+    /// rest on a request the person must confirm. A cut-off answer is not read
+    /// for an offer, but the request a tool call already placed still stands.
+    fn may_offer_scan(&self, finish_reason: &str, tools_enabled: bool) -> bool {
+        match finish_reason {
+            "stop" | "tool_budget" => true,
+            "length" => {
+                tools_enabled && crate::engine::accepted_scan_request(&self.messages).is_some()
+            }
+            _ => false,
         }
     }
 

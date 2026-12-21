@@ -49,6 +49,10 @@ pub struct ChatMessage {
     pub tool_name: Option<String>,
     #[serde(skip)]
     pub tool_result_is_error: bool,
+    /// The reason of an accepted `request_full_scan` call, kept apart from the
+    /// result text, which is cut to the room the turn has left.
+    #[serde(skip)]
+    pub scan_request: Option<String>,
     #[serde(skip)]
     pub provider_replay: Option<ProviderReplay>,
 }
@@ -82,6 +86,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_name: None,
             tool_result_is_error: false,
+            scan_request: None,
             provider_replay,
         }
     }
@@ -112,6 +117,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_name: None,
             tool_result_is_error: false,
+            scan_request: None,
             provider_replay: None,
         }
     }
@@ -129,6 +135,7 @@ impl ChatMessage {
             tool_call_id: Some(call_id.into()),
             tool_name: Some(tool_name.into()),
             tool_result_is_error,
+            scan_request: None,
             provider_replay: None,
         }
     }

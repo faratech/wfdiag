@@ -443,10 +443,15 @@ where
             CollectionStatus::Failed | CollectionStatus::TimedOut => EvidenceStatus::Failed,
         };
         let collected = status == EvidenceStatus::Collected;
-        let priority = if explicitly_preferred {
+        let priority = if explicitly_preferred && collected {
             0
-        } else if !collected {
-            1
+        } else if explicitly_preferred || status == EvidenceStatus::Failed {
+            // Never ahead of a problem that was found, even when the question
+            // names the check: a small budget would drop the problem and keep
+            // the check that could not run.
+            4
+        } else if status == EvidenceStatus::Unknown {
+            8
         } else if relevance > 0 {
             5
         } else if is_core {
@@ -544,10 +549,11 @@ fn change_candidate(
         ),
     );
     let explicitly_preferred = preferred.contains(change.task_id.as_str());
-    let priority = if explicitly_preferred {
+    let unread = matches!(status, EvidenceStatus::Failed | EvidenceStatus::Unknown);
+    let priority = if explicitly_preferred && !unread {
         0
-    } else if status == EvidenceStatus::Failed {
-        1
+    } else if explicitly_preferred || status == EvidenceStatus::Failed {
+        4
     } else {
         5
     };
@@ -1314,6 +1320,62 @@ mod tests {
             .map(|record| record.source_id.as_str())
             .collect();
         assert_eq!(ids, vec!["warning_issue", "critical_issue", "info_issue"]);
+    }
+
+    #[test]
+    fn checks_that_could_not_run_never_displace_detected_issues() {
+        let results: HashMap<String, TaskResult> = [
+            ("failed_check", result(false, "", Some("access denied"))),
+            ("empty_check", result(true, "null", None)),
+        ]
+        .into_iter()
+        .map(|(id, value)| (id.to_string(), value))
+        .collect();
+        let issues = vec![
+            issue(
+                "warning_issue",
+                IssueSeverity::Warning,
+                IssueStatus::Detected,
+                "other_task",
+            ),
+            issue(
+                "info_issue",
+                IssueSeverity::Info,
+                IssueStatus::Detected,
+                "third_task",
+            ),
+        ];
+        // Chat marks the checks a question names as preferred. That must not
+        // lift one that could not run over a problem either.
+        for preferred in [vec![], vec!["failed_check".into(), "empty_check".into()]] {
+            let packet = build_compact_evidence(
+                EvidenceRequest {
+                    question: "Why is the failed check empty?",
+                    scan_id: None,
+                    captured_at: None,
+                    age_minutes: None,
+                    results: &results,
+                    issues: &issues,
+                    comparison: None,
+                    preferred_source_ids: &preferred,
+                },
+                EvidencePolicy {
+                    max_chars: 4_000,
+                    max_record_chars: 200,
+                    max_records: 10,
+                    include_collected_tasks: false,
+                },
+            )
+            .unwrap();
+            let ids: Vec<_> = packet
+                .packet
+                .records
+                .iter()
+                .map(|record| record.source_id.as_str())
+                .collect();
+            assert_eq!(ids[..2], ["warning_issue", "info_issue"], "{ids:?}");
+            assert!(ids.contains(&"failed_check"), "{ids:?}");
+        }
     }
 
     #[test]
