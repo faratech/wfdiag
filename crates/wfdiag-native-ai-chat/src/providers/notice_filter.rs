@@ -4,9 +4,9 @@
 //! "**Warning:** Advisor is deprecated and turns off on January 5. ...".
 //! It is about the person's CLI settings, not about the PC, and it would sit
 //! at the top of every answer. Only a first paragraph that begins with the
-//! warning marker and names a deprecation or a date is dropped; any other
-//! text, including a reply that merely starts with the same marker, is passed
-//! through unchanged.
+//! warning marker and carries that notice's own wording is dropped; any other
+//! text, including a reply that starts with the same marker ("**Warning:**
+//! a firewall warning about this PC"), is passed through unchanged.
 
 const MARKER: &str = "**Warning:**";
 /// A notice is a short paragraph; anything longer is the model's own text.
@@ -26,11 +26,19 @@ pub(crate) struct LeadingNoticeFilter {
     held: String,
 }
 
+/// Wording of the notices the CLI is known to print about itself.
+const NOTICE_WORDING: [&str; 2] = [
+    "Advisor is deprecated",
+    "Claude Code has been optimized to run without",
+];
+
 fn is_cli_notice(paragraph: &str) -> bool {
     let paragraph = paragraph.trim();
     paragraph.starts_with(MARKER)
         && paragraph.len() <= NOTICE_LIMIT
-        && (paragraph.contains("deprecated") || paragraph.contains("turns off on"))
+        && NOTICE_WORDING
+            .iter()
+            .any(|wording| paragraph.contains(wording))
 }
 
 impl LeadingNoticeFilter {
@@ -131,8 +139,17 @@ mod tests {
         let own = "**Warning:** low disk space on C: (2% free).\n\nFree some space first.";
         assert_eq!(run(&[own]), own);
         // A notice-like paragraph that is really a long answer is kept.
-        let long = format!("**Warning:** deprecated {}\n\nafter", "x".repeat(700));
+        let long = format!(
+            "**Warning:** Advisor is deprecated {}\n\nafter",
+            "x".repeat(700)
+        );
         assert_eq!(run(&[&long]), long);
+        // A real warning about the PC that happens to say "deprecated" is kept,
+        // even as a one-paragraph reply.
+        let real = "**Warning:** SMBv1 is deprecated and is still enabled on this PC.";
+        assert_eq!(run(&[real]), real);
+        let split = format!("{real}\n\nTurn it off in Windows Features.");
+        assert_eq!(run(&[real, "\n\nTurn it off in Windows Features."]), split);
     }
 
     #[test]

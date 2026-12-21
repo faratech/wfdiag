@@ -577,11 +577,22 @@ pub(crate) fn latest_scan_offer(supports_tools: bool, messages: &[ChatMessage]) 
 
 /// The app's own wording for the offer when the model only mentions a scan.
 const GENERIC_SCAN_REASON: &str =
-    "event logs, drivers and system state beyond what the Quick Scan covered";
+    "event logs, drivers and system state beyond what the scan so far covered";
 
+const NOT_NEEDED: [&str; 6] = [
+    "not needed",
+    "isn't needed",
+    "isn’t needed",
+    "no need",
+    "don't need",
+    "unnecessary",
+];
+
+/// A reply that brings up a Full Scan as something that would help, as
+/// opposed to one that says it is not needed.
 fn mentions_full_scan(text: &str) -> Option<String> {
-    text.to_ascii_lowercase()
-        .contains("full scan")
+    let text = text.to_ascii_lowercase();
+    (text.contains("full scan") && !NOT_NEEDED.iter().any(|phrase| text.contains(phrase)))
         .then(|| GENERIC_SCAN_REASON.to_owned())
 }
 
@@ -1985,6 +1996,17 @@ mod tests {
             ChatMessage::assistant("Power was lost without a crash record."),
         ];
         assert!(completed_scan_request_reason(false, ScanCoverage::Quick, &unrelated).is_none());
+        // A reply that says a Full Scan is not needed raises no offer.
+        for reply in [
+            "The Quick Scan already covers this; a Full Scan isn't needed.",
+            "There is no need for a Full Scan here.",
+        ] {
+            let turn = [
+                ChatMessage::user("Why did my PC shut down?"),
+                ChatMessage::assistant(reply),
+            ];
+            assert!(completed_scan_request_reason(false, ScanCoverage::Quick, &turn).is_none());
+        }
     }
 
     #[test]

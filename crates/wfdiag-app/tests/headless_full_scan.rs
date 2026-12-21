@@ -56,7 +56,7 @@ fn a_toolless_provider_that_brings_up_a_full_scan_gets_the_app_offer() {
         (
             "cannot_start",
             "I can't start the Full Scan from this chat, and no Full Scan results are present.",
-            Some("Quick Scan"),
+            Some("scan so far covered"),
         ),
         (
             "no_mention",

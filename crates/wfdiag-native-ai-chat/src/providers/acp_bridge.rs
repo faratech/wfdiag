@@ -452,6 +452,7 @@ pub async fn claude_prompt(
     let stderr_task = spawn_stderr_reader(child.stderr().take());
 
     let collected: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let tail_tx = delta_tx.clone();
     // The CLI can open a turn with a notice about its own settings; it is not
     // part of the answer.
     let notices: Arc<Mutex<super::notice_filter::LeadingNoticeFilter>> = Arc::new(Mutex::new(
@@ -577,10 +578,15 @@ pub async fn claude_prompt(
 
     // Text still held back at the end is the reply itself unless it is only
     // the notice.
-    if let (Ok(mut filter), Ok(mut collected)) = (notices.lock(), collected.lock()) {
-        let rest = filter.finish();
-        if collected.len() < COLLECTED_ANSWER_LIMIT {
+    let rest = notices.lock().map_or_default(|mut filter| filter.finish());
+    if !rest.is_empty() {
+        if let Ok(mut collected) = collected.lock()
+            && collected.len() < COLLECTED_ANSWER_LIMIT
+        {
             collected.push_str(&rest);
+        }
+        if let Some(tx) = tail_tx {
+            let _ = tx.send(rest).await;
         }
     }
     let text = collected.lock().map_or_default(|t| t.clone());
