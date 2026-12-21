@@ -1,7 +1,7 @@
-# WF Diagnostics v2.6.3 - WindowsForum Diagnostic Tool
+# WF Diagnostics v2.6.4 - WindowsForum Diagnostic Tool
 
 [![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC_BY--NC--ND_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc-nd/4.0/)
-[![Version](https://img.shields.io/badge/version-2.6.3-blue.svg)](https://github.com/faratech/wfdiag/releases)
+[![Version](https://img.shields.io/badge/version-2.6.4-blue.svg)](https://github.com/faratech/wfdiag/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightblue.svg)](https://github.com/faratech/wfdiag)
 [![Security](https://img.shields.io/badge/security-hardened-green.svg)](https://github.com/faratech/wfdiag)
 [![AI](https://img.shields.io/badge/AI-Hybrid-purple.svg)](https://github.com/faratech/wfdiag)
@@ -176,7 +176,17 @@ testing in [#520](https://github.com/faratech/wfdiag/issues/520).
 
 ## 🔄 Version History
 
-### **v2.6.3 (Current) - Guided troubleshooting and repair verification**
+### **v2.6.4 (Current) - A simpler way to find, fix and follow up**
+
+- PC health says in plain words what needs attention, what looks good and what was not checked, with one fix per problem and one confirmation that names what will change.
+- A sidebar lists every place, grouped as Check and fix, Watch live and Look back. Performance brings graphs, apps and processes, and network connections together under tabs.
+- History shows what is new, worse, better or fixed since an earlier scan or your normal one.
+- The assistant opens beside the page you are on, and offers a Full Scan from Claude Code or Codex when only a Quick Scan was run. Settings apply as you change them.
+- System tools are found through Windows, not environment settings, and temp cleanup only runs in a folder named Temp.
+
+[Full 2.6.4 release notes](docs/RELEASE_NOTES_v2.6.4.md) · [Downloads and checksums](https://github.com/faratech/wfdiag/releases/tag/v2.6.4) · [Troubleshooting guide](docs/TROUBLESHOOTING.md)
+
+### **v2.6.3 - Guided troubleshooting and repair verification**
 
 - Type a symptom to find one of 12 guides. PC health shows the most relevant finding, its age and a next step.
 - See startup delays, battery status, audio and Bluetooth errors, and sleep and wake history. The diagnostic catalog now has 53 checks.
