@@ -276,7 +276,9 @@ impl IssuesScreen {
             IssuesEvent::Updated { session_id, .. } => {
                 self.refreshing = false;
                 self.projected_session_id = Some(session_id.clone());
-                if cx.shell.page == Page::Issues && !cx.scan.busy {
+                // Findings are part of PC health. Answer the refresh the
+                // person asked for, and leave any other status alone.
+                if cx.shell.status == crate::app::consts::REFRESHING_ISSUES && !cx.scan.busy {
                     cx.status(project_issues(&self.issues).counts.summary_text());
                 }
             }

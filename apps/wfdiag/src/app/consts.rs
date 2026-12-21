@@ -181,3 +181,6 @@ pub(crate) use wfdiag_app::domain::providers::{PROVIDER_SETUP_LABELS, PROVIDER_S
 
 /// Width of the docked assistant panel.
 pub(crate) const ASSISTANT_PANEL_WIDTH: f64 = 440.0;
+
+/// The status while issues are detected again. Their result replaces it.
+pub(crate) const REFRESHING_ISSUES: &str = "Refreshing issues from the latest completed scan…";

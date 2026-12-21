@@ -81,7 +81,9 @@ impl WfdiagShell {
                         instance::activate_main_window();
                         if let Some(target) = self.palette.pending.take() {
                             focus::clear_pre_palette_focus();
-                            if !self.blocking_overlay_open() {
+                            // The update toast and an assistant question sit
+                            // beside the page: they do not hold back a tool.
+                            if !self.modal_dialog_open() {
                                 self.open_tool(target, context);
                             }
                         } else if !focus::restore_pre_palette_focus() {
