@@ -173,7 +173,7 @@ fn parse_tool_call(value: &Value) -> Result<ToolCall, String> {
         .pointer("/function/arguments")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("DeepSeek returned no arguments for {name}"))?;
-    let arguments: Value = serde_json::from_str(arguments)
+    let arguments = super::parse_tool_arguments(arguments)
         .map_err(|error| format!("DeepSeek returned invalid JSON arguments for {name}: {error}"))?;
     if !arguments.is_object() {
         return Err(format!("DeepSeek returned non-object arguments for {name}"));
@@ -318,7 +318,7 @@ fn finish_stream(
         if call.name.trim().is_empty() {
             return Err("DeepSeek streamed a tool call without a name".into());
         }
-        let arguments: Value = serde_json::from_str(&call.arguments).map_err(|error| {
+        let arguments = super::parse_tool_arguments(&call.arguments).map_err(|error| {
             format!(
                 "DeepSeek returned invalid JSON arguments for {}: {error}",
                 call.name
@@ -404,6 +404,20 @@ pub async fn chat_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_call_without_arguments_is_read_as_an_empty_object() {
+        let call = |arguments: &str| {
+            parse_tool_call(&json!({
+                "id": "1",
+                "function": {"name": "get_scan_summary", "arguments": arguments}
+            }))
+        };
+        assert_eq!(call("").unwrap().arguments, json!({}));
+        assert_eq!(call(" ").unwrap().arguments, json!({}));
+        assert!(call("[]").is_err());
+        assert!(call("{").is_err());
+    }
 
     #[test]
     fn requests_v4_with_thinking_explicitly_disabled() {

@@ -72,8 +72,8 @@ pub fn plain(rule_id: &str) -> Option<&'static PlainText> {
         "Windows is up to date",
     );
     static WINDOWS_UPDATE_FAILING: PlainText = text(
-        "Windows updates keep failing",
-        "Updates have failed to install more than once, so this PC may be missing security fixes.",
+        "Windows couldn't install an update",
+        "At least one update failed and hasn't installed since, so this PC may be missing security fixes.",
         "Updates are installing normally",
     );
     static WINDOWS_UPDATE_SERVICE_DISABLED: PlainText = text(

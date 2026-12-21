@@ -156,8 +156,13 @@ pub struct Signal {
     pub value: String,
     pub when: Option<Timestamp>,
     key: Option<String>,
+    /// The update's title as an opaque key, for a row that has no update ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     status: Status,
 }
+/// The key of a failed update that names neither an update ID nor a title.
+const ANY_UPDATE: &str = "*";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Status {
     Positive,
@@ -174,12 +179,25 @@ impl Signal {
             value: value.into(),
             when: None,
             key: Some(name.into()),
+            title: None,
             status,
         }
     }
     fn subject(mut self, key: Option<String>) -> Self {
         self.key = key;
         self
+    }
+    /// Whether `later` can settle this row. A failed update follows the rule
+    /// that clears the finding (`update_recovered`): the same update ID, else
+    /// the same title, else any install when the failure names neither.
+    fn settled_by(&self, later: &Self) -> bool {
+        match (&self.key, &later.key) {
+            (Some(key), _) if key == ANY_UPDATE => {
+                later.status == Status::Positive || later.key == self.key
+            }
+            (Some(key), Some(other)) => key == other,
+            _ => self.title.is_some() && self.title == later.title,
+        }
     }
     fn flag(name: &str, known: Option<bool>, yes: &str, no: &str) -> Self {
         match known {
@@ -236,9 +254,14 @@ fn update_signals(v: &Value) -> Vec<Signal> {
             if !installed && (postponed(row) || det::update_recovered(v, row)) {
                 continue;
             }
-            let key = row["update_guid"]
-                .as_str()
-                .and_then(|id| super::inspect::opaque_id(&[id]));
+            let text = |key: &str| row[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let opaque = |key| text(key).and_then(|value| super::inspect::opaque_id(&[value]));
+            let nameless = text("update_guid").is_none() && text("update_title").is_none();
+            let key = if nameless && !installed {
+                Some(ANY_UPDATE.to_owned())
+            } else {
+                opaque("update_guid")
+            };
             let status = if installed {
                 Status::Positive
             } else {
@@ -254,6 +277,7 @@ fn update_signals(v: &Value) -> Vec<Signal> {
                 code.map_or_else(|| "Failed".to_owned(), |c| format!("Failed · {c}"))
             };
             let mut signal = Signal::new("Update attempt", result, status).subject(key);
+            signal.title = opaque("update_title");
             signal.when = super::evidence::time(&row["time_secs"])
                 .or_else(|| super::evidence::time(&row["time"]));
             observations.push(signal);
@@ -614,9 +638,7 @@ impl Evidence {
             .filter(|f| collected && !f.historical && f.at == at);
         let signals = fresh.map_or(&[][..], |t| t.signals.as_ref());
         for row in &mut self.rows {
-            let mut candidates = signals
-                .iter()
-                .filter(|s| row.before.key.is_some() && s.key == row.before.key);
+            let mut candidates = signals.iter().filter(|later| row.before.settled_by(later));
             let candidate = candidates.next();
             row.after = if self.policy == Verification::Installation {
                 // The source is ordered by actual event time. A same-second
@@ -764,6 +786,34 @@ mod tests {
             assert_eq!(proof.verified(), expected);
             assert_eq!(proof.rows[0].before.value, "Failed · 0x80070422");
         }
+    }
+    #[test]
+    fn a_failure_that_names_no_package_is_settled_like_the_finding() {
+        let check = |failure: Value, success: Value| {
+            inspect(
+                "windows_update_failing",
+                "windows_update_events",
+                &json!({"incomplete":false,"failures":[failure],"successes":[]}),
+                &json!({"incomplete":false,"failures":[],"successes":[success]}),
+            )
+            .verified()
+        };
+        // Event 25, "failed to check for updates": any later install.
+        let nameless =
+            json!({"update_guid":"","update_title":"","error_code":"0x80072ee2","time_secs":25});
+        let other = json!({"update_guid":"B","update_title":"KB2","time_secs":36});
+        assert!(check(nameless.clone(), other.clone()));
+        assert!(!check(
+            nameless,
+            json!({"update_guid":"B","update_title":"KB2","time_secs":24})
+        ));
+        // Only a title: that title, not just any install.
+        let titled = json!({"update_title":"KB1","error_code":"0x80070422","time_secs":25});
+        assert!(!check(titled.clone(), other));
+        assert!(check(
+            titled,
+            json!({"update_guid":"A","update_title":"KB1","time_secs":36})
+        ));
     }
     #[test]
     fn a_changed_interface_breaks_the_path_but_a_separate_dns_lookup_stands_alone() {

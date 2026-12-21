@@ -211,14 +211,14 @@ pub fn capacity(value: &Value) -> Option<u64> {
     if s.len() > 24 {
         return None;
     }
-    let mut groups = s.split([',', ' ', '\u{a0}', '\u{202f}']);
+    let mut groups = s.split([',', '.', '\'', '\u{2019}', ' ', '\u{a0}', '\u{202f}']);
     let first = groups.next()?;
     if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let mut digits = first.to_owned();
     for next in groups {
-        if next.len() != 3 || !next.bytes().all(|b| b.is_ascii_digit()) {
+        if first.len() > 3 || next.len() != 3 || !next.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         digits.push_str(next);
@@ -386,5 +386,14 @@ mod tests {
         assert_eq!(rows[1].value, "11120 mWh");
         assert!(rows[0].percent().unwrap() < 100.);
         assert!(capacity(&json!("12.5 mWh")).is_none());
+        // Separators of other regional formats.
+        for text in [
+            "51.000 mWh",
+            "51\u{2019}000 mWh",
+            "51'000 mWh",
+            "51\u{a0}000 mWh",
+        ] {
+            assert_eq!(capacity(&json!(text)), Some(51_000), "{text}");
+        }
     }
 }

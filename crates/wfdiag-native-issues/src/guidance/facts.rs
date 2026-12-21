@@ -795,15 +795,21 @@ fn system_information(out: &mut Vec<Datum>, id: &str, v: &Value) {
                 ("OSArchitecture", "Architecture"),
             ],
         ),
-        "systeminfo" => fields(
-            out,
-            v,
-            &[
-                ("cpu_name", "CPU"),
-                ("architecture", "Architecture"),
-                ("processor_count", "Processors"),
-            ],
-        ),
+        "systeminfo" => {
+            fields(out, v, &[("cpu_name", "CPU")]);
+            let processor = &v["processor_info"];
+            // `wProcessorArchitecture`, as Windows numbers it.
+            if let Some(name) = match processor["architecture"].as_u64() {
+                Some(0) => Some("x86"),
+                Some(5) => Some("ARM"),
+                Some(9) => Some("x64"),
+                Some(12) => Some("ARM64"),
+                _ => None,
+            } {
+                out.push(Datum::text("Architecture", name));
+            }
+            fields(out, processor, &[("processor_count", "Processors")]);
+        }
         _ => {}
     }
 }
@@ -1318,6 +1324,28 @@ pub fn comparison(task: &str, previous: &str, current: &str) -> Vec<Datum> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_system_summary_reads_the_processor_where_it_is_collected() {
+        let mut out = Vec::new();
+        system_information(
+            &mut out,
+            "systeminfo",
+            &json!({"cpu_name":"Example","processor_info":{"architecture":12,"processor_count":8}}),
+        );
+        let rows: Vec<_> = out
+            .iter()
+            .map(|row| (row.label.as_ref(), row.value.as_ref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("CPU", "Example"),
+                ("Architecture", "ARM64"),
+                ("Processors", "8")
+            ]
+        );
+    }
 
     #[test]
     fn two_identically_rated_packs_need_matching_single_device_evidence() {

@@ -351,6 +351,12 @@ const TABLE: &[(u32, &str, &str, CauseCategory)] = &[
         CauseCategory::Driver,
     ),
     (
+        0x0000_008E,
+        "KERNEL_MODE_EXCEPTION_NOT_HANDLED",
+        "A program running in the kernel raised an exception nothing handled.",
+        CauseCategory::Driver,
+    ),
+    (
         0x0000_00C5,
         "DRIVER_CORRUPTED_EXPOOL",
         "A driver corrupted the kernel memory pool.",
@@ -360,6 +366,12 @@ const TABLE: &[(u32, &str, &str, CauseCategory)] = &[
         0x0000_00D1,
         "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
         "A driver accessed pageable memory at too high a priority level.",
+        CauseCategory::Driver,
+    ),
+    (
+        0x0000_00EA,
+        "THREAD_STUCK_IN_DEVICE_DRIVER",
+        "A display driver waited endlessly for the graphics hardware.",
         CauseCategory::Driver,
     ),
     (
@@ -448,27 +460,41 @@ const TABLE: &[(u32, &str, &str, CauseCategory)] = &[
     ),
 ];
 
+/// The code whose documentation applies. A minidump can carry the `_M` form
+/// of a code (`0x1000007E` for `0x7E`): the same meaning and parameters.
+const fn documented(code: u32) -> u32 {
+    if code >> 28 == 1 {
+        code & 0x0FFF_FFFF
+    } else {
+        code
+    }
+}
+
 /// Decode a stop code; unknown codes keep their hex form.
 #[must_use]
 pub fn decode_bugcheck(code: u32) -> BugcheckInfo {
-    TABLE.iter().find(|(known, ..)| *known == code).map_or(
-        BugcheckInfo {
-            code,
-            name: "UNKNOWN_BUGCHECK",
-            plain: "Windows stopped with a code the app does not recognise.",
-            cause: CauseCategory::Unknown,
-            next_action: CauseCategory::Unknown.next_action(),
-            remediation: None,
-        },
-        |(_, name, plain, cause)| BugcheckInfo {
-            code,
-            name,
-            plain,
-            cause: *cause,
-            next_action: cause.next_action(),
-            remediation: cause.remediation(),
-        },
-    )
+    let documented = documented(code);
+    TABLE
+        .iter()
+        .find(|(known, ..)| *known == documented)
+        .map_or(
+            BugcheckInfo {
+                code,
+                name: "UNKNOWN_BUGCHECK",
+                plain: "Windows stopped with a code the app does not recognise.",
+                cause: CauseCategory::Unknown,
+                next_action: CauseCategory::Unknown.next_action(),
+                remediation: None,
+            },
+            |(_, name, plain, cause)| BugcheckInfo {
+                code,
+                name,
+                plain,
+                cause: *cause,
+                next_action: cause.next_action(),
+                remediation: cause.remediation(),
+            },
+        )
 }
 
 /// `0x000000D1`, the form users search for.
@@ -480,14 +506,14 @@ pub fn format_code(code: u32) -> String {
 /// Which bugcheck parameter (0-based) carries the faulting address, for the
 /// codes whose documentation says so.
 const fn address_parameter(code: u32) -> Option<usize> {
-    match code {
+    match documented(code) {
         // 0x50 (PAGE_FAULT_IN_NONPAGED_AREA): Arg1 is the memory that was
         // referenced (a data address that is almost never inside a driver
         // image), Arg3 the address of the instruction that referenced it, and
         // Arg4 the type of page fault (Microsoft Learn, bug check 0x50).
         0x0000_000A | 0x0000_00D1 => Some(3),
         0x0000_0050 => Some(2),
-        0x0000_001E | 0x0000_003B | 0x0000_007E => Some(1),
+        0x0000_001E | 0x0000_003B | 0x0000_007E | 0x0000_008E => Some(1),
         _ => None,
     }
 }
@@ -822,6 +848,15 @@ mod tests {
             decode_bugcheck(0xC000_021A).remediation,
             Some("sfc_scannow")
         );
+        // Dump headers may carry the `_M` form of a code: same meaning, same
+        // parameters, but the code itself is shown as recorded.
+        let minidump = decode_bugcheck(0x1000_007E);
+        assert_eq!(minidump.code, 0x1000_007E);
+        assert_eq!(minidump.name, "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED");
+        assert_eq!(address_parameter(0x1000_007E), Some(1));
+        assert_eq!(decode_bugcheck(0x1000_0BAD).name, "UNKNOWN_BUGCHECK");
+        assert_eq!(decode_bugcheck(0x8E).cause, CauseCategory::Driver);
+        assert_eq!(decode_bugcheck(0x1000_00EA).cause, CauseCategory::Driver);
         let unknown = decode_bugcheck(0x0BAD_F00D);
         assert_eq!(unknown.name, "UNKNOWN_BUGCHECK");
         assert_eq!(unknown.cause, CauseCategory::Unknown);

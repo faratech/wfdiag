@@ -810,7 +810,13 @@ impl AppService {
             });
         };
         if !old.checklist.is_empty() {
-            return self.review_saved_checklist(&old.checklist);
+            // A session that is only in memory is left behind by a new scan,
+            // so there is no saved record to continue.
+            return if self.memory_only_session(id) {
+                self.review_saved_checklist(&old.checklist)
+            } else {
+                self.review_checklist_continuation(old)
+            };
         }
         if self.memory_only_session(id) {
             return self.recheck_case();

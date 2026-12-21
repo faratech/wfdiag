@@ -556,6 +556,24 @@ impl AppService {
                     Reply::Prepared(_, _) if job.cancellation.is_cancelled() => {
                         self.process_error("Review cancelled.".into(), job.exiting);
                     }
+                    Reply::Prepared(_, review)
+                        if job.exiting
+                            && review.rows.iter().all(|row| {
+                                row.before.as_ref().err().is_some_and(|&reason| {
+                                    let skipped = Outcome::Skipped(reason);
+                                    self.snapshot.processes.settles(row.target.key, &skipped)
+                                })
+                            }) =>
+                    {
+                        // Every app has ended or runs again: nothing to resume.
+                        let outcomes = review
+                            .rows
+                            .iter()
+                            .filter_map(|row| row.before.as_ref().err())
+                            .map(|&reason| Outcome::Skipped(reason))
+                            .collect();
+                        self.finish_process_run(Run { review, outcomes }, true);
+                    }
                     Reply::Prepared(mut broker, review) if job.exiting => {
                         // The user explicitly selected Resume and exit for the frozen
                         // suspended set. A changed or excluded process blocks exit.
@@ -592,9 +610,11 @@ impl AppService {
     }
     fn finish_process_run(&mut self, run: Run, exiting: bool) {
         let complete = run
-            .outcomes
+            .review
+            .rows
             .iter()
-            .all(|o| matches!(o, Outcome::Verified(_)));
+            .zip(&run.outcomes)
+            .all(|(row, o)| self.snapshot.processes.settles(row.target.key, o));
         self.enqueue_audit(AuditEntry{
             at:self.ports.environment.now(),origin:None,kind:AuditKind::ProcessOperation,
             detail:serde_json::json!({"review":run.review.id,"operation":run.review.operation.description(),
