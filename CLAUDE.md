@@ -408,6 +408,14 @@ tools and answers from the scan evidence in its prompt, like Foundry Local. The 
 this on 2026-12-19 over a larger Ollama budget: Ollama's default context would silently cut
 a longer prompt from the top. The rule follows the window, not the provider name.
 
+A provider without tools (Codex CLI, Claude Code, Foundry Local, Ollama at its budget) cannot call
+`request_full_scan`. After a Quick or Targeted scan the engine opens the same Full Scan decision
+from its reply: the exact two-paragraph offer, now allowed at the end of an answer, or, when the
+reply only brings up a Full Scan, an offer in the app's own words (`engine::latest_scan_offer`).
+The person still decides; the provider never starts anything. A leading notice the CLI prints
+about its own settings ("**Warning:** Advisor is deprecated…") is removed from the answer
+(`providers/notice_filter.rs`).
+
 Auto routing is local-first — `AUTO_FALLBACK_ORDER` in `crates/wfdiag-native-ai-provider/src/fallback.rs`:
 Windows AI → Foundry → Ollama → ChatGPT → custom → Codex CLI → Claude Code → OpenAI → Anthropic → Gemini →
 DeepSeek. The pure decision is `route_provider(preference, ProviderAvailability)`; probing

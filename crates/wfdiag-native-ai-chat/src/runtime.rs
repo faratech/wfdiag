@@ -818,7 +818,12 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         summary_only
     }
 
-    fn retire_answered_offer(&mut self, evidence: &T::Evidence, prompt: &str) -> Option<String> {
+    fn retire_answered_offer(
+        &mut self,
+        evidence: &T::Evidence,
+        prompt: &str,
+        supports_tools: bool,
+    ) -> Option<String> {
         if self.reviewed.is_some() || self.tools.scan_coverage(evidence) != ScanCoverage::Full {
             return None;
         }
@@ -827,7 +832,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             .iter()
             .rposition(|m| m.role == ChatRole::User)?;
         if self.messages[start].content != prompt
-            || crate::engine::latest_scan_offer(true, &self.messages).is_none()
+            || crate::engine::latest_scan_offer(supports_tools, &self.messages).is_none()
         {
             return None;
         }
@@ -859,7 +864,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             return;
         };
         let mut caps = resolved.caps(route.provider);
-        let receipt = self.retire_answered_offer(&evidence, &prompt);
+        let receipt = self.retire_answered_offer(&evidence, &prompt, caps.supports_tools);
         let standard;
         let (context, catalog) = if let Some(summary) = self.reviewed.as_deref() {
             // Do not ask for the catalog, network preferences or additional

@@ -210,15 +210,17 @@ fn parse_result_json(stdout: &str) -> Result<String, String> {
                 result_text.unwrap_or("unknown error")
             ));
         }
-        return result_text.map(str::to_string).ok_or_else(|| {
-            format!(
-                "Claude Code returned no answer ({})",
-                value
-                    .get("subtype")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("unexpected output format")
-            )
-        });
+        return result_text
+            .map(super::notice_filter::strip_leading_notice)
+            .ok_or_else(|| {
+                format!(
+                    "Claude Code returned no answer ({})",
+                    value
+                        .get("subtype")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("unexpected output format")
+                )
+            });
     }
     Err("Claude Code returned no answer (unexpected output format)".to_string())
 }

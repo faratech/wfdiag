@@ -452,6 +452,12 @@ pub async fn claude_prompt(
     let stderr_task = spawn_stderr_reader(child.stderr().take());
 
     let collected: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let tail_tx = delta_tx.clone();
+    // The CLI can open a turn with a notice about its own settings; it is not
+    // part of the answer.
+    let notices: Arc<Mutex<super::notice_filter::LeadingNoticeFilter>> = Arc::new(Mutex::new(
+        super::notice_filter::LeadingNoticeFilter::default(),
+    ));
 
     let builder =
         acp::Client
@@ -489,21 +495,30 @@ pub async fn claude_prompt(
             .on_receive_notification(
                 {
                     let collected = collected.clone();
+                    let notices = notices.clone();
                     move |notif: v1::AgentNotification, _cx| {
                         let collected = collected.clone();
+                        let notices = notices.clone();
                         let delta_tx = delta_tx.clone();
                         async move {
                             if let v1::AgentNotification::SessionNotification(n) = notif
                                 && let v1::SessionUpdate::AgentMessageChunk(chunk) = n.update
                                 && let v1::ContentBlock::Text(text) = chunk.content
                             {
+                                let shown = notices.lock().map_or_else(
+                                    |_| text.text.clone(),
+                                    |mut filter| filter.push(&text.text),
+                                );
+                                if shown.is_empty() {
+                                    return Ok(());
+                                }
                                 if let Ok(mut collected) = collected.lock()
                                     && collected.len() < COLLECTED_ANSWER_LIMIT
                                 {
-                                    collected.push_str(&text.text);
+                                    collected.push_str(&shown);
                                 }
                                 if let Some(tx) = delta_tx {
-                                    let _ = tx.send(text.text).await;
+                                    let _ = tx.send(shown).await;
                                 }
                             }
                             Ok(())
@@ -561,6 +576,19 @@ pub async fn claude_prompt(
 
     let stderr = reap_adapter(&mut child, stderr_task).await;
 
+    // Text still held back at the end is the reply itself unless it is only
+    // the notice.
+    let rest = notices.lock().map_or_default(|mut filter| filter.finish());
+    if !rest.is_empty() {
+        if let Ok(mut collected) = collected.lock()
+            && collected.len() < COLLECTED_ANSWER_LIMIT
+        {
+            collected.push_str(&rest);
+        }
+        if let Some(tx) = tail_tx {
+            let _ = tx.send(rest).await;
+        }
+    }
     let text = collected.lock().map_or_default(|t| t.clone());
     match turn {
         Ok(stop) => finish_adapter_turn(stop, text),
