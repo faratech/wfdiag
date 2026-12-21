@@ -177,7 +177,10 @@ impl AppService {
                 p.after = Some(measurement);
             }
             if after_run && !p.suspended.is_empty() {
-                p.prune_suspended(|key| frame.data.get(key).map(|r| r.sample.state));
+                p.prune_suspended(|key| {
+                    let sample = &frame.data.get(key)?.sample;
+                    Some((sample.state, sample.frozen_thread))
+                });
             }
         }
         let clear = self.processes.reveal.is_some_and(|(_, k, _)| {
@@ -378,7 +381,7 @@ impl AppService {
         {
             return refused("Refresh the process list before reviewing this change.");
         }
-        let targets = if exiting {
+        let mut targets = if exiting {
             self.snapshot.processes.suspended.to_vec()
         } else {
             match self.snapshot.processes.resolve(intent) {
@@ -386,6 +389,14 @@ impl AppService {
                 Err(s) => return invalid(s),
             }
         };
+        for target in &mut targets {
+            target.held = self
+                .snapshot
+                .processes
+                .suspended
+                .iter()
+                .any(|held| held.key == target.key);
+        }
         self.conceal();
         self.forget_process_review();
         let Some(id) = self.requests.issue() else {

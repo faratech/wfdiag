@@ -33,6 +33,8 @@ struct Records {
     entries: Vec<Key>,
     executed: Vec<(Key, Operation)>,
     suspended: Vec<Key>,
+    /// Suspended lifetimes in which a new thread has started since.
+    joined: bool,
     captures: u32,
     fail: bool,
     denied: bool,
@@ -71,7 +73,8 @@ impl Reader for Mock {
                 key,
                 parent: if key == ROOT { 0 } else { ROOT.pid },
                 name: Name::new("example.exe"),
-                state: if r.suspended.contains(&key) {
+                frozen_thread: r.suspended.contains(&key),
+                state: if r.suspended.contains(&key) && !r.joined {
                     State::Suspended
                 } else {
                     State::Running
@@ -118,7 +121,12 @@ impl Target for Instance {
         };
         let state = match self.2 {
             Operation::Suspend | Operation::Resume => {
-                Condition::Suspended(r.suspended.contains(&self.1))
+                let frozen = r.suspended.contains(&self.1);
+                if frozen && r.joined {
+                    Condition::PartlySuspended
+                } else {
+                    Condition::Suspended(frozen)
+                }
             }
             Operation::ForceEnd => Condition::Running,
             Operation::Close => Condition::Windows(vec![2]),
@@ -726,4 +734,44 @@ fn an_app_with_nothing_left_to_resume_does_not_block_the_exit() {
         assert!(!p.needs_exit_review(), "ended: {ended}");
         assert_eq!(m.0.lock().unwrap().executed, [(ROOT, Operation::Suspend)]);
     }
+}
+#[test]
+fn a_new_thread_in_a_suspended_app_does_not_hide_it() {
+    let (mut h, m) = start();
+    let id = review(&mut h, Operation::Suspend, Scope::Single);
+    assert!(send(&mut h, Command::Approve(id, Stage::Review)));
+    finish(&mut h);
+    m.0.lock().unwrap().joined = true;
+    let seen = m.0.lock().unwrap().captures;
+    h.pump_until(
+        |h, _| {
+            m.0.lock().unwrap().captures > seen + 1
+                && h.service
+                    .snapshot()
+                    .processes
+                    .frame
+                    .data
+                    .get(ROOT)
+                    .is_some_and(|row| row.sample.state == State::Running)
+        },
+        "an inventory that reads it as running",
+    );
+    assert!(h.service.snapshot().processes.needs_exit_review());
+
+    // Suspending it again would take two resumes to undo.
+    review(&mut h, Operation::Suspend, Scope::Single);
+    let row = h.service.snapshot().processes.review.as_ref().unwrap().rows[0].clone();
+    assert_eq!(row.before, Err(Refusal::Already));
+
+    assert!(send(&mut h, Command::Leave));
+    assert!(send(&mut h, Command::ResumeAndExit(vec![ROOT])));
+    h.pump_for("a resumed exit", |e| {
+        matches!(e, AppEvent::Processes(Notice::ExitReady(true)))
+    });
+    let records = m.0.lock().unwrap();
+    assert_eq!(records.suspended, []);
+    assert_eq!(
+        records.executed,
+        [(ROOT, Operation::Suspend), (ROOT, Operation::Resume)]
+    );
 }

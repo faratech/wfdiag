@@ -22,6 +22,8 @@ struct Process {
     key: Key,
     object: Verified,
     operation: Operation,
+    /// The approved change started from a partly suspended target.
+    partly: bool,
 }
 
 impl Backend for WindowsControl {
@@ -41,7 +43,7 @@ impl Backend for WindowsControl {
                     .copied();
                 Ok(Observation {
                     access,
-                    state: suspension_review(current, op)?,
+                    state: suspension_review(current)?,
                 })
             });
         }
@@ -65,14 +67,12 @@ impl Backend for WindowsControl {
         Box::new(move |key| Process::open(key, op)?.observe())
     }
 }
-/// A review of Resume must not call a process with a frozen thread "already
-/// running": the app exits on that answer, and nothing could resume it later.
-fn suspension_review(reading: Option<Reading>, op: Operation) -> Result<Condition, Refusal> {
+/// A review must not call a process with a frozen thread "running": the app
+/// exits on that answer to Resume, and nothing could resume it later.
+fn suspension_review(reading: Option<Reading>) -> Result<Condition, Refusal> {
     match suspension(reading)? {
-        Condition::Suspended(false)
-            if op == Operation::Resume && !reading.is_some_and(Reading::runs_freely) =>
-        {
-            Err(Refusal::Unverified)
+        Condition::Suspended(false) if !reading.is_some_and(Reading::runs_freely) => {
+            Ok(Condition::PartlySuspended)
         }
         condition => Ok(condition),
     }
@@ -113,6 +113,7 @@ impl Process {
             key,
             object,
             operation: op,
+            partly: false,
         })
     }
 }
@@ -224,7 +225,7 @@ impl Target for Process {
                 if !self.object.live() {
                     return Err(Refusal::Exited);
                 }
-                suspension_review(self.object.state(), self.operation)?
+                suspension_review(self.object.state())?
             } else {
                 self.read()?
             },
@@ -238,6 +239,7 @@ impl Target for Process {
         {
             return Err(Refusal::Changed);
         }
+        self.partly = *permit.reviewed() == Condition::PartlySuspended;
         let h = self.object.handle();
         // SAFETY: the broker consumed one interactive grant. The same
         // verified process handle supplied the freshly checked observation.
@@ -303,6 +305,11 @@ impl Target for Process {
         }
         if matches!(operation, Operation::Resume | Operation::Suspend) {
             std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+        // It read as running before the resume too, so only a process with no
+        // frozen thread left proves that the resume reached them.
+        if self.partly && !self.object.state().is_some_and(Reading::runs_freely) {
+            return Verification::Unverified;
         }
         self.read()
             .map_or(Verification::Unverified, Verification::Observed)

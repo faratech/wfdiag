@@ -167,6 +167,7 @@ impl Workspace {
                     key,
                     name: Arc::clone(&data.get(key)?.sample.name.text),
                     hidden: !self.frame.list.matches_key(data, key),
+                    held: false,
                 })
             })
             .collect())
@@ -185,15 +186,15 @@ impl Workspace {
         }
     }
     /// Drop the apps a new inventory shows are no longer suspended.
-    pub(crate) fn prune_suspended(&mut self, state: impl Fn(Key) -> Option<core::State>) {
+    pub(crate) fn prune_suspended(&mut self, seen: impl Fn(Key) -> Option<(core::State, bool)>) {
         self.suspended = self
             .suspended
             .iter()
             .filter(|target| {
-                let state = state(target.key);
+                let seen = seen(target.key);
                 // A suspend nobody saw take effect can still land after this
                 // reading. Only the end of the process settles it.
-                still_suspended(state) || (state.is_some() && self.unsettled.contains(&target.key))
+                still_suspended(seen) || (seen.is_some() && self.unsettled.contains(&target.key))
             })
             .cloned()
             .collect();
@@ -256,11 +257,12 @@ impl Workspace {
 /// Whether a lifetime the app suspended still needs the exit review. Only a
 /// lifetime that is gone, or one that visibly runs again, leaves the list.
 /// One reading that is not "Suspended" can come from a suspend that has not
-/// settled, and leaving an app frozen when this app exits cannot be undone. A
+/// settled, a new thread can run in an app whose own threads are still frozen
+/// (the flag beside the state), and leaving an app frozen when this app exits cannot be undone. A
 /// verified Resume, Close or Force end removes it through `track`.
 #[must_use]
-pub(crate) const fn still_suspended(state: Option<core::State>) -> bool {
-    !matches!(state, None | Some(core::State::Running))
+pub(crate) const fn still_suspended(seen: Option<(core::State, bool)>) -> bool {
+    !matches!(seen, None | Some((core::State::Running, false)))
 }
 
 /// Compatibility projection for the existing evidence summary.
@@ -300,7 +302,11 @@ mod suspended_tests {
     #[test]
     fn only_a_gone_or_running_lifetime_leaves_the_exit_review() {
         assert!(!still_suspended(None));
-        assert!(!still_suspended(Some(State::Running)));
+        assert!(!still_suspended(Some((State::Running, false))));
+        assert!(
+            still_suspended(Some((State::Running, true))),
+            "a new thread runs, the others are frozen"
+        );
         for state in [
             State::Suspended,
             State::Waiting,
@@ -308,7 +314,7 @@ mod suspended_tests {
             State::Exiting,
             State::Unknown,
         ] {
-            assert!(still_suspended(Some(state)), "{state:?}");
+            assert!(still_suspended(Some((state, false))), "{state:?}");
         }
     }
 
@@ -331,6 +337,7 @@ mod suspended_tests {
                         key,
                         name: "example.exe".into(),
                         hidden: false,
+                        held: false,
                     },
                     before: Err(Refusal::Already),
                 }]
@@ -349,7 +356,7 @@ mod suspended_tests {
         ));
         work.track(&already());
         assert!(work.same_suspended(&[key]), "it may still freeze");
-        work.prune_suspended(|_| Some(State::Running));
+        work.prune_suspended(|_| Some((State::Running, false)));
         assert!(work.same_suspended(&[key]), "one inventory proves no more");
         let mut ended = work.clone();
         ended.prune_suspended(|_| None);
