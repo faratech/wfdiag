@@ -534,6 +534,43 @@ fn a_full_scan_request_survives_a_turn_that_used_up_its_tools() {
 }
 
 #[test]
+fn a_full_scan_request_survives_an_answer_cut_off_at_the_output_limit() {
+    let mut harness = boot_ai_with("chat_scan_request_length", support::tool_ai_mocks());
+    let mut cut_off = ScriptedTurn::text("Please confirm the");
+    cut_off.finished = Some(wfdiag_native_ai_chat::FinishReason::MaxTokens);
+    harness.mocks.ai.chat.script(
+        AIProvider::CustomOpenAI,
+        vec![
+            ScriptedTurn::tool(
+                "call-1",
+                "request_full_scan",
+                serde_json::json!({"reason": "the quick scan skipped driver evidence"}),
+            ),
+            cut_off,
+        ],
+    );
+    harness.commit_scan();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "why did it crash".to_string(),
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("the turn to finish", |event| {
+        matches!(event, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AppEvent::Chat(ChatEvent::FullScanRequested { .. }))),
+        "{events:?}"
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
+#[test]
 fn the_two_action_shaped_tools_only_ever_ask_and_never_act() {
     let mut harness = boot_ai_with("chat_tool_requests", support::tool_ai_mocks());
     harness.mocks.ai.chat.script(

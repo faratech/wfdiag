@@ -443,11 +443,12 @@ where
             CollectionStatus::Failed | CollectionStatus::TimedOut => EvidenceStatus::Failed,
         };
         let collected = status == EvidenceStatus::Collected;
-        let priority = if explicitly_preferred {
+        let priority = if explicitly_preferred && collected {
             0
-        } else if status == EvidenceStatus::Failed {
-            // Never ahead of a problem that was found: a small budget would
-            // drop the problem and keep the check that could not run.
+        } else if explicitly_preferred || status == EvidenceStatus::Failed {
+            // Never ahead of a problem that was found, even when the question
+            // names the check: a small budget would drop the problem and keep
+            // the check that could not run.
             4
         } else if status == EvidenceStatus::Unknown {
             8
@@ -548,9 +549,10 @@ fn change_candidate(
         ),
     );
     let explicitly_preferred = preferred.contains(change.task_id.as_str());
-    let priority = if explicitly_preferred {
+    let unread = matches!(status, EvidenceStatus::Failed | EvidenceStatus::Unknown);
+    let priority = if explicitly_preferred && !unread {
         0
-    } else if status == EvidenceStatus::Failed {
+    } else if explicitly_preferred || status == EvidenceStatus::Failed {
         4
     } else {
         5
@@ -1343,17 +1345,37 @@ mod tests {
                 "third_task",
             ),
         ];
-        // The question names the failed check, which must not lift it over
-        // a problem either.
-        let packet = build("Why is the failed check empty?", &results, &issues, 4_000).unwrap();
-        let ids: Vec<_> = packet
-            .packet
-            .records
-            .iter()
-            .map(|record| record.source_id.as_str())
-            .collect();
-        assert_eq!(ids[..2], ["warning_issue", "info_issue"], "{ids:?}");
-        assert!(ids.contains(&"failed_check"), "{ids:?}");
+        // Chat marks the checks a question names as preferred. That must not
+        // lift one that could not run over a problem either.
+        for preferred in [vec![], vec!["failed_check".into(), "empty_check".into()]] {
+            let packet = build_compact_evidence(
+                EvidenceRequest {
+                    question: "Why is the failed check empty?",
+                    scan_id: None,
+                    captured_at: None,
+                    age_minutes: None,
+                    results: &results,
+                    issues: &issues,
+                    comparison: None,
+                    preferred_source_ids: &preferred,
+                },
+                EvidencePolicy {
+                    max_chars: 4_000,
+                    max_record_chars: 200,
+                    max_records: 10,
+                    include_collected_tasks: false,
+                },
+            )
+            .unwrap();
+            let ids: Vec<_> = packet
+                .packet
+                .records
+                .iter()
+                .map(|record| record.source_id.as_str())
+                .collect();
+            assert_eq!(ids[..2], ["warning_issue", "info_issue"], "{ids:?}");
+            assert!(ids.contains(&"failed_check"), "{ids:?}");
+        }
     }
 
     #[test]

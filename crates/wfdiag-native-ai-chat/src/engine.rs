@@ -534,6 +534,17 @@ pub fn completed_scan_request_reason(
     latest_scan_offer(supports_tools, messages)
 }
 
+/// The request a tool call placed in the current turn, whatever the answer
+/// after it says.
+pub(crate) fn accepted_scan_request(messages: &[ChatMessage]) -> Option<String> {
+    messages
+        .iter()
+        .rev()
+        .take_while(|message| message.role != ChatRole::User)
+        .filter(|message| !message.tool_result_is_error)
+        .find_map(|message| message.scan_request.clone())
+}
+
 pub(crate) fn latest_scan_offer(supports_tools: bool, messages: &[ChatMessage]) -> Option<String> {
     let current_turn_start = messages
         .iter()
@@ -541,12 +552,7 @@ pub(crate) fn latest_scan_offer(supports_tools: bool, messages: &[ChatMessage]) 
     let current_turn = &messages[current_turn_start + 1..];
     if supports_tools {
         // A repeated request is refused, but the accepted one still stands.
-        if let Some(reason) = current_turn.iter().rev().find_map(|message| {
-            message
-                .scan_request
-                .clone()
-                .filter(|_| !message.tool_result_is_error)
-        }) {
+        if let Some(reason) = accepted_scan_request(messages) {
             return Some(reason);
         }
         // A failed or refused tool request must never become an offer
@@ -590,7 +596,7 @@ const GENERIC_SCAN_REASON: &str =
 
 /// Wording that says a Full Scan would not help. `n't` covers every
 /// contraction once apostrophes are normalized.
-const NOT_NEEDED: [&str; 14] = [
+const NOT_NEEDED: [&str; 16] = [
     "not need",
     "n't need",
     "no need",
@@ -604,6 +610,8 @@ const NOT_NEEDED: [&str; 14] = [
     "n't help",
     "not warranted",
     "n't warranted",
+    "unlikely to help",
+    "not think",
     "n't think",
 ];
 
@@ -617,20 +625,85 @@ const OTHER_SCANNERS: [&str; 6] = [
     "virus",
 ];
 
+const FULL_SCAN: &str = "full scan";
+
+/// Whether the words around one mention say the scan is not needed. Only the
+/// words next to it count: "if restarting doesn't help, a Full Scan would" is
+/// a suggestion. `next` is the following sentence, which can take the
+/// suggestion back ("It isn't needed, though").
+fn declines_scan(before: &str, after: &str, next: &str) -> bool {
+    let says = |text: &str| NOT_NEEDED.iter().any(|phrase| text.contains(phrase));
+    let lead = before
+        .rsplit([',', ';', ':', '('])
+        .next()
+        .unwrap_or_default();
+    let lead = lead.rsplit(" but ").next().unwrap_or_default();
+    // "I don't think I can explain this without a Full Scan" asks for one, and
+    // "if that doesn't help" is about something else.
+    let lead_declines = says(lead) && !lead.contains("without") && !lead.contains("if ");
+    let tail: Vec<_> = after.split_whitespace().take(5).collect();
+    let next_declines = ["it ", "it'", "that ", "this ", "no,", "no "]
+        .iter()
+        .any(|start| next.starts_with(start))
+        && says(next);
+    lead_declines || says(&tail.join(" ")) || next_declines
+}
+
+/// Whether one mention is an instruction for another scanner: "a full scan in
+/// Defender", "a Defender full scan", or a step after "Open Windows Security".
+/// `earlier` is the whole reply up to the mention.
+fn names_other_scanner(earlier: &str, after: &str) -> bool {
+    let names = |text: &str| OTHER_SCANNERS.iter().any(|name| text.contains(name));
+    let plain = |c: char| !c.is_ascii_alphanumeric();
+    let tail: Vec<_> = after.split_whitespace().take(5).collect();
+    if tail
+        .first()
+        .is_some_and(|word| ["in", "with", "using", "from", "of", "by", "for"].contains(word))
+        && names(&tail.join(" "))
+    {
+        return true;
+    }
+    let words: Vec<_> = earlier.split(plain).filter(|w| !w.is_empty()).collect();
+    let near = words[words.len().saturating_sub(2)..].join(" ");
+    if OTHER_SCANNERS.iter().any(|name| near.ends_with(name)) {
+        return true;
+    }
+    let command = words
+        .iter()
+        .rev()
+        .find(|word| !["a", "the", "another", "then"].contains(*word))
+        .is_some_and(|word| ["choose", "select", "click", "pick", "run", "start"].contains(word));
+    let opened = words.join(" ");
+    command
+        && ["open", "launch", "go to", "in", "using"]
+            .iter()
+            .any(|verb| {
+                OTHER_SCANNERS.iter().any(|name| {
+                    ["", "microsoft ", "windows ", "the "].iter().any(|maker| {
+                        format!(" {opened} ").contains(&format!(" {verb} {maker}{name} "))
+                    })
+                })
+            })
+}
+
 /// A reply that brings up a Full Scan as something that would help, as
-/// opposed to one that says it is not needed. Judged one sentence at a time,
-/// so a remark about something else neither hides nor makes an offer.
+/// opposed to one that says it is not needed or means another product's scan.
 fn mentions_full_scan(text: &str) -> Option<String> {
     let text = text.to_ascii_lowercase().replace('\u{2019}', "'");
-    text.split(['.', '!', '?', '\n'])
-        .filter(|sentence| sentence.contains("full scan"))
-        .any(|sentence| {
-            !NOT_NEEDED
-                .iter()
-                .chain(&OTHER_SCANNERS)
-                .any(|phrase| sentence.contains(phrase))
-        })
-        .then(|| GENERIC_SCAN_REASON.to_owned())
+    let ends = ['.', '!', '?', '\n'];
+    let mut suggested = false;
+    for (at, _) in text.match_indices(FULL_SCAN) {
+        let (earlier, rest) = (&text[..at], &text[at + FULL_SCAN.len()..]);
+        let before = earlier.rsplit(ends).next().unwrap_or_default();
+        let mut later = rest.split(ends);
+        let after = later.next().unwrap_or_default();
+        let next = later.map(str::trim).find(|s| !s.is_empty());
+        if declines_scan(before, after, next.unwrap_or_default()) {
+            return None;
+        }
+        suggested |= !names_other_scanner(earlier, after);
+    }
+    suggested.then(|| GENERIC_SCAN_REASON.to_owned())
 }
 
 fn finish_reason_label(reason: FinishReason) -> &'static str {
@@ -2048,7 +2121,12 @@ mod tests {
             "You do not need a Full Scan.",
             "You don\u{2019}t need a Full Scan.",
             "A Full Scan wouldn't help with a power cut.",
+            "I don't think a Full Scan would add anything.",
+            "You could run a Full Scan. It isn't needed for this problem, though.",
+            "Do you need a Full Scan? No, it isn't needed here.",
             "Run a full scan in Microsoft Defender to rule out malware.",
+            "A Defender full scan would rule out malware.",
+            "1. Open Windows Security.\n2. Select Scan options.\n3. Choose **Full scan**.",
         ] {
             let turn = [
                 ChatMessage::user("Why did my PC shut down?"),
@@ -2059,14 +2137,44 @@ mod tests {
                 "{reply}"
             );
         }
-        // Something else being unnecessary does not hide a real suggestion.
+        // A remark about something else does not hide a real suggestion.
+        for reply in [
+            "There is no need to reinstall Windows. A Full Scan would show the drivers.",
+            "If restarting doesn't help, a Full Scan would show the drivers and event logs.",
+            "I don't think I can pin this down without a Full Scan.",
+            "A Full Scan could show whether an antivirus driver caused the crash.",
+            "Defender found nothing. Run a Full Scan to see the drivers.",
+        ] {
+            let turn = [
+                ChatMessage::user("Why did my PC shut down?"),
+                ChatMessage::assistant(reply),
+            ];
+            assert!(
+                completed_scan_request_reason(false, ScanCoverage::Quick, &turn).is_some(),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_accepted_request_outlives_a_shortened_result_and_a_refused_repeat() {
+        let request = "request_full_scan";
+        let mut accepted = ChatMessage::tool_result("1", request, "{\"kind\":\"scan_re");
+        accepted.scan_request = Some("Event logs".into());
         let turn = [
-            ChatMessage::user("Why did my PC shut down?"),
-            ChatMessage::assistant(
-                "There is no need to reinstall Windows. A Full Scan would show the drivers.",
-            ),
+            ChatMessage::user("What happened?"),
+            accepted,
+            ChatMessage::tool_error("2", request, "only one request per turn"),
+            ChatMessage::assistant("Please confirm."),
         ];
-        assert!(completed_scan_request_reason(false, ScanCoverage::Quick, &turn).is_some());
+        assert_eq!(
+            completed_scan_request_reason(true, ScanCoverage::Quick, &turn).as_deref(),
+            Some("Event logs")
+        );
+        // The next question starts without it.
+        let mut later = turn.to_vec();
+        later.push(ChatMessage::user("Thanks"));
+        assert!(accepted_scan_request(&later).is_none());
     }
 
     #[test]
