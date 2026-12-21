@@ -490,6 +490,49 @@ fn a_provider_whose_window_cannot_hold_the_tools_answers_from_the_scan_in_its_pr
     harness.shutdown(Duration::from_secs(2));
 }
 
+/// The model was told its request is waiting for confirmation, so the person
+/// has to see it however the turn ended.
+#[test]
+fn a_full_scan_request_survives_a_turn_that_used_up_its_tools() {
+    let mut harness = boot_ai_with("chat_scan_request_budget", support::tool_ai_mocks());
+    let summary = |id: &str| ScriptedTurn::tool(id, "get_scan_summary", serde_json::json!({}));
+    harness.mocks.ai.chat.script(
+        AIProvider::CustomOpenAI,
+        vec![
+            summary("call-1"),
+            summary("call-2"),
+            summary("call-3"),
+            ScriptedTurn::tool(
+                "call-4",
+                "request_full_scan",
+                serde_json::json!({"reason": "the quick scan skipped driver evidence"}),
+            ),
+            ScriptedTurn::text("Please confirm the Full Scan."),
+        ],
+    );
+    harness.commit_scan();
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "why did it crash".to_string(),
+            })
+            .is_accepted()
+    );
+    let events = harness.pump_for("the turn to finish", |event| {
+        matches!(event, AppEvent::Chat(ChatEvent::Done { .. }))
+    });
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AppEvent::Chat(ChatEvent::FullScanRequested { reason, .. })
+                if reason.contains("driver evidence")
+        )),
+        "{events:?}"
+    );
+    harness.shutdown(Duration::from_secs(2));
+}
+
 #[test]
 fn the_two_action_shaped_tools_only_ever_ask_and_never_act() {
     let mut harness = boot_ai_with("chat_tool_requests", support::tool_ai_mocks());

@@ -355,7 +355,11 @@ fn failure_text(failure: ReplyFailure) -> String {
 /// What a settings request was for, so its reply can be interpreted.
 enum SettingsRequestKind {
     Load,
-    Save(Box<AppSettings>),
+    Save {
+        echo: Box<AppSettings>,
+        /// This save repairs a document that could not be read.
+        repair: bool,
+    },
     Update {
         sync_provider: bool,
     },
@@ -902,7 +906,7 @@ impl AppService {
             AppCommand::ListOllamaModels => self.list_ollama_models(),
 
             AppCommand::LoadSettings => self.settings_load(),
-            AppCommand::SaveSettings(settings) => self.settings_save(settings),
+            AppCommand::SaveSettings(settings) => self.settings_save(settings, false),
             AppCommand::UpdateSetting(update) => self.settings_update(update),
             AppCommand::ProviderCredential(action) => self.settings_credential(action),
 
@@ -2634,7 +2638,7 @@ impl AppService {
         })
     }
 
-    fn settings_save(&mut self, settings: Box<AppSettings>) -> DispatchOutcome {
+    fn settings_save(&mut self, settings: Box<AppSettings>, repair: bool) -> DispatchOutcome {
         // The echo feeds the snapshot and the `Saved` fact, so it must carry
         // the availability flags the staged actions imply but never the
         // plaintext the dialog put in the document's secret fields: the
@@ -2649,7 +2653,10 @@ impl AppService {
         echo.deepseek_api_key = None;
         echo.custom_api_key = None;
         self.send_settings(
-            SettingsRequestKind::Save(Box::new(echo)),
+            SettingsRequestKind::Save {
+                echo: Box::new(echo),
+                repair,
+            },
             move |request_id| SettingsCommand::Save {
                 request_id,
                 settings,
@@ -2668,22 +2675,17 @@ impl AppService {
             let mut next = self.snapshot.settings.clone();
             let previous = Box::new(next.clone());
             next.apply_edit(before, after);
-            let choosing = next.ai_enabled
-                && (!self.snapshot.settings.ai_enabled
-                    || self.snapshot.settings.preferred_ai_provider != next.preferred_ai_provider);
-            let outcome = self.settings_save(Box::new(next.clone()));
+            let outcome = self.settings_save(Box::new(next.clone()), true);
             if outcome.is_accepted() {
                 // The read model shows the repaired document at once, and
                 // later edits build on it. The file counts as repaired only
                 // when the worker confirms the write (`SettingsOutcome::Saved`
                 // clears the flag): a failed save leaves it unreadable, so the
                 // next edit repairs it again instead of failing on a field
-                // update against a corrupt document.
+                // update against a corrupt document. What the change sets off
+                // (monitoring, History, the provider) waits for that too.
                 self.settings_repair_base.get_or_insert(previous);
-                self.snapshot.settings = next.clone();
-                if choosing {
-                    let _ = self.set_provider_preference(next.preferred_ai_provider);
-                }
+                self.snapshot.settings = next;
             }
             return outcome;
         }
@@ -3925,7 +3927,7 @@ impl AppService {
                 self.setup_setting_result(id, Some(error.clone()));
                 let failure_kind = match kind {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
-                    SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
+                    SettingsRequestKind::Save { .. } => crate::event::SettingsFailureKind::Save,
                     SettingsRequestKind::Update { .. } => crate::event::SettingsFailureKind::Update,
                     SettingsRequestKind::Credential(_) => {
                         crate::event::SettingsFailureKind::Credentials
@@ -3971,7 +3973,7 @@ impl AppService {
         let has_newer_write = self.settings_requests.values().any(|pending| {
             matches!(
                 pending,
-                SettingsRequestKind::Save(_) | SettingsRequestKind::Update { .. }
+                SettingsRequestKind::Save { .. } | SettingsRequestKind::Update { .. }
             )
         });
         let policy = settings.cloud_fallback_policy;
@@ -4060,11 +4062,8 @@ impl AppService {
                     .push(AppEvent::Settings(SettingsFact::Loaded { settings }));
             }
             Ok(SettingsOutcome::Saved) => {
-                self.note_settings_saved();
-                if let SettingsRequestKind::Save(settings) = kind {
-                    self.apply_loaded_settings((*settings).clone());
-                    self.queue
-                        .push(AppEvent::Settings(SettingsFact::Saved { settings }));
+                if let SettingsRequestKind::Save { echo, repair } = kind {
+                    self.apply_settings_saved(echo, repair);
                 }
             }
             Ok(SettingsOutcome::Updated(settings)) => {
@@ -4091,7 +4090,7 @@ impl AppService {
                 self.setup_setting_result(request_id, Some(error.clone()));
                 let failure_kind = match kind {
                     SettingsRequestKind::Load => crate::event::SettingsFailureKind::Load,
-                    SettingsRequestKind::Save(_) => crate::event::SettingsFailureKind::Save,
+                    SettingsRequestKind::Save { .. } => crate::event::SettingsFailureKind::Save,
                     SettingsRequestKind::Update { .. } => crate::event::SettingsFailureKind::Update,
                     SettingsRequestKind::Credential(_) => {
                         crate::event::SettingsFailureKind::Credentials
@@ -4110,10 +4109,30 @@ impl AppService {
         }
     }
 
+    fn apply_settings_saved(&mut self, settings: Box<AppSettings>, repair: bool) {
+        // The snapshot already shows a repairing change. Compare it with what
+        // was in force before, or nothing would count as changed.
+        if let Some(base) = self.settings_repair_base.take() {
+            self.snapshot.settings = *base;
+        }
+        self.note_settings_saved();
+        let current = &self.snapshot.settings;
+        let chosen = (repair
+            && settings.ai_enabled
+            && (!current.ai_enabled
+                || current.preferred_ai_provider != settings.preferred_ai_provider))
+            .then(|| settings.preferred_ai_provider.clone());
+        self.apply_loaded_settings((*settings).clone());
+        self.queue
+            .push(AppEvent::Settings(SettingsFact::Saved { settings }));
+        if let Some(preference) = chosen {
+            let _ = self.set_provider_preference(preference);
+        }
+    }
+
     /// A complete document was written: whatever was unreadable is repaired.
     fn note_settings_saved(&mut self) {
         self.settings_unreadable = false;
-        self.settings_repair_base = None;
     }
 
     /// The document read back, so it is not unreadable any more (for example
@@ -4123,7 +4142,7 @@ impl AppService {
         if !self
             .settings_requests
             .values()
-            .any(|pending| matches!(pending, SettingsRequestKind::Save(_)))
+            .any(|pending| matches!(pending, SettingsRequestKind::Save { .. }))
         {
             self.settings_unreadable = false;
         }

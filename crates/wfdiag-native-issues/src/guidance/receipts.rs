@@ -227,10 +227,7 @@ impl Case {
             };
             if r.after.is_some()
                 || r.changed_target
-                || matches!(
-                    r.execution,
-                    Execution::Cancelled | Execution::Failed | Execution::Partial
-                )
+                || matches!(r.execution, Execution::Cancelled | Execution::Failed)
                 || self
                     .attempts
                     .iter()

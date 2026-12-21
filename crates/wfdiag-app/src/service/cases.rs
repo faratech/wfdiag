@@ -978,6 +978,15 @@ impl AppService {
                 }
                 Ok(r) if r.success && item.issue_id.is_some() => Outcome::AwaitingRecheck,
                 Ok(r) if r.success => Outcome::Unverified,
+                // Part of the work was done, so the recheck decides. A cleanup
+                // that skips files in use always ends this way.
+                Ok(r) if r.completion_status == FixCompletionStatus::Partial => {
+                    if item.issue_id.is_some() {
+                        Outcome::AwaitingRecheck
+                    } else {
+                        Outcome::Unverified
+                    }
+                }
                 _ => Outcome::Failed,
             };
             let active = Arc::make_mut(case);

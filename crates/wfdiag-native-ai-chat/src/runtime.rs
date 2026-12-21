@@ -929,7 +929,9 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
         .await;
         match outcome {
             Ok(TurnStatus::Completed { finish_reason }) => {
-                if !summary_only && finish_reason == "stop" {
+                // An answer given because the tools were used up is complete
+                // too, and may rest on a request the person must confirm.
+                if !summary_only && matches!(finish_reason.as_str(), "stop" | "tool_budget") {
                     self.emit_scan_request(emitter, message_id, &evidence, tools_enabled);
                 }
             }

@@ -445,8 +445,12 @@ where
         let collected = status == EvidenceStatus::Collected;
         let priority = if explicitly_preferred {
             0
-        } else if !collected {
-            1
+        } else if status == EvidenceStatus::Failed {
+            // Never ahead of a problem that was found: a small budget would
+            // drop the problem and keep the check that could not run.
+            4
+        } else if status == EvidenceStatus::Unknown {
+            8
         } else if relevance > 0 {
             5
         } else if is_core {
@@ -547,7 +551,7 @@ fn change_candidate(
     let priority = if explicitly_preferred {
         0
     } else if status == EvidenceStatus::Failed {
-        1
+        4
     } else {
         5
     };
@@ -1314,6 +1318,42 @@ mod tests {
             .map(|record| record.source_id.as_str())
             .collect();
         assert_eq!(ids, vec!["warning_issue", "critical_issue", "info_issue"]);
+    }
+
+    #[test]
+    fn checks_that_could_not_run_never_displace_detected_issues() {
+        let results: HashMap<String, TaskResult> = [
+            ("failed_check", result(false, "", Some("access denied"))),
+            ("empty_check", result(true, "null", None)),
+        ]
+        .into_iter()
+        .map(|(id, value)| (id.to_string(), value))
+        .collect();
+        let issues = vec![
+            issue(
+                "warning_issue",
+                IssueSeverity::Warning,
+                IssueStatus::Detected,
+                "other_task",
+            ),
+            issue(
+                "info_issue",
+                IssueSeverity::Info,
+                IssueStatus::Detected,
+                "third_task",
+            ),
+        ];
+        // The question names the failed check, which must not lift it over
+        // a problem either.
+        let packet = build("Why is the failed check empty?", &results, &issues, 4_000).unwrap();
+        let ids: Vec<_> = packet
+            .packet
+            .records
+            .iter()
+            .map(|record| record.source_id.as_str())
+            .collect();
+        assert_eq!(ids[..2], ["warning_issue", "info_issue"], "{ids:?}");
+        assert!(ids.contains(&"failed_check"), "{ids:?}");
     }
 
     #[test]

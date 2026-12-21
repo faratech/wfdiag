@@ -6,7 +6,7 @@ mod support;
 use std::time::Duration;
 use support::boot;
 use wfdiag_app::{AppCommand, AppEvent, ProviderCredentialCommand, RejectReason, SettingsEvent};
-use wfdiag_native_settings::{ProviderKeyId, SettingsUpdate};
+use wfdiag_native_settings::{AppSettings, ProviderKeyId, SettingsUpdate};
 
 #[test]
 fn a_settings_document_round_trips_through_save_and_reload() {
@@ -521,5 +521,64 @@ fn a_failed_repair_of_an_unreadable_settings_file_is_tried_again() {
     let document: serde_json::Value =
         serde_json::from_slice(&storage.document().unwrap()).expect("a readable document");
     assert!(document.get("showNotifications").is_some(), "{document}");
+    h.shutdown(Duration::from_secs(2));
+}
+
+/// The change that repairs an unreadable document takes effect like any other
+/// change: it is compared with what was in force before it.
+#[test]
+fn the_edit_that_repairs_the_settings_file_takes_full_effect() {
+    let mocks = wfdiag_app::ports::mock::MockPorts::new();
+    mocks
+        .settings_storage
+        .seed(br#"{"historyLimit":500,"#.to_vec());
+    let storage = mocks.settings_storage.clone();
+    let mut h = support::start_with("settings_repair_effects", mocks, |config| config);
+    assert!(
+        h.service
+            .dispatch(AppCommand::Start {
+                startup_scan: false
+            })
+            .is_accepted()
+    );
+    h.pump_until(
+        |h, _| !h.service.snapshot().settings_loading,
+        "the settings load to fail",
+    );
+    let _ = h
+        .service
+        .dispatch(AppCommand::SetMonitorDemand { active: false });
+    assert!(h.service.snapshot().monitor.paused, "nothing samples yet");
+    let before = h.service.snapshot().settings.clone();
+    let mut after = before.clone();
+    after.proactive_monitoring = true;
+    after.ai_enabled = true;
+    after.preferred_ai_provider = "ollama".into();
+    let edit = |before: &AppSettings, after: &AppSettings| {
+        AppCommand::UpdateSetting(SettingsUpdate::Edit {
+            before: Box::new(before.clone()),
+            after: Box::new(after.clone()),
+        })
+    };
+
+    // A repair that could not be written chooses no provider either.
+    storage.fail_saves(true);
+    assert!(h.service.dispatch(edit(&before, &after)).is_accepted());
+    assert!(!h.service.snapshot().provider_loading);
+    h.pump_for("the failed repair", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Failed { .. }))
+    });
+    assert!(!h.service.snapshot().provider_loading);
+    assert!(h.service.snapshot().monitor.paused);
+
+    storage.fail_saves(false);
+    assert!(h.service.dispatch(edit(&before, &after)).is_accepted());
+    h.pump_for("the repair", |event| {
+        matches!(event, AppEvent::Settings(SettingsEvent::Saved { .. }))
+    });
+    let view = h.service.snapshot();
+    assert!(!view.monitor.paused, "background sampling started");
+    assert_eq!(view.settings.preferred_ai_provider, "ollama");
+    assert!(view.provider_loading, "the chosen provider is checked");
     h.shutdown(Duration::from_secs(2));
 }

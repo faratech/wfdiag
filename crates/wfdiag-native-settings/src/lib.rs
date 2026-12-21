@@ -446,6 +446,32 @@ impl AppSettings {
         *self = merged;
     }
 
+    /// Trim every typed provider field, and clear the blank ones. A host keeps
+    /// the raw text while it is being typed: trimming on each keystroke would
+    /// make a space impossible to type.
+    pub fn trim_provider_text(&mut self) {
+        for field in [
+            &mut self.open_ai_model,
+            &mut self.anthropic_model,
+            &mut self.gemini_model,
+            &mut self.deepseek_model,
+            &mut self.custom_endpoint,
+            &mut self.custom_model,
+            &mut self.ollama_endpoint,
+            &mut self.ollama_model,
+            &mut self.codex_cli_path,
+            &mut self.claude_cli_path,
+            &mut self.claude_model,
+            &mut self.local_ai_endpoint,
+            &mut self.local_ai_model,
+        ] {
+            *field = field
+                .take()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+        }
+    }
+
     /// Record whether a key is stored for `provider`.
     pub fn set_key_flag(&mut self, provider: ProviderKeyId, stored: bool) {
         *self.key_fields(provider).1 = stored;
@@ -2663,6 +2689,21 @@ mod tests {
             format!("{event:?}").contains("request_id: 1"),
             "unexpected event: {event:?}"
         );
+    }
+
+    #[test]
+    fn typed_provider_text_is_trimmed_only_at_its_ends() {
+        let mut settings = AppSettings {
+            claude_cli_path: Some(r"  C:\Program Files\Claude\claude.exe ".to_string()),
+            ollama_model: Some("   ".to_string()),
+            ..AppSettings::default()
+        };
+        settings.trim_provider_text();
+        assert_eq!(
+            settings.claude_cli_path.as_deref(),
+            Some(r"C:\Program Files\Claude\claude.exe")
+        );
+        assert_eq!(settings.ollama_model, None);
     }
 
     #[test]
