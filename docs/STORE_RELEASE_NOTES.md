@@ -1,5 +1,19 @@
 # Microsoft Store Release Notes
 
+## Version 2.6.4
+
+- A simpler PC health home. It says in plain words what needs attention, what looks good and what was not checked, and offers the one fix that fits each problem.
+- Fixes ask once. The confirmation names what will change, such as “Delete temporary files”, and afterwards shows what happened with a way to check again.
+- A sidebar that lists every place, grouped as Check and fix, Watch live and Look back.
+- Performance brings the live graphs, apps and processes, and network connections together under tabs, with the apps using the most right now at a glance.
+- History shows what changed since an earlier scan or your “normal” one: new, got worse, got better or fixed.
+- The assistant opens in a panel beside the page you are on. With Claude Code or Codex it now offers a Full Scan when only a Quick Scan was run, and no longer shows the program’s own settings notices in its answers.
+- Settings apply as you change them. API keys keep their own Save button.
+- Scan options are one click from PC health after a scan.
+- Safer by default: Windows system tools are always found through the operating system, not through environment settings, and Clean temp files only runs in a folder named Temp.
+
+---
+
 ## Version 2.6.3
 
 - Find a guide by typing a symptom such as “blue screen” or “battery dies”. PC health explains the most relevant result, when it was measured and what to try next.
