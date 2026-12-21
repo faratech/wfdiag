@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "applicationVersion": "2.6.3",
+  "applicationVersion": "2.6.4",
   "capture": {
-    "sourceRevision": "9ed253a128ccb8f4ce2526ac38b7f33f1d26c5e9",
+    "sourceRevision": "c89d3c2c4f60ecf880f9f5f521001ded97a6c6f6",
     "build": "cargo build --locked -p wfdiag --target x86_64-pc-windows-msvc --features self-contained,validation",
     "host": "GitHub-hosted Windows x64",
-    "workflow": "https://github.com/faratech/wfdiag/actions/runs/50680296782",
-    "artifactSha256": "64996af6783648f38ab8a133715c5d31f9889951cec8f20f438195f18fcab114",
-    "review": "Captured on main after the interface overhaul (#726-#735) and the capture-check update (#736). Compared six fixture states in light, dark and system themes with normal and reduced motion: PC health with all checks, the empty Performance overview, the empty Apps and processes tab, General settings, and the PC health home at both scan review widths. Viewed one frame per state across the themes (diagnostics-populated light, monitor-empty light, processes-empty dark reduced, scan-review system, scan-review-compact light, settings-bottom dark reduced from the ARM64 run); the remaining frames were checked by scripts/check-variants.py for identity, geometry, DPI, observed text and SHA-256. Machine values are fixture data. The ARM64 run of the same workflow (artifact sha256 f715d04f71bf4ce01cd61a4518ea6bd280fc1bf01beae677764d9ae08fad4fe5) captured the same 36 states and is not promoted. Store and device sign-off are separate."
+    "workflow": "https://github.com/faratech/wfdiag/actions/runs/50704769501",
+    "artifactSha256": "0d5e62378de123654a8036543938ad09ea842efe7e1f0e67fc3f5fd53b8ae550",
+    "review": "Captured on main at the 2.6.4 release-preparation commit. Compared six fixture states in light, dark and system themes with normal and reduced motion: PC health with all checks, the empty Performance overview, the empty Apps and processes tab, General settings, and the PC health home at both scan review widths. Viewed one frame per state across the themes (scan-review dark, diagnostics-populated light reduced, monitor-empty dark, processes-empty light reduced, settings-bottom light, scan-review-compact system reduced); the remaining frames were checked by scripts/check-variants.py for identity, geometry, DPI, observed text and SHA-256. Machine values are fixture data. The ARM64 run of the same workflow (artifact sha256 057d99f95f1a1c62c2a57892b45a50725f2d6f6d5b9bd57bd354ce897eb2533d) captured the same 36 states and is not promoted. Store and device sign-off are separate."
   },
   "defects": [
     {
@@ -41,14 +41,14 @@
       "scale": 1,
       "experimental": false,
       "state": "diagnostics-populated",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "17 of 17 collected · 0 errors · 2.3 s",
-      "capturedAtUtc": "2026-12-20T21:15:33.7547412Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/diagnostics-populated-light-normal.png",
-      "sha256": "7263E38BA9EE183C1200AC7960EB24937FD94C407496CA2B07A53DDEB2BB9F44"
+      "capturedAtUtc": "2026-12-21T01:07:43.8134593Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/diagnostics-populated-light-normal.png",
+      "sha256": "9204F2D8CDCB96275928EF7AE1DDC77514EE4D15A7AD495DFD84D660C8D71F01"
     },
     {
       "id": "monitor-empty-light-normal",
@@ -61,14 +61,14 @@
       "scale": 1,
       "experimental": false,
       "state": "monitor-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Waiting for the first system sample. The graph will appear when a reading arrives.",
-      "capturedAtUtc": "2026-12-20T21:15:36.2255672Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/monitor-empty-light-normal.png",
-      "sha256": "DF6F2097A01D8543765AB0B59095A72427CAD175E3EC4892D99EC11C80369ED4"
+      "capturedAtUtc": "2026-12-21T01:07:46.3785316Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/monitor-empty-light-normal.png",
+      "sha256": "2469DA4CAFB31A9D2C382060E72BE899A6A0076EBFB250D7BB06FF73FDD5D700"
     },
     {
       "id": "processes-empty-light-normal",
@@ -81,14 +81,14 @@
       "scale": 1,
       "experimental": false,
       "state": "processes-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Reading running processes…",
-      "capturedAtUtc": "2026-12-20T21:15:38.5105640Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/processes-empty-light-normal.png",
-      "sha256": "768B552B1FE7BA7955E8D042E15C9CD4938FA40D162F9BCFC8A6076BD29CE5A7"
+      "capturedAtUtc": "2026-12-21T01:07:48.5996605Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/processes-empty-light-normal.png",
+      "sha256": "05743CF20BE692C72E746DB2DE6E1E16034FC9E1CD94629F78B950543327BD5C"
     },
     {
       "id": "settings-bottom-light-normal",
@@ -101,14 +101,14 @@
       "scale": 1,
       "experimental": false,
       "state": "settings-bottom",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Close to tray",
-      "capturedAtUtc": "2026-12-20T21:15:40.7508037Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/settings-bottom-light-normal.png",
-      "sha256": "AECEBAD2D9B71E65E79B9B7D034FA83D246244022FFEC255E09A29DD8A4D2D5C"
+      "capturedAtUtc": "2026-12-21T01:07:50.8219302Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/settings-bottom-light-normal.png",
+      "sha256": "2FC7FBE0745B9EDD5BB9606328E7F3876326DF47D5BA3D741F9C9B419348E4F6"
     },
     {
       "id": "scan-review-light-normal",
@@ -121,14 +121,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:15:43.0404908Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-light-normal.png",
-      "sha256": "564742108040C7B155302276F725556701B43B0019E6ABFB659EFA37F007572B"
+      "capturedAtUtc": "2026-12-21T01:07:53.0728225Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-light-normal.png",
+      "sha256": "07DB8282B1311BDF9AA1199A48777FDBAEB8D4F4C8E894573236E2EFE08B9BB9"
     },
     {
       "id": "scan-review-compact-light-normal",
@@ -141,14 +141,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review-compact",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:15:45.2725083Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-compact-light-normal.png",
-      "sha256": "04ACD9D96B6480E0678A87BE0AA4A3DDFB440DB68B503218C7212A73B074BEEA"
+      "capturedAtUtc": "2026-12-21T01:07:55.2627561Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-compact-light-normal.png",
+      "sha256": "4837E64B1D2E5D40393303E0F390A4FAFDB2919FD88223C035A3D9B55BF95E02"
     },
     {
       "id": "diagnostics-populated-dark-normal",
@@ -161,14 +161,14 @@
       "scale": 1,
       "experimental": false,
       "state": "diagnostics-populated",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "17 of 17 collected · 0 errors · 2.3 s",
-      "capturedAtUtc": "2026-12-20T21:15:47.5958487Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/diagnostics-populated-dark-normal.png",
-      "sha256": "133DCD441F664057F875A6088D0CB57FCBC477FB875D91773112AB5A9394E336"
+      "capturedAtUtc": "2026-12-21T01:07:57.5565112Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/diagnostics-populated-dark-normal.png",
+      "sha256": "AF992E7BC3E0FE117B447DB214F3A81821437E9E16B697071A89E505699C483E"
     },
     {
       "id": "monitor-empty-dark-normal",
@@ -181,14 +181,14 @@
       "scale": 1,
       "experimental": false,
       "state": "monitor-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Waiting for the first system sample. The graph will appear when a reading arrives.",
-      "capturedAtUtc": "2026-12-20T21:15:49.7895643Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/monitor-empty-dark-normal.png",
-      "sha256": "B347A621E31ED50188FBECA2FC643B0F2DB8D512CE368F7C1BEB095F48E05800"
+      "capturedAtUtc": "2026-12-21T01:07:59.8083370Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/monitor-empty-dark-normal.png",
+      "sha256": "2A3CB2C797BB9C94F806A3C4400E36A30D964026C7D7A9B479569A0F3F90B344"
     },
     {
       "id": "processes-empty-dark-normal",
@@ -201,14 +201,14 @@
       "scale": 1,
       "experimental": false,
       "state": "processes-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Reading running processes…",
-      "capturedAtUtc": "2026-12-20T21:15:52.0139698Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/processes-empty-dark-normal.png",
-      "sha256": "F007FB71C368DA4D236A31DAAF8CAD650FEC4518A62592BA7B7840017C9A66B7"
+      "capturedAtUtc": "2026-12-21T01:08:02.0943609Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/processes-empty-dark-normal.png",
+      "sha256": "EEFD20617D6689C38361C3C510575B3056C8895A28C8510D1EDDA6C6B8BFECE6"
     },
     {
       "id": "settings-bottom-dark-normal",
@@ -221,14 +221,14 @@
       "scale": 1,
       "experimental": false,
       "state": "settings-bottom",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Close to tray",
-      "capturedAtUtc": "2026-12-20T21:15:54.3821625Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/settings-bottom-dark-normal.png",
-      "sha256": "DBE08F42AE36E8D99399D17FAB92022E2640BDE662D94688BF166CF1B589609E"
+      "capturedAtUtc": "2026-12-21T01:08:04.4573283Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/settings-bottom-dark-normal.png",
+      "sha256": "F4CE2F34B62894C1F8EDBC77F9D3CA630BA682F77F7FDC64BF1368FE16EEFCD2"
     },
     {
       "id": "scan-review-dark-normal",
@@ -241,14 +241,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:15:56.6388858Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-dark-normal.png",
-      "sha256": "3DB9B3A2849A140040E517CB6C238248D083D8FB9DE54AFFF3236B19D4498920"
+      "capturedAtUtc": "2026-12-21T01:08:06.6933558Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-dark-normal.png",
+      "sha256": "AC9F6C4E7507812345EECB9C290B8B035EFF1CF899CE5D951B56EE46D990DA3F"
     },
     {
       "id": "scan-review-compact-dark-normal",
@@ -261,14 +261,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review-compact",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:15:58.8821645Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-compact-dark-normal.png",
-      "sha256": "64C4A010580D3CE068B966D17C0CC7F00C4CA0902B9CBA6CB8CA1747D8744614"
+      "capturedAtUtc": "2026-12-21T01:08:08.9098462Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-compact-dark-normal.png",
+      "sha256": "083989AC3724D3D9EFD61F39007BD7D59BC5D636E3E28F6F9DC17CC52BF57658"
     },
     {
       "id": "diagnostics-populated-system-normal",
@@ -281,14 +281,14 @@
       "scale": 1,
       "experimental": false,
       "state": "diagnostics-populated",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "17 of 17 collected · 0 errors · 2.3 s",
-      "capturedAtUtc": "2026-12-20T21:16:01.1221496Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/diagnostics-populated-system-normal.png",
-      "sha256": "7A08CFA94B9BF63849216598347728FD49DE070DD396231FF866C05C22B46191"
+      "capturedAtUtc": "2026-12-21T01:08:11.1578103Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/diagnostics-populated-system-normal.png",
+      "sha256": "A3042D357022F7F81231FE2F36207603450B2A31531A4D548543BB43F4E5B5B4"
     },
     {
       "id": "monitor-empty-system-normal",
@@ -301,14 +301,14 @@
       "scale": 1,
       "experimental": false,
       "state": "monitor-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Waiting for the first system sample. The graph will appear when a reading arrives.",
-      "capturedAtUtc": "2026-12-20T21:16:03.3154174Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/monitor-empty-system-normal.png",
-      "sha256": "DB645DB4657A759A7E6403F5E8FC282500BE5569A6C7462DB815555F300FEA0E"
+      "capturedAtUtc": "2026-12-21T01:08:13.4279256Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/monitor-empty-system-normal.png",
+      "sha256": "3CB3E118DF760BAD58086CD5A8B3A8282B37416E5BFA0634590231026677AA37"
     },
     {
       "id": "processes-empty-system-normal",
@@ -321,14 +321,14 @@
       "scale": 1,
       "experimental": false,
       "state": "processes-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Reading running processes…",
-      "capturedAtUtc": "2026-12-20T21:16:05.4838875Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/processes-empty-system-normal.png",
-      "sha256": "D6AB358C9761669D4477801987470FC2E2C98325D488F0C27D6020A0F4747564"
+      "capturedAtUtc": "2026-12-21T01:08:15.6930907Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/processes-empty-system-normal.png",
+      "sha256": "2F7C6802079346B1123427E608594220CCB7EEDA0F7ECC9E4C4180363F21B686"
     },
     {
       "id": "settings-bottom-system-normal",
@@ -341,14 +341,14 @@
       "scale": 1,
       "experimental": false,
       "state": "settings-bottom",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Close to tray",
-      "capturedAtUtc": "2026-12-20T21:16:07.7158305Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/settings-bottom-system-normal.png",
-      "sha256": "DCEFFC11CF45E007980B53488825A76A126B55FC75E83BE67321903550C61338"
+      "capturedAtUtc": "2026-12-21T01:08:17.9299373Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/settings-bottom-system-normal.png",
+      "sha256": "E296FBEDFFFBE6E9CD74DE176698697BF8F6D4AFF4D5CFB99DB60309D24D13CD"
     },
     {
       "id": "scan-review-system-normal",
@@ -361,14 +361,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:09.9701871Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-system-normal.png",
-      "sha256": "8E51F1998DEA524AE0CD440EFD84D9353098FFAF34E76F5A760D93A6951FB641"
+      "capturedAtUtc": "2026-12-21T01:08:20.1679502Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-system-normal.png",
+      "sha256": "8F07FBC861691B19A09F1AF0A195B3C3595D8CC1EC0A4C71E144D4A2B8A2E476"
     },
     {
       "id": "scan-review-compact-system-normal",
@@ -381,14 +381,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review-compact",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:12.1851815Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-compact-system-normal.png",
-      "sha256": "831FD70F5957B7166F9283D8145DD98CBFB547F7464EBF91F09A87F723B30C55"
+      "capturedAtUtc": "2026-12-21T01:08:22.3519433Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-compact-system-normal.png",
+      "sha256": "8C169B2A693363C1BBC1D01DB358834357E9AE524814579978498E11498BF138"
     },
     {
       "id": "diagnostics-populated-light-reduced",
@@ -401,14 +401,14 @@
       "scale": 1,
       "experimental": false,
       "state": "diagnostics-populated",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "17 of 17 collected · 0 errors · 2.3 s",
-      "capturedAtUtc": "2026-12-20T21:16:14.5900994Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/diagnostics-populated-light-reduced.png",
-      "sha256": "7263E38BA9EE183C1200AC7960EB24937FD94C407496CA2B07A53DDEB2BB9F44"
+      "capturedAtUtc": "2026-12-21T01:08:24.8954571Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/diagnostics-populated-light-reduced.png",
+      "sha256": "9204F2D8CDCB96275928EF7AE1DDC77514EE4D15A7AD495DFD84D660C8D71F01"
     },
     {
       "id": "monitor-empty-light-reduced",
@@ -421,14 +421,14 @@
       "scale": 1,
       "experimental": false,
       "state": "monitor-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Waiting for the first system sample. The graph will appear when a reading arrives.",
-      "capturedAtUtc": "2026-12-20T21:16:16.7851644Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/monitor-empty-light-reduced.png",
-      "sha256": "DF6F2097A01D8543765AB0B59095A72427CAD175E3EC4892D99EC11C80369ED4"
+      "capturedAtUtc": "2026-12-21T01:08:27.1567127Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/monitor-empty-light-reduced.png",
+      "sha256": "2469DA4CAFB31A9D2C382060E72BE899A6A0076EBFB250D7BB06FF73FDD5D700"
     },
     {
       "id": "processes-empty-light-reduced",
@@ -441,14 +441,14 @@
       "scale": 1,
       "experimental": false,
       "state": "processes-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Reading running processes…",
-      "capturedAtUtc": "2026-12-20T21:16:18.9763298Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/processes-empty-light-reduced.png",
-      "sha256": "F2209DCC01B040FFF3C6F5E029444C7267E26B07832915067FC9ECBD4A49F746"
+      "capturedAtUtc": "2026-12-21T01:08:29.4006889Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/processes-empty-light-reduced.png",
+      "sha256": "04B3002CDA283A6B640888489A2796B1FF376564CF8FC98C4618A1DE6C36D0F0"
     },
     {
       "id": "settings-bottom-light-reduced",
@@ -461,14 +461,14 @@
       "scale": 1,
       "experimental": false,
       "state": "settings-bottom",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Close to tray",
-      "capturedAtUtc": "2026-12-20T21:16:21.2997284Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/settings-bottom-light-reduced.png",
-      "sha256": "867B835F1ADB4231C68F2093B44602A7B84143615ECD90568905D204EF1EF12D"
+      "capturedAtUtc": "2026-12-21T01:08:31.6144910Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/settings-bottom-light-reduced.png",
+      "sha256": "137A67841138BEAF4BDE023EE1D1CA6ABA401B9994C0CD288884A0CC4C389FAA"
     },
     {
       "id": "scan-review-light-reduced",
@@ -481,14 +481,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:23.5482096Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-light-reduced.png",
-      "sha256": "564742108040C7B155302276F725556701B43B0019E6ABFB659EFA37F007572B"
+      "capturedAtUtc": "2026-12-21T01:08:33.8864196Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-light-reduced.png",
+      "sha256": "07DB8282B1311BDF9AA1199A48777FDBAEB8D4F4C8E894573236E2EFE08B9BB9"
     },
     {
       "id": "scan-review-compact-light-reduced",
@@ -501,14 +501,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review-compact",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:25.7351083Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-compact-light-reduced.png",
-      "sha256": "C5178BF97D3620A2B85EBE92B7C8C94D795F649A54C69A29611A8F43494D194A"
+      "capturedAtUtc": "2026-12-21T01:08:36.1113072Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-compact-light-reduced.png",
+      "sha256": "55CA9A9A0F8D99EC661B5A26C0A978A880ED04A45A2BEC243C38D0895CC8C764"
     },
     {
       "id": "diagnostics-populated-dark-reduced",
@@ -521,14 +521,14 @@
       "scale": 1,
       "experimental": false,
       "state": "diagnostics-populated",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "17 of 17 collected · 0 errors · 2.3 s",
-      "capturedAtUtc": "2026-12-20T21:16:28.0680516Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/diagnostics-populated-dark-reduced.png",
-      "sha256": "133DCD441F664057F875A6088D0CB57FCBC477FB875D91773112AB5A9394E336"
+      "capturedAtUtc": "2026-12-21T01:08:38.3826119Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/diagnostics-populated-dark-reduced.png",
+      "sha256": "AF992E7BC3E0FE117B447DB214F3A81821437E9E16B697071A89E505699C483E"
     },
     {
       "id": "monitor-empty-dark-reduced",
@@ -541,14 +541,14 @@
       "scale": 1,
       "experimental": false,
       "state": "monitor-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Waiting for the first system sample. The graph will appear when a reading arrives.",
-      "capturedAtUtc": "2026-12-20T21:16:30.3019345Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/monitor-empty-dark-reduced.png",
-      "sha256": "B347A621E31ED50188FBECA2FC643B0F2DB8D512CE368F7C1BEB095F48E05800"
+      "capturedAtUtc": "2026-12-21T01:08:40.6250624Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/monitor-empty-dark-reduced.png",
+      "sha256": "2A3CB2C797BB9C94F806A3C4400E36A30D964026C7D7A9B479569A0F3F90B344"
     },
     {
       "id": "processes-empty-dark-reduced",
@@ -561,14 +561,14 @@
       "scale": 1,
       "experimental": false,
       "state": "processes-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Reading running processes…",
-      "capturedAtUtc": "2026-12-20T21:16:32.5276339Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/processes-empty-dark-reduced.png",
-      "sha256": "53BDEAFD7A893544E71FF4AFF02B66A8227D59F2EF942AE7883727EF3FDECEDE"
+      "capturedAtUtc": "2026-12-21T01:08:42.8746503Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/processes-empty-dark-reduced.png",
+      "sha256": "04011EBB5F2560D2EE22AB0FD67890505229B6B247C02740C8DCD9F8375B44F0"
     },
     {
       "id": "settings-bottom-dark-reduced",
@@ -581,14 +581,14 @@
       "scale": 1,
       "experimental": false,
       "state": "settings-bottom",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Close to tray",
-      "capturedAtUtc": "2026-12-20T21:16:34.7696511Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/settings-bottom-dark-reduced.png",
-      "sha256": "DAAAE55F65C6BF21F0DD702024E95EF990A86CDA35B026E00D2236AD45ED3D07"
+      "capturedAtUtc": "2026-12-21T01:08:45.1559892Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/settings-bottom-dark-reduced.png",
+      "sha256": "A27415F0233B9225F0D6C617BED6EDDC60AF134A4005989F697F8E78ADBCF396"
     },
     {
       "id": "scan-review-dark-reduced",
@@ -601,14 +601,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:37.0694275Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-dark-reduced.png",
-      "sha256": "3DB9B3A2849A140040E517CB6C238248D083D8FB9DE54AFFF3236B19D4498920"
+      "capturedAtUtc": "2026-12-21T01:08:47.4439957Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-dark-reduced.png",
+      "sha256": "AC9F6C4E7507812345EECB9C290B8B035EFF1CF899CE5D951B56EE46D990DA3F"
     },
     {
       "id": "scan-review-compact-dark-reduced",
@@ -621,14 +621,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review-compact",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:39.3101589Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-compact-dark-reduced.png",
-      "sha256": "CB628CAA88B54CE4FAC9CCE39DB85333B7E88FFE324ACE9033BBC26C9C44E9ED"
+      "capturedAtUtc": "2026-12-21T01:08:49.7131387Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-compact-dark-reduced.png",
+      "sha256": "05CD4AC0BCB8DE61FAA3E549AF39B2D45545C55BBA2F2930E12FBA7B42C69F8A"
     },
     {
       "id": "diagnostics-populated-system-reduced",
@@ -641,14 +641,14 @@
       "scale": 1,
       "experimental": false,
       "state": "diagnostics-populated",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "17 of 17 collected · 0 errors · 2.3 s",
-      "capturedAtUtc": "2026-12-20T21:16:41.5262043Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/diagnostics-populated-system-reduced.png",
-      "sha256": "7A08CFA94B9BF63849216598347728FD49DE070DD396231FF866C05C22B46191"
+      "capturedAtUtc": "2026-12-21T01:08:51.9497326Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/diagnostics-populated-system-reduced.png",
+      "sha256": "A3042D357022F7F81231FE2F36207603450B2A31531A4D548543BB43F4E5B5B4"
     },
     {
       "id": "monitor-empty-system-reduced",
@@ -661,14 +661,14 @@
       "scale": 1,
       "experimental": false,
       "state": "monitor-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Waiting for the first system sample. The graph will appear when a reading arrives.",
-      "capturedAtUtc": "2026-12-20T21:16:43.7424759Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/monitor-empty-system-reduced.png",
-      "sha256": "DB645DB4657A759A7E6403F5E8FC282500BE5569A6C7462DB815555F300FEA0E"
+      "capturedAtUtc": "2026-12-21T01:08:54.1427609Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/monitor-empty-system-reduced.png",
+      "sha256": "3CB3E118DF760BAD58086CD5A8B3A8282B37416E5BFA0634590231026677AA37"
     },
     {
       "id": "processes-empty-system-reduced",
@@ -681,14 +681,14 @@
       "scale": 1,
       "experimental": false,
       "state": "processes-empty",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Reading running processes…",
-      "capturedAtUtc": "2026-12-20T21:16:45.9219002Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/processes-empty-system-reduced.png",
-      "sha256": "5308E673451DD8B0A2FF5096461A93D7C01A3A215EEBCE1ED76D607DEF48A5B8"
+      "capturedAtUtc": "2026-12-21T01:08:56.3269155Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/processes-empty-system-reduced.png",
+      "sha256": "69066DA1E7D8FAD8A6C978890BDBD0AB051F21024D49908CB2E539B3183C02EC"
     },
     {
       "id": "settings-bottom-system-reduced",
@@ -701,14 +701,14 @@
       "scale": 1,
       "experimental": false,
       "state": "settings-bottom",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "Close to tray",
-      "capturedAtUtc": "2026-12-20T21:16:48.1591493Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/settings-bottom-system-reduced.png",
-      "sha256": "7401150609EF95284185166490355CAC38355A42C21FDB3737ABCB53A41F41D8"
+      "capturedAtUtc": "2026-12-21T01:08:58.6600457Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/settings-bottom-system-reduced.png",
+      "sha256": "6A93AD48DDC20304473AEE1D3E97B692C716971A54414DA5C7A4837F70EA1707"
     },
     {
       "id": "scan-review-system-reduced",
@@ -721,14 +721,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:50.4141347Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-system-reduced.png",
-      "sha256": "8E51F1998DEA524AE0CD440EFD84D9353098FFAF34E76F5A760D93A6951FB641"
+      "capturedAtUtc": "2026-12-21T01:09:00.8668488Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-system-reduced.png",
+      "sha256": "8F07FBC861691B19A09F1AF0A195B3C3595D8CC1EC0A4C71E144D4A2B8A2E476"
     },
     {
       "id": "scan-review-compact-system-reduced",
@@ -741,14 +741,14 @@
       "scale": 1,
       "experimental": false,
       "state": "scan-review-compact",
-      "applicationVersion": "2.6.3",
+      "applicationVersion": "2.6.4",
       "executable": "wfdiag.exe",
-      "executableSha256": "002ADFC747E7E5D24DD8FC852F20F04C6DF831871840B208A1FE127EDEBF3A83",
+      "executableSha256": "C74FE3C76BBC6D96504382703AF89FC7A203C54626A86A7C81F594C30972ABE4",
       "architecture": "x64",
       "observedText": "1 thing needs your attention",
-      "capturedAtUtc": "2026-12-20T21:16:52.6169681Z",
-      "png": "reactor-baselines/captures/variants-2.6.3-overhaul-x64/scan-review-compact-system-reduced.png",
-      "sha256": "A3B5A0EED3909E413422B5BF90CACDAF1E1E3977FC887211F9DFB81DC84A7009"
+      "capturedAtUtc": "2026-12-21T01:09:03.0469849Z",
+      "png": "reactor-baselines/captures/variants-2.6.4-x64/scan-review-compact-system-reduced.png",
+      "sha256": "3F169BDA77151D22727102C0947CBF98EB17C85F079CE591AD748E3A3E40A5F1"
     }
   ]
 }
