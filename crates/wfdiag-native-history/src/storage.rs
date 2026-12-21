@@ -799,12 +799,15 @@ impl ScanStorage {
             parsed_cache: std::cell::RefCell::default(),
         };
         let issues = detect_all_with(&ctx, &|_| None);
-        let symptom = scan.case.as_ref().and_then(|c| c.symptom).or_else(|| {
-            wfdiag_native_issues::guidance::GUIDES
+        // A record that has its own session says which guide it was. Only an
+        // older record without one is read by the tag the app wrote.
+        let symptom = match &scan.case {
+            Some(case) => case.symptom,
+            None => wfdiag_native_issues::guidance::GUIDES
                 .iter()
                 .find(|g| scan.tags.iter().any(|tag| tag == g.label))
-                .map(|g| g.symptom)
-        });
+                .map(|g| g.symptom),
+        };
         let mut case = Case::new(
             scan.id,
             scan.timestamp,
@@ -1593,16 +1596,21 @@ impl ScanStorage {
     }
 
     /// Replace the person's tags on a stored scan. The tags that say what kind
-    /// of scan this was (`Full Scan`, `WindowsForum checklist`) are facts the
+    /// of scan this was (`Full Scan`, `WindowsForum checklist`, and the guide's
+    /// name on a record without its own session) are facts the
     /// app wrote and later reads back as evidence about the scan's coverage,
     /// so they are kept as they are and cannot be added by typing them.
     /// User labels are stored independently by `update_label`.
     pub fn update_tags(&self, scan_id: &str, tags: Vec<String>) -> Result<(), String> {
         let mut scan = self.load_scan(scan_id)?;
+        let has_session = scan.case.is_some();
         let is_kind = |tag: &str| {
-            SCAN_KIND_TAGS
-                .iter()
-                .any(|kind| kind.eq_ignore_ascii_case(tag.trim()))
+            let same = |kind: &str| kind.eq_ignore_ascii_case(tag.trim());
+            SCAN_KIND_TAGS.iter().any(|kind| same(kind))
+                || (!has_session
+                    && wfdiag_native_issues::guidance::GUIDES
+                        .iter()
+                        .any(|guide| same(guide.label)))
         };
         let mut merged: Vec<String> = scan
             .tags
@@ -2473,6 +2481,21 @@ mod tests {
             ["Full Scan", "baseline", "kept"]
         );
         assert_eq!(storage.load_scan("quick").unwrap().tags, ["mine"]);
+
+        // A guide's name is an ordinary tag on a scan that recorded its own
+        // session. Only a record without one is read by it.
+        let guide = &wfdiag_native_issues::guidance::GUIDES[0];
+        let mut own = scan("own", vec![("os_info", result(true, "x"))]);
+        own.case = Some(Box::new(ScanStorage::original_case(own.clone())));
+        storage.save_scan(&own).unwrap();
+        for id in ["own", "quick"] {
+            storage.update_tags(id, vec![guide.label.into()]).unwrap();
+        }
+        let own = storage.load_scan("own").unwrap();
+        assert_eq!(own.tags, [guide.label]);
+        assert_eq!(ScanStorage::original_case(own).symptom, None);
+        let quick = storage.load_scan("quick").unwrap();
+        assert_eq!(ScanStorage::original_case(quick).symptom, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

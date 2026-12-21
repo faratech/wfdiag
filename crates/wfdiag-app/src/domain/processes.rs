@@ -4,7 +4,7 @@ use crate::ports::monitor::{ProcessPage, ProcessRow};
 use core::{Demand, Disclosure, Frame, Intent, Key, Operation, PrivateField, Scope};
 use std::{collections::HashSet, sync::Arc};
 pub use wfdiag_native_remediation::broker::process::{
-    Candidate, Condition, Outcome, Review, Run, Stage,
+    Candidate, Condition, Outcome, Refusal, Review, Run, Stage,
 };
 pub use wfdiag_process_core as core;
 
@@ -126,6 +126,8 @@ pub struct Workspace {
     pub after: Option<Measurement>,
     /// Processes suspended by this copy, for exit review.
     pub suspended: Arc<[Candidate]>,
+    /// The part of `suspended` whose suspension was requested but never seen.
+    pub(crate) unsettled: HashSet<Key>,
 }
 
 impl Workspace {
@@ -169,6 +171,33 @@ impl Workspace {
             })
             .collect())
     }
+    /// Whether a reviewed Resume leaves nothing suspended: it was verified, the
+    /// lifetime ended, or it already runs again. "Already" proves nothing for a
+    /// suspend that was never seen to take effect, because that one can still
+    /// be on its way, and an app left frozen when this app exits stays frozen.
+    pub(crate) fn settles(&self, key: Key, outcome: &Outcome) -> bool {
+        match outcome {
+            Outcome::Verified(_)
+            | Outcome::Skipped(Refusal::Exited)
+            | Outcome::Failed(Refusal::Exited) => true,
+            Outcome::Skipped(Refusal::Already) => !self.unsettled.contains(&key),
+            _ => false,
+        }
+    }
+    /// Drop the apps a new inventory shows are no longer suspended.
+    pub(crate) fn prune_suspended(&mut self, state: impl Fn(Key) -> Option<core::State>) {
+        self.suspended = self
+            .suspended
+            .iter()
+            .filter(|target| {
+                let state = state(target.key);
+                // A suspend nobody saw take effect can still land after this
+                // reading. Only the end of the process settles it.
+                still_suspended(state) || (state.is_some() && self.unsettled.contains(&target.key))
+            })
+            .cloned()
+            .collect();
+    }
     pub(crate) fn track(&mut self, run: &Run) {
         let results = run.review.rows.iter().zip(&run.outcomes);
         match run.review.operation {
@@ -176,6 +205,15 @@ impl Workspace {
                 let mut items = self.suspended.to_vec();
                 let mut existing: HashSet<_> = items.iter().map(|t| t.key).collect();
                 for (target, outcome) in results {
+                    match outcome {
+                        Outcome::Verified(_) => {
+                            self.unsettled.remove(&target.target.key);
+                        }
+                        Outcome::Unconfirmed(_) => {
+                            self.unsettled.insert(target.target.key);
+                        }
+                        _ => {}
+                    }
                     if matches!(outcome, Outcome::Verified(_) | Outcome::Unconfirmed(_))
                         && existing.insert(target.target.key)
                     {
@@ -188,7 +226,7 @@ impl Workspace {
                 if !self.suspended.is_empty() =>
             {
                 let removed: HashSet<_> = results
-                    .filter_map(|(t, o)| matches!(o, Outcome::Verified(_)).then_some(t.target.key))
+                    .filter_map(|(t, o)| self.settles(t.target.key, o).then_some(t.target.key))
                     .collect();
                 self.suspended = self
                     .suspended
@@ -272,5 +310,55 @@ mod suspended_tests {
         ] {
             assert!(still_suspended(Some(state)), "{state:?}");
         }
+    }
+
+    #[test]
+    fn an_unconfirmed_suspension_is_not_settled_by_one_reading() {
+        use super::{Candidate, Key, Outcome, Refusal, Review, Run, Scope, Stage, Workspace, core};
+        use wfdiag_native_remediation::broker::process::{Condition, Decision, Verification};
+        let key = Key {
+            pid: 1_900_001,
+            created: 9,
+        };
+        let run = |operation, outcome| Run {
+            review: Review {
+                id: "r".into(),
+                operation,
+                scope: Scope::Single,
+                stage: Stage::Review,
+                rows: vec![Decision {
+                    target: Candidate {
+                        key,
+                        name: "example.exe".into(),
+                        hidden: false,
+                    },
+                    before: Err(Refusal::Already),
+                }]
+                .into(),
+                eligible: 0,
+                admin: false,
+            },
+            outcomes: vec![outcome],
+        };
+        let seen = |suspended| Verification::Observed(Condition::Suspended(suspended));
+        let already = || run(core::Operation::Resume, Outcome::Skipped(Refusal::Already));
+        let mut work = Workspace::default();
+        work.track(&run(
+            core::Operation::Suspend,
+            Outcome::Unconfirmed(seen(false)),
+        ));
+        work.track(&already());
+        assert!(work.same_suspended(&[key]), "it may still freeze");
+        work.prune_suspended(|_| Some(State::Running));
+        assert!(work.same_suspended(&[key]), "one inventory proves no more");
+        let mut ended = work.clone();
+        ended.prune_suspended(|_| None);
+        assert!(ended.suspended.is_empty());
+        work.track(&run(
+            core::Operation::Suspend,
+            Outcome::Verified(seen(true)),
+        ));
+        work.track(&already());
+        assert!(work.suspended.is_empty());
     }
 }

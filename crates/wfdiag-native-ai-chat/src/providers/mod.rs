@@ -27,6 +27,15 @@ pub(crate) use crate::{
     ResolvedProviderConfig, ToolCall, ToolSpec, cli_bridge, ollama, phi,
 };
 
+/// Read a tool call's argument text. A tool that takes no arguments may be
+/// called with an empty string, which means `{}`.
+pub(crate) fn parse_tool_arguments(text: &str) -> Result<serde_json::Value, serde_json::Error> {
+    if text.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    serde_json::from_str(text)
+}
+
 /// Read a non-streaming response body under the same hard byte cap the SSE
 /// transports enforce (`sse::MAX_RESPONSE_BYTES`): a broken or hostile
 /// endpoint must not turn a duration-bounded request into an unbounded

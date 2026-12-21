@@ -25,7 +25,7 @@
   "startup_command": ["Startup entries", [{"Name":"Example","Command":"PRIVATE-SOURCE"}]],
   "system_driver": ["Running", [{"Name":"Example","State":"Running","PathName":"PRIVATE-SOURCE"}]],
   "dxdiag": ["Display adapter", {"video_controllers":[{"Name":"Example adapter","DriverVersion":"10","CurrentHorizontalResolution":1600}]}],
-  "systeminfo": ["Processors", {"cpu_name":"Example CPU","architecture":"x64","processor_count":8}],
+  "systeminfo": ["Processors", {"cpu_name":"Example CPU","processor_info":{"architecture":9,"processor_count":8}}],
   "drivers_list": ["Reported signed", [{"Name":"Example","IsSigned":true,"DeviceClass":"Display"}]],
   "event_logs": ["Example source", [{"SourceName":"Example source","EventCode":"1234"}]],
   "ipconfig": ["DNS configured", [{"Description":"Example","DNSServerSearchOrder":["192.0.2.1"]}]],

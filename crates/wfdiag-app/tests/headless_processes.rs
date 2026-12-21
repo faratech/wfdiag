@@ -699,3 +699,31 @@ fn loss_of_foreground_demand_conceals_and_releases_even_if_the_window_is_still_v
     );
     assert!(h.service.snapshot().processes.local_subject.is_none());
 }
+
+/// Nothing is left to resume in an app that ended, or that something else
+/// already resumed, so neither may hold the window open.
+#[test]
+fn an_app_with_nothing_left_to_resume_does_not_block_the_exit() {
+    for ended in [true, false] {
+        let (mut h, m) = start();
+        let id = review(&mut h, Operation::Suspend, Scope::Single);
+        assert!(send(&mut h, Command::Approve(id, Stage::Review)));
+        finish(&mut h);
+        assert!(send(&mut h, Command::Leave));
+        {
+            let mut records = m.0.lock().unwrap();
+            if ended {
+                records.entries.retain(|key| *key != ROOT);
+            } else {
+                records.suspended.clear();
+            }
+        }
+        assert!(send(&mut h, Command::ResumeAndExit(vec![ROOT])));
+        h.pump_for("a settled exit", |e| {
+            matches!(e, AppEvent::Processes(Notice::ExitReady(true)))
+        });
+        let p = &h.service.snapshot().processes;
+        assert!(!p.needs_exit_review(), "ended: {ended}");
+        assert_eq!(m.0.lock().unwrap().executed, [(ROOT, Operation::Suspend)]);
+    }
+}

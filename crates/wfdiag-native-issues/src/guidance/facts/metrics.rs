@@ -113,6 +113,13 @@ pub(super) fn extract(id: &str, data: &Value) -> Vec<(Measure, u64)> {
                 json_u64(&data["window_days"]).filter(|n| *n > 0),
                 json_u64(&data["failure_count"]),
             ) {
+                // A package postponed because its app was open did not fail.
+                let postponed = data["failures"].as_array().map_or(0, |rows| {
+                    rows.iter()
+                        .filter(|row| crate::evidence::windows_update::postponed(row))
+                        .count() as u64
+                });
+                let count = count.saturating_sub(postponed);
                 metrics.push((Measure::UpdateFailures { days }, count));
             }
         }
@@ -163,6 +170,17 @@ pub(super) fn extract(id: &str, data: &Value) -> Vec<(Measure, u64)> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_postponed_store_app_is_not_a_failed_update() {
+        let value = json!({"window_days":30,"incomplete":false,"failure_count":2,"failures":[
+            {"error_code":"0x80073d02","update_title":"9NBLGGH4NNS1-Microsoft.DesktopAppInstaller"},
+            {"error_code":"0x80070002","update_title":"KB1"}
+        ]});
+        assert_eq!(
+            extract("windows_update_events", &value),
+            vec![(Measure::UpdateFailures { days: 30 }, 1)]
+        );
+    }
     #[test]
     fn unknown_inputs_and_partial_samples_cannot_become_reassuring_counts() {
         assert_eq!(

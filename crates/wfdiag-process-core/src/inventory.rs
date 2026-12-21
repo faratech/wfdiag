@@ -59,6 +59,11 @@ impl State {
             Self::Unknown => "Unknown",
         }
     }
+    /// Whether one thread's state and wait reason mean it is suspended.
+    #[must_use]
+    pub const fn thread_suspended(state: u32, reason: u32) -> bool {
+        state == 5 && matches!(reason, 5 | 12)
+    }
     /// Running or ready beats a page wait. Suspension requires every live
     /// thread. Windows also lists threads that have ended but are still
     /// referenced (state 4) and threads not yet started (state 0); neither says
@@ -81,7 +86,7 @@ impl State {
                 0 => {}
                 _ => {
                     live = live.saturating_add(1);
-                    suspended &= state == 5 && matches!(reason, 5 | 12);
+                    suspended &= Self::thread_suspended(state, reason);
                 }
             }
             supported &= state <= 9;

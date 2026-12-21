@@ -391,7 +391,13 @@ pub async fn chat_stream(
         req.max_tokens,
     );
     let response = send_request(cfg, &endpoint_url(model, true), &body).await?;
+    read_stream(response, &tx).await
+}
 
+async fn read_stream(
+    response: reqwest::Response,
+    tx: &mpsc::Sender<String>,
+) -> Result<ChatTurn, String> {
     let mut text = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut finish: Option<String> = None;
@@ -425,9 +431,11 @@ pub async fn chat_stream(
         {
             return Err(format!("Gemini blocked the request ({reason})"));
         }
-        let candidate = v
-            .pointer("/candidates/0")
-            .ok_or_else(|| "Gemini stream event omitted its candidate".to_string())?;
+        // An event can carry only usage or model data. A stream that never
+        // brings an answer is refused after the loop.
+        let Some(candidate) = v.pointer("/candidates/0") else {
+            return Ok(true);
+        };
         if let Some(parts) = candidate
             .pointer("/content/parts")
             .and_then(Value::as_array)
@@ -462,6 +470,45 @@ pub async fn chat_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn stream(events: &[Value]) -> Result<ChatTurn, String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = events.iter().fold(String::new(), |body, event| {
+            body + &format!("data: {event}\r\n\r\n")
+        });
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = socket.read(&mut request).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let response = reqwest::get(format!("http://{address}/")).await.unwrap();
+        let (tx, _rx) = mpsc::channel(8);
+        read_stream(response, &tx).await
+    }
+
+    #[tokio::test]
+    async fn an_event_without_a_candidate_does_not_end_the_turn() {
+        let usage = json!({"usageMetadata": {"totalTokenCount": 5}});
+        let answer = json!({"candidates": [{
+            "content": {"parts": [{"text": "Disk is fine."}]},
+            "finishReason": "STOP"
+        }]});
+        let turn = stream(&[usage.clone(), answer, usage.clone()])
+            .await
+            .unwrap();
+        assert_eq!(turn.text, "Disk is fine.");
+        // A stream with nothing else is still a failure, not an empty answer.
+        assert!(stream(&[usage]).await.is_err());
+        let blocked = json!({"promptFeedback": {"blockReason": "SAFETY"}});
+        assert!(stream(&[blocked]).await.unwrap_err().contains("SAFETY"));
+    }
 
     #[test]
     fn default_tracks_the_current_flash_generation() {

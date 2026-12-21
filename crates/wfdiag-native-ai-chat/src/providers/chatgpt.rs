@@ -94,7 +94,7 @@ fn completed_turn(
                             .into(),
                     );
                 }
-                let arguments: Value = serde_json::from_str(
+                let arguments = super::parse_tool_arguments(
                     item.get("arguments")
                         .and_then(Value::as_str)
                         .ok_or("Invalid ChatGPT tool arguments")?,
@@ -385,6 +385,23 @@ mod tests {
         ] {
             assert!(body.get(field).is_none());
         }
+    }
+    #[test]
+    fn a_tool_call_without_arguments_is_read_as_an_empty_object() {
+        let request = ChatRequest {
+            tools: vec![ToolSpec {
+                name: "get_scan_summary".into(),
+                description: "summary".into(),
+                parameters: json!({"type":"object","properties":{}}),
+            }],
+            ..Default::default()
+        };
+        let response = json!({"status":"completed","output":[{
+            "type":"function_call","namespace":"wfdiag","name":"get_scan_summary",
+            "call_id":"call","arguments":""
+        }]});
+        let turn = completed_turn(&response, "m", &request).unwrap();
+        assert_eq!(turn.tool_calls[0].arguments, json!({}));
     }
     #[test]
     fn completed_output_is_authoritative_and_replay_preserves_reasoning() {

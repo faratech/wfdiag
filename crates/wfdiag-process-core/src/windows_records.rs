@@ -73,9 +73,36 @@ struct Record<'a> {
     threads: u32,
     end: usize,
 }
+/// One process's state for a suspend or resume review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub state: State,
+    /// Some thread is suspended, whatever `state` says. A new thread in a
+    /// suspended process makes it read as waiting or running while its own
+    /// threads are still frozen.
+    pub frozen_thread: bool,
+}
+impl Reading {
+    /// Nothing in the process is suspended.
+    #[must_use]
+    pub const fn runs_freely(self) -> bool {
+        !self.frozen_thread && matches!(self.state, State::Running | State::IoWait | State::Waiting)
+    }
+}
 impl Record<'_> {
+    fn reading(&self) -> Reading {
+        Reading {
+            state: self.state(),
+            frozen_thread: self
+                .threads()
+                .any(|(state, reason)| State::thread_suspended(state, reason)),
+        }
+    }
     fn state(&self) -> State {
-        let states = self.bytes[HEADER..self.end]
+        State::threads(self.threads, self.threads())
+    }
+    fn threads(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.bytes[HEADER..self.end]
             .as_chunks::<THREAD>()
             .0
             .iter()
@@ -83,8 +110,7 @@ impl Record<'_> {
                 // Each chunk is exactly one complete 80-byte thread record.
                 let field = |i: usize| u32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
                 (field(68), field(72))
-            });
-        State::threads(self.threads, states)
+            })
     }
 }
 fn walk(
@@ -131,7 +157,7 @@ fn walk(
 ///
 /// # Errors
 /// Any malformed record invalidates the observation.
-pub fn state(bytes: &[u8], key: Key) -> Result<Option<State>, &'static str> {
+pub fn state(bytes: &[u8], key: Key) -> Result<Option<Reading>, &'static str> {
     if !key.known() {
         return Ok(None);
     }
@@ -141,7 +167,7 @@ pub fn state(bytes: &[u8], key: Key) -> Result<Option<State>, &'static str> {
             if found.is_some() {
                 return Err(INVALID);
             }
-            found = Some(record.state());
+            found = Some(record.reading());
         }
         Ok(())
     })?;
@@ -152,10 +178,10 @@ pub fn state(bytes: &[u8], key: Key) -> Result<Option<State>, &'static str> {
 ///
 /// # Errors
 /// Reject malformed records and ambiguous identities.
-pub fn states(bytes: &[u8]) -> Result<std::collections::HashMap<Key, State>, &'static str> {
+pub fn states(bytes: &[u8]) -> Result<std::collections::HashMap<Key, Reading>, &'static str> {
     let mut values = std::collections::HashMap::new();
     walk(bytes, 0, |record| {
-        if record.key.known() && values.insert(record.key, record.state()).is_some() {
+        if record.key.known() && values.insert(record.key, record.reading()).is_some() {
             return Err(INVALID);
         }
         Ok(())
@@ -255,8 +281,11 @@ mod tests {
             created: 100,
         };
         let both = states(&batch).unwrap();
-        assert_eq!(both.get(&id), Some(&State::IoWait));
-        assert_eq!(state(&batch, last).unwrap(), Some(State::Suspended));
+        assert_eq!(both.get(&id).map(|r| r.state), Some(State::IoWait));
+        assert_eq!(
+            state(&batch, last).unwrap().map(|r| r.state),
+            Some(State::Suspended)
+        );
         assert_eq!(
             state(
                 &batch,
@@ -290,5 +319,38 @@ mod tests {
             b[pos..pos + 8].copy_from_slice(&val.to_le_bytes());
             assert!(bad(&b));
         }
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_thread_does_not_hide_the_frozen_ones() {
+        let key = Key { pid: 9, created: 7 };
+        let read = |threads: &[(u32, u32)]| {
+            let mut raw = vec![0_u8; HEADER + threads.len() * THREAD];
+            let count = u32::try_from(threads.len()).unwrap();
+            raw[4..8].copy_from_slice(&count.to_le_bytes());
+            raw[32..40].copy_from_slice(&key.created.to_le_bytes());
+            raw[80..88].copy_from_slice(&u64::from(key.pid).to_le_bytes());
+            for (index, (state, reason)) in threads.iter().enumerate() {
+                let at = HEADER + index * THREAD;
+                raw[at + 68..at + 72].copy_from_slice(&state.to_le_bytes());
+                raw[at + 72..at + 76].copy_from_slice(&reason.to_le_bytes());
+            }
+            let one = state(&raw, key).unwrap().unwrap();
+            assert_eq!(states(&raw).unwrap()[&key], one);
+            one
+        };
+        assert_eq!(read(&[(5, 5), (5, 5)]).state, State::Suspended);
+        for added in [(5, 6), (1, 0), (5, 9)] {
+            let mixed = read(&[(5, 5), (5, 5), added]);
+            assert_ne!(mixed.state, State::Suspended);
+            assert!(mixed.frozen_thread && !mixed.runs_freely(), "{mixed:?}");
+        }
+        assert!(read(&[(5, 6), (5, 13)]).runs_freely());
+        assert!(!read(&[(4, 0)]).runs_freely());
     }
 }

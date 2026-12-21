@@ -804,6 +804,9 @@ struct WorkerState<R: ProviderResolver, T: ChatTurnTools> {
     resolver: R,
     tools: T,
     messages: Vec<ChatMessage>,
+    // The question and receipt of an approved Full Scan whose answer failed
+    // cleanly. The next provider gets the same context; any other turn drops it.
+    resumed: Option<(String, String)>,
 }
 
 impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
@@ -816,6 +819,25 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             self.reviewed = summary_only.then(|| prompt.to_owned());
         }
         summary_only
+    }
+
+    /// What the approved Full Scan returned, when this turn is its answer.
+    fn resumed_receipt(
+        &mut self,
+        evidence: &T::Evidence,
+        prompt: &str,
+        route: ChatRoute,
+        supports_tools: bool,
+    ) -> Option<String> {
+        self.resumed
+            .take()
+            .filter(|(question, _)| {
+                route.fallback_from.is_some()
+                    && question == prompt
+                    && self.tools.scan_coverage(evidence) == ScanCoverage::Full
+            })
+            .map(|(_, receipt)| receipt)
+            .or_else(|| self.retire_answered_offer(evidence, prompt, supports_tools))
     }
 
     fn retire_answered_offer(
@@ -864,7 +886,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             return;
         };
         let mut caps = resolved.caps(route.provider);
-        let receipt = self.retire_answered_offer(&evidence, &prompt, caps.supports_tools);
+        let mut receipt = None;
         let standard;
         let (context, catalog) = if let Some(summary) = self.reviewed.as_deref() {
             // Do not ask for the catalog, network preferences or additional
@@ -885,6 +907,8 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
                 self.tools.network_grounding_enabled(&evidence),
                 &available.specs(),
             );
+            // The offer was read with the tools the turn really had.
+            receipt = self.resumed_receipt(&evidence, &prompt, route, caps.supports_tools);
             standard = self.system_for_turn(&evidence, &prompt, caps, receipt.is_some());
             let context = TurnPrompt::diagnostic(&standard, receipt.as_deref());
             (context, caps.supports_tools.then_some(available))
@@ -911,6 +935,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             None => &no_tools,
         };
         let turn_message_start = self.messages.len();
+        let question = prompt.clone();
         self.messages.push(ChatMessage::user(prompt));
         let outcome = run_with_prompt(
             &mut provider_use,
@@ -942,6 +967,7 @@ impl<R: ProviderResolver, T: ChatTurnTools> WorkerState<R, T> {
             }
             Err(message) => {
                 self.truncate_failed_turn(turn_message_start);
+                self.resumed = receipt.map(|receipt| (question, receipt));
                 emitter.retryable_failure_once(message, provider_use);
             }
         }
@@ -1173,6 +1199,7 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                     resolver,
                     tools,
                     messages: Vec::new(),
+                    resumed: None,
                 };
                 while let Ok(command) = command_rx.recv() {
                     match command {
@@ -1217,6 +1244,7 @@ impl<T: ChatTurnTools> NativeChatRuntime<T> {
                         ChatCommand::Reset => {
                             state.messages.clear();
                             state.reviewed = None;
+                            state.resumed = None;
                         }
                     }
                 }

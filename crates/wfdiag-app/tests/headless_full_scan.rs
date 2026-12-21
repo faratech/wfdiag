@@ -405,3 +405,77 @@ fn a_partial_or_late_offer_cannot_be_approved() {
     assert!(h.service.snapshot().ai.chat.full_scan_request.is_none());
     h.shutdown(Duration::from_secs(2));
 }
+
+/// The approved scan's answer knows it is one, whatever words the provider
+/// used to bring the scan up.
+#[test]
+fn a_loosely_worded_offer_still_resumes_as_the_approved_scan() {
+    let mut h = boot_ai("full_scan_mention");
+    h.commit_scan();
+    h.mocks.ai.chat.script(
+        AIProvider::Ollama,
+        vec![
+            ScriptedTurn::text("A Full Scan would show the drivers loaded at shutdown."),
+            ScriptedTurn::text("The full assessment is ready."),
+        ],
+    );
+    send(&mut h, QUESTION);
+    done(&mut h);
+    send(&mut h, "Yes");
+    done(&mut h);
+    let requests = h.mocks.ai.chat.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("approved Full Scan just finished")
+    );
+    assert_eq!(requests[1].messages.len(), 1, "the stale answer is gone");
+    h.shutdown(Duration::from_secs(2));
+}
+
+/// The provider that answers after another one failed gets the same context.
+#[test]
+fn a_fallback_after_the_approved_scan_keeps_its_context() {
+    use wfdiag_native_ai_provider::ProviderProbeSnapshot;
+    let mocks = support::ai_mocks();
+    mocks.provider_backend.set_probes(ProviderProbeSnapshot {
+        foundry_endpoint: Some("http://127.0.0.1:55222".into()),
+        ollama_endpoint: Some("http://localhost:11434".into()),
+        ..Default::default()
+    });
+    let mut h = support::boot_ai_with("full_scan_fallback", mocks);
+    h.commit_scan();
+    h.mocks.ai.chat.script(
+        AIProvider::FoundryLocal,
+        vec![
+            ScriptedTurn::text(OFFER),
+            ScriptedTurn::failure("local model not ready"),
+        ],
+    );
+    h.mocks.ai.chat.script(
+        AIProvider::Ollama,
+        vec![ScriptedTurn::text("The full assessment is ready.")],
+    );
+    send(&mut h, QUESTION);
+    done(&mut h);
+    send(&mut h, "Yes");
+    done(&mut h);
+    assert_eq!(
+        h.mocks.ai.chat.resolved().last(),
+        Some(&AIProvider::Ollama),
+        "{:?}",
+        h.mocks.ai.chat.resolved()
+    );
+    let last = h.mocks.ai.chat.requests().last().unwrap().clone();
+    assert!(
+        last.system
+            .as_deref()
+            .unwrap()
+            .contains("approved Full Scan just finished")
+    );
+    assert_eq!(last.messages.len(), 1);
+    h.shutdown(Duration::from_secs(2));
+}

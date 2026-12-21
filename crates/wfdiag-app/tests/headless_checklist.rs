@@ -289,3 +289,40 @@ fn a_reviewed_list_cannot_silently_add_a_temp_folder_check() {
     assert_eq!(temp(&h), IssueStatus::Ok);
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn resuming_a_checklist_session_carries_its_notes_forward() {
+    let mut h = boot("checklist_resume");
+    let r = review(&mut h, "WFDIAG/1 os_info,defender_health");
+    assert!(dispatch(&mut h, r.run(Permission::LocalOnly)));
+    let id = finish(&mut h);
+    let settled = |h: &support::Harness| {
+        let view = &h.service.snapshot().guidance;
+        view.retained && !view.saving
+    };
+    h.pump_until(|h, _| settled(h), "the saved session");
+    assert!(
+        h.service
+            .dispatch(AppCommand::UpdateCase {
+                session_id: id.clone(),
+                note: "Restarted the router".into(),
+                resolved: false,
+            })
+            .is_accepted()
+    );
+    h.pump_until(|h, _| settled(h), "the saved note");
+    assert!(
+        h.service
+            .dispatch(AppCommand::ResumeCase {
+                session_id: id.clone()
+            })
+            .is_accepted()
+    );
+    let again = h.service.snapshot().checklist.review.clone().unwrap();
+    assert!(dispatch(&mut h, again.run(Permission::LocalOnly)));
+    let next = finish(&mut h);
+    assert_ne!(id, next);
+    let case = h.service.snapshot().guidance.current.clone().unwrap();
+    assert_eq!(case.note, "Restarted the router");
+    h.shutdown(Duration::from_secs(2));
+}

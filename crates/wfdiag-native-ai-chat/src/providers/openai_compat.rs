@@ -283,14 +283,7 @@ fn finish_streamed_turn(
             }
             None => format!("{name}#{index}"),
         };
-        // A tool that takes no arguments may be streamed with an empty
-        // argument string; read that as `{}`, like the other providers do.
-        let arguments = if arguments.trim().is_empty() {
-            "{}"
-        } else {
-            arguments.as_str()
-        };
-        let arguments: serde_json::Value = serde_json::from_str(arguments).map_err(|error| {
+        let arguments = super::parse_tool_arguments(&arguments).map_err(|error| {
             format!("{provider} returned invalid JSON arguments for {name}: {error}")
         })?;
         if !arguments.is_object() {

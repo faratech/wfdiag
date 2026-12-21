@@ -220,8 +220,8 @@ pub mod windows_update {
         (
             0x8024_2016,
             "WU_E_UH_POSTREBOOTUNEXPECTEDSTATE",
-            "The last update expected a restart that has not happened yet.",
-            WuFamily::RestartRequired,
+            "The update was not in the expected state after the restart that should have finished it.",
+            WuFamily::CacheCorruption,
         ),
         (
             0x8007_0BC2,
