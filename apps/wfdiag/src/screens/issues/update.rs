@@ -284,7 +284,9 @@ impl IssuesScreen {
             }
             IssuesEvent::Failed { error } => {
                 self.refreshing = false;
-                if matches!(cx.shell.page, Page::Issues | Page::Diagnostics) {
+                if matches!(cx.shell.page, Page::Issues | Page::Diagnostics)
+                    || cx.shell.status == crate::app::consts::REFRESHING_ISSUES
+                {
                     cx.status(error.clone());
                 }
             }

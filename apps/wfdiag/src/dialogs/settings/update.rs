@@ -475,6 +475,7 @@ impl WfdiagShell {
                 return;
             }
             self.settings.draft = before;
+            self.shell.theme = window_theme_from_setting(&self.settings.draft.theme);
             self.shell.status = "The change that could not be saved was discarded".to_string();
         }
         self.settings.close_refused = false;
@@ -554,7 +555,10 @@ impl WfdiagShell {
             outcome => {
                 // Not sent: keep it for the next change or Done to retry.
                 self.settings.edit_base = Some(before);
-                if let Some(reason) = outcome.rejection() {
+                // Keep the "Choose Done again" line once it is showing.
+                if let Some(reason) = outcome.rejection()
+                    && !self.settings.close_refused
+                {
                     self.settings.save_error = Some(rejection_text(reason));
                     self.shell.status = "That change was not saved yet".to_string();
                 }
