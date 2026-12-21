@@ -427,9 +427,11 @@ pub fn build_system_prompt(
          claims about this PC. Collection success means data was retrieved, not that the \
          component is healthy. State uncertainty and missing coverage explicitly. When and only \
          when SCAN_SCOPE says kind=quick or kind=targeted and that evidence is insufficient, \
-         reply as exactly two plain-text paragraphs with no other text: `A Full Scan could \
-         provide the missing evidence: <one concise reason>` then `Would you like me to run the \
-         Full Scan?` Never tell the user to navigate elsewhere or start it manually."
+         first say what the evidence does show, then end the reply with exactly two plain-text \
+         paragraphs and nothing after them: `A Full Scan could provide the missing evidence: \
+         <one concise reason>` then `Would you like me to run the Full Scan?` You cannot run \
+         anything yourself; the app asks the user and runs it, so never say that you cannot \
+         start a scan. Never tell the user to navigate elsewhere or start it manually."
             .to_string()
     };
     let safety = if supports_tools {
@@ -472,14 +474,20 @@ pub fn build_system_prompt(
 /// missing event and system context", instead of reproducing the colon.
 fn parse_non_tool_full_scan_request(text: &str) -> Option<String> {
     const START: &str = "A Full Scan could provide ";
-    let mut lines = text.trim().lines();
-    let statement = lines.next()?.trim();
-    if !lines.next()?.trim().is_empty() {
-        return None;
-    }
-    let question = lines.find(|line| !line.trim().is_empty())?.trim();
+    // The offer is the last two paragraphs of the reply: an answer may come
+    // first, but nothing may follow the question.
+    let lines: Vec<&str> = text.trim().lines().collect();
+    let question_at = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let question = lines[question_at].trim();
+    let statement_at = lines[..question_at]
+        .iter()
+        .rposition(|line| !line.trim().is_empty())?;
+    let statement = lines[statement_at].trim();
+    let separated = statement_at + 1 < question_at;
+    let own_paragraph = statement_at == 0 || lines[statement_at - 1].trim().is_empty();
     if !question.eq_ignore_ascii_case(FULL_SCAN_REQUEST_QUESTION)
-        || lines.next().is_some()
+        || !separated
+        || !own_paragraph
         || !statement.get(..START.len())?.eq_ignore_ascii_case(START)
     {
         return None;
@@ -555,7 +563,26 @@ pub(crate) fn latest_scan_offer(supports_tools: bool, messages: &[ChatMessage]) 
     current_turn
         .last()
         .filter(|message| message.role == ChatRole::Assistant && message.tool_calls.is_empty())
-        .and_then(|message| parse_non_tool_full_scan_request(&message.content))
+        .and_then(|message| {
+            parse_non_tool_full_scan_request(&message.content).or_else(|| {
+                // A provider without tools cannot run a scan and may not word
+                // the offer exactly. When its own answer brings up a Full
+                // Scan, the app offers it (the person still decides).
+                (!supports_tools)
+                    .then(|| mentions_full_scan(&message.content))
+                    .flatten()
+            })
+        })
+}
+
+/// The app's own wording for the offer when the model only mentions a scan.
+const GENERIC_SCAN_REASON: &str =
+    "event logs, drivers and system state beyond what the Quick Scan covered";
+
+fn mentions_full_scan(text: &str) -> Option<String> {
+    text.to_ascii_lowercase()
+        .contains("full scan")
+        .then(|| GENERIC_SCAN_REASON.to_owned())
 }
 
 fn finish_reason_label(reason: FinishReason) -> &'static str {
@@ -1907,6 +1934,57 @@ mod tests {
         assert!(completed_scan_request_reason(false, ScanCoverage::Quick, &turn).is_none());
         turn.push(ChatMessage::assistant("Here is what I found."));
         assert!(completed_scan_request_reason(false, ScanCoverage::Quick, &turn).is_none());
+    }
+
+    #[test]
+    fn an_answer_may_come_before_the_offer() {
+        let answer = "The Kernel-Power event shows power was lost without a crash record.";
+        let offer = format!(
+            "{answer}\n\n{FULL_SCAN_REQUEST_INTRO}the drivers loaded at shutdown\n\n{FULL_SCAN_REQUEST_QUESTION}"
+        );
+        assert_eq!(
+            parse_non_tool_full_scan_request(&offer).as_deref(),
+            Some("the drivers loaded at shutdown")
+        );
+        // Nothing may follow the question, the offer must be its own
+        // paragraph, and a quoted offer is not one.
+        for bad in [
+            format!("{offer}\nOne more thing."),
+            format!("{answer} {FULL_SCAN_REQUEST_INTRO}x\n\n{FULL_SCAN_REQUEST_QUESTION}"),
+            format!("{answer}\n\n> {FULL_SCAN_REQUEST_INTRO}x\n\n{FULL_SCAN_REQUEST_QUESTION}"),
+        ] {
+            assert!(parse_non_tool_full_scan_request(&bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_provider_without_tools_that_mentions_a_full_scan_gets_an_app_offer() {
+        let reply =
+            "I can't start the Full Scan from this chat, and no Full Scan results are present.";
+        let turn = [
+            ChatMessage::user("Why did my PC shut down?"),
+            ChatMessage::assistant(reply),
+        ];
+        // Only for a provider that cannot call tools, and only from a Quick or
+        // Targeted scan.
+        assert_eq!(
+            completed_scan_request_reason(false, ScanCoverage::Quick, &turn).as_deref(),
+            Some(GENERIC_SCAN_REASON)
+        );
+        assert!(completed_scan_request_reason(false, ScanCoverage::Targeted, &turn).is_some());
+        assert!(completed_scan_request_reason(true, ScanCoverage::Quick, &turn).is_none());
+        for coverage in [
+            ScanCoverage::None,
+            ScanCoverage::InProgress,
+            ScanCoverage::Full,
+        ] {
+            assert!(completed_scan_request_reason(false, coverage, &turn).is_none());
+        }
+        let unrelated = [
+            ChatMessage::user("Why did my PC shut down?"),
+            ChatMessage::assistant("Power was lost without a crash record."),
+        ];
+        assert!(completed_scan_request_reason(false, ScanCoverage::Quick, &unrelated).is_none());
     }
 
     #[test]

@@ -41,6 +41,61 @@ fn shutdown_question_yields_one_offer_before_any_scan_runs() {
     h.shutdown(Duration::from_secs(2));
 }
 
+/// A provider without tools (Claude Code, Codex, a local model) gets the
+/// offer whether it words it exactly, answers first and then offers, or only
+/// says it cannot start a scan; an answer that never brings up a Full Scan
+/// gets none.
+#[test]
+fn a_toolless_provider_that_brings_up_a_full_scan_gets_the_app_offer() {
+    let cases: [(&str, &str, Option<&str>); 3] = [
+        (
+            "answer_then_offer",
+            "Power was lost without a crash record.\n\nA Full Scan could provide the drivers loaded at shutdown.\n\nWould you like me to run the Full Scan?",
+            Some("drivers loaded at shutdown"),
+        ),
+        (
+            "cannot_start",
+            "I can't start the Full Scan from this chat, and no Full Scan results are present.",
+            Some("Quick Scan"),
+        ),
+        (
+            "no_mention",
+            "Power was lost without a crash record, so no driver is implicated.",
+            None,
+        ),
+    ];
+    for (name, reply, expected) in cases {
+        let mut h = boot_ai(&format!("toolless_{name}"));
+        h.commit_scan();
+        let evidence = h.service.snapshot().scan.session_id.clone().unwrap();
+        h.mocks
+            .ai
+            .chat
+            .script(AIProvider::Ollama, vec![ScriptedTurn::text(reply)]);
+        send(&mut h, QUESTION);
+        let events = done(&mut h);
+        let offered: Vec<&String> = events
+            .iter()
+            .filter_map(|event| match event {
+                AppEvent::Chat(ChatEvent::FullScanRequested {
+                    source_scan_id,
+                    reason,
+                }) if *source_scan_id == evidence => Some(reason),
+                _ => None,
+            })
+            .collect();
+        if let Some(part) = expected {
+            assert_eq!(offered.len(), 1, "{name}: {offered:?}");
+            assert!(offered[0].contains(part), "{name}: {}", offered[0]);
+            assert!(h.service.snapshot().ai.chat.full_scan_request.is_some());
+        } else {
+            assert!(offered.is_empty(), "{name}: {offered:?}");
+            assert!(h.service.snapshot().ai.chat.full_scan_request.is_none());
+        }
+        h.shutdown(Duration::from_secs(2));
+    }
+}
+
 fn offer(h: &mut Harness, prompt: &str) -> wfdiag_app::FullScanRequest {
     h.mocks.ai.chat.script(
         AIProvider::Ollama,

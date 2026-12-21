@@ -20,6 +20,7 @@ pub(crate) mod sse;
 pub(crate) mod acp_bridge;
 pub mod claude_cli;
 pub mod codex;
+pub(crate) mod notice_filter;
 
 pub(crate) use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatTurn, FinishReason, ProviderReplay,
