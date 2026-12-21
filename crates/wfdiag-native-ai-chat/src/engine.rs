@@ -640,50 +640,70 @@ fn declines_scan(before: &str, after: &str, next: &str) -> bool {
     let lead = lead.rsplit(" but ").next().unwrap_or_default();
     // "I don't think I can explain this without a Full Scan" asks for one, and
     // "if that doesn't help" is about something else.
-    let lead_declines = says(lead) && !lead.contains("without") && !lead.contains("if ");
+    let lead_declines = (says(lead) || lead.contains("n't recommend") || lead.trim() == "no")
+        && !lead.contains("without")
+        && !lead.contains("if ");
     let tail: Vec<_> = after.split_whitespace().take(5).collect();
-    let next_declines = ["it ", "it'", "that ", "this ", "no,", "no "]
+    // "It doesn't need administrator rights" describes the scan. Only "it
+    // isn't needed" takes the suggestion back.
+    let about_scan = ["it ", "it'", "that ", "this "]
         .iter()
-        .any(|start| next.starts_with(start))
-        && says(next);
+        .any(|start| next.starts_with(start));
+    let passive = ["n't need ", "not need ", "no need "]
+        .iter()
+        .fold(next.to_owned(), |text, active| text.replace(active, ""));
+    let next_declines = (next.starts_with("no,") && says(next)) || (about_scan && says(&passive));
     lead_declines || says(&tail.join(" ")) || next_declines
 }
 
 /// Whether one mention is an instruction for another scanner: "a full scan in
-/// Defender", "a Defender full scan", or a step after "Open Windows Security".
-/// `earlier` is the whole reply up to the mention.
-fn names_other_scanner(earlier: &str, after: &str) -> bool {
+/// Defender", "use Defender to run a full scan", or a later step after "Open
+/// Windows Security". `earlier` is the reply up to the mention and `before`
+/// is the part of it in the same sentence.
+fn names_other_scanner(earlier: &str, before: &str, after: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     let names = |text: &str| OTHER_SCANNERS.iter().any(|name| text.contains(name));
-    let plain = |c: char| !c.is_ascii_alphanumeric();
     let tail: Vec<_> = after.split_whitespace().take(5).collect();
-    if tail
-        .first()
-        .is_some_and(|word| ["in", "with", "using", "from", "of", "by", "for"].contains(word))
-        && names(&tail.join(" "))
-    {
+    let within = ["in", "with", "using", "from", "of", "by", "for"];
+    if tail.first().is_some_and(|word| within.contains(word)) && names(&tail.join(" ")) {
         return true;
     }
-    let words: Vec<_> = earlier.split(plain).filter(|w| !w.is_empty()).collect();
-    let near = words[words.len().saturating_sub(2)..].join(" ");
+    let lead = words(before);
+    let near = lead[lead.len().saturating_sub(2)..].join(" ");
     if OTHER_SCANNERS.iter().any(|name| near.ends_with(name)) {
         return true;
     }
-    let command = words
+    let before = before.trim_end_matches(|c: char| c.is_whitespace() || c == '*' || c == '"');
+    let command = lead
         .iter()
         .rev()
-        .find(|word| !["a", "the", "another", "then"].contains(*word))
-        .is_some_and(|word| ["choose", "select", "click", "pick", "run", "start"].contains(word));
-    let opened = words.join(" ");
-    command
-        && ["open", "launch", "go to", "in", "using"]
-            .iter()
-            .any(|verb| {
-                OTHER_SCANNERS.iter().any(|name| {
-                    ["", "microsoft ", "windows ", "the "].iter().any(|maker| {
-                        format!(" {opened} ").contains(&format!(" {verb} {maker}{name} "))
-                    })
-                })
+        .find(|word| !["a", "the", "another", "then"].contains(&word.as_str()));
+    let command = command.map_or("", String::as_str);
+    if names(before)
+        && (before.ends_with('>') || ["run", "start", "perform", "do"].contains(&command))
+    {
+        return true;
+    }
+    // "Choose Full scan" is a step in the other product's window. "Run a Full
+    // Scan" in a new sentence can be this app's own.
+    if !["choose", "select", "click", "pick"].contains(&command) {
+        return false;
+    }
+    let opened = format!(" {} ", words(earlier).join(" "));
+    ["open", "launch", "start", "go to", "in", "use", "using"]
+        .iter()
+        .any(|verb| {
+            OTHER_SCANNERS.iter().any(|name| {
+                ["", "microsoft ", "windows ", "the "]
+                    .iter()
+                    .any(|maker| opened.contains(&format!(" {verb} {maker}{name} ")))
             })
+        })
 }
 
 /// A reply that brings up a Full Scan as something that would help, as
@@ -691,19 +711,17 @@ fn names_other_scanner(earlier: &str, after: &str) -> bool {
 fn mentions_full_scan(text: &str) -> Option<String> {
     let text = text.to_ascii_lowercase().replace('\u{2019}', "'");
     let ends = ['.', '!', '?', '\n'];
-    let mut suggested = false;
-    for (at, _) in text.match_indices(FULL_SCAN) {
-        let (earlier, rest) = (&text[..at], &text[at + FULL_SCAN.len()..]);
-        let before = earlier.rsplit(ends).next().unwrap_or_default();
-        let mut later = rest.split(ends);
-        let after = later.next().unwrap_or_default();
-        let next = later.map(str::trim).find(|s| !s.is_empty());
-        if declines_scan(before, after, next.unwrap_or_default()) {
-            return None;
-        }
-        suggested |= !names_other_scanner(earlier, after);
-    }
-    suggested.then(|| GENERIC_SCAN_REASON.to_owned())
+    text.match_indices(FULL_SCAN)
+        .any(|(at, _)| {
+            let (earlier, rest) = (&text[..at], &text[at + FULL_SCAN.len()..]);
+            let before = earlier.rsplit(ends).next().unwrap_or_default();
+            let mut later = rest.split(ends);
+            let after = later.next().unwrap_or_default();
+            let next = later.map(str::trim).find(|s| !s.is_empty());
+            !declines_scan(before, after, next.unwrap_or_default())
+                && !names_other_scanner(earlier, before, after)
+        })
+        .then(|| GENERIC_SCAN_REASON.to_owned())
 }
 
 fn finish_reason_label(reason: FinishReason) -> &'static str {
@@ -2125,6 +2143,12 @@ mod tests {
             "You could run a Full Scan. It isn't needed for this problem, though.",
             "Do you need a Full Scan? No, it isn't needed here.",
             "Run a full scan in Microsoft Defender to rule out malware.",
+            "Use Microsoft Defender to run a full scan.",
+            "Start Windows Security and run a full scan.",
+            "Update Defender and run a full scan.",
+            "Open Windows Security > Virus & threat protection > Scan options > Full scan.",
+            "I wouldn't recommend a Full Scan.",
+            "No Full Scan is needed.",
             "A Defender full scan would rule out malware.",
             "1. Open Windows Security.\n2. Select Scan options.\n3. Choose **Full scan**.",
         ] {
@@ -2144,6 +2168,12 @@ mod tests {
             "I don't think I can pin this down without a Full Scan.",
             "A Full Scan could show whether an antivirus driver caused the crash.",
             "Defender found nothing. Run a Full Scan to see the drivers.",
+            "No threats were found by Defender. Full Scan would show the drivers.",
+            "1. Open Windows Security and confirm Defender is on.\n2. Run a Full Scan in this app.",
+            "Would you like to run a Full Scan? It doesn't need administrator rights.",
+            "Run a Full Scan. That way you don't need to guess.",
+            "A Full Scan would help. No changes will be made, and you don't need to restart.",
+            "You don't need a Full Scan for the battery. For the crash, a Full Scan would help.",
         ] {
             let turn = [
                 ChatMessage::user("Why did my PC shut down?"),
