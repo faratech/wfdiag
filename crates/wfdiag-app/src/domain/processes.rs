@@ -184,6 +184,20 @@ impl Workspace {
             _ => false,
         }
     }
+    /// Drop the apps a new inventory shows are no longer suspended.
+    pub(crate) fn prune_suspended(&mut self, state: impl Fn(Key) -> Option<core::State>) {
+        self.suspended = self
+            .suspended
+            .iter()
+            .filter(|target| {
+                let state = state(target.key);
+                // A suspend nobody saw take effect can still land after this
+                // reading. Only the end of the process settles it.
+                still_suspended(state) || (state.is_some() && self.unsettled.contains(&target.key))
+            })
+            .cloned()
+            .collect();
+    }
     pub(crate) fn track(&mut self, run: &Run) {
         let results = run.review.rows.iter().zip(&run.outcomes);
         match run.review.operation {
@@ -335,6 +349,11 @@ mod suspended_tests {
         ));
         work.track(&already());
         assert!(work.same_suspended(&[key]), "it may still freeze");
+        work.prune_suspended(|_| Some(State::Running));
+        assert!(work.same_suspended(&[key]), "one inventory proves no more");
+        let mut ended = work.clone();
+        ended.prune_suspended(|_| None);
+        assert!(ended.suspended.is_empty());
         work.track(&run(
             core::Operation::Suspend,
             Outcome::Verified(seen(true)),

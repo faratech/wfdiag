@@ -417,6 +417,20 @@ mod tests {
         assert_eq!(call(" ").unwrap().arguments, json!({}));
         assert!(call("[]").is_err());
         assert!(call("{").is_err());
+        let streamed = PendingCall {
+            id: Some("1".into()),
+            name: "get_scan_summary".into(),
+            arguments: String::new(),
+        };
+        let turn = finish_stream(
+            String::new(),
+            BTreeMap::from([(0, streamed)]),
+            Some("tool_calls"),
+            true,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(turn.tool_calls[0].arguments, json!({}));
     }
 
     #[test]

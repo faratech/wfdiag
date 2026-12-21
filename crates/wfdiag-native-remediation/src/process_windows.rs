@@ -5,7 +5,7 @@ use crate::broker::process::{
     Backend, Condition, Observation, Permit, Refusal, ReviewLookup, Target, Verification,
 };
 use wfdiag_native_monitor::verified::{OpenFailure, Verified};
-use wfdiag_process_core::{Access, Key, Operation, Priority, State};
+use wfdiag_process_core::{Access, Key, Operation, Priority, State, windows_records::Reading};
 use windows::Win32::{
     Foundation::{HANDLE, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM},
     System::{
@@ -41,7 +41,7 @@ impl Backend for WindowsControl {
                     .copied();
                 Ok(Observation {
                     access,
-                    state: suspension(current)?,
+                    state: suspension_review(current, op)?,
                 })
             });
         }
@@ -65,11 +65,23 @@ impl Backend for WindowsControl {
         Box::new(move |key| Process::open(key, op)?.observe())
     }
 }
-fn suspension(state: Option<State>) -> Result<Condition, Refusal> {
+/// A review of Resume must not call a process with a frozen thread "already
+/// running": the app exits on that answer, and nothing could resume it later.
+fn suspension_review(reading: Option<Reading>, op: Operation) -> Result<Condition, Refusal> {
+    match suspension(reading)? {
+        Condition::Suspended(false)
+            if op == Operation::Resume && !reading.is_some_and(Reading::runs_freely) =>
+        {
+            Err(Refusal::Unverified)
+        }
+        condition => Ok(condition),
+    }
+}
+fn suspension(reading: Option<Reading>) -> Result<Condition, Refusal> {
     if pause_api(false).is_none() || pause_api(true).is_none() {
         return Err(Refusal::Unsupported);
     }
-    match state {
+    match reading.map(|reading| reading.state) {
         Some(State::Suspended) => Ok(Condition::Suspended(true)),
         Some(State::Running | State::IoWait | State::Waiting) => Ok(Condition::Suspended(false)),
         _ => Err(Refusal::Unverified),
@@ -208,7 +220,14 @@ impl Target for Process {
     fn observe(&self) -> Result<Observation, Refusal> {
         Ok(Observation {
             access: self.checked_access()?,
-            state: self.read()?,
+            state: if matches!(self.operation, Operation::Suspend | Operation::Resume) {
+                if !self.object.live() {
+                    return Err(Refusal::Exited);
+                }
+                suspension_review(self.object.state(), self.operation)?
+            } else {
+                self.read()?
+            },
         })
     }
     fn apply(&mut self, permit: Permit) -> Result<(), Refusal> {

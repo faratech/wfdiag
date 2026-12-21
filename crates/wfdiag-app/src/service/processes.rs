@@ -1,7 +1,6 @@
 //! Native inventories and process operations use different workers. A slow
 //! call or an exit confirmation cannot block window dispatch or telemetry.
 use super::{AppService, DispatchOutcome, Internal, RejectReason, RequestId};
-use crate::domain::processes::still_suspended;
 use crate::{
     AppEvent, SnapshotChanges,
     domain::processes::{
@@ -178,12 +177,7 @@ impl AppService {
                 p.after = Some(measurement);
             }
             if after_run && !p.suspended.is_empty() {
-                p.suspended = p
-                    .suspended
-                    .iter()
-                    .filter(|t| still_suspended(frame.data.get(t.key).map(|r| r.sample.state)))
-                    .cloned()
-                    .collect();
+                p.prune_suspended(|key| frame.data.get(key).map(|r| r.sample.state));
             }
         }
         let clear = self.processes.reveal.is_some_and(|(_, k, _)| {

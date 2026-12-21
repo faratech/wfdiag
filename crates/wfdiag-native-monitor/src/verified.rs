@@ -3,7 +3,7 @@
 //! for an action or disclosure. No privilege is enabled here.
 use std::mem::{offset_of, size_of};
 use std::sync::Arc;
-use wfdiag_process_core::{Access, Key, Name, Priority, State};
+use wfdiag_process_core::{Access, Key, Name, Priority, windows_records::Reading};
 use windows::Win32::{
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, LPARAM,
@@ -448,7 +448,7 @@ impl Verified {
         Some(found.windows)
     }
     #[must_use]
-    pub fn state(&self) -> Option<State> {
+    pub fn state(&self) -> Option<Reading> {
         crate::inventory::read_raw(|raw, _| {
             wfdiag_process_core::windows_records::state(raw, self.key)
         })
@@ -458,7 +458,7 @@ impl Verified {
 
     /// Batch review only. Execution always uses a new per-target reading.
     #[must_use]
-    pub fn preview_states() -> Option<std::collections::HashMap<Key, State>> {
+    pub fn preview_states() -> Option<std::collections::HashMap<Key, Reading>> {
         crate::inventory::read_raw(|raw, _| wfdiag_process_core::windows_records::states(raw)).ok()
     }
 }
