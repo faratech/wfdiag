@@ -241,6 +241,7 @@ impl WfdiagShell {
                 msg,
                 Message::Shell(
                     ShellMsg::Navigate(_)
+                        | ShellMsg::Rail(_)
                         | ShellMsg::ScanDetails
                         | ShellMsg::Performance(_)
                         | ShellMsg::Panel(Panel::Connections, true)
@@ -273,6 +274,9 @@ impl WfdiagShell {
                         )
                 );
         let anchor = match (page, tab, msg) {
+            // Back returns to where the person was: the rail. `remember` drops
+            // an entry that was already open or is not available.
+            (_, _, Message::Shell(ShellMsg::Rail(_))) => Anchor::Rail,
             (
                 Page::Diagnostics,
                 GuideTab::Start,

@@ -514,17 +514,7 @@ impl DiagnosticsScreen {
         }
         let actions = flow_rows(
             vec![
-                (
-                    Button::new()
-                        .tone(p, Tone::Ghost)
-                        .automation_name("Share report")
-                        .on_click(
-                            vc.message(Message::Shell(ShellMsg::Navigate(Some("export".into())))),
-                        )
-                        .content("Share report")
-                        .into(),
-                    120.,
-                ),
+                (crate::dialogs::export::review::share_button(p, vc), 168.),
                 (
                     // Quick, full or chosen checks: one click from here.
                     Button::new()
@@ -547,7 +537,7 @@ impl DiagnosticsScreen {
             ],
             // On one line when there is room; stacked on narrow windows so
             // the headline keeps its width.
-            (width(env) - 56. - 36. - 300.).clamp(120., 390.),
+            (width(env) - 56. - 36. - 300.).clamp(120., 440.),
             8.,
             HorizontalAlignment::Right,
         );

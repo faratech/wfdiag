@@ -34,6 +34,9 @@ pub(crate) struct SettingsDialog {
     /// The draft before the first change not yet written (typed text goes
     /// with the next change or when Settings closes).
     pub(crate) edit_base: Option<wfdiag_native_settings::AppSettings>,
+    /// Done was chosen while a change could not be sent. Choosing it again
+    /// discards that change, so Settings can always be closed.
+    pub(crate) close_refused: bool,
     /// The draft as Settings opened (or after a refused change): what the
     /// person changed since is merged onto every newly saved document.
     pub(crate) open_base: wfdiag_native_settings::AppSettings,
@@ -72,6 +75,7 @@ impl SettingsDialog {
             error: None,
             save_error: None,
             edit_base: None,
+            close_refused: false,
             open_base: wfdiag_native_settings::AppSettings::default(),
             edits_in_flight: 0,
             key_in_flight: None,

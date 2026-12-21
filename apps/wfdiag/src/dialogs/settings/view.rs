@@ -89,6 +89,7 @@ pub(crate) fn settings_dialog(
     save: Callback<()>,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
+    key_saving: Option<usize>,
     key_draft_changed: Callback<(usize, String)>,
     key_store: Callback<usize>,
     key_clear: Callback<usize>,
@@ -170,6 +171,7 @@ pub(crate) fn settings_dialog(
         edit_display,
         provider_key_drafts,
         provider_keys_set,
+        key_saving,
         key_draft_changed,
         key_store,
         key_clear,
@@ -523,6 +525,7 @@ pub(crate) fn provider_secret_key_row(
     key_index: usize,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
+    key_saving: Option<usize>,
     editable: bool,
     key_draft_changed: Callback<(usize, String)>,
     key_store: Callback<usize>,
@@ -541,13 +544,8 @@ pub(crate) fn provider_secret_key_row(
         prefix_hint
     };
 
-    let hint = if set && draft.is_empty() {
-        "A key is stored for this provider"
-    } else if set {
-        "Saving the key…"
-    } else {
-        "Saved to Windows DPAPI; never enters settings.json"
-    };
+    let hint =
+        crate::app::policy::key_row_hint(set, !draft.is_empty(), key_saving == Some(key_index));
 
     let mut action_children: Vec<View> = Vec::with_capacity(4);
     if set && draft.is_empty() {
@@ -927,6 +925,7 @@ pub(crate) fn provider_setup_fields(
     provider_setup_index: usize,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
+    key_saving: Option<usize>,
     editable: bool,
     provider_text_changed: Callback<(usize, String)>,
     codex_cli_path_changed: Callback<String>,
@@ -941,6 +940,7 @@ pub(crate) fn provider_setup_fields(
             key_idx,
             provider_key_drafts,
             provider_keys_set,
+            key_saving,
             editable,
             key_draft_changed.clone(),
             key_store.clone(),
@@ -1406,6 +1406,7 @@ pub(crate) fn settings_content(
     edit_display: Callback<crate::app::message::SettingsDialogAction>,
     provider_key_drafts: &[String; ProviderKeyId::ALL.len()],
     provider_keys_set: [bool; ProviderKeyId::ALL.len()],
+    key_saving: Option<usize>,
     key_draft_changed: Callback<(usize, String)>,
     key_store: Callback<usize>,
     key_clear: Callback<usize>,
@@ -1560,7 +1561,7 @@ pub(crate) fn settings_content(
                 provider_selector_caption(&settings.preferred_ai_provider, provider_status);
             let sharing_hint=match &settings.ai_sharing {
                 wfdiag_native_settings::AiSharing::Remembered{provider,..}=>format!(
-                    "Remembered for {} at one destination. Turn off and save to forget this approval.",
+                    "Remembered for {} at one destination. Turn this off to forget the approval.",
                     crate::app::policy::provider_display_name_from_wire(provider)
                 ),
                 _=>"Remember the provider and destination you approve next. A different destination always asks again.".into(),
@@ -1722,6 +1723,7 @@ pub(crate) fn settings_content(
                         provider_setup_index,
                         provider_key_drafts,
                         provider_keys_set,
+                        key_saving,
                         editable,
                         provider_text_changed,
                         codex_cli_path_changed,

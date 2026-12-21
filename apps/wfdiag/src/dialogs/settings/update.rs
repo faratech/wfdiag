@@ -139,6 +139,7 @@ impl WfdiagShell {
             .unwrap_or_else(|| configured_provider_setup_index(&self.shell.settings));
         self.settings.provider_key_drafts = Default::default();
         self.settings.edit_base = None;
+        self.settings.close_refused = false;
         self.settings.open_base = self.shell.settings.clone();
         self.shell.theme = window_theme_from_setting(&self.shell.settings.theme);
         self.settings.save_error = None;
@@ -459,10 +460,25 @@ impl WfdiagShell {
             return;
         }
         self.send_settings_edit();
-        if self.settings.edit_base.is_some() {
-            // It could not be sent: say so and stay, rather than drop it.
-            return;
+        if let Some(before) = self.settings.edit_base.take() {
+            // It could not be sent: say so and stay, rather than drop it. The
+            // second time the person has read that, and wants to leave.
+            if !self.settings.close_refused {
+                self.settings.edit_base = Some(before);
+                self.settings.close_refused = true;
+                let reason = self.settings.save_error.take();
+                let reason = reason.as_deref().unwrap_or("Settings are unavailable");
+                self.settings.save_error = Some(format!(
+                    "{}. Choose Done again to discard it.",
+                    reason.trim_end_matches('.')
+                ));
+                return;
+            }
+            self.settings.draft = before;
+            self.shell.theme = window_theme_from_setting(&self.settings.draft.theme);
+            self.shell.status = "The change that could not be saved was discarded".to_string();
         }
+        self.settings.close_refused = false;
         if self
             .settings
             .provider_key_drafts
@@ -501,8 +517,10 @@ impl WfdiagShell {
     /// Remember where unsent changes started: `before` is the draft just
     /// before the change the draft took.
     pub(crate) fn note_settings_edit(&mut self, before: AppSettings) {
-        if self.settings.edit_base.is_none() && self.settings.draft != before {
-            self.settings.edit_base = Some(before);
+        if self.settings.draft != before {
+            // A new change has not been refused yet.
+            self.settings.close_refused = false;
+            self.settings.edit_base.get_or_insert(before);
         }
     }
 
@@ -537,7 +555,10 @@ impl WfdiagShell {
             outcome => {
                 // Not sent: keep it for the next change or Done to retry.
                 self.settings.edit_base = Some(before);
-                if let Some(reason) = outcome.rejection() {
+                // Keep the "Choose Done again" line once it is showing.
+                if let Some(reason) = outcome.rejection()
+                    && !self.settings.close_refused
+                {
                     self.settings.save_error = Some(rejection_text(reason));
                     self.shell.status = "That change was not saved yet".to_string();
                 }

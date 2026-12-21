@@ -537,6 +537,13 @@ impl WfdiagShell {
             self.diagnostics.tab = crate::screens::diagnostics::state::GuideTab::Start;
             self.diagnostics.topic = Default::default();
         }
+        // Network connections is a panel of Monitor. Asking for Monitor itself
+        // shows the overview, also when that panel is what is open.
+        if page == Page::Monitor
+            && self.navigator.panel == Some(wfdiag_app::domain::navigation::Panel::Connections)
+        {
+            self.navigator.panel = None;
+        }
         if !self.transition_to_page(page) {
             return;
         }
@@ -604,7 +611,7 @@ impl WfdiagShell {
                 } else if self.diagnostics.results.is_empty() {
                     "Run a completed scan before refreshing issues".to_string()
                 } else if self.request_issue_refresh(context) {
-                    "Refreshing issues from the latest completed scan…".to_string()
+                    crate::app::consts::REFRESHING_ISSUES.to_string()
                 } else {
                     self.issues
                         .error

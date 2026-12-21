@@ -302,6 +302,13 @@ impl SettingsDialog {
                 })),
                 self.provider_key_drafts.values(),
                 self.draft.provider_key_flags(),
+                self.key_in_flight
+                    .filter(|(_, storing)| *storing)
+                    .and_then(|(provider, _)| {
+                        wfdiag_native_settings::ProviderKeyId::ALL
+                            .iter()
+                            .position(|id| *id == provider)
+                    }),
                 vc.callback(move |(index, value)| {
                     Message::Settings(SettingsMsg::ProviderKeyDraftChanged(index, value))
                 }),

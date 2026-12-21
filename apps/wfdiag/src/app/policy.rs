@@ -524,6 +524,16 @@ pub(crate) fn set_provider_setup_model(
     }
 }
 
+/// The line under an API key row.
+pub(crate) const fn key_row_hint(stored: bool, typed: bool, saving: bool) -> &'static str {
+    match (saving, stored, typed) {
+        (true, ..) => "Saving the key…",
+        (_, true, true) => "Press Save to replace the stored key",
+        (_, true, false) => "A key is stored for this provider",
+        (_, false, _) => "Saved to Windows DPAPI; never enters settings.json",
+    }
+}
+
 pub(crate) fn non_empty_provider_draft(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
@@ -1467,6 +1477,15 @@ pub(crate) fn monitoring_lifecycle_transition(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_row_says_saving_only_while_its_key_is_being_stored() {
+        assert!(key_row_hint(true, true, true).starts_with("Saving"));
+        assert!(key_row_hint(false, true, true).starts_with("Saving"));
+        assert!(key_row_hint(true, true, false).starts_with("Press Save"));
+        assert!(!key_row_hint(true, false, false).contains("Saving"));
+        assert!(!key_row_hint(false, true, false).contains("Saving"));
+    }
 
     #[test]
     fn scan_clock_tracks_visibility_without_activating_background_telemetry() {
