@@ -36,14 +36,16 @@ use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
 };
 use windows::Win32::System::Performance::{
-    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
-    PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE,
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
     PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::SystemInformation::{
-    GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+    GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
+use windows::Win32::System::Threading::GetActiveProcessorGroupCount;
 use windows::core::PCWSTR;
 
 // Drive type constants
@@ -56,6 +58,13 @@ const DRIVE_REMOVABLE: u32 = 2;
 
 /// CPU count - never changes
 static CPU_COUNT: OnceLock<usize> = OnceLock::new();
+
+/// Every active logical processor. `GetSystemInfo` describes only one
+/// processor group, so a PC with more than 64 of them would be measured
+/// against a fraction of its processors.
+fn processor_count() -> usize {
+    crate::inventory::processors().max(1) as usize
+}
 
 /// CPU frequency in MHz - rarely changes, cached for session
 static CPU_FREQUENCY: OnceLock<u64> = OnceLock::new();
@@ -459,7 +468,7 @@ pub struct NetworkConnection {
 }
 
 /// Raw process information from `NtQuerySystemInformation`
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct NativeProcessInfo {
     pid: u32,
     parent_pid: u32,
@@ -493,6 +502,10 @@ impl SendPtr {
 struct PdhState {
     query: SendPtr,
     counters: Vec<SendPtr>,
+    /// The one counter for all processors, on a PC with several groups.
+    every_group: Option<SendPtr>,
+    /// When the query was last collected.
+    sampled_at: Option<Instant>,
     initialized: bool,
     first_sample_done: bool,
     /// The last system-wide idle, kernel and user times, for the reading
@@ -505,6 +518,8 @@ impl Default for PdhState {
         Self {
             query: SendPtr(std::ptr::null_mut()),
             counters: Vec::new(),
+            every_group: None,
+            sampled_at: None,
             initialized: false,
             first_sample_done: false,
             system_times: None,
@@ -569,6 +584,10 @@ type NetworkBytes = HashMap<u64, (u64, u64)>;
 type ProcessCpuTimes = HashMap<u32, (u64, u64, Instant)>;
 
 static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
+/// Oldest processor and disk sample a rate is still measured from.
+const RATE_MAX_AGE: Duration = Duration::from_secs(5);
+/// Oldest process reading a processor share is still measured from.
+const PROCESS_RATE_MAX_AGE: Duration = Duration::from_secs(10);
 const FAST_STATS_MIN_AGE: Duration = Duration::from_millis(750);
 pub const PROCESS_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -624,11 +643,7 @@ impl SystemMonitor {
     /// Construct a monitor for a non-Tauri shell.
     pub fn with_emitter(emitter: Arc<dyn MonitorEmitter>) -> Self {
         // Initialize fast caches synchronously (< 1ms)
-        CPU_COUNT.get_or_init(|| unsafe {
-            let mut sys_info = SYSTEM_INFO::default();
-            GetSystemInfo(&raw mut sys_info);
-            sys_info.dwNumberOfProcessors as usize
-        });
+        CPU_COUNT.get_or_init(processor_count);
         CPU_FREQUENCY.get_or_init(get_cpu_frequency_uncached);
         TOTAL_MEMORY.get_or_init(|| {
             let mut mem_status = MEMORYSTATUSEX {
@@ -963,11 +978,7 @@ fn schedule_npu_cache_warmup() {
 #[allow(dead_code)] // Optional optimization - caches initialize lazily
 pub fn initialize_static_caches() {
     // Fast initializations first (< 1ms each)
-    CPU_COUNT.get_or_init(|| unsafe {
-        let mut sys_info = SYSTEM_INFO::default();
-        GetSystemInfo(&raw mut sys_info);
-        sys_info.dwNumberOfProcessors as usize
-    });
+    CPU_COUNT.get_or_init(processor_count);
 
     CPU_FREQUENCY.get_or_init(get_cpu_frequency_uncached);
 
@@ -1010,15 +1021,12 @@ async fn presample_pdh(pdh_state: &Arc<std::sync::Mutex<PdhState>>) {
     let pdh_clone = Arc::clone(pdh_state);
     tokio::task::spawn_blocking(move || {
         if let Ok(mut state) = pdh_clone.lock() {
-            let cpu_count = *CPU_COUNT.get_or_init(|| unsafe {
-                let mut info = SYSTEM_INFO::default();
-                GetSystemInfo(&raw mut info);
-                info.dwNumberOfProcessors as usize
-            });
+            let cpu_count = *CPU_COUNT.get_or_init(processor_count);
             if state.initialize(cpu_count) {
                 // SAFETY: the mutex owns the query until it is dropped.
                 state.first_sample_done =
                     unsafe { PdhCollectQueryData(state.query.as_query()) == 0 };
+                state.sampled_at = Some(Instant::now());
             }
         }
     })
@@ -1171,11 +1179,7 @@ fn compute_fast_stats(
     profile: MonitorProfile,
 ) -> FastStats {
     // 1. CPU & Swap (PDH)
-    let cpu_count = *CPU_COUNT.get_or_init(|| unsafe {
-        let mut sys_info = SYSTEM_INFO::default();
-        GetSystemInfo(&raw mut sys_info);
-        sys_info.dwNumberOfProcessors as usize
-    });
+    let cpu_count = *CPU_COUNT.get_or_init(processor_count);
     let (cpu_utilization, per_cpu_utilization, counters) = get_pdh_stats(pdh_state, cpu_count);
     let cpu_frequency = *CPU_FREQUENCY.get_or_init(get_cpu_frequency_uncached);
 
@@ -1542,8 +1546,17 @@ impl PdhState {
                 SendPtr(std::ptr::null_mut())
             }
         };
-        self.counters
-            .extend((0..cpus).map(|i| add(&format!("\\Processor({i})\\% Processor Time"))));
+        // `Processor` names the processors of one group only. With more
+        // groups, one counter reads them all and the slots stay empty.
+        // SAFETY: the call only reads the active processor topology.
+        if unsafe { GetActiveProcessorGroupCount() } > 1 {
+            self.every_group = Some(add(r"\Processor Information(*)\% Processor Time"));
+            self.counters
+                .extend((0..cpus).map(|_| SendPtr(std::ptr::null_mut())));
+        } else {
+            self.counters
+                .extend((0..cpus).map(|i| add(&format!("\\Processor({i})\\% Processor Time"))));
+        }
         self.counters
             .push(add(r"\PhysicalDisk(_Total)\% Idle Time"));
         self.counters
@@ -1571,6 +1584,71 @@ fn counter_value(handle: &SendPtr) -> Option<f64> {
     }
     let result = unsafe { value.Anonymous.doubleValue };
     (result.is_finite() && result >= 0.0).then_some(result)
+}
+
+/// The two numbers of a `Processor Information` instance. Totals of a group
+/// or of the whole PC have none.
+fn processor_instance(name: &str) -> Option<(u32, u32)> {
+    let (group, index) = name.split_once(',')?;
+    Some((group.trim().parse().ok()?, index.trim().parse().ok()?))
+}
+
+/// Every processor of every group, in a stable order.
+fn read_processors(handle: &SendPtr) -> Vec<Option<f32>> {
+    if handle.0.is_null() {
+        return Vec::new();
+    }
+    let counter = PDH_HCOUNTER(handle.0);
+    let (mut bytes, mut count) = (0u32, 0u32);
+    // SAFETY: without a buffer the call only reports the size it needs.
+    let status = unsafe {
+        PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &raw mut bytes,
+            &raw mut count,
+            None,
+        )
+    };
+    if status != PDH_MORE_DATA || bytes == 0 {
+        return Vec::new();
+    }
+    // Whole items keep the buffer aligned. The names follow the items in it.
+    let item = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    let mut buffer = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (bytes as usize).div_ceil(item)];
+    // SAFETY: the buffer holds at least the number of bytes passed in.
+    let status = unsafe {
+        PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &raw mut bytes,
+            &raw mut count,
+            Some(buffer.as_mut_ptr()),
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    let mut rows: Vec<_> = buffer
+        .iter()
+        .take(count as usize)
+        .filter_map(|row| {
+            // SAFETY: a successful call leaves a terminated name in the
+            // buffer, which outlives this read.
+            let name = unsafe { row.szName.to_string() }.ok()?;
+            let value = matches!(
+                row.FmtValue.CStatus,
+                PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+            )
+            // SAFETY: PDH_FMT_DOUBLE selects this member of the union.
+            .then(|| unsafe { row.FmtValue.Anonymous.doubleValue })
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value as f32);
+            Some((processor_instance(&name)?, value))
+        })
+        .collect();
+    rows.sort_by_key(|(instance, _)| *instance);
+    rows.into_iter().map(|(_, value)| value).collect()
 }
 
 fn read_counter(handle: &SendPtr) -> Option<f32> {
@@ -1632,7 +1710,23 @@ fn get_pdh_stats(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // SAFETY: initialize provides an open query guarded by the mutex.
-    if !state.initialize(cpu_count) || unsafe { PdhCollectQueryData(state.query.as_query()) } != 0 {
+    if !state.initialize(cpu_count) {
+        return state.without_counters(cpu_count);
+    }
+    // A rate covers the time since the last sample. After a pause or sleep
+    // that is minutes or hours, not the present: start a fresh interval.
+    if state
+        .sampled_at
+        .replace(Instant::now())
+        .is_some_and(|at| at.elapsed() > RATE_MAX_AGE)
+    {
+        // SAFETY: the query is open. A failure shows in the next collection.
+        let _ = unsafe { PdhCollectQueryData(state.query.as_query()) };
+        state.system_times = system_times();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // SAFETY: as above.
+    if unsafe { PdhCollectQueryData(state.query.as_query()) } != 0 {
         return state.without_counters(cpu_count);
     }
     if !state.first_sample_done {
@@ -1664,12 +1758,19 @@ fn get_pdh_stats(
             .map(|seconds| seconds * 1000.0)
             .filter(|n| n.is_finite()),
     };
-    let readings: Vec<Option<f32>> = state
-        .counters
-        .iter()
-        .take(cpu_count)
-        .map(|c| read_counter(c).map(|value| value.min(100.0)))
-        .collect();
+    let mut readings: Vec<Option<f32>> = match &state.every_group {
+        Some(all) => read_processors(all),
+        None => state
+            .counters
+            .iter()
+            .take(cpu_count)
+            .map(read_counter)
+            .collect(),
+    };
+    readings.resize(cpu_count, None);
+    for value in readings.iter_mut().flatten() {
+        *value = value.min(100.0);
+    }
     let measured: Vec<f32> = readings.iter().flatten().copied().collect();
     if measured.is_empty() {
         // The query collected, but not one processor counter could be read.
@@ -1806,21 +1907,22 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
 
             let mut free_bytes_available: u64 = 0;
             let mut total_bytes: u64 = 0;
-            let mut total_free_bytes: u64 = 0;
 
             if GetDiskFreeSpaceExW(
                 PCWSTR(drive_wide.as_ptr()),
                 Some(&raw mut free_bytes_available),
                 Some(&raw mut total_bytes),
-                Some(&raw mut total_free_bytes),
+                None,
             )
             .is_ok()
             {
-                if total_bytes == 0 || total_free_bytes > total_bytes {
+                if total_bytes == 0 || free_bytes_available > total_bytes {
                     i += 1;
                     continue;
                 }
-                let used_bytes = total_bytes - total_free_bytes;
+                // Under a disk quota the total is this account's allowance, so
+                // it only compares with the space left to this account.
+                let used_bytes = total_bytes - free_bytes_available;
                 let utilization = if total_bytes > 0 {
                     (used_bytes as f32 / total_bytes as f32) * 100.0
                 } else {
@@ -1852,7 +1954,7 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
                     mount_point: drive_str.clone(),
                     total_gb: total_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
                     used_gb: used_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                    available_gb: total_free_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                    available_gb: free_bytes_available as f64 / (1024.0 * 1024.0 * 1024.0),
                     utilization,
                     file_system,
                     // A drive letter does not identify a physical medium.
@@ -1860,7 +1962,7 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
                     disk_type: "Unknown".to_string(),
                     observed_at: unix_timestamp_secs(),
                     capacity_bytes: total_bytes,
-                    free_bytes: total_free_bytes,
+                    free_bytes: free_bytes_available,
                 });
             }
 
@@ -1874,6 +1976,34 @@ fn get_disk_info_optimized() -> Vec<DiskInfo> {
 // ============================================================================
 // NETWORK
 // ============================================================================
+
+/// What one row of the interface table says about its traffic.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Independent flags of one Windows row.
+struct InterfaceRow {
+    luid: u64,
+    up: bool,
+    loopback: bool,
+    hardware: bool,
+    filter: bool,
+    /// Sent, then received.
+    bytes: (u64, u64),
+}
+
+/// The counters that together count each byte once. The table repeats an
+/// adapter's traffic in a row for every filter driver on it, and virtual
+/// switches and VPNs carry bytes their physical adapter counts again. Only a
+/// PC without a connected physical adapter is measured by its virtual ones.
+fn traffic_of(rows: impl Iterator<Item = InterfaceRow>) -> NetworkBytes {
+    let rows: Vec<_> = rows
+        .filter(|row| row.up && !row.loopback && !row.filter)
+        .collect();
+    let physical = rows.iter().any(|row| row.hardware);
+    rows.iter()
+        .filter(|row| row.hardware || !physical)
+        .map(|row| (row.luid, row.bytes))
+        .collect()
+}
 
 async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64, f64, bool) {
     let mut current_stats: NetworkBytes = HashMap::new();
@@ -1889,13 +2019,17 @@ async fn get_network_stats(previous_network: &Arc<Mutex<NetworkState>>) -> (f64,
             let entries: &[MIB_IF_ROW2] =
                 std::slice::from_raw_parts(std::ptr::addr_of!((*table).Table).cast(), num_entries);
 
-            for entry in entries {
-                if entry.Type == 24 || entry.OperStatus.0 != 1 {
-                    continue;
+            current_stats = traffic_of(entries.iter().map(|entry| {
+                let flags = entry.InterfaceAndOperStatusFlags._bitfield;
+                InterfaceRow {
+                    luid: entry.InterfaceLuid.Value,
+                    up: entry.OperStatus.0 == 1,
+                    loopback: entry.Type == 24,
+                    hardware: flags & 1 != 0,
+                    filter: flags & 2 != 0,
+                    bytes: (entry.OutOctets, entry.InOctets),
                 }
-
-                current_stats.insert(entry.InterfaceLuid.Value, (entry.OutOctets, entry.InOctets));
-            }
+            }));
 
             FreeMibTable(table as *const _);
         }
@@ -1994,10 +2128,13 @@ fn process_cpu_percent(
 
     let total_time = proc.kernel_time + proc.user_time;
     let time_delta = total_time.saturating_sub(*prev_time);
-    let elapsed = now.duration_since(*prev_instant).as_nanos() as f64;
-    if elapsed <= 0.0 {
+    let elapsed = now.duration_since(*prev_instant);
+    // An older baseline would average over a pause or sleep, as if that were
+    // the present.
+    if elapsed.is_zero() || elapsed > PROCESS_RATE_MAX_AGE {
         return 0.0;
     }
+    let elapsed = elapsed.as_nanos() as f64;
 
     // time_delta is in 100-ns intervals, elapsed is in ns
     // Convert to percentage of TOTAL system CPU (matches Task Manager)
@@ -2044,11 +2181,7 @@ async fn get_top_processes_optimized(
     let mut total_disk_write = 0u64;
 
     // Get CPU count for proper percentage capping
-    let cpu_count = *CPU_COUNT.get_or_init(|| unsafe {
-        let mut sys_info = SYSTEM_INFO::default();
-        GetSystemInfo(&raw mut sys_info);
-        sys_info.dwNumberOfProcessors as usize
-    });
+    let cpu_count = *CPU_COUNT.get_or_init(processor_count);
 
     // Consume the capture so `proc.name` is moved, not cloned twice.
     // `name_lower`/`command_lower` are owned `String` fields consumed by
@@ -2800,7 +2933,6 @@ const NPU_EXCLUDED_NAMES: &[&str] = &[
 
 /// Names that positively identify an NPU.
 const NPU_IDENTIFIERS: &[&str] = &[
-    "npu",
     "neural",
     "hexagon",
     "ai accelerator",
@@ -2830,6 +2962,15 @@ struct NpuAdapterEvidence {
     vendor_id: Option<u32>,
 }
 
+/// Whether a lower-case name says NPU. "npu" counts only as its own word,
+/// numbered or not: "input" contains it too.
+fn names_npu(name: &str) -> bool {
+    NPU_IDENTIFIERS.iter().any(|id| name.contains(id))
+        || name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.trim_end_matches(|c: char| c.is_ascii_digit()) == "npu")
+}
+
 /// Fallback NPU classification for Windows builds without the hardware-type
 /// attribute: positive evidence only — a software adapter or a blocklisted
 /// virtual device is never an NPU, a name match is sufficient, and a
@@ -2846,7 +2987,7 @@ fn classify_npu_adapter(e: &NpuAdapterEvidence) -> bool {
     if e.os_reports_npu {
         return true;
     }
-    if NPU_IDENTIFIERS.iter().any(|id| name.contains(id)) {
+    if names_npu(&name) {
         return true;
     }
     if !e.has_compute || e.has_graphics {
@@ -3001,6 +3142,18 @@ fn detect_npu_dxcore() -> Option<(String, u32)> {
     }
 }
 
+/// The query for candidates also returns every device with "input" in its
+/// name, so the name or description itself must say NPU. The device's vendor
+/// is no evidence here. Endpoints that software creates (`SWD\`), such as
+/// microphones and voices, are not processors.
+fn pnp_device_is_npu(name: &str, description: &str, device_id: &str) -> bool {
+    !device_id.to_ascii_uppercase().starts_with("SWD\\")
+        && classify_npu_adapter(&NpuAdapterEvidence {
+            name: format!("{name} {description}"),
+            ..NpuAdapterEvidence::default()
+        })
+}
+
 /// Positive `PnP` device evidence of an NPU (an actual device is present).
 /// This is the only WMI signal allowed to claim NPU availability. The loose
 /// LIKE query alone is NOT trusted: every candidate goes through the same
@@ -3023,26 +3176,9 @@ fn detect_npu_pnp_device() -> Option<String> {
         )
         .ok()?;
     results.iter().find_map(|device| {
+        let text = |key: &str| device.get(key).and_then(|v| v.as_str()).unwrap_or("");
         let name = device.get("Name").and_then(|v| v.as_str())?;
-        // Classify on name + device id: the id carries vendor evidence
-        // (e.g. PCI\\VEN_8086) the plain display name lacks.
-        let device_id = device
-            .get("DeviceID")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let mut combined = String::with_capacity(name.len() + device_id.len());
-        combined.push_str(name);
-        combined.push(' ');
-        combined.push_str(device_id);
-        let evidence = NpuAdapterEvidence {
-            name: combined,
-            os_reports_npu: false,
-            has_compute: true,
-            has_graphics: false,
-            is_hardware: None,
-            vendor_id: None,
-        };
-        classify_npu_adapter(&evidence).then(|| name.to_string())
+        pnp_device_is_npu(name, text("Description"), text("DeviceID")).then(|| name.to_string())
     })
 }
 
@@ -3108,7 +3244,7 @@ pub fn get_npu_diagnostic_info() -> serde_json::Value {
             "name": name,
             "detection_method": "DXCore",
             "tops_estimate": tops,
-            "phi_silica_capable": tops.is_some_and(|t| t >= 40),
+            "phi_silica_capable": tops.map(|t| t >= 40),
             "status": "Available",
             "description": format_npu_description(&name, tops),
         });
@@ -3122,7 +3258,7 @@ pub fn get_npu_diagnostic_info() -> serde_json::Value {
             "name": name,
             "detection_method": "WMI",
             "tops_estimate": tops,
-            "phi_silica_capable": tops.is_some_and(|t| t >= 40),
+            "phi_silica_capable": tops.map(|t| t >= 40),
             "status": "Available",
             "description": format_npu_description(&name, tops),
         });
@@ -3159,41 +3295,19 @@ pub fn get_npu_diagnostic_info() -> serde_json::Value {
     })
 }
 
-/// Estimate TOPS (Tera Operations Per Second) based on NPU name
+/// Published speed (TOPS) of the NPU generation a device name identifies.
+/// Most names do not: "Intel(R) AI Boost" is on 11 and 48 TOPS processors.
+/// Those give no figure rather than a wrong one.
 fn estimate_npu_tops(name: &str) -> Option<u32> {
-    let name_lower = name.to_lowercase();
-
-    // Qualcomm Snapdragon X
-    if name_lower.contains("snapdragon")
-        || name_lower.contains("hexagon")
-        || name_lower.contains("x elite")
-        || name_lower.contains("x plus")
-    {
-        return Some(45); // Snapdragon X Elite/Plus NPUs are 45 TOPS
-    }
-
-    // Intel Core Ultra
-    if name_lower.contains("intel")
-        || name_lower.contains("core ultra")
-        || name_lower.contains("meteor lake")
-        || name_lower.contains("lunar lake")
-    {
-        if name_lower.contains("lunar lake") {
-            return Some(48); // Lunar Lake NPU is 48 TOPS
-        }
-        return Some(10); // Meteor Lake/Core Ultra Gen 1 is ~10 TOPS
-    }
-
-    // AMD XDNA
-    if name_lower.contains("amd") || name_lower.contains("xdna") || name_lower.contains("ryzen ai")
-    {
-        if name_lower.contains("xdna 2") || name_lower.contains("strix") {
-            return Some(50); // XDNA 2 (Strix Point) is 50 TOPS
-        }
-        return Some(16); // XDNA 1 (Hawk Point) is ~16 TOPS
-    }
-
-    None
+    let name = name.to_lowercase();
+    [
+        (["snapdragon x", "x elite", "x plus"], 45),
+        (["lunar lake"; 3], 48),
+        (["xdna 2", "xdna2", "strix"], 50),
+    ]
+    .into_iter()
+    .find(|(names, _)| names.iter().any(|known| name.contains(known)))
+    .map(|(_, tops)| tops)
 }
 
 /// Format a human-readable NPU description
@@ -3557,6 +3671,126 @@ mod tests {
             is_hardware: None,
             vendor_id: None,
         }
+    }
+
+    #[test]
+    fn each_byte_on_the_network_is_counted_once() {
+        let row = |luid, hardware, filter, sent| InterfaceRow {
+            luid,
+            up: true,
+            loopback: false,
+            hardware,
+            filter,
+            bytes: (sent, 2 * sent),
+        };
+        let table = [
+            row(1, true, false, 100),
+            // Filter drivers on the adapter repeat its counters.
+            row(2, false, true, 100),
+            row(3, false, true, 100),
+            // A VPN's traffic also leaves through the adapter.
+            row(4, false, false, 60),
+        ];
+        assert_eq!(
+            traffic_of(table.into_iter()),
+            HashMap::from([(1, (100, 200))])
+        );
+        let mut away = table;
+        away[0].up = false;
+        assert_eq!(
+            traffic_of(away.into_iter()),
+            HashMap::from([(4, (60, 120))]),
+            "without a physical link the virtual one is what is measured"
+        );
+        away[3].loopback = true;
+        assert!(traffic_of(away.into_iter()).is_empty());
+    }
+
+    #[test]
+    fn processor_instances_leave_the_totals_out() {
+        assert_eq!(processor_instance("0,3"), Some((0, 3)));
+        assert_eq!(processor_instance("1,63"), Some((1, 63)));
+        assert_eq!(processor_instance("0,_Total"), None);
+        assert_eq!(processor_instance("_Total"), None);
+    }
+
+    /// The counter for PCs with several processor groups lists every
+    /// processor on any PC.
+    #[test]
+    fn one_counter_reads_every_processor() {
+        let mut query = PDH_HQUERY::default();
+        let path: Vec<u16> = r"\Processor Information(*)\% Processor Time"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut counter = PDH_HCOUNTER::default();
+        // SAFETY: valid output slots and a terminated path; the query is
+        // closed below.
+        unsafe {
+            assert_eq!(PdhOpenQueryW(PCWSTR::null(), 0, &raw mut query), 0);
+            assert_eq!(
+                PdhAddEnglishCounterW(query, PCWSTR(path.as_ptr()), 0, &raw mut counter),
+                0
+            );
+            assert_eq!(PdhCollectQueryData(query), 0);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(PdhCollectQueryData(query), 0);
+        }
+        let values = read_processors(&SendPtr(counter.0));
+        // SAFETY: the query is open and not used again.
+        unsafe { PdhCloseQuery(query) };
+        assert_eq!(values.len(), processor_count());
+        assert!(values.iter().flatten().count() > 0);
+    }
+
+    #[test]
+    fn a_process_share_is_not_measured_across_a_pause() {
+        let now = Instant::now();
+        let busy = NativeProcessInfo {
+            pid: 4,
+            create_time: 1,
+            kernel_time: 10_000_000,
+            ..Default::default()
+        };
+        let share = |age: u64| {
+            now.checked_sub(Duration::from_secs(age))
+                .map(|then| process_cpu_percent(&busy, Some(&(0, 1, then)), now, 1))
+        };
+        assert_eq!(share(2), Some(50.0));
+        assert_eq!(share(3_600), Some(0.0));
+    }
+
+    #[test]
+    fn input_devices_are_not_npus() {
+        for name in [
+            "Portable Device Control (Input)",
+            "Microphone Input (Intel(R) Smart Sound)",
+            "HID-compliant consumer input",
+        ] {
+            assert!(!names_npu(&name.to_lowercase()), "{name}");
+            assert!(!pnp_device_is_npu(name, "", r"PCI\VEN_8086"), "{name}");
+        }
+        assert!(names_npu("npu compute accelerator device"));
+        assert!(names_npu("snapdragon(r) npu0"));
+        assert!(pnp_device_is_npu(
+            "NPU Compute Accelerator Device",
+            "",
+            r"PCI\VEN_1022"
+        ));
+        assert!(!pnp_device_is_npu("Neural voice", "", r"SWD\MMDEVAPI\1"));
+    }
+
+    #[test]
+    fn a_name_shared_by_several_npus_gives_no_speed() {
+        for name in [
+            "Intel(R) AI Boost",
+            "NPU Compute Accelerator Device",
+            "AMD IPU Device",
+            "Qualcomm(R) Hexagon(TM) NPU",
+        ] {
+            assert_eq!(estimate_npu_tops(name), None, "{name}");
+        }
+        assert_eq!(estimate_npu_tops("Snapdragon(R) X Elite NPU"), Some(45));
     }
 
     #[test]
