@@ -280,3 +280,20 @@ fn an_elevation_request_is_forwarded_to_the_host_port() {
     assert_eq!(harness.mocks.elevation.requests(), 1);
     harness.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn a_failed_elevation_is_not_reported_as_an_identity_failure() {
+    let mocks = MockPorts::new();
+    mocks.elevation.set_outcome(Err("denied by policy".into()));
+    let mut harness = boot_with("elevation_failed", mocks);
+    assert!(
+        harness
+            .service
+            .dispatch(AppCommand::RestartAsAdmin)
+            .is_accepted()
+    );
+    harness.pump_for("the elevation failure", |event| {
+        matches!(event, AppEvent::System(SystemEvent::ElevationFailed { error }) if error == "denied by policy")
+    });
+    harness.shutdown(Duration::from_secs(2));
+}

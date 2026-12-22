@@ -27,11 +27,13 @@ impl SettingsDialog {
     /// Returns `(dialog, install_prompt)`: the shell hosts the first in the
     /// root grid and the second in the permanent overlay host.
     #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn view(
         &self,
         env: &ShellEnv<'_>,
         provider_status: Option<&AIProviderStatus>,
         status_loading: bool,
+        remote_servers: &[wfdiag_native_ai_provider::AIProvider],
         engine_running: bool,
         catalog: &[DiagnosticTask],
         vc: &mut ViewContext<WfdiagShell>,
@@ -124,6 +126,7 @@ impl SettingsDialog {
                 &settings_phi_gate,
                 provider_status,
                 status_loading,
+                remote_servers,
                 env.deterministic_visual,
                 self.provider_setup_index,
                 self.provider_catalogs.get(self.provider_setup_index),

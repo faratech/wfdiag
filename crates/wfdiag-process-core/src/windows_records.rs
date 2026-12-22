@@ -210,13 +210,18 @@ pub fn decode(
             ..
         } = item;
         let working_set = u64_at(record, 144)?;
+        let Reading {
+            state,
+            frozen_thread,
+        } = item.reading();
         out.push(Sample {
             key,
             name: process_name(record, base, key, previous)?,
             parent: u32::try_from(u64_at(record, 88)?).map_err(|_| INVALID)?,
             session: u32_at(record, 100)?,
             priority: i32::from_le_bytes(word(record, 72)?),
-            state: item.state(),
+            state,
+            frozen_thread,
             threads,
             handles: u32_at(record, 96)?,
             cpu_ticks: nonnegative(record, 40)?.saturating_add(nonnegative(record, 48)?),

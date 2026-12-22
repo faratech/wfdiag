@@ -505,6 +505,11 @@ impl WfdiagShell {
         if self.shell.page == Page::Monitor {
             self.monitor.visit = None;
         }
+        // The confirmation is part of the page. Left open, it would block the
+        // shortcuts from elsewhere and come back unasked.
+        if self.shell.page == Page::History {
+            self.history.clear_confirm = false;
+        }
         if transition.leaves_processes() {
             self.processes.leave();
             let _ = self.dispatch(AppCommand::Processes(

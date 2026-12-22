@@ -53,6 +53,8 @@ fn candidate(i: u32) -> Candidate {
         },
         name: "test".into(),
         hidden: i != 0,
+        held: false,
+        parked: false,
     }
 }
 fn preview(b: &mut ActionBroker, m: &Mock, admin: bool) -> Review {
@@ -220,4 +222,58 @@ fn only_an_available_nonempty_mask_in_the_reviewed_group_is_eligible() {
             result
         );
     }
+}
+
+#[test]
+fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
+    struct Partly;
+    impl Backend for Partly {
+        fn open(&self, _: Key, _: Operation) -> Result<Box<dyn Target>, Refusal> {
+            Ok(Box::new(Self))
+        }
+    }
+    impl Target for Partly {
+        fn observe(&self) -> Result<Observation, Refusal> {
+            Ok(Observation {
+                access: Access::Owned,
+                state: Condition::PartlySuspended,
+            })
+        }
+        fn apply(&mut self, _: Permit) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn verify(&self, _: Operation) -> Verification {
+            Verification::Unverified
+        }
+    }
+    let before = |operation, held| {
+        let target = Candidate {
+            held,
+            ..candidate(0)
+        };
+        let review = ActionBroker::default()
+            .prepare_process(
+                &Partly,
+                operation,
+                Scope::Single,
+                vec![target],
+                false,
+                || true,
+            )
+            .unwrap();
+        let row = &review.rows[0];
+        assert_eq!(row.target.parked, operation == Operation::Suspend && !held);
+        row.before.clone().map(|seen| seen.state)
+    };
+    assert_eq!(before(Operation::Suspend, true), Err(Refusal::Already));
+    assert_eq!(
+        before(Operation::Suspend, false),
+        Ok(Condition::Suspended(false)),
+        "an app may keep a suspended thread of its own"
+    );
+    assert_eq!(
+        before(Operation::Resume, true),
+        Ok(Condition::PartlySuspended)
+    );
+    assert_eq!(before(Operation::Resume, false), Err(Refusal::Unverified));
 }

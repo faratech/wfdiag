@@ -51,6 +51,10 @@ pub enum Condition {
     Running,
     Windows(Vec<isize>),
     Suspended(bool),
+    /// Some threads are suspended and others are not. A thread that starts in
+    /// a suspended app looks like this, and so does an app that keeps a
+    /// suspended thread of its own.
+    PartlySuspended,
     Class(Priority),
     Efficiency(bool),
     Affinity {
@@ -67,6 +71,7 @@ impl Condition {
             Self::Windows(ids) => format!("{} open windows", ids.len()),
             Self::Suspended(true) => "Suspended".into(),
             Self::Suspended(false) => "Active".into(),
+            Self::PartlySuspended => "Partly suspended".into(),
             Self::Class(c) => c.label().into(),
             Self::Efficiency(true) => "Efficiency on".into(),
             Self::Efficiency(false) => "Efficiency off".into(),
@@ -98,6 +103,20 @@ pub struct Observation {
     pub state: Condition,
 }
 impl Observation {
+    /// Read a partly suspended target by what this app did to it. Suspending
+    /// an app that is still held would take two resumes to undo, and resuming
+    /// one that was never suspended here would wake threads it parked itself.
+    fn judged(mut self, operation: Operation, held: bool) -> Result<Self, Refusal> {
+        if self.state == Condition::PartlySuspended {
+            match (operation, held) {
+                (Operation::Suspend, true) => return Err(Refusal::Already),
+                (Operation::Suspend, false) => self.state = Condition::Suspended(false),
+                (Operation::Resume, true) => {}
+                _ => return Err(Refusal::Unverified),
+            }
+        }
+        Ok(self)
+    }
     fn admissible(&self, operation: Operation, admin: bool) -> Result<(), Refusal> {
         match self.access {
             Access::Owned => {}
@@ -130,6 +149,7 @@ impl Observation {
             (Condition::Windows(_), Operation::Close)
             | (Condition::Running, Operation::ForceEnd)
             | (Condition::Suspended(_), Operation::Suspend | Operation::Resume)
+            | (Condition::PartlySuspended, Operation::Resume)
             | (Condition::Class(_), Operation::Priority(_))
             | (Condition::Efficiency(_), Operation::Efficiency(_))
             | (Condition::Affinity { .. }, Operation::Affinity { .. }) => {}
@@ -195,6 +215,11 @@ pub struct Candidate {
     pub key: Key,
     pub name: Arc<str>,
     pub hidden: bool,
+    /// This app suspended it, and nothing has settled that yet.
+    pub held: bool,
+    /// It kept a suspended thread of its own before this app suspended it. One
+    /// Resume undoes that, and a second would wake the app's own thread.
+    pub parked: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Decision {
@@ -328,7 +353,7 @@ impl ActionBroker {
         let inspect = backend.reviewer(operation, targets.len());
         let mut rows = Vec::with_capacity(targets.len());
         let mut eligible = 0;
-        for target in targets {
+        for mut target in targets {
             if !active() {
                 return Err("Review cancelled.");
             }
@@ -343,7 +368,14 @@ impl ActionBroker {
             } else if key.pid <= 4 {
                 Err(Refusal::Protected)
             } else {
-                inspect(key).and_then(|v| v.admissible(operation, admin).map(|()| v))
+                inspect(key)
+                    .inspect(|v| {
+                        if operation == Operation::Suspend && !target.held {
+                            target.parked = v.state == Condition::PartlySuspended;
+                        }
+                    })
+                    .and_then(|v| v.judged(operation, target.held))
+                    .and_then(|v| v.admissible(operation, admin).map(|()| v))
             };
             eligible += usize::from(before.is_ok());
             rows.push(Decision { target, before });
@@ -433,7 +465,10 @@ impl Grant {
             Ok(p) => p,
             Err(e) => return Outcome::Skipped(e),
         };
-        let now = match process.observe() {
+        let now = match process
+            .observe()
+            .and_then(|v| v.judged(op, row.target.held))
+        {
             Ok(v) => v,
             Err(r) => return Outcome::Skipped(r),
         };

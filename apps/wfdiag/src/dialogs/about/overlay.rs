@@ -41,12 +41,16 @@ impl AboutDialog {
             self.open,
             &self.close_reference,
             update_info,
+            self.check,
             self.action_error.as_deref(),
             self.launch_task.is_none(),
             vc.callback(move |_| Message::About(AboutMsg::Closed { epoch: about_epoch })),
             vc.message(Message::About(AboutMsg::ExternalRequested {
                 epoch: about_epoch,
                 action: AboutExternalAction::DownloadUpdate,
+            })),
+            vc.message(Message::About(AboutMsg::CheckForUpdates {
+                epoch: about_epoch,
             })),
             vc.message(Message::About(AboutMsg::ExternalRequested {
                 epoch: about_epoch,

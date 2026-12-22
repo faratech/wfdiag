@@ -441,7 +441,7 @@ impl AiScreen {
                 self.last_prompt = Some(prompt.clone());
                 self.retry_as_plan = plan;
                 self.answer = None;
-                self.chat_input.clear();
+                self.clear_sent_draft(&prompt);
                 self.preparing_label = None;
                 self.pending_stream_chars.clear();
                 self.set_pinned(true);
@@ -457,6 +457,14 @@ impl AiScreen {
                 self.answer = None;
                 cx.report_rejection(&outcome);
             }
+        }
+    }
+
+    /// Empty the composer once its own text is sent. A suggestion, a retry or
+    /// a question from another page leaves an unsent draft alone.
+    fn clear_sent_draft(&mut self, sent: &str) {
+        if self.chat_input.trim() == sent.trim() {
+            self.chat_input.clear();
         }
     }
 
@@ -631,9 +639,9 @@ impl AiScreen {
             }
             ChatEvent::SummaryConversation { question } => {
                 self.retry_as_plan = false;
+                self.clear_sent_draft(&question);
                 self.last_prompt = Some(question);
                 self.mode = AiMode::Assistant;
-                self.chat_input.clear();
                 cx.effect(Effect::Transition(Page::Ai));
             }
             ChatEvent::Started { provider } => {

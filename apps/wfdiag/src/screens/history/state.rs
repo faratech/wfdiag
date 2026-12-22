@@ -26,7 +26,12 @@ pub(crate) struct HistoryScreen {
     pub(crate) task_diff_loading: bool,
     pub(crate) task_diff_error: Option<String>,
     pub(crate) loading: bool,
+    /// Why the list could not be read.
     pub(crate) error: Option<String>,
+    /// What else went wrong here, as a whole sentence.
+    pub(crate) problem: Option<String>,
+    /// The latest scan is not in this list, and why.
+    pub(crate) save_error: Option<String>,
     pub(crate) delete_review: Option<wfdiag_app::domain::history::DeleteReview>,
     pub(crate) deleting: bool,
     pub(crate) clear_confirm: bool,

@@ -1,4 +1,6 @@
 //! Bounded delta accumulation and final-result reconciliation.
+use wfdiag_native_core::ai_text::is_watermark_char;
+
 const MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
@@ -23,7 +25,7 @@ impl StreamReconciler {
             return;
         }
         if self.text.len().saturating_add(delta.len()) > MAX_BYTES {
-            self.error = Some("Aion response exceeded the stream limit".into());
+            self.error = Some("The on-device AI response exceeded the size limit".into());
             return;
         }
         self.text.push_str(delta);
@@ -49,13 +51,27 @@ impl StreamReconciler {
             return Err(error.clone());
         }
         if text.len() > MAX_BYTES {
-            return Err("Aion response exceeded the stream limit".into());
+            return Err("The on-device AI response exceeded the size limit".into());
         }
-        if !text.starts_with(&self.text) {
-            return Err("Aion final response differs from its streamed prefix".into());
-        }
-        if text.len() > self.sent && !send(text[self.sent..].to_string())? {
-            return Err("Aion response consumer is not accepting text".into());
+        let rest = if text.starts_with(&self.text) {
+            self.sent
+        } else {
+            // Windows may mark the final text and its parts at different
+            // places. Compare what can be seen.
+            let visible = |text: &str| -> String {
+                text.chars().filter(|c| !is_watermark_char(*c)).collect()
+            };
+            if !visible(text).starts_with(&visible(&self.text)) {
+                return Err("The on-device AI result differs from the text it streamed".into());
+            }
+            let shown = visible(&self.text[..self.sent]).chars().count();
+            text.char_indices()
+                .filter(|(_, c)| !is_watermark_char(*c))
+                .nth(shown)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        if text.len() > rest && !send(text[rest..].to_string())? {
+            return Err("The on-device AI response could not be delivered".into());
         }
         self.text = text.to_string();
         self.sent = text.len();
@@ -121,6 +137,45 @@ mod tests {
             })
             .unwrap();
         assert!(state.finish("different", |_| Ok(true)).is_err());
+    }
+
+    #[test]
+    fn a_watermark_at_another_place_is_not_a_different_answer() {
+        const MARK: &str = wfdiag_native_core::ai_text::WATERMARK;
+        for (streamed, last, expected) in [
+            (
+                "One two".to_string(),
+                format!("One{MARK} two three"),
+                "One two three",
+            ),
+            (
+                format!("One{MARK} two"),
+                "One two three".into(),
+                "One two three",
+            ),
+            ("One two".into(), format!("One{MARK} two"), "One two"),
+        ] {
+            let mut state = StreamReconciler::default();
+            let mut received = String::new();
+            let mut take = |s: String| {
+                received.push_str(&s);
+                Ok(true)
+            };
+            state.forward(&streamed, &mut take);
+            state.finish(&last, &mut take).unwrap();
+            let seen: String = received
+                .chars()
+                .filter(|c| !is_watermark_char(*c))
+                .collect();
+            assert_eq!(seen, expected);
+        }
+        let mut state = StreamReconciler::default();
+        state.forward("One two", |_| Ok(true));
+        assert!(
+            state
+                .finish(&format!("One{MARK} six"), |_| Ok(true))
+                .is_err()
+        );
     }
 
     #[test]

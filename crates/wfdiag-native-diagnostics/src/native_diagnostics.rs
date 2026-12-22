@@ -1285,8 +1285,10 @@ impl NativeDiagnostics {
                 "check": label
             }))
         } else {
-            let error_str = wfdiag_native_core::security::decode_windows_output(&output.stderr);
-            Err(anyhow::anyhow!("DISM {label} failed: {error_str}"))
+            Err(anyhow::anyhow!(
+                "DISM {label} failed: {}",
+                wfdiag_native_core::security::failure_text(output)
+            ))
         }
     }
 
@@ -1368,19 +1370,22 @@ impl NativeDiagnostics {
         }
     }
 
-    pub fn get_disk_fragmentation(&self) -> Result<Value> {
+    pub fn get_disk_fragmentation(&self, permitted: &dyn Fn() -> bool) -> Result<Value> {
         // The task deadline bounds the whole collector, but an abandoned
         // blocking thread kept spawning one 300 s-capped `defrag /A` per
         // remaining drive after the scan had already moved on (2026-09-03
-        // audit). Share one budget across the loop instead, leaving margin
-        // under the 240 s task deadline.
-        const FRAGMENTATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(200);
+        // audit). The drives share one budget below the task deadline, and
+        // each may use only what is left of it, so a slow drive cannot cost
+        // the results already collected.
         let started = std::time::Instant::now();
         let wmi_con = WmiConnection::new()?;
         let disks = wmi_con.query("SELECT Name, SystemName, VolumeSerialNumber, FileSystem, Size FROM Win32_LogicalDisk WHERE DriveType=3")?;
         let mut fragmentation_results = Vec::new();
 
         for disk in disks {
+            if !permitted() {
+                return Err(anyhow::anyhow!("Drive analysis cancelled."));
+            }
             if let Some(drive_letter) = disk.get("Name").and_then(|v| v.as_str()) {
                 let volume_ref = (|| {
                     let serial = disk.get("VolumeSerialNumber")?.as_str()?.trim();
@@ -1408,13 +1413,13 @@ impl NativeDiagnostics {
                     "raw_output": ""
                 });
 
-                if started.elapsed() >= FRAGMENTATION_BUDGET {
+                let Some(left) = crate::deadlines::next_drive_limit(started.elapsed()) else {
                     result_info["status"] = json!("Skipped: analysis budget exhausted");
                     fragmentation_results.push(result_info);
                     continue;
-                }
+                };
 
-                self.analyse_drive(drive_letter, &mut result_info);
+                self.analyse_drive(drive_letter, left, permitted, &mut result_info);
                 fragmentation_results.push(result_info);
             }
         }
@@ -1424,8 +1429,19 @@ impl NativeDiagnostics {
 
     /// Run one `defrag /A` for `drive_letter` and fold its outcome into
     /// `result_info`.
-    fn analyse_drive(&self, drive_letter: &str, result_info: &mut Value) {
-        match Self::execute_secure_command("defrag", &[drive_letter, "/A"]) {
+    fn analyse_drive(
+        &self,
+        drive_letter: &str,
+        limit: std::time::Duration,
+        permitted: &dyn Fn() -> bool,
+        result_info: &mut Value,
+    ) {
+        match wfdiag_native_core::security::SecureCommandExecutor::new().execute_command_within(
+            "defrag",
+            &[drive_letter, "/A"],
+            limit,
+            permitted,
+        ) {
             Ok(output) => {
                 // Use the OEM-codepage decoder like every other command consumer
                 // in this file; defrag emits OEM text, which from_utf8_lossy would
@@ -1442,8 +1458,7 @@ impl NativeDiagnostics {
                         result_info["status"] = json!("Analysis failed: Could not parse output");
                     }
                 } else {
-                    let error_str =
-                        wfdiag_native_core::security::decode_windows_output(&output.stderr);
+                    let error_str = wfdiag_native_core::security::failure_text(&output);
                     result_info["status"] = json!(format!("Analysis failed: {}", error_str));
                 }
             }
@@ -2657,7 +2672,7 @@ impl NativeDiagnostics {
             }))
         } else {
             // Verifier might require admin privileges
-            let error_str = wfdiag_native_core::security::decode_windows_output(&output.stderr);
+            let error_str = wfdiag_native_core::security::failure_text(&output);
             Ok(json!({
                 "enabled": false,
                 "status": "Unable to query",

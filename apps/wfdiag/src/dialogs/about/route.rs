@@ -12,6 +12,7 @@ impl WfdiagShell {
         match message {
             AboutMsg::Open => self.open_about(),
             AboutMsg::Closed { epoch } => self.close_about(epoch),
+            AboutMsg::CheckForUpdates { epoch } => self.check_for_updates_from_about(epoch),
             AboutMsg::ExternalRequested { epoch, action } => {
                 self.request_about_external_action(epoch, action, context);
             }

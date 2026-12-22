@@ -15,6 +15,7 @@ validation = ["wfdiag-native-phi/validation", "wfdiag-native-ai-provider/validat
 wfdiag-process-core.workspace = true
 wfdiag-native-chatgpt.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+wfdiag-native-core = { workspace = true }
 wfdiag-native-diagnostics = { workspace = true }
 wfdiag-native-export = { workspace = true }
 wfdiag-native-history = { workspace = true }

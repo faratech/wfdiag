@@ -118,6 +118,7 @@ pub fn parse_fix_plan(
     detected: &[Issue],
     catalog: &[RemediationMetadata],
 ) -> ParsedFixPlan {
+    let text = &*wfdiag_native_core::ai_text::without_watermark(text);
     let json_slice = match (text.find('{'), text.rfind('}')) {
         (Some(start), Some(end)) if end > start => &text[start..=end],
         _ => return unusable_plan(),
@@ -379,6 +380,20 @@ mod tests {
             MAX_FIX_PLAN_RATIONALE_CHARS
         );
         assert_eq!(parsed.notes.chars().count(), MAX_FIX_PLAN_NOTES_CHARS);
+    }
+
+    #[test]
+    fn a_plan_with_an_invisible_watermark_still_parses() {
+        let mark = wfdiag_native_core::ai_text::WATERMARK;
+        let response = format!(
+            r#"{mark}{{"entries":{mark}[{{"issue_id":"temp_{mark}files","remediation_id":"clear_temp_files","rationale":"r"}}],"notes":"n"}}"#
+        );
+        let parsed = parse_fix_plan(
+            &response,
+            &[issue("temp_files", Some("clear_temp_files"))],
+            remediation_catalog(),
+        );
+        assert_eq!(parsed.entries.len(), 1);
     }
 
     #[test]

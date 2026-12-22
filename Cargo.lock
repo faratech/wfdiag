@@ -2776,6 +2776,7 @@ dependencies = [
  "wfdiag-native-ai-provider",
  "wfdiag-native-ai-report",
  "wfdiag-native-chatgpt",
+ "wfdiag-native-core",
  "wfdiag-native-diagnostics",
  "wfdiag-native-export",
  "wfdiag-native-history",
@@ -2883,7 +2884,6 @@ name = "wfdiag-native-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "encoding_rs",
  "serde",
  "serde_json",
  "thiserror",
@@ -2973,6 +2973,7 @@ dependencies = [
  "tokio-util",
  "wfdiag-native-ai-chat",
  "wfdiag-native-ai-provider",
+ "wfdiag-native-core",
  "windows-collections",
  "windows-core 0.101.0",
  "windows-future",

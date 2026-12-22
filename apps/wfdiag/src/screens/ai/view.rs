@@ -54,6 +54,7 @@ pub(crate) fn ai_provider_pill_content(
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
     error: Option<&str>,
+    remote_servers: &[AIProvider],
 ) -> (String, String, Option<String>, bool, bool) {
     if deterministic_visual {
         return (
@@ -100,10 +101,13 @@ pub(crate) fn ai_provider_pill_content(
     let active = provider_status.map_or(AIProvider::None, |status| {
         route_provider(preferred, status.availability())
     });
+    let remote = remote_servers.contains(&active);
     let (provider, execution, cloud) = match active {
         AIProvider::AionInstruct => ("Aion Instruct Preview", "·  On device", false),
         AIProvider::PhiSilica => ("Windows AI", "·  On device", false),
+        AIProvider::FoundryLocal if remote => ("Foundry Local", "·  Remote server", true),
         AIProvider::FoundryLocal => ("Foundry Local", "·  Local server", false),
+        AIProvider::Ollama if remote => ("Ollama", "·  Remote server or cloud model", true),
         AIProvider::Ollama => ("Ollama", "·  Local server", false),
         AIProvider::ChatGPT => ("Using ChatGPT plan", "·  Subscription cloud", true),
         AIProvider::CustomOpenAI => ("Custom endpoint", "·  API cloud", true),
@@ -145,6 +149,7 @@ impl AiScreen {
             env.settings,
             self.provider_status.as_ref(),
             self.status_loading,
+            &self.remote_servers,
             &self.provider_catalogs,
             &self.chatgpt,
         );
@@ -183,6 +188,7 @@ impl AiScreen {
             self.provider_status.as_ref(),
             self.status_loading,
             self.status_error.as_deref(),
+            &self.remote_servers,
             AiPreparationUi {
                 intent: self.pending_intent.as_ref(),
                 error: self.preparation_error.as_deref(),
@@ -373,6 +379,7 @@ pub(crate) fn ai_page(
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
     provider_error: Option<&str>,
+    remote_servers: &[AIProvider],
     preparation: AiPreparationUi<'_>,
     stream_ui: AiStreamUi<'_>,
     assistant_mode: Callback<()>,
@@ -460,6 +467,7 @@ pub(crate) fn ai_page(
             provider_status,
             provider_loading,
             provider_error,
+            remote_servers,
         );
     let configure_ai = open_settings.clone();
     let locality = execution_label.trim_start_matches('·').trim().to_string();
@@ -661,6 +669,7 @@ pub(crate) fn build_provider_chip_menu_items(
     settings: &AppSettings,
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
+    remote_servers: &[AIProvider],
     provider_catalogs: &BTreeMap<String, CatalogState>,
     chatgpt: &wfdiag_native_chatgpt::AccountSnapshot,
 ) -> Vec<MenuItem> {
@@ -764,7 +773,7 @@ pub(crate) fn build_provider_chip_menu_items(
 
     // ---- Provider switcher ------------------------------------------------
     let mut providers = Vec::new();
-    let labels = provider_selector_labels(provider_status, provider_loading);
+    let labels = provider_selector_labels(provider_status, provider_loading, remote_servers);
     let selected_wire = match preferred {
         AIProviderPreference::Auto => "auto",
         AIProviderPreference::AionInstruct => "aion_instruct",
@@ -2737,7 +2746,7 @@ mod tests {
     #[test]
     fn ai_provider_pill_is_fixture_exact_but_live_state_driven() {
         assert_eq!(
-            ai_provider_pill_content("auto", true, true, None, false, None),
+            ai_provider_pill_content("auto", true, true, None, false, None, &[]),
             (
                 "Windows AI".to_string(),
                 "·  On device".to_string(),
@@ -2747,7 +2756,7 @@ mod tests {
             )
         );
         assert_eq!(
-            ai_provider_pill_content("auto", false, true, None, true, None),
+            ai_provider_pill_content("auto", false, true, None, true, None, &[]),
             (
                 "Checking AI provider".to_string(),
                 "·  Please wait".to_string(),
@@ -2764,6 +2773,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 None,
+                &[]
             ),
             (
                 "AI disabled".to_string(),
@@ -2781,6 +2791,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 None,
+                &[]
             ),
             (
                 "OpenAI".to_string(),
@@ -2798,6 +2809,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 Some("worker stopped"),
+                &[]
             ),
             (
                 "AI unavailable".to_string(),
@@ -2806,6 +2818,28 @@ mod tests {
                 false,
                 false
             )
+        );
+    }
+
+    #[test]
+    fn a_remote_foundry_server_is_not_shown_as_local() {
+        let status = provider_status(AIProvider::FoundryLocal);
+        let pill = |remote: &[AIProvider]| {
+            let (_, place, _, _, cloud) = ai_provider_pill_content(
+                "foundry_local",
+                false,
+                true,
+                Some(&status),
+                false,
+                None,
+                remote,
+            );
+            (place, cloud)
+        };
+        assert_eq!(pill(&[]), ("·  Local server".to_string(), false));
+        assert_eq!(
+            pill(&[AIProvider::FoundryLocal]),
+            ("·  Remote server".to_string(), true)
         );
     }
 
@@ -2821,6 +2855,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 None,
+                &[]
             ),
             (
                 "No provider".to_string(),
@@ -2840,6 +2875,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 true,
                 None,
+                &[]
             ),
             (
                 "OpenAI".to_string(),
@@ -2882,6 +2918,7 @@ mod tests {
             &settings,
             Some(&status),
             false,
+            &[],
             &catalogs,
             &wfdiag_native_chatgpt::AccountSnapshot::default(),
         );

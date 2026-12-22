@@ -12,6 +12,7 @@ pub(crate) struct AboutDialog {
     pub(crate) close_reference: ElementRef<Button>,
     pub(crate) epoch: u64,
     pub(crate) action_error: Option<String>,
+    pub(crate) check: wfdiag_app::domain::update::AboutCheck,
     /// The in-flight `ShellExecute`, so a second click cannot queue a second
     /// browser launch.
     pub(crate) launch_task: Option<ComponentTask>,
@@ -22,6 +23,9 @@ pub(crate) struct AboutDialog {
 pub(crate) enum AboutMsg {
     Open,
     Closed {
+        epoch: u64,
+    },
+    CheckForUpdates {
         epoch: u64,
     },
     ExternalRequested {

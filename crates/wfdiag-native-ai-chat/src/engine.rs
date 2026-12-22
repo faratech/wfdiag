@@ -579,12 +579,13 @@ pub(crate) fn latest_scan_offer(supports_tools: bool, messages: &[ChatMessage]) 
         .last()
         .filter(|message| message.role == ChatRole::Assistant && message.tool_calls.is_empty())
         .and_then(|message| {
-            parse_non_tool_full_scan_request(&message.content).or_else(|| {
+            let content = wfdiag_native_core::ai_text::without_watermark(&message.content);
+            parse_non_tool_full_scan_request(&content).or_else(|| {
                 // A provider without tools cannot run a scan and may not word
                 // the offer exactly. When its own answer brings up a Full
                 // Scan, the app offers it (the person still decides).
                 (!supports_tools)
-                    .then(|| mentions_full_scan(&message.content))
+                    .then(|| mentions_full_scan(&content))
                     .flatten()
             })
         })
@@ -1280,25 +1281,25 @@ fn publish_checked_answer(
     message_id: &str,
     emitter: &dyn ChatEmitter,
 ) {
+    let read = wfdiag_native_core::ai_text::without_watermark(&message.content);
     match context {
         TurnPrompt::Reviewed {
             summary,
             assessment: Some(assessment),
         } => {
-            if review::needs_assessment(summary, &message.content) {
+            if review::needs_assessment(summary, &read) {
                 // Discard any provider-private replay of the rejected draft.
                 *message = ChatMessage::assistant(assessment);
             }
         }
         TurnPrompt::AfterScan { result, .. } => {
-            if parse_non_tool_full_scan_request(&message.content).is_some() {
+            if parse_non_tool_full_scan_request(&read).is_some() {
                 *message = ChatMessage::assistant(result);
             }
         }
         TurnPrompt::Planning(_)
-            if matches!(finished, FinishReason::Stop)
-                && calls.is_empty()
-                && message.content.len() <= 2048 => {}
+            if matches!(finished, FinishReason::Stop) && calls.is_empty() && read.len() <= 2048 => {
+        }
         _ => return,
     }
     emitter.delta(&crate::DeltaPayload {

@@ -425,6 +425,11 @@ pub enum SystemEvent {
         /// Whether the elevated process started.
         restarted: bool,
     },
+    /// The elevated relaunch could not be attempted.
+    ElevationFailed {
+        /// The diagnostic.
+        error: String,
+    },
     /// A system request failed.
     Failed {
         /// The diagnostic.

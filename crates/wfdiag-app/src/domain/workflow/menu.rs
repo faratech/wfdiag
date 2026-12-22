@@ -330,6 +330,7 @@ impl Menu {
 
     pub(crate) fn parse(&self, turn: u64, answer: &str) -> Result<Workflow, &'static str> {
         const INVALID: &str = "The provider did not return a valid WFDiag plan. No action ran. Try naming the tools you want.";
+        let answer = wfdiag_native_core::ai_text::without_watermark(answer);
         if answer.len() > 2048 {
             return Err(INVALID);
         }

@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 
 use crate::app::WfdiagShell;
-use crate::app::policy::about_dialog_callback_is_current;
+use crate::app::policy::{about_dialog_callback_is_current, rejection_text};
 use crate::app::tasks::spawn_about_external_action;
 use wfdiag_native_update::policy::AboutExternalAction;
 use windows_reactor::*;
@@ -39,6 +39,16 @@ impl WfdiagShell {
         }
         self.about.action_error = None;
         self.about.open = false;
+    }
+
+    pub(crate) fn check_for_updates_from_about(&mut self, epoch: u64) {
+        if !self.about_dialog_is_current(epoch) {
+            return;
+        }
+        let outcome = self.dispatch(wfdiag_app::AppCommand::CheckForUpdates {
+            reason: wfdiag_app::domain::update::UpdateCheckReason::Manual,
+        });
+        self.about.action_error = outcome.rejection().map(rejection_text);
     }
 
     pub(crate) fn request_about_external_action(

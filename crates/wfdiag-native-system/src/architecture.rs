@@ -107,8 +107,21 @@ const fn machine_to_architecture(machine: u16) -> ProcessorArchitecture {
     }
 }
 
+/// The machine this executable was built for.
+#[cfg(windows)]
+const COMPILED_MACHINE: u16 = if cfg!(target_arch = "aarch64") {
+    0xAA64
+} else if cfg!(target_arch = "x86_64") {
+    0x8664
+} else if cfg!(target_arch = "x86") {
+    0x014c
+} else {
+    0
+};
+
 /// `IMAGE_FILE_MACHINE_UNKNOWN` and `IMAGE_FILE_MACHINE_TARGET_HOST` both
-/// mean that the current process is native, rather than a WOW64 guest.
+/// mean that the current process is not a WOW64 guest. That is not the same
+/// as native: ARM64 Windows runs x64 apps without WOW64.
 #[cfg(any(windows, test))]
 const fn is_wow64_machine(process_machine: u16) -> bool {
     !matches!(process_machine, 0x0000 | 0x0001)
@@ -118,14 +131,19 @@ const fn is_wow64_machine(process_machine: u16) -> bool {
 fn resolve_machine_pair(
     process_machine: u16,
     native_machine: u16,
+    compiled_machine: u16,
 ) -> (ProcessorArchitecture, ProcessorArchitecture, bool) {
     let native_arch = machine_to_architecture(native_machine);
-    let is_emulated = is_wow64_machine(process_machine);
-    let process_arch = if is_emulated {
+    let process_arch = if is_wow64_machine(process_machine) {
         machine_to_architecture(process_machine)
     } else {
-        native_arch
+        match machine_to_architecture(compiled_machine) {
+            ProcessorArchitecture::Unknown => native_arch,
+            compiled => compiled,
+        }
     };
+    let is_emulated = is_wow64_machine(process_machine)
+        || (process_arch != native_arch && native_arch != ProcessorArchitecture::Unknown);
     (process_arch, native_arch, is_emulated)
 }
 
@@ -168,7 +186,7 @@ pub fn get_architecture_info() -> Result<ArchitectureInfo, SystemError> {
         }
 
         let (process_arch, native_arch, is_emulated) =
-            resolve_machine_pair(process_machine.0, native_machine.0);
+            resolve_machine_pair(process_machine.0, native_machine.0, COMPILED_MACHINE);
         let mut system_info = SYSTEM_INFO::default();
         GetSystemInfo(&raw mut system_info);
 
@@ -270,7 +288,7 @@ mod tests {
     #[test]
     fn native_and_emulated_machine_pairs_match_is_wow64_process2_semantics() {
         assert_eq!(
-            resolve_machine_pair(0x0000, 0x8664),
+            resolve_machine_pair(0x0000, 0x8664, 0x8664),
             (
                 ProcessorArchitecture::Amd64,
                 ProcessorArchitecture::Amd64,
@@ -278,7 +296,7 @@ mod tests {
             )
         );
         assert_eq!(
-            resolve_machine_pair(0x0001, 0xAA64),
+            resolve_machine_pair(0x0001, 0xAA64, 0xAA64),
             (
                 ProcessorArchitecture::Arm64,
                 ProcessorArchitecture::Arm64,
@@ -286,7 +304,8 @@ mod tests {
             )
         );
         assert_eq!(
-            resolve_machine_pair(0x8664, 0xAA64),
+            // No WOW64 layer: Windows does not name the emulated machine.
+            resolve_machine_pair(0x0000, 0xAA64, 0x8664),
             (
                 ProcessorArchitecture::Amd64,
                 ProcessorArchitecture::Arm64,
@@ -294,7 +313,7 @@ mod tests {
             )
         );
         assert_eq!(
-            resolve_machine_pair(0x014c, 0x8664),
+            resolve_machine_pair(0x014c, 0x8664, 0x014c),
             (
                 ProcessorArchitecture::Intel,
                 ProcessorArchitecture::Amd64,

@@ -718,7 +718,14 @@ fn prepare_phi_runtime(
             std::time::Duration::from_mins(10),
             "Windows AI preparation",
             is_cancelled,
-        )?;
+        )
+        .map_err(|error| {
+            if error.contains("timed out") {
+                format!("{error}. Windows Update may still be downloading the model. Check Windows Update, then try again.")
+            } else {
+                error
+            }
+        })?;
         let status = result
             .Status()
             .map_err(|e| runtime_error(e.code().0.cast_unsigned()))?;

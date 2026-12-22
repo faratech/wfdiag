@@ -2936,6 +2936,7 @@ impl AppService {
         match queued {
             Ok(reply) => {
                 self.snapshot.update.in_flight = true;
+                self.snapshot.update.failed = false;
                 self.update_request = Some((request, reason));
                 self.replies
                     .register(WorkerKind::Update, request, reply, move |result| {
@@ -3091,7 +3092,7 @@ impl AppService {
                 self.processes.relaunch_pending = false;
                 let event = match result {
                     Ok(restarted) => SystemEvent::ElevationAttempted { restarted },
-                    Err(error) => SystemEvent::Failed { error },
+                    Err(error) => SystemEvent::ElevationFailed { error },
                 };
                 self.queue.push(AppEvent::System(event));
             }
@@ -3162,6 +3163,7 @@ impl AppService {
                         if let DispatchOutcome::Rejected(reason) =
                             self.check_for_updates(UpdateCheckReason::Manual)
                         {
+                            self.snapshot.update.failed = true;
                             self.queue.push(AppEvent::Update(UpdateEvent::Failed {
                                 error: reason.to_string(),
                             }));
@@ -3175,6 +3177,7 @@ impl AppService {
                             .push(AppEvent::Update(UpdateEvent::Checked(Box::new(outcome))));
                     }
                     Err(error) => {
+                        self.snapshot.update.failed = true;
                         self.queue
                             .push(AppEvent::Update(UpdateEvent::Failed { error }));
                     }
@@ -4447,6 +4450,7 @@ impl AppService {
         }
         if expired(&self.update_request.map(|(request, _)| request)) {
             self.update_request = None;
+            self.snapshot.update.failed = true;
             self.snapshot.update.in_flight = false;
         }
         // Single-slot request ids: a stale entry makes every later command of
@@ -4692,6 +4696,7 @@ mod reply_timeout_tests {
             request: update,
         });
         assert!(service.update_request.is_none());
+        assert!(service.snapshot.update.failed);
         assert!(!service.snapshot.update.in_flight);
 
         // Every deadline-tracked single-slot request id releases on its own

@@ -236,6 +236,16 @@ impl AppService {
         matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
     }
 
+    /// The servers named as local that would send a request off this PC: a
+    /// server on another computer, or a cloud model behind a local one.
+    #[must_use]
+    pub fn remote_local_servers(&self) -> Vec<AIProvider> {
+        [AIProvider::FoundryLocal, AIProvider::Ollama]
+            .into_iter()
+            .filter(|provider| self.needs_disclosure(*provider))
+            .collect()
+    }
+
     pub(super) fn needs_disclosure(&self, provider: AIProvider) -> bool {
         let settings = &self.snapshot.settings;
         let configured = match provider {
@@ -528,7 +538,15 @@ impl AppService {
             }
         }
         if chat && (!accepted || !outcome.is_accepted()) {
-            self.queue.push(AppEvent::Chat(ChatEvent::Cancelled));
+            // The person pressed Send: say why nothing was sent.
+            let event = match &outcome {
+                DispatchOutcome::Rejected(reason) => ChatEvent::Failed {
+                    message: reason.message(),
+                    refused: false,
+                },
+                _ => ChatEvent::Cancelled,
+            };
+            self.queue.push(AppEvent::Chat(event));
         }
         outcome
     }

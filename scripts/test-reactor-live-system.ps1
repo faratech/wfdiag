@@ -122,8 +122,15 @@ function Get-WindowsVersionLabel {
     }
 
     $parts = @($baseName)
-    if ($null -ne $currentVersion.EditionID) {
-        $parts += [string]$currentVersion.EditionID
+    # Any other name is the full product name, which holds the edition.
+    if ($null -ne $currentVersion.EditionID -and $baseName -in "Windows 11", "Windows 10") {
+        $parts += switch ([string]$currentVersion.EditionID) {
+            "Core" { "Home" }
+            "CoreN" { "Home N" }
+            "CoreSingleLanguage" { "Home Single Language" }
+            "CoreCountrySpecific" { "Home China" }
+            default { $_ }
+        }
     }
     if ($null -ne $currentVersion.DisplayVersion) {
         $parts += "($([string]$currentVersion.DisplayVersion))"
@@ -157,7 +164,21 @@ function Get-ProcessArchitectureEvidence {
     }
 
     $nativeName = Convert-MachineName -Machine $nativeMachine
-    $isEmulated = $processMachine -notin @(0x0000, 0x0001)
+    if ($processMachine -in @(0x0000, 0x0001)) {
+        # ARM64 Windows runs x64 apps without WOW64 and does not name their
+        # machine here, so read it from the executable's own header.
+        $stream = [IO.File]::OpenRead($Process.MainModule.FileName)
+        try {
+            $reader = New-Object IO.BinaryReader($stream)
+            $null = $stream.Seek(0x3C, [IO.SeekOrigin]::Begin)
+            $null = $stream.Seek($reader.ReadInt32() + 4, [IO.SeekOrigin]::Begin)
+            $processMachine = $reader.ReadUInt16()
+        }
+        finally {
+            $stream.Dispose()
+        }
+    }
+    $isEmulated = $processMachine -ne $nativeMachine
     $processName = if ($isEmulated) {
         Convert-MachineName -Machine $processMachine
     }

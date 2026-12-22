@@ -1,6 +1,6 @@
 //! Progress is a liveness signal, never an image-health verdict. Only the
 //! fixed read-only DISM scan can use this budget. Repairs have no access.
-use super::DEFAULT_COMMAND_TIMEOUT;
+use super::SCAN_STALL_LIMIT;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
@@ -52,12 +52,11 @@ impl Progress {
     }
 
     fn stalled(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.last_advance) >= DEFAULT_COMMAND_TIMEOUT
+        now.saturating_duration_since(self.last_advance) >= SCAN_STALL_LIMIT
     }
 }
 
 pub(super) struct ImageScan<'a> {
-    pub permitted: &'a dyn Fn() -> bool,
     pub report: &'a mut dyn FnMut(u16),
 }
 

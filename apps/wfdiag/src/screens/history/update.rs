@@ -144,6 +144,7 @@ impl HistoryScreen {
         let outcome = cx.dispatch(AppCommand::ListHistory);
         if outcome.is_accepted() {
             self.error = None;
+            self.problem = None;
         } else if let Some(reason) = outcome.rejection() {
             self.error = Some(rejection_text(reason));
         }
@@ -359,7 +360,10 @@ impl HistoryScreen {
                 // A listing normally ends an earlier error. The one that
                 // follows a failed Clear shows what survived, and the engine
                 // keeps that failure for it: it must stay on screen.
-                self.error = cx.history_clear_failure();
+                self.error = None;
+                self.problem = cx
+                    .history_clear_failure()
+                    .map(|error| format!("Some scans could not be cleared · {error}"));
                 let latest_id = scans.first().map(|scan| scan.id.clone());
                 let verified =
                     self.verification == wfdiag_app::domain::history::VerificationState::Complete;
@@ -397,7 +401,7 @@ impl HistoryScreen {
                     self.label_editing = false;
                     self.tag_draft.clear();
                 }
-                cx.status(if let Some(error) = &self.error {
+                cx.status(if let Some(error) = &self.problem {
                     format!("{} scans remain · {error}", scans.len())
                 } else if verified {
                     format!(
@@ -425,7 +429,7 @@ impl HistoryScreen {
                     if scans.iter().any(|s| s.id == id && s.timestamp == stamp) {
                         self.select_scan(id, cx);
                     } else {
-                        self.error = Some("The saved scan is no longer available.".into());
+                        self.problem = Some("The saved scan is no longer available.".into());
                     }
                 } else if let Some(selected) = comparison_refresh_target {
                     self.request_comparison(selected, cx);
@@ -511,6 +515,8 @@ impl HistoryScreen {
                 self.saved_timeline = None;
                 self.ack_busy = false;
                 self.error = None;
+                self.problem = None;
+                self.save_error = None;
                 self.selected_id = None;
                 self.comparing = false;
                 self.comparison = None;
@@ -568,7 +574,7 @@ impl HistoryScreen {
                 }
                 HistoryRequest::Clear => {
                     self.ack_busy = false;
-                    self.error = Some(error.clone());
+                    self.problem = Some(format!("History was not cleared · {error}"));
                     // The engine dropped every read that was under way and
                     // is listing what survived. No answer will come for
                     // those reads, so end their waits here.
@@ -586,7 +592,7 @@ impl HistoryScreen {
                     }
                 }
                 HistoryRequest::AutoSave => {
-                    self.error = Some(error);
+                    self.save_error = Some(format!("Scan history was not saved: {error}"));
                 }
             },
             _ => {}

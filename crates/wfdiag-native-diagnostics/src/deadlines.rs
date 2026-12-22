@@ -104,6 +104,18 @@ pub fn start_order(mut task_ids: Vec<String>) -> Vec<String> {
     task_ids
 }
 
+/// How much time the drives of one `disk_fragmentation` check share.
+const DRIVES_BUDGET: Duration = Duration::from_secs(200);
+
+/// How long the next drive may take, or `None` when too little is left to
+/// start it.
+#[must_use]
+pub fn next_drive_limit(elapsed: Duration) -> Option<Duration> {
+    DRIVES_BUDGET
+        .checked_sub(elapsed)
+        .filter(|left| *left >= Duration::from_secs(5))
+}
+
 /// The collection error a timed-out task reports.
 #[must_use]
 pub fn deadline_error(task_name: &str, deadline: Duration) -> String {
@@ -118,6 +130,27 @@ pub fn deadline_error(task_name: &str, deadline: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_ends_before_the_check_that_runs_it() {
+        for (task, tool) in [
+            ("dism_health", "dism"),
+            ("chkdsk", "chkdsk"),
+            ("dxdiag", "dxdiag"),
+            ("battery_report", "powercfg"),
+            ("driver_verifier", "verifier"),
+        ] {
+            let limit = wfdiag_native_core::security::command_timeout(tool);
+            assert!(limit < task_deadline(task), "{task}");
+        }
+        for elapsed in [0, 100, 194] {
+            let elapsed = Duration::from_secs(elapsed);
+            let limit = next_drive_limit(elapsed).unwrap();
+            assert!(elapsed + limit < task_deadline("disk_fragmentation"));
+        }
+        assert_eq!(next_drive_limit(Duration::from_secs(199)), None);
+        assert_eq!(next_drive_limit(Duration::from_secs(400)), None);
+    }
 
     #[test]
     fn a_scan_starts_its_slow_collectors_first_and_keeps_the_rest_in_order() {

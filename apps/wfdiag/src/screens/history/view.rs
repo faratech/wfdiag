@@ -604,6 +604,7 @@ impl HistoryScreen {
             self.task_diff_error.as_deref(),
             self.loading,
             self.error.as_deref(),
+            [self.save_error.as_deref(), self.problem.as_deref()],
             self.ack_busy,
             vc.message(Message::History(HistoryMsg::Refresh)),
             vc.callback(|value| Message::History(HistoryMsg::FilterChanged(value))),
@@ -655,6 +656,7 @@ pub(crate) fn history_page(
     task_diff_error: Option<&str>,
     loading: bool,
     error: Option<&str>,
+    problems: [Option<&str>; 2],
     ack_busy: bool,
     refresh: Callback<()>,
     filter_changed: Callback<String>,
@@ -704,6 +706,7 @@ pub(crate) fn history_page(
         task_diff_error,
         loading,
         error,
+        problems,
         ack_busy,
         refresh,
         filter_changed,
@@ -887,6 +890,7 @@ pub(crate) fn history_live_page(
     task_diff_error: Option<&str>,
     loading: bool,
     error: Option<&str>,
+    problems: [Option<&str>; 2],
     ack_busy: bool,
     refresh: Callback<()>,
     filter_changed: Callback<String>,
@@ -1054,6 +1058,9 @@ pub(crate) fn history_live_page(
     )];
     if let Some(warning) = counts.warning() {
         page_children.push(history_notice(palette, warning));
+    }
+    for problem in problems.into_iter().flatten() {
+        page_children.push(history_notice(palette, problem.to_string()));
     }
     if open_session && selected_scan.is_none() {
         page_children.push(

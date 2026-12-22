@@ -43,6 +43,7 @@ pub(crate) fn settings_dialog(
     ondevice_preference_gate: &OnDevicePreferenceGate,
     provider_status: Option<&AIProviderStatus>,
     provider_status_loading: bool,
+    remote_servers: &[wfdiag_native_ai_provider::AIProvider],
     provider_setup_partial: bool,
     provider_setup_index: usize,
     provider_catalog_state: Option<&ProviderCatalogUiState>,
@@ -154,6 +155,7 @@ pub(crate) fn settings_dialog(
         ondevice_preference_gate,
         provider_status,
         provider_status_loading,
+        remote_servers,
         provider_setup_partial,
         provider_setup_index,
         provider_catalog_state,
@@ -1389,6 +1391,7 @@ pub(crate) fn settings_content(
     ondevice_preference_gate: &OnDevicePreferenceGate,
     provider_status: Option<&AIProviderStatus>,
     provider_status_loading: bool,
+    remote_servers: &[wfdiag_native_ai_provider::AIProvider],
     _provider_setup_partial: bool,
     provider_setup_index: usize,
     provider_catalog_state: Option<&ProviderCatalogUiState>,
@@ -1556,9 +1559,9 @@ pub(crate) fn settings_content(
         SettingsSection::AiAssistant => {
             // Do not display Auto for a saved explicit preview choice.
             let provider_index = AI_PROVIDER_IDS.iter().position(|id| id.eq_ignore_ascii_case(&settings.preferred_ai_provider));
-            let provider_labels = provider_selector_labels(provider_status, provider_status_loading);
+            let provider_labels = provider_selector_labels(provider_status, provider_status_loading, remote_servers);
             let provider_caption =
-                provider_selector_caption(&settings.preferred_ai_provider, provider_status);
+                provider_selector_caption(&settings.preferred_ai_provider, provider_status, remote_servers);
             let sharing_hint=match &settings.ai_sharing {
                 wfdiag_native_settings::AiSharing::Remembered{provider,..}=>format!(
                     "Remembered for {} at one destination. Turn this off to forget the approval.",

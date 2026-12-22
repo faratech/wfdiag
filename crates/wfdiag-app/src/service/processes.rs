@@ -177,7 +177,10 @@ impl AppService {
                 p.after = Some(measurement);
             }
             if after_run && !p.suspended.is_empty() {
-                p.prune_suspended(|key| frame.data.get(key).map(|r| r.sample.state));
+                p.prune_suspended(|key| {
+                    let sample = &frame.data.get(key)?.sample;
+                    Some((sample.state, sample.frozen_thread))
+                });
             }
         }
         let clear = self.processes.reveal.is_some_and(|(_, k, _)| {
@@ -378,7 +381,7 @@ impl AppService {
         {
             return refused("Refresh the process list before reviewing this change.");
         }
-        let targets = if exiting {
+        let mut targets = if exiting {
             self.snapshot.processes.suspended.to_vec()
         } else {
             match self.snapshot.processes.resolve(intent) {
@@ -386,6 +389,13 @@ impl AppService {
                 Err(s) => return invalid(s),
             }
         };
+        for target in &mut targets {
+            let mut suspended = self.snapshot.processes.suspended.iter();
+            if let Some(tracked) = suspended.find(|held| held.key == target.key) {
+                target.held = true;
+                target.parked = tracked.parked;
+            }
+        }
         self.conceal();
         self.forget_process_review();
         let Some(id) = self.requests.issue() else {
@@ -551,13 +561,7 @@ impl AppService {
                         self.process_error("Review cancelled.".into(), job.exiting);
                     }
                     Reply::Prepared(_, review)
-                        if job.exiting
-                            && review.rows.iter().all(|row| {
-                                row.before.as_ref().err().is_some_and(|&reason| {
-                                    let skipped = Outcome::Skipped(reason);
-                                    self.snapshot.processes.settles(row.target.key, &skipped)
-                                })
-                            }) =>
+                        if job.exiting && self.snapshot.processes.nothing_to_resume(&review) =>
                     {
                         // Every app has ended or runs again: nothing to resume.
                         let outcomes = review
@@ -603,12 +607,11 @@ impl AppService {
         }
     }
     fn finish_process_run(&mut self, run: Run, exiting: bool) {
-        let complete = run
-            .review
-            .rows
-            .iter()
-            .zip(&run.outcomes)
-            .all(|(row, o)| self.snapshot.processes.settles(row.target.key, o));
+        let complete = run.review.rows.iter().zip(&run.outcomes).all(|(row, o)| {
+            self.snapshot
+                .processes
+                .settles(&row.target, run.review.operation, o)
+        });
         self.enqueue_audit(AuditEntry{
             at:self.ports.environment.now(),origin:None,kind:AuditKind::ProcessOperation,
             detail:serde_json::json!({"review":run.review.id,"operation":run.review.operation.description(),
