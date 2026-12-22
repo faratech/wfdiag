@@ -54,7 +54,7 @@ fn candidate(i: u32) -> Candidate {
         name: "test".into(),
         hidden: i != 0,
         held: false,
-        parked: false,
+        parked: 0,
     }
 }
 fn preview(b: &mut ActionBroker, m: &Mock, admin: bool) -> Review {
@@ -236,7 +236,7 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
         fn observe(&self) -> Result<Observation, Refusal> {
             Ok(Observation {
                 access: Access::Owned,
-                state: Condition::PartlySuspended,
+                state: Condition::PartlySuspended(2),
             })
         }
         fn apply(&mut self, _: Permit) -> Result<(), Refusal> {
@@ -246,9 +246,10 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
             Verification::Unverified
         }
     }
-    let before = |operation, held| {
+    let before = |operation, held, parked| {
         let target = Candidate {
             held,
+            parked,
             ..candidate(0)
         };
         let review = ActionBroker::default()
@@ -262,18 +263,86 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
             )
             .unwrap();
         let row = &review.rows[0];
-        assert_eq!(row.target.parked, operation == Operation::Suspend && !held);
+        let own = operation == Operation::Suspend && !held;
+        assert_eq!(row.target.parked, if own { 2 } else { parked });
         row.before.clone().map(|seen| seen.state)
     };
-    assert_eq!(before(Operation::Suspend, true), Err(Refusal::Already));
+    assert_eq!(before(Operation::Suspend, true, 0), Err(Refusal::Already));
     assert_eq!(
-        before(Operation::Suspend, false),
+        before(Operation::Suspend, false, 0),
         Ok(Condition::Suspended(false)),
         "an app may keep a suspended thread of its own"
     );
     assert_eq!(
-        before(Operation::Resume, true),
-        Ok(Condition::PartlySuspended)
+        before(Operation::Resume, true, 0),
+        Ok(Condition::PartlySuspended(2))
     );
-    assert_eq!(before(Operation::Resume, false), Err(Refusal::Unverified));
+    assert_eq!(
+        before(Operation::Resume, false, 0),
+        Err(Refusal::Unverified)
+    );
+    // One more frozen thread than it kept itself: still suspended by this app.
+    assert!(before(Operation::Resume, true, 1).is_ok());
+    assert_eq!(
+        before(Operation::Resume, true, 2),
+        Err(Refusal::Already),
+        "another tool resumed it, and only its own threads are left"
+    );
+}
+
+#[test]
+fn threads_an_app_parks_itself_are_counted_when_it_is_suspended() {
+    /// Parks two threads by its review, and has ended one by the time the
+    /// change is applied.
+    struct Parking(std::sync::atomic::AtomicUsize);
+    struct Seen(usize);
+    impl Backend for Parking {
+        fn open(&self, _: Key, _: Operation) -> Result<Box<dyn Target>, Refusal> {
+            let parked = &self.0;
+            Ok(Box::new(Seen(
+                parked.fetch_sub(1, std::sync::atomic::Ordering::Relaxed),
+            )))
+        }
+    }
+    impl Target for Seen {
+        fn observe(&self) -> Result<Observation, Refusal> {
+            Ok(Observation {
+                access: Access::Owned,
+                state: Condition::PartlySuspended(self.0),
+            })
+        }
+        fn apply(&mut self, _: Permit) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn verify(&self, _: Operation) -> Verification {
+            Verification::Observed(Condition::Suspended(true))
+        }
+    }
+    let app = Parking(std::sync::atomic::AtomicUsize::new(2));
+    let mut broker = ActionBroker::default();
+    let review = broker
+        .prepare_process(
+            &app,
+            Operation::Suspend,
+            Scope::Single,
+            vec![candidate(0)],
+            false,
+            || true,
+        )
+        .unwrap();
+    assert_eq!(review.rows[0].target.parked, 2);
+    let mut result = broker
+        .approve_process(&review.id, Stage::Review, false)
+        .unwrap();
+    if let DecisionResult::Confirm(next) = result {
+        result = broker
+            .approve_process(&next.id, Stage::Confirm, false)
+            .unwrap();
+    }
+    let DecisionResult::Granted(grant) = result else {
+        panic!("not granted")
+    };
+    let run = grant.execute(&app, || true, |_| {});
+    assert!(matches!(run.outcomes[0], Outcome::Verified(_)));
+    assert_eq!(run.review.rows[0].target.parked, 1);
 }

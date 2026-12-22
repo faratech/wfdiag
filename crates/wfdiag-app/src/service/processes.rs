@@ -179,7 +179,7 @@ impl AppService {
             if after_run && !p.suspended.is_empty() {
                 p.prune_suspended(|key| {
                     let sample = &frame.data.get(key)?.sample;
-                    Some((sample.state, sample.frozen_thread))
+                    Some((sample.state, sample.frozen_threads))
                 });
             }
         }

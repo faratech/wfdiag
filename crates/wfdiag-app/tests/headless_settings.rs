@@ -5,7 +5,9 @@ mod support;
 
 use std::time::Duration;
 use support::boot;
-use wfdiag_app::{AppCommand, AppEvent, ProviderCredentialCommand, RejectReason, SettingsEvent};
+use wfdiag_app::{
+    AppCommand, AppEvent, ProviderCredentialCommand, ProviderEvent, RejectReason, SettingsEvent,
+};
 use wfdiag_native_settings::{AppSettings, ProviderKeyId, SettingsUpdate};
 
 #[test]
@@ -573,12 +575,23 @@ fn the_edit_that_repairs_the_settings_file_takes_full_effect() {
 
     storage.fail_saves(false);
     assert!(h.service.dispatch(edit(&before, &after)).is_accepted());
-    h.pump_for("the repair", |event| {
-        matches!(event, AppEvent::Settings(SettingsEvent::Saved { .. }))
-    });
+    // Wait for the check itself: it can finish in the drain that reports the
+    // save, and then nothing shows as loading.
+    let applied = |event: &AppEvent| {
+        matches!(event, AppEvent::Provider(ProviderEvent::PreferenceApplied { preference, .. })
+            if preference == "ollama")
+    };
+    let saved = |event: &AppEvent| matches!(event, AppEvent::Settings(SettingsEvent::Saved { .. }));
+    let events = h.pump_until(
+        |_, events| events.iter().any(applied) && events.iter().any(saved),
+        "the repair and the check of the chosen provider",
+    );
+    assert!(
+        events.iter().position(saved) < events.iter().position(applied),
+        "the provider is chosen only once the repair is stored"
+    );
     let view = h.service.snapshot();
     assert!(!view.monitor.paused, "background sampling started");
     assert_eq!(view.settings.preferred_ai_provider, "ollama");
-    assert!(view.provider_loading, "the chosen provider is checked");
     h.shutdown(Duration::from_secs(2));
 }

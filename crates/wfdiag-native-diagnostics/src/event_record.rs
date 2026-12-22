@@ -150,6 +150,21 @@ pub(crate) fn unread_supplement_row(log_file: &str, source: &str, code: u64) -> 
     })
 }
 
+/// The row that says a log's error rows are not all here. Like the row above
+/// it has no time, so nothing is claimed about how far back the log reaches.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn unread_errors_row(log_file: &str) -> Value {
+    serde_json::json!({
+        "LogFile": log_file,
+        "Type": "Information",
+        "SourceName": wfdiag_native_issues::evidence::ERROR_LOG_MARKER,
+        "EventCode": 0,
+        "Incomplete": true,
+        "Message": "Some events in this log could not be read. The list may be missing events.",
+        "EventData": {},
+    })
+}
+
 /// One `event_logs` row from the recent-error query.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn error_row(log_file: &str, record: &EventRecord) -> Value {

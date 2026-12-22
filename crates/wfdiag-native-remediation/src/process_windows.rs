@@ -71,9 +71,9 @@ impl Backend for WindowsControl {
 /// exits on that answer to Resume, and nothing could resume it later.
 fn suspension_review(reading: Option<Reading>) -> Result<Condition, Refusal> {
     match suspension(reading)? {
-        Condition::Suspended(false) if !reading.is_some_and(Reading::runs_freely) => {
-            Ok(Condition::PartlySuspended)
-        }
+        Condition::Suspended(false) if !reading.is_some_and(Reading::runs_freely) => Ok(
+            Condition::PartlySuspended(reading.map_or(0, |reading| reading.frozen_threads)),
+        ),
         condition => Ok(condition),
     }
 }
@@ -239,7 +239,7 @@ impl Target for Process {
         {
             return Err(Refusal::Changed);
         }
-        self.partly = *permit.reviewed() == Condition::PartlySuspended;
+        self.partly = matches!(permit.reviewed(), Condition::PartlySuspended(_));
         let h = self.object.handle();
         // SAFETY: the broker consumed one interactive grant. The same
         // verified process handle supplied the freshly checked observation.

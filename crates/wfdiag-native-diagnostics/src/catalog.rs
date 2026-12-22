@@ -8,8 +8,6 @@
 pub use crate::DiagnosticTask;
 #[cfg(windows)]
 use crate::native_diagnostics::NativeDiagnostics;
-#[cfg(windows)]
-use std::{fs, path::Path};
 
 pub use wfdiag_native_issues::TaskResult;
 
@@ -485,7 +483,7 @@ pub(crate) async fn run_scoped_task(
                 "SELECT BatteryStatus, EstimatedChargeRemaining, EstimatedRunTime, TimeOnBattery FROM Win32_Battery", None,
             ),
             "media_devices" => diagnostics.media_devices(),
-            "startup_command" => diagnostics.run_wmi_query("Win32_StartupCommand", None),
+            "startup_command" => diagnostics.get_startup_commands(),
             "system_driver" => diagnostics.run_wmi_query("Win32_SystemDriver", None),
             "systeminfo" => diagnostics.get_native_system_info(),
             "drivers_list" => diagnostics.get_drivers(),
@@ -655,10 +653,8 @@ fn decode_command_output(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn read_hosts_file() -> TaskResult {
-    let hosts_path = Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts");
-
-    match fs::read_to_string(hosts_path) {
-        Ok(content) => TaskResult {
+    match NativeDiagnostics::hosts_file_text() {
+        Ok((_, content, _)) => TaskResult {
             success: true,
             output: content,
             error: None,
@@ -667,7 +663,7 @@ fn read_hosts_file() -> TaskResult {
         Err(e) => TaskResult {
             success: false,
             output: String::new(),
-            error: Some(format!("Failed to read hosts file: {e}")),
+            error: Some(e.to_string()),
             duration_ms: 0,
         },
     }

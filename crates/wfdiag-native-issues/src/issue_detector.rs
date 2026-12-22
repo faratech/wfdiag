@@ -721,11 +721,23 @@ pub(crate) fn dns_configured(adapters: &[Value]) -> bool {
     routed
 }
 
+/// WMI lists only IPv4 DNS servers. An adapter with a routable IPv6 address
+/// can have IPv6 ones, so an empty list proves nothing about it.
+fn may_use_ipv6_dns(adapter: &Value) -> bool {
+    adapter["IPAddress"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|address| address.as_str()?.parse::<std::net::Ipv6Addr>().ok())
+        .any(|address| !address.is_unicast_link_local() && !address.is_loopback())
+}
+
 /// Flag only an adapter with an active route and a known empty DNS list.
 pub fn detect_dns_misconfigured(ctx: &DetectCtx) -> Option<Detection> {
     for adapter in &task_array(ctx, "network_adapter")? {
         if has_address(adapter, "DefaultIPGateway") == Some(true)
             && has_address(adapter, "DNSServerSearchOrder") == Some(false)
+            && !may_use_ipv6_dns(adapter)
         {
             return Some(Detection::with_severity(
                 format!(
@@ -787,7 +799,36 @@ pub fn detect_dns_resolution_failing(ctx: &DetectCtx) -> Option<Detection> {
     })
 }
 
+/// `MSFT_PhysicalDisk.OperationalStatus` codes that report a problem, worst
+/// first.
+const DISK_STATES: [(u64, &str); 10] = [
+    (0xD004, "Failed Media"),
+    (7, "Non-Recoverable Error"),
+    (6, "Error"),
+    (0xD007, "IO Error"),
+    (13, "Lost Communication"),
+    (12, "No Contact"),
+    (5, "Predictive Failure"),
+    (4, "Stressed"),
+    (3, "Degraded"),
+    (16, "Supporting Entity in Error"),
+];
+
+/// The state that matters most among a disk's `OperationalStatus` codes, and
+/// whether it is a problem. A code that is not known here is never "OK".
+#[must_use]
+pub fn disk_operation(codes: &[u64]) -> (&'static str, bool) {
+    if let Some((_, name)) = DISK_STATES.iter().find(|(code, _)| codes.contains(code)) {
+        return (name, true);
+    }
+    if !codes.is_empty() && codes.iter().all(|code| *code == 2) {
+        return ("OK", false);
+    }
+    ("Unknown", false)
+}
+
 pub(crate) fn operational_status_known(disk: &Value) -> bool {
+    // Other states, such as a lost connection, say nothing about SMART.
     let known = |v: &Value| matches!(json_u64(v), Some(2..=7));
     match &disk["OperationalStatus"] {
         Value::Array(states) => !states.is_empty() && states.iter().all(known),
@@ -903,14 +944,20 @@ pub(crate) fn disk_warning(disk: &Value) -> Option<Detection> {
         Value::Array(states) => states.iter().filter_map(json_u64).collect(),
         other => json_u64(other).into_iter().collect(),
     };
-    // 6 Error, 7 Non-Recoverable Error.
-    if operational_codes.iter().any(|code| matches!(*code, 6 | 7)) {
+    // Errors, failed media, and a disk Windows can no longer reach.
+    if operational_codes
+        .iter()
+        .any(|code| matches!(*code, 6 | 7 | 12 | 13 | 0xD004 | 0xD007))
+    {
         return Some(Detection::with_severity(
             format!("Disk '{model}' reports an operational error. Back up your data immediately."),
             IssueSeverity::Critical,
         ));
     }
-    if operational_codes.iter().any(|code| matches!(*code, 3 | 4)) {
+    if operational_codes
+        .iter()
+        .any(|code| matches!(*code, 3 | 4 | 16))
+    {
         warning.get_or_insert_with(|| {
             Detection::new(format!(
                 "Disk '{model}' reports degraded operational status."
@@ -923,13 +970,24 @@ pub(crate) fn disk_warning(disk: &Value) -> Option<Detection> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if matches!(operational_text.as_str(), "error" | "non-recoverable error") {
+    if matches!(
+        operational_text.as_str(),
+        "error"
+            | "non-recoverable error"
+            | "failed media"
+            | "io error"
+            | "lost communication"
+            | "no contact"
+    ) {
         return Some(Detection::with_severity(
             format!("Disk '{model}' reports an operational error. Back up your data immediately."),
             IssueSeverity::Critical,
         ));
     }
-    if matches!(operational_text.as_str(), "degraded" | "stressed") {
+    if matches!(
+        operational_text.as_str(),
+        "degraded" | "stressed" | "supporting entity in error"
+    ) {
         warning.get_or_insert_with(|| {
             Detection::new(format!(
                 "Disk '{model}' reports degraded operational status."
@@ -1415,13 +1473,35 @@ pub fn detect_battery_degraded(ctx: &DetectCtx) -> Option<Detection> {
 
 pub fn detect_startup_bloat(ctx: &DetectCtx) -> Option<Detection> {
     let entries = task_array(ctx, "startup_command")?;
-    if entries.len() > 15 {
+    let active = entries.iter().filter(|row| starts_at_sign_in(row)).count();
+    if active > 15 {
         return Some(Detection::new(format!(
-            "{} startup entries are registered. Check the measured boot delays to identify any impact.",
-            entries.len()
+            "{active} startup entries are turned on. Check the measured boot delays to identify any impact."
         )));
     }
     None
+}
+
+/// Whether a startup entry runs when a person signs in. Not one that was
+/// turned off. A scan without the on/off choice counts every entry.
+pub(crate) fn starts_at_sign_in(row: &Value) -> bool {
+    registered_for_sign_in(row) && row["Enabled"] != false
+}
+
+/// Windows' own service accounts never sign in, so entries registered for
+/// them never run.
+pub(crate) fn registered_for_sign_in(row: &Value) -> bool {
+    const SERVICE_ACCOUNTS: [&str; 4] = ["S-1-5-18", "S-1-5-19", "S-1-5-20", ".DEFAULT"];
+    let mut place = row["Location"].as_str().unwrap_or_default().split('\\');
+    let service = place
+        .next()
+        .is_some_and(|hive| hive.eq_ignore_ascii_case("HKU"))
+        && place.next().is_some_and(|account| {
+            SERVICE_ACCOUNTS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(account))
+        });
+    !service
 }
 
 fn driver_age_applies(class: &str) -> bool {
@@ -1560,7 +1640,18 @@ pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
         let (Some(ip), Some(hostname)) = (entry["ip"].as_str(), entry["hostname"].as_str()) else {
             continue;
         };
-        if is_watched_host(hostname) {
+        if is_watched_host(hostname) && hosts["encoding"] == "UTF-16" {
+            // Windows is widely reported to ignore such a file, though that is
+            // not documented. Name the entry without claiming that it works.
+            loopback_warning.get_or_insert_with(|| {
+                Detection::with_severity(
+                    format!(
+                        "hosts file lists '{hostname}' ({ip}), but it is saved as UTF-16, which Windows may ignore. Remove the entry if you do not recognize it. Only then save the file as UTF-8, because that would turn its entries on."
+                    ),
+                    IssueSeverity::Warning,
+                )
+            });
+        } else if is_watched_host(hostname) {
             // Classify by target: loopback entries block a domain (the most
             // common ad/telemetry tweak, and not itself a hijack); an
             // entry pointing at a real remote address is the redirect
@@ -2197,6 +2288,21 @@ mod tests {
             r#"[{"Description": "Ethernet", "DefaultIPGateway": ["192.168.1.1"], "DNSServerSearchOrder": null}]"#,
         );
         assert!(detect_dns_misconfigured(&ctx(&results)).is_some());
+        // A link-local address is on every adapter; a routable IPv6 address
+        // can come with IPv6 DNS servers, which this list never shows.
+        for (address, flagged) in [("fe80::1", true), ("2001:db8::5", false)] {
+            let results = results_with(
+                "network_adapter",
+                &format!(
+                    r#"[{{"DefaultIPGateway":["192.168.1.1"],"DNSServerSearchOrder":null,"IPAddress":["192.168.1.9","{address}"]}}]"#
+                ),
+            );
+            assert_eq!(
+                detect_dns_misconfigured(&ctx(&results)).is_some(),
+                flagged,
+                "{address}"
+            );
+        }
         // Gateway + DNS => fine
         let results = results_with(
             "network_adapter",
@@ -2504,6 +2610,31 @@ mod tests {
     }
 
     #[test]
+    fn every_disk_state_the_collector_calls_a_problem_names_the_disk() {
+        for (code, name) in DISK_STATES {
+            for text_only in [false, true] {
+                let codes = if text_only {
+                    serde_json::json!(null)
+                } else {
+                    serde_json::json!([2, code])
+                };
+                let disk = serde_json::json!({"Model":"M","HealthStatus":0,
+                    "OperationalStatus":codes,"OperationalStatusText":name});
+                assert_eq!(operational_status_known(&disk), code <= 7, "{name}");
+                assert!(
+                    predictive_failure(&disk) || disk_warning(&disk).is_some(),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(disk_operation(&[2]), ("OK", false));
+        assert_eq!(disk_operation(&[]), ("Unknown", false));
+        assert_eq!(disk_operation(&[2, 0xD008]), ("Unknown", false));
+        assert_eq!(disk_operation(&[2, 0xD007]), ("IO Error", true));
+        assert_eq!(disk_operation(&[0xD004, 3]), ("Failed Media", true));
+    }
+
+    #[test]
     fn startup_bloat_threshold() {
         let many: Vec<String> = (0..20)
             .map(|i| format!(r#"{{"Name": "app{}"}}"#, i))
@@ -2515,6 +2646,23 @@ mod tests {
             .collect();
         let results = results_with("startup_command", &format!("[{}]", few.join(",")));
         assert!(detect_startup_bloat(&ctx(&results)).is_none());
+        // Entries turned off, and those of service accounts, do not run at
+        // sign-in.
+        let run = r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+        let mixed: Vec<String> = (0..40)
+            .map(|i| match i % 4 {
+                0 => format!(r#"{{"Name":"a{i}","Enabled":false,"Location":"HKLM\\{run}"}}"#),
+                1 => {
+                    format!(r#"{{"Name":"a{i}","Enabled":true,"Location":"HKU\\S-1-5-19\\{run}"}}"#)
+                }
+                2 => format!(r#"{{"Name":"a{i}","Location":"HKU\\.DEFAULT\\{run}"}}"#),
+                _ => format!(
+                    r#"{{"Name":"a{i}","Enabled":true,"Location":"HKU\\S-1-5-21-1\\{run}"}}"#
+                ),
+            })
+            .collect();
+        let results = results_with("startup_command", &format!("[{}]", mixed.join(",")));
+        assert!(detect_startup_bloat(&ctx(&results)).is_none(), "10 of 40");
     }
 
     #[test]
@@ -2608,6 +2756,18 @@ mod tests {
         ] {
             assert!(!is_watched_host(host), "{host}");
         }
+    }
+
+    #[test]
+    fn a_hosts_file_windows_may_ignore_is_not_called_a_redirect() {
+        let found = |encoding: &str| {
+            let hosts = serde_json::json!({"encoding":encoding,
+                "entries":[{"ip":"203.0.113.9","hostname":"www.google.com"}]});
+            let results = results_with("hosts_file", &hosts.to_string());
+            detect_hosts_file_hijack(&ctx(&results)).and_then(|found| found.severity)
+        };
+        assert_eq!(found("UTF-8"), Some(IssueSeverity::Critical));
+        assert_eq!(found("UTF-16"), Some(IssueSeverity::Warning));
     }
 
     #[test]

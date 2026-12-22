@@ -110,7 +110,9 @@ pub(crate) fn ai_provider_pill_content(
         AIProvider::Ollama if remote => ("Ollama", "·  Remote server or cloud model", true),
         AIProvider::Ollama => ("Ollama", "·  Local server", false),
         AIProvider::ChatGPT => ("Using ChatGPT plan", "·  Subscription cloud", true),
-        AIProvider::CustomOpenAI => ("Custom endpoint", "·  API cloud", true),
+        // It can be on this PC, yet pass requests on. The question before
+        // sending names its address; here, claim neither.
+        AIProvider::CustomOpenAI => ("Custom endpoint", "·  Your server", true),
         AIProvider::CodexCli => ("ChatGPT via Codex", "·  Subscription cloud", true),
         AIProvider::ClaudeCode => ("Claude Code", "·  Subscription cloud", true),
         AIProvider::OpenAI => ("OpenAI", "·  API cloud", true),

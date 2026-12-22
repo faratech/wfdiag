@@ -77,25 +77,27 @@ struct Record<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reading {
     pub state: State,
-    /// Some thread is suspended, whatever `state` says. A new thread in a
+    /// How many threads are suspended, whatever `state` says. A new thread in a
     /// suspended process makes it read as waiting or running while its own
     /// threads are still frozen.
-    pub frozen_thread: bool,
+    pub frozen_threads: usize,
 }
 impl Reading {
     /// Nothing in the process is suspended.
     #[must_use]
     pub const fn runs_freely(self) -> bool {
-        !self.frozen_thread && matches!(self.state, State::Running | State::IoWait | State::Waiting)
+        self.frozen_threads == 0
+            && matches!(self.state, State::Running | State::IoWait | State::Waiting)
     }
 }
 impl Record<'_> {
     fn reading(&self) -> Reading {
         Reading {
             state: self.state(),
-            frozen_thread: self
+            frozen_threads: self
                 .threads()
-                .any(|(state, reason)| State::thread_suspended(state, reason)),
+                .filter(|(state, reason)| State::thread_suspended(*state, *reason))
+                .count(),
         }
     }
     fn state(&self) -> State {
@@ -212,7 +214,7 @@ pub fn decode(
         let working_set = u64_at(record, 144)?;
         let Reading {
             state,
-            frozen_thread,
+            frozen_threads,
         } = item.reading();
         out.push(Sample {
             key,
@@ -221,7 +223,7 @@ pub fn decode(
             session: u32_at(record, 100)?,
             priority: i32::from_le_bytes(word(record, 72)?),
             state,
-            frozen_thread,
+            frozen_threads,
             threads,
             handles: u32_at(record, 96)?,
             cpu_ticks: nonnegative(record, 40)?.saturating_add(nonnegative(record, 48)?),
@@ -353,7 +355,10 @@ mod reading_tests {
         for added in [(5, 6), (1, 0), (5, 9)] {
             let mixed = read(&[(5, 5), (5, 5), added]);
             assert_ne!(mixed.state, State::Suspended);
-            assert!(mixed.frozen_thread && !mixed.runs_freely(), "{mixed:?}");
+            assert!(
+                mixed.frozen_threads > 0 && !mixed.runs_freely(),
+                "{mixed:?}"
+            );
         }
         assert!(read(&[(5, 6), (5, 13)]).runs_freely());
         assert!(!read(&[(4, 0)]).runs_freely());

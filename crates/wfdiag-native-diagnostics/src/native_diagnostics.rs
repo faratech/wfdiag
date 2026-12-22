@@ -22,7 +22,7 @@ use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService};
 use windows::core::PCWSTR;
 // Performance counter imports removed - not used in current implementation
 use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 pub struct NativeDiagnostics;
 
@@ -47,6 +47,15 @@ impl EventBatch {
             anyhow::bail!("The event log query timed out or returned unreadable records");
         }
         Ok(self.records)
+    }
+
+    /// The records that could be read, and whether some are missing. One
+    /// damaged record must not cost the rest. Nothing read is a failure.
+    fn readable(self) -> Result<(Vec<EventRecord>, bool)> {
+        if self.records.is_empty() {
+            return self.complete().map(|records| (records, false));
+        }
+        Ok((self.records, self.incomplete))
     }
 }
 
@@ -172,6 +181,57 @@ impl NativeDiagnostics {
         Ok(Value::Array(json_results))
     }
 
+    /// The startup entries Windows lists, each with whether it is turned on.
+    /// `Win32_StartupCommand` also returns the ones a person turned off in
+    /// Task Manager or Settings.
+    pub fn get_startup_commands(&self) -> Result<Value> {
+        let mut rows = self.run_wmi_query("Win32_StartupCommand", None)?;
+        let place = |row: &Value| {
+            let text = |key: &str| row[key].as_str().unwrap_or_default().to_lowercase();
+            (text("Name"), text("Location"))
+        };
+        let places: Vec<_> = rows.as_array().into_iter().flatten().map(place).collect();
+        for row in rows.as_array_mut().into_iter().flatten() {
+            let own = place(row);
+            let shared = places.iter().filter(|other| **other == own).count() > 1;
+            if let Some(enabled) = Self::startup_choice(row, shared) {
+                row["Enabled"] = Value::Bool(enabled);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Whether a startup entry is turned on, or `None` when that is unknown.
+    fn startup_choice(row: &Value, shared: bool) -> Option<bool> {
+        const APPROVED: &str =
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+        let name = row["Name"].as_str()?;
+        let key =
+            crate::readings::approval_key(row["Location"].as_str()?, row["UserSID"].as_str())?;
+        let (hive, base) = match &key.account {
+            Some(account) => (RegKey::predef(HKEY_USERS), format!(r"{account}\{APPROVED}")),
+            None => (RegKey::predef(HKEY_LOCAL_MACHINE), APPROVED.to_owned()),
+        };
+        let mut lists = Vec::new();
+        for list in key.lists {
+            let choices = match hive.open_subkey(format!(r"{base}\{list}")) {
+                Ok(choices) => choices,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    lists.push((*list, Vec::new()));
+                    continue;
+                }
+                Err(_) => return None,
+            };
+            let recorded = choices
+                .enum_values()
+                .filter_map(std::result::Result::ok)
+                .map(|(name, value)| (name, value.bytes.to_vec()))
+                .collect();
+            lists.push((*list, recorded));
+        }
+        crate::readings::startup_state(name, &lists, shared)
+    }
+
     /// Every property of a class except the ones named, as a JSON array.
     pub fn run_wmi_query_without(&self, class_name: &str, excluded: &[&str]) -> Result<Value> {
         let results = WmiConnection::new()?.query_class_without(class_name, excluded)?;
@@ -236,6 +296,14 @@ impl NativeDiagnostics {
             if let Ok(value) = key.get_value::<String, _>(name) {
                 out.insert(name.to_string(), json!(value));
             }
+        }
+        let build = out
+            .get("CurrentBuild")
+            .or_else(|| out.get("CurrentBuildNumber"))
+            .and_then(Value::as_str);
+        if let Some(name) = out.get("ProductName").and_then(Value::as_str) {
+            let name = wfdiag_native_issues::evidence::product_name(name, build);
+            out.insert("ProductName".to_string(), json!(name));
         }
         if let Ok(ubr) = key.get_value::<u32, _>("UBR") {
             out.insert("UBR".to_string(), json!(ubr));
@@ -752,6 +820,11 @@ impl NativeDiagnostics {
                         version_info[field] = json!(value);
                     }
                 }
+                if let Some(name) = version_info["ProductName"].as_str() {
+                    let build = version_info["CurrentBuild"].as_str();
+                    version_info["ProductName"] =
+                        json!(wfdiag_native_issues::evidence::product_name(name, build));
+                }
                 if let Ok(ubr) = cv_key.get_value::<u32, _>("UBR") {
                     version_info["UBR"] = json!(ubr.to_string());
                 }
@@ -808,14 +881,14 @@ impl NativeDiagnostics {
     /// Read actual performance events. Missing logs or fields never turn
     /// into guessed startup costs derived from the number of auto-runs.
     pub fn get_boot_performance(&self) -> Result<Value> {
-        let rows = Self::query_event_records(
+        let (rows, incomplete) = Self::query_event_records(
             "Microsoft-Windows-Diagnostics-Performance/Operational",
             "Microsoft-Windows-Diagnostics-Performance",
             &[100, 101, 103],
             30,
             120,
         )?
-        .complete()?;
+        .readable()?;
         let mut boots = Vec::new();
         let mut delays = Vec::new();
         for row in rows {
@@ -839,22 +912,35 @@ impl NativeDiagnostics {
                     "kind":if row.code==101 {"application"} else {"service"}}));
             }
         }
-        Ok(json!({"boots":boots,"delays":delays,"window_days":30}))
+        Ok(json!({"boots":boots,"delays":delays,"window_days":30,"incomplete":incomplete}))
     }
 
     pub fn get_event_logs(&self) -> Result<Value> {
         use wfdiag_native_issues::evidence::{ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT};
         let mut all_events = Vec::new();
+        let mut unread = None;
 
         for log_file in ["System", "Application"] {
-            let records =
-                Self::query_recent_error_events(log_file, ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT)?
-                    .complete()?;
+            // One log that cannot be read must not cost the other one.
+            let page =
+                Self::query_recent_error_events(log_file, ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT)
+                    .and_then(EventBatch::readable);
+            let (records, incomplete) = match page {
+                Ok(page) => page,
+                Err(error) if unread.is_some() => return Err(error),
+                Err(error) => {
+                    unread = Some(error);
+                    (Vec::new(), true)
+                }
+            };
             all_events.extend(
                 records
                     .into_iter()
                     .map(|record| crate::event_record::error_row(log_file, &record)),
             );
+            if incomplete {
+                all_events.push(crate::event_record::unread_errors_row(log_file));
+            }
         }
         all_events.extend(Self::supplementary_events());
 
@@ -1016,7 +1102,20 @@ impl NativeDiagnostics {
         }
 
         // Get video controller info
-        if let Ok(video_results) = wmi_con.query("SELECT * FROM Win32_VideoController") {
+        let video = wmi_con.query("SELECT * FROM Win32_VideoController");
+        let sound = wmi_con.query("SELECT * FROM Win32_SoundDevice");
+        if let (Err(video), Err(sound)) = (&video, &sound) {
+            anyhow::bail!("Display and sound devices could not be read: {video}; {sound}");
+        }
+        for (key, error) in [
+            ("video_error", video.as_ref().err()),
+            ("sound_error", sound.as_ref().err()),
+        ] {
+            if let Some(error) = error {
+                info[key] = json!(error.to_string());
+            }
+        }
+        if let Ok(video_results) = video {
             let video_info: Vec<Value> = video_results
                 .into_iter()
                 .map(|r| {
@@ -1028,7 +1127,7 @@ impl NativeDiagnostics {
         }
 
         // Get sound device info
-        if let Ok(sound_results) = wmi_con.query("SELECT * FROM Win32_SoundDevice") {
+        if let Ok(sound_results) = sound {
             let sound_info: Vec<Value> = sound_results
                 .into_iter()
                 .map(|r| {
@@ -1072,51 +1171,19 @@ impl NativeDiagnostics {
                         .unwrap_or(255);
 
                     // MSFT_PhysicalDisk.OperationalStatus is a UInt16[] array (CIM),
-                    // rendered as a JSON array — pick the most severe problem code so
-                    // the text/health flag reflect it. Default 0 (Unknown).
-                    let operational_status = match disk_info.get("OperationalStatus") {
+                    // rendered as a JSON array.
+                    let states: Vec<u64> = match disk_info.get("OperationalStatus") {
                         Some(Value::Array(states)) => {
-                            let codes: Vec<u64> = states
-                                .iter()
-                                .filter_map(serde_json::Value::as_u64)
-                                .collect();
-                            // Prefer a problem status (Error > Predictive > Stressed >
-                            // Degraded) over OK/Unknown when several are reported.
-                            [6, 5, 4, 3]
-                                .into_iter()
-                                .find(|c| codes.contains(c))
-                                .or_else(|| codes.first().copied())
-                                .unwrap_or(0)
+                            states.iter().filter_map(Value::as_u64).collect()
                         }
-                        Some(v) => v.as_u64().unwrap_or(0),
-                        None => 0,
+                        Some(state) => state.as_u64().into_iter().collect(),
+                        None => Vec::new(),
                     };
-
-                    // Convert operational status to text (0=Unknown, 1=Other, 2=OK, 3=Degraded, etc.)
-                    // The explicit `0` arm documents the WMI OperationalStatus code
-                    // table next to its siblings.
-                    #[allow(clippy::match_same_arms)]
-                    let operational_str = match operational_status {
-                        0 => "Unknown",
-                        2 => "OK",
-                        3 => {
-                            all_healthy = false;
-                            "Degraded"
-                        }
-                        4 => {
-                            all_healthy = false;
-                            "Stressed"
-                        }
-                        5 => {
-                            all_healthy = false;
-                            "Predictive Failure"
-                        }
-                        6 => {
-                            all_healthy = false;
-                            "Error"
-                        }
-                        _ => "Unknown",
-                    };
+                    let (operational_str, problem) =
+                        wfdiag_native_issues::issue_detector::disk_operation(&states);
+                    if problem {
+                        all_healthy = false;
+                    }
                     disk_info.insert("OperationalStatusText".to_string(), json!(operational_str));
 
                     let health_str = match health_status {
@@ -1318,15 +1385,22 @@ impl NativeDiagnostics {
     }
 
     pub fn read_hosts_file(&self) -> Result<Value> {
-        let hosts_path = "C:\\Windows\\System32\\drivers\\etc\\hosts";
-        match fs::read_to_string(hosts_path) {
-            Ok(content) => Ok(json!({
-                "path": hosts_path,
-                "content": content,
-                "entries": Self::parse_hosts_file(&content)
-            })),
-            Err(e) => Err(anyhow::anyhow!("Failed to read hosts file: {e}")),
-        }
+        let (path, content, encoding) = Self::hosts_file_text()?;
+        Ok(json!({
+            "path": path,
+            "encoding": encoding,
+            "content": content,
+            "entries": Self::parse_hosts_file(&content)
+        }))
+    }
+
+    /// Where this PC keeps its hosts file, its text and its encoding.
+    pub(crate) fn hosts_file_text() -> Result<(PathBuf, String, &'static str)> {
+        let path = wfdiag_native_core::security::windows_root().join(r"System32\drivers\etc\hosts");
+        let bytes =
+            fs::read(&path).map_err(|e| anyhow::anyhow!("Failed to read hosts file: {e}"))?;
+        let (text, encoding) = crate::readings::hosts_text(&bytes);
+        Ok((path, text, encoding))
     }
 
     fn parse_hosts_file(content: &str) -> Vec<Value> {
@@ -1648,6 +1722,30 @@ impl NativeDiagnostics {
         })
     }
 
+    /// The `OneDrive` folder on this drive. People can move or rename it, and
+    /// a work account names it after the organisation. The report has one
+    /// `OneDrive` figure, so with several accounts it shows the personal one.
+    fn onedrive_folder(drive_root: &Path) -> Option<PathBuf> {
+        let accounts =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\OneDrive\Accounts");
+        let mut names: Vec<String> = accounts
+            .iter()
+            .flat_map(RegKey::enum_keys)
+            .filter_map(std::result::Result::ok)
+            .collect();
+        names.sort_by_key(|name| !name.eq_ignore_ascii_case("Personal"));
+        names
+            .iter()
+            .filter_map(|name| {
+                let account = accounts.as_ref().ok()?.open_subkey(name).ok()?;
+                account.get_value::<String, _>("UserFolder").ok()
+            })
+            .filter(|folder| !folder.trim().is_empty())
+            .map(PathBuf::from)
+            .chain(dirs::home_dir().map(|home| home.join("OneDrive")))
+            .find(|folder| Self::on_report_drive(folder, drive_root) && folder.is_dir())
+    }
+
     /// The consumers `get_disk_usage` measures, in a fixed order; the walker
     /// sorts the result by size.
     fn disk_usage_targets(
@@ -1683,10 +1781,7 @@ impl NativeDiagnostics {
             Some(system_root.join("SoftwareDistribution").join("Download")),
         );
         directory(ConsumerId::WindowsOld, Some(drive_root.join("Windows.old")));
-        directory(
-            ConsumerId::OneDriveCache,
-            dirs::home_dir().map(|home| home.join("OneDrive")),
-        );
+        directory(ConsumerId::OneDriveCache, Self::onedrive_folder(drive_root));
         if let Some(kind) = recycle_bin {
             targets.push(ConsumerTarget {
                 id: ConsumerId::RecycleBin,
@@ -2100,9 +2195,12 @@ impl NativeDiagnostics {
         if let Ok(wmi_con) = WmiConnection::new() {
             if let Ok(cpu_results) = wmi_con.query(
                 "SELECT Name, LoadPercentage, NumberOfCores, MaxClockSpeed FROM Win32_Processor",
-            ) && let Some(result) = cpu_results.into_iter().next()
-            {
-                let cpu_info: serde_json::Map<String, Value> = result.into_iter().collect();
+            ) && let Some(cpu_info) = crate::readings::merged_processors(
+                cpu_results
+                    .into_iter()
+                    .map(|row| row.into_iter().collect())
+                    .collect(),
+            ) {
                 // Merge with existing cpu_performance
                 if let Some(existing) = perf_data.get_mut("cpu_performance")
                     && let Some(obj) = existing.as_object_mut()
@@ -2157,7 +2255,7 @@ impl NativeDiagnostics {
         Ok(json!(filtered))
     }
 
-    /// Enumerate the scheduled-task tree (depth 3, budgeted) over one COM
+    /// Enumerate the scheduled-task tree (depth 8, budgeted) over one COM
     /// session.
     fn walk_scheduled_task_folders() -> Result<Vec<Value>> {
         use windows::core::BSTR;
@@ -2179,6 +2277,7 @@ impl NativeDiagnostics {
         let mut tasks = Vec::new();
         let mut budget = SCHEDULED_TASK_VISIT_CAP;
         let mut enabled_full_used = 0_usize;
+        let mut complete = true;
 
         unsafe {
             Self::enumerate_folder(
@@ -2187,7 +2286,17 @@ impl NativeDiagnostics {
                 0,
                 &mut budget,
                 &mut enabled_full_used,
+                &mut complete,
             );
+        }
+        // Folders that could not be read are not folders without tasks.
+        if tasks.is_empty() && !complete {
+            anyhow::bail!("Task Scheduler did not return its task folders");
+        }
+        if !complete {
+            for task in &mut tasks {
+                task["InventoryComplete"] = Value::Bool(false);
+            }
         }
 
         Ok(tasks)
@@ -2238,22 +2347,30 @@ impl NativeDiagnostics {
         depth: u32,
         budget: &mut usize,
         enabled_full_used: &mut usize,
+        complete: &mut bool,
     ) {
         use windows::Win32::System::TaskScheduler::{
             TASK_STATE_DISABLED, TASK_STATE_QUEUED, TASK_STATE_READY, TASK_STATE_RUNNING,
         };
         use windows::Win32::System::Variant::VARIANT;
-        if depth > 3 || *budget == 0 {
+        // Limit recursion depth and total visited tasks.
+        if depth > 8 || *budget == 0 {
+            *complete = false;
             return;
-        } // Limit recursion depth and total visited tasks
+        }
 
         unsafe {
             // Get tasks in this folder
-            if let Ok(task_collection) = folder.GetTasks(0)
-                && let Ok(count) = task_collection.Count()
-            {
+            let listed = folder
+                .GetTasks(0)
+                .and_then(|tasks| tasks.Count().map(|count| (tasks, count)));
+            if listed.is_err() {
+                *complete = false;
+            }
+            if let Ok((task_collection, count)) = listed {
                 for i in 1..=count {
                     if *budget == 0 {
+                        *complete = false;
                         break;
                     }
                     *budget -= 1;
@@ -2289,28 +2406,41 @@ impl NativeDiagnostics {
                             if let Ok(enabled) = task.Enabled() {
                                 task_info.insert("Enabled".to_string(), json!(enabled.as_bool()));
                             }
-                            if let Ok(last_run) = task.LastRunTime() {
-                                task_info.insert("LastRunTime".to_string(), json!(last_run));
+                            for (key, time) in [
+                                ("LastRunTime", task.LastRunTime()),
+                                ("NextRunTime", task.NextRunTime()),
+                            ] {
+                                if let Some(time) = time.ok().and_then(crate::readings::ole_date) {
+                                    task_info.insert(key.to_string(), json!(time));
+                                }
                             }
                             if let Ok(result) = task.LastTaskResult() {
-                                task_info.insert("LastTaskResult".to_string(), json!(result));
-                            }
-                            if let Ok(next_run) = task.NextRunTime() {
-                                task_info.insert("NextRunTime".to_string(), json!(next_run));
+                                task_info.insert(
+                                    "LastTaskResult".to_string(),
+                                    json!(format!("0x{result:08X}")),
+                                );
                             }
                         }
 
                         if task_info.contains_key("TaskName") {
                             tasks.push(Value::Object(task_info));
+                        } else {
+                            *complete = false;
                         }
+                    } else {
+                        *complete = false;
                     }
                 }
             }
 
             // Enumerate subfolders
-            if let Ok(folders) = folder.GetFolders(0)
-                && let Ok(count) = folders.Count()
-            {
+            let listed = folder
+                .GetFolders(0)
+                .and_then(|folders| folders.Count().map(|count| (folders, count)));
+            if listed.is_err() {
+                *complete = false;
+            }
+            if let Ok((folders, count)) = listed {
                 for i in 1..=count {
                     let idx = VARIANT::from(i);
                     if let Ok(subfolder) = folders.get_Item(&idx) {
@@ -2320,7 +2450,10 @@ impl NativeDiagnostics {
                             depth + 1,
                             budget,
                             enabled_full_used,
+                            complete,
                         );
+                    } else {
+                        *complete = false;
                     }
                 }
             }
@@ -2594,92 +2727,16 @@ impl NativeDiagnostics {
         // Run verifier command to get current settings
         let output = Self::execute_secure_command("verifier", &["/querysettings"])?;
 
-        if output.status.success() {
-            let output_str = wfdiag_native_core::security::decode_windows_output(&output.stdout);
-
-            // Parse verifier flags
-            let mut verifier_flags: u32 = 0;
-            let mut enabled_flags = Vec::new();
-            let mut verified_drivers = Vec::new();
-            let mut boot_mode = String::new();
-
-            let mut in_verified_drivers = false;
-            for line in output_str.lines() {
-                let line = line.trim();
-
-                // Parse flags (e.g., "Verifier Flags: 0x00000001")
-                if line.starts_with("Verifier Flags:") {
-                    in_verified_drivers = false;
-                    if let Some(hex) = line.split("0x").nth(1)
-                        && let Ok(val) = u32::from_str_radix(hex.trim(), 16)
-                    {
-                        verifier_flags = val;
-                    }
-                    continue;
-                }
-
-                // Parse enabled flags marked with [X]
-                if line.starts_with("[X]") {
-                    in_verified_drivers = false;
-                    if let Some(flag_desc) = line.strip_prefix("[X]").map(str::trim) {
-                        enabled_flags.push(flag_desc.to_string());
-                    }
-                    continue;
-                }
-
-                // Parse boot mode
-                if line.starts_with("Boot Mode:") {
-                    in_verified_drivers = false;
-                    boot_mode = line.replace("Boot Mode:", "").trim().to_string();
-                    continue;
-                }
-
-                // Parse verified drivers section (may list drivers inline or
-                // on subsequent lines following the `Verified Drivers:` header).
-                if line.starts_with("Verified Drivers:") {
-                    in_verified_drivers = true;
-                    let drivers_part = line.replace("Verified Drivers:", "").trim().to_string();
-                    if drivers_part != "None" && !drivers_part.is_empty() {
-                        verified_drivers.push(drivers_part);
-                    }
-                    continue;
-                }
-
-                if in_verified_drivers {
-                    if line.is_empty() || line.ends_with(':') {
-                        in_verified_drivers = false;
-                    } else if !line.eq_ignore_ascii_case("None") {
-                        verified_drivers.push(line.to_string());
-                    }
-                }
-            }
-
-            let is_enabled = verifier_flags != 0 || !enabled_flags.is_empty();
-            let has_drivers = !verified_drivers.is_empty();
-
-            Ok(json!({
-                "enabled": is_enabled,
-                "status": if is_enabled {
-                    if has_drivers { "Active - Monitoring drivers" } else { "Active - No drivers specified" }
-                } else {
-                    "Inactive"
-                },
-                "verifier_flags": format!("0x{:08X}", verifier_flags),
-                "enabled_flags": enabled_flags,
-                "verified_drivers": verified_drivers,
-                "boot_mode": boot_mode,
-                "raw_output": output_str.clone()
-            }))
-        } else {
-            // Verifier might require admin privileges
-            let error_str = wfdiag_native_core::security::failure_text(&output);
-            Ok(json!({
-                "enabled": false,
-                "status": "Unable to query",
-                "error": "Failed to query driver verifier settings. Administrator privileges may be required.",
-                "raw_error": error_str
-            }))
+        if !output.status.success() {
+            anyhow::bail!(
+                "Driver Verifier settings could not be read. Administrator privileges may be required. {}",
+                wfdiag_native_core::security::failure_text(&output)
+            );
         }
+        crate::readings::driver_verifier(&wfdiag_native_core::security::decode_windows_output(
+            &output.stdout,
+        ))
+        .ok_or_else(|| anyhow::anyhow!("Driver Verifier returned no settings"))
     }
 
     /// Secure command execution with validation

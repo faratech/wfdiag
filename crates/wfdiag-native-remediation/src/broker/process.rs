@@ -54,7 +54,8 @@ pub enum Condition {
     /// Some threads are suspended and others are not. A thread that starts in
     /// a suspended app looks like this, and so does an app that keeps a
     /// suspended thread of its own.
-    PartlySuspended,
+    /// How many threads are suspended while others run.
+    PartlySuspended(usize),
     Class(Priority),
     Efficiency(bool),
     Affinity {
@@ -71,7 +72,7 @@ impl Condition {
             Self::Windows(ids) => format!("{} open windows", ids.len()),
             Self::Suspended(true) => "Suspended".into(),
             Self::Suspended(false) => "Active".into(),
-            Self::PartlySuspended => "Partly suspended".into(),
+            Self::PartlySuspended(_) => "Partly suspended".into(),
             Self::Class(c) => c.label().into(),
             Self::Efficiency(true) => "Efficiency on".into(),
             Self::Efficiency(false) => "Efficiency off".into(),
@@ -103,14 +104,28 @@ pub struct Observation {
     pub state: Condition,
 }
 impl Observation {
+    /// Remember how many threads an app keeps suspended itself, before this
+    /// app suspends the rest.
+    fn note_parked(&self, operation: Operation, target: &mut Candidate) {
+        if operation == Operation::Suspend && !target.held {
+            target.parked = match self.state {
+                Condition::PartlySuspended(own) => own,
+                _ => 0,
+            };
+        }
+    }
     /// Read a partly suspended target by what this app did to it. Suspending
     /// an app that is still held would take two resumes to undo, and resuming
     /// one that was never suspended here would wake threads it parked itself.
-    fn judged(mut self, operation: Operation, held: bool) -> Result<Self, Refusal> {
-        if self.state == Condition::PartlySuspended {
-            match (operation, held) {
+    fn judged(mut self, operation: Operation, target: &Candidate) -> Result<Self, Refusal> {
+        if let Condition::PartlySuspended(frozen) = self.state {
+            match (operation, target.held) {
                 (Operation::Suspend, true) => return Err(Refusal::Already),
                 (Operation::Suspend, false) => self.state = Condition::Suspended(false),
+                // Only its own threads are left: something else resumed it.
+                (Operation::Resume, true) if frozen <= target.parked => {
+                    return Err(Refusal::Already);
+                }
                 (Operation::Resume, true) => {}
                 _ => return Err(Refusal::Unverified),
             }
@@ -149,7 +164,7 @@ impl Observation {
             (Condition::Windows(_), Operation::Close)
             | (Condition::Running, Operation::ForceEnd)
             | (Condition::Suspended(_), Operation::Suspend | Operation::Resume)
-            | (Condition::PartlySuspended, Operation::Resume)
+            | (Condition::PartlySuspended(_), Operation::Resume)
             | (Condition::Class(_), Operation::Priority(_))
             | (Condition::Efficiency(_), Operation::Efficiency(_))
             | (Condition::Affinity { .. }, Operation::Affinity { .. }) => {}
@@ -217,9 +232,9 @@ pub struct Candidate {
     pub hidden: bool,
     /// This app suspended it, and nothing has settled that yet.
     pub held: bool,
-    /// It kept a suspended thread of its own before this app suspended it. One
-    /// Resume undoes that, and a second would wake the app's own thread.
-    pub parked: bool,
+    /// How many threads it kept suspended itself before this app suspended it.
+    /// One Resume undoes that, and a second would wake the app's own threads.
+    pub parked: usize,
 }
 #[derive(Debug, Clone)]
 pub struct Decision {
@@ -369,12 +384,8 @@ impl ActionBroker {
                 Err(Refusal::Protected)
             } else {
                 inspect(key)
-                    .inspect(|v| {
-                        if operation == Operation::Suspend && !target.held {
-                            target.parked = v.state == Condition::PartlySuspended;
-                        }
-                    })
-                    .and_then(|v| v.judged(operation, target.held))
+                    .inspect(|v| v.note_parked(operation, &mut target))
+                    .and_then(|v| v.judged(operation, &target))
                     .and_then(|v| v.admissible(operation, admin).map(|()| v))
             };
             eligible += usize::from(before.is_ok());
@@ -436,13 +447,14 @@ impl Grant {
     /// successful API call is independently observed before reporting success.
     #[must_use]
     pub fn execute(
-        self,
+        mut self,
         backend: &dyn Backend,
         active: impl Fn() -> bool,
         mut progress: impl FnMut(usize),
     ) -> Run {
         let mut outcomes = Vec::with_capacity(self.review.rows.len());
-        for row in &*self.review.rows {
+        let mut rows = self.review.rows.to_vec();
+        for row in &mut rows {
             let result = if let Err(reason) = row.before {
                 Outcome::Skipped(reason)
             } else if !active() || self.started.elapsed() >= REVIEW_LIFETIME {
@@ -453,22 +465,31 @@ impl Grant {
             outcomes.push(result);
             progress(outcomes.len());
         }
+        self.review.rows = rows.into();
         Run {
             review: self.review,
             outcomes,
         }
     }
-    fn one(&self, backend: &dyn Backend, row: &Decision, active: &impl Fn() -> bool) -> Outcome {
+    fn one(
+        &self,
+        backend: &dyn Backend,
+        row: &mut Decision,
+        active: &impl Fn() -> bool,
+    ) -> Outcome {
         let key = row.target.key;
         let op = self.review.operation;
         let mut process = match backend.open(key, op) {
             Ok(p) => p,
             Err(e) => return Outcome::Skipped(e),
         };
-        let now = match process
-            .observe()
-            .and_then(|v| v.judged(op, row.target.held))
-        {
+        let seen = process.observe();
+        // An app can park or end threads after its review. Remember what it
+        // keeps suspended now, just before this app adds to it.
+        if let Ok(seen) = &seen {
+            seen.note_parked(op, &mut row.target);
+        }
+        let now = match seen.and_then(|v| v.judged(op, &row.target)) {
             Ok(v) => v,
             Err(r) => return Outcome::Skipped(r),
         };

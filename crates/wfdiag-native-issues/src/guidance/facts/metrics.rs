@@ -134,12 +134,13 @@ pub(super) fn extract(id: &str, data: &Value) -> Vec<(Measure, u64)> {
         }
         "device_errors" | "startup_command" => {
             if let Some(rows) = data.as_array().filter(|a| a.iter().all(Value::is_object)) {
-                let measure = if id == "startup_command" {
-                    Measure::StartupEntries
+                let reading = if id == "startup_command" {
+                    let active = rows.iter().filter(|row| det::starts_at_sign_in(row));
+                    (Measure::StartupEntries, active.count() as u64)
                 } else {
-                    Measure::ProblemDevices
+                    (Measure::ProblemDevices, rows.len() as u64)
                 };
-                metrics.push((measure, rows.len() as u64));
+                metrics.push(reading);
             }
         }
         "network_path" => {

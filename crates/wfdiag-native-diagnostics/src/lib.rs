@@ -29,6 +29,11 @@ mod dump_files;
 #[cfg(any(windows, test))]
 mod event_record;
 
+// Only the Windows collectors use these outside the tests.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod readings;
+
 #[cfg(any(windows, test))]
 mod sleep_history;
 

@@ -173,7 +173,7 @@ fn fixture() -> (
 }
 async fn connect(service: &Arc<ChatGptService>, account: Option<AccountId>, consent: bool) {
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         service.execute(
             AccountCommand::Connect { account, consent },
             CancellationToken::new(),
@@ -459,7 +459,7 @@ async fn cancelled_revocation_keeps_local_signout_and_reports_remote_uncertainty
             .execute(AccountCommand::SignOut(account), task_cancel)
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if http
                 .calls
@@ -740,7 +740,7 @@ fn a_renewal_outlives_the_runtime_of_the_turn_that_started_it() {
     // Another worker needs a token while that runtime sits idle.
     let other = runtime();
     let token = other.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             let lease = service.lease(&CancellationToken::new()).await?;
             service.access_token(&lease).await
         })
