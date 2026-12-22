@@ -349,17 +349,21 @@ impl Insights {
         if let Some(rows) = ctx.cached_task_json("startup_command")
             && let Some(list) = rows.as_array()
         {
-            let mut names: Vec<_> = list.iter().filter_map(|r| string(&r["Name"])).collect();
+            let active = || {
+                list.iter()
+                    .filter(|row| crate::issue_detector::starts_at_sign_in(row))
+            };
+            let mut names: Vec<_> = active().filter_map(|r| string(&r["Name"])).collect();
             names.sort();
             names.dedup();
             self.observe(
                 "startup_command",
                 "Startup entries".into(),
-                list.len().to_string(),
+                active().count().to_string(),
             );
             self.detail(
                 Symptom::Startup,
-                &format!("{} startup entries", list.len()),
+                &format!("{} startup entries", active().count()),
                 if names.is_empty() {
                     "No named startup entries returned.".to_owned()
                 } else {
@@ -406,6 +410,14 @@ impl Insights {
             );
         } else {
             self.detail(Symptom::Startup,"No measured boot duration","Windows did not report a recent boot duration. Startup entries alone cannot identify a delay.".into());
+        }
+        if data["incomplete"] == true {
+            self.detail(
+                Symptom::Startup,
+                "Some boot records are missing",
+                "Windows could not return every startup record. Other boots or delays may exist."
+                    .into(),
+            );
         }
         let mut by_name = BTreeMap::<String, (u64, u64)>::new();
         for v in entries(&data["delays"]) {

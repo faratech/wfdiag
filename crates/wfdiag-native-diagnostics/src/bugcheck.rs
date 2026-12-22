@@ -41,7 +41,9 @@ pub mod layout {
     pub const TRIAGE_DRIVER_COUNT_64: usize = 0x2034;
     pub const TRIAGE_BROKEN_DRIVER_OFFSET_64: usize = 0x2040;
     /// `DUMP_DRIVER_ENTRY64`: `u32 DriverNameOffset; u32 pad; KLDR_DATA_TABLE_ENTRY64`.
-    pub const DRIVER_ENTRY_LEN_64: usize = 0x98;
+    /// The dump's `KLDR_DATA_TABLE_ENTRY64` is 0x88 bytes. The running
+    /// kernel's own structure is longer and is not what a dump holds.
+    pub const DRIVER_ENTRY_LEN_64: usize = 0x90;
     pub const DRIVER_ENTRY_NAME_OFFSET: usize = 0x0;
     pub const DRIVER_ENTRY_DLL_BASE_64: usize = 0x38;
     pub const DRIVER_ENTRY_SIZE_OF_IMAGE_64: usize = 0x48;
@@ -657,7 +659,8 @@ mod tests {
         .iter()
         .enumerate()
         {
-            let entry = list + index * layout::DRIVER_ENTRY_LEN_64;
+            // Written out: the spacing Windows uses, not the reader's idea of it.
+            let entry = list + index * 0x90;
             let name_at = strings + index * 0x100;
             put_dump_string(&mut bytes, name_at, name);
             put_u32(
@@ -676,7 +679,7 @@ mod tests {
             put_u32(
                 &mut bytes,
                 layout::TRIAGE_BROKEN_DRIVER_OFFSET_64,
-                u32::try_from(list + layout::DRIVER_ENTRY_LEN_64).unwrap(),
+                u32::try_from(list + 0x90).unwrap(),
             );
         }
         bytes

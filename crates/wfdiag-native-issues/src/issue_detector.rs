@@ -721,11 +721,23 @@ pub(crate) fn dns_configured(adapters: &[Value]) -> bool {
     routed
 }
 
+/// WMI lists only IPv4 DNS servers. An adapter with a routable IPv6 address
+/// can have IPv6 ones, so an empty list proves nothing about it.
+fn may_use_ipv6_dns(adapter: &Value) -> bool {
+    adapter["IPAddress"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|address| address.as_str()?.parse::<std::net::Ipv6Addr>().ok())
+        .any(|address| !address.is_unicast_link_local() && !address.is_loopback())
+}
+
 /// Flag only an adapter with an active route and a known empty DNS list.
 pub fn detect_dns_misconfigured(ctx: &DetectCtx) -> Option<Detection> {
     for adapter in &task_array(ctx, "network_adapter")? {
         if has_address(adapter, "DefaultIPGateway") == Some(true)
             && has_address(adapter, "DNSServerSearchOrder") == Some(false)
+            && !may_use_ipv6_dns(adapter)
         {
             return Some(Detection::with_severity(
                 format!(
@@ -1415,13 +1427,30 @@ pub fn detect_battery_degraded(ctx: &DetectCtx) -> Option<Detection> {
 
 pub fn detect_startup_bloat(ctx: &DetectCtx) -> Option<Detection> {
     let entries = task_array(ctx, "startup_command")?;
-    if entries.len() > 15 {
+    let active = entries.iter().filter(|row| starts_at_sign_in(row)).count();
+    if active > 15 {
         return Some(Detection::new(format!(
-            "{} startup entries are registered. Check the measured boot delays to identify any impact.",
-            entries.len()
+            "{active} startup entries are turned on. Check the measured boot delays to identify any impact."
         )));
     }
     None
+}
+
+/// Whether a startup entry runs when a person signs in. Not one that was
+/// turned off, nor one registered for Windows' own service accounts, which
+/// never sign in. A scan without the on/off choice counts every entry.
+pub(crate) fn starts_at_sign_in(row: &Value) -> bool {
+    const SERVICE_ACCOUNTS: [&str; 4] = ["S-1-5-18", "S-1-5-19", "S-1-5-20", ".DEFAULT"];
+    let mut place = row["Location"].as_str().unwrap_or_default().split('\\');
+    let service = place
+        .next()
+        .is_some_and(|hive| hive.eq_ignore_ascii_case("HKU"))
+        && place.next().is_some_and(|account| {
+            SERVICE_ACCOUNTS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(account))
+        });
+    !service && row["Enabled"] != false
 }
 
 fn driver_age_applies(class: &str) -> bool {
@@ -2197,6 +2226,21 @@ mod tests {
             r#"[{"Description": "Ethernet", "DefaultIPGateway": ["192.168.1.1"], "DNSServerSearchOrder": null}]"#,
         );
         assert!(detect_dns_misconfigured(&ctx(&results)).is_some());
+        // A link-local address is on every adapter; a routable IPv6 address
+        // can come with IPv6 DNS servers, which this list never shows.
+        for (address, flagged) in [("fe80::1", true), ("2001:db8::5", false)] {
+            let results = results_with(
+                "network_adapter",
+                &format!(
+                    r#"[{{"DefaultIPGateway":["192.168.1.1"],"DNSServerSearchOrder":null,"IPAddress":["192.168.1.9","{address}"]}}]"#
+                ),
+            );
+            assert_eq!(
+                detect_dns_misconfigured(&ctx(&results)).is_some(),
+                flagged,
+                "{address}"
+            );
+        }
         // Gateway + DNS => fine
         let results = results_with(
             "network_adapter",
@@ -2515,6 +2559,23 @@ mod tests {
             .collect();
         let results = results_with("startup_command", &format!("[{}]", few.join(",")));
         assert!(detect_startup_bloat(&ctx(&results)).is_none());
+        // Entries turned off, and those of service accounts, do not run at
+        // sign-in.
+        let run = r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+        let mixed: Vec<String> = (0..40)
+            .map(|i| match i % 4 {
+                0 => format!(r#"{{"Name":"a{i}","Enabled":false,"Location":"HKLM\\{run}"}}"#),
+                1 => {
+                    format!(r#"{{"Name":"a{i}","Enabled":true,"Location":"HKU\\S-1-5-19\\{run}"}}"#)
+                }
+                2 => format!(r#"{{"Name":"a{i}","Location":"HKU\\.DEFAULT\\{run}"}}"#),
+                _ => format!(
+                    r#"{{"Name":"a{i}","Enabled":true,"Location":"HKU\\S-1-5-21-1\\{run}"}}"#
+                ),
+            })
+            .collect();
+        let results = results_with("startup_command", &format!("[{}]", mixed.join(",")));
+        assert!(detect_startup_bloat(&ctx(&results)).is_none(), "10 of 40");
     }
 
     #[test]

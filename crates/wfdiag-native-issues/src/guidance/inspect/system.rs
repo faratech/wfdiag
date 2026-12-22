@@ -211,6 +211,14 @@ fn service(row: &Value) -> Option<Item> {
     ))
 }
 
+fn startup_group(row: &Value) -> &'static str {
+    if row["Enabled"] == false {
+        "Turned off"
+    } else {
+        "At sign-in"
+    }
+}
+
 fn entry(id: &str, row: &Value) -> Option<Item> {
     match id {
         "services" | "system_driver" => service(row),
@@ -248,7 +256,7 @@ fn entry(id: &str, row: &Value) -> Option<Item> {
             let label = field(row, "Name")?;
             let location = field(row, "Location").unwrap_or_else(|| "Location unavailable".into());
             Some(
-                Item::new(label, "Startup item", "At sign-in")
+                Item::new(label, "Startup item", startup_group(row))
                     .identity(
                         key_fields(row, &["Name", "Location", "User"]),
                         key_fields(row, &["Command"]),
