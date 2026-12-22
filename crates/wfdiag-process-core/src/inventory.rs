@@ -136,7 +136,7 @@ pub struct Sample {
     pub name: Name,
     pub state: State,
     /// Some thread is suspended, whatever `state` says.
-    pub frozen_thread: bool,
+    pub frozen_threads: usize,
     pub working_set: u64,
     pub private_set: Option<u64>,
     pub virtual_bytes: u64,

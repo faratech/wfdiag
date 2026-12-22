@@ -73,7 +73,7 @@ impl Reader for Mock {
                 key,
                 parent: if key == ROOT { 0 } else { ROOT.pid },
                 name: Name::new("example.exe"),
-                frozen_thread: r.suspended.contains(&key),
+                frozen_threads: usize::from(r.suspended.contains(&key)),
                 state: if r.suspended.contains(&key) && !r.joined {
                     State::Suspended
                 } else {
@@ -123,7 +123,7 @@ impl Target for Instance {
             Operation::Suspend | Operation::Resume => {
                 let frozen = r.suspended.contains(&self.1);
                 if frozen && r.joined {
-                    Condition::PartlySuspended
+                    Condition::PartlySuspended(1)
                 } else {
                     Condition::Suspended(frozen)
                 }

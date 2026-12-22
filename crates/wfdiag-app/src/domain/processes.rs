@@ -169,7 +169,7 @@ impl Workspace {
                     name: Arc::clone(&data.get(key)?.sample.name.text),
                     hidden: !self.frame.list.matches_key(data, key),
                     held: false,
-                    parked: false,
+                    parked: 0,
                 })
             })
             .collect())
@@ -183,7 +183,7 @@ impl Workspace {
     pub(crate) fn settles(&self, target: &Candidate, op: Operation, outcome: &Outcome) -> bool {
         match outcome {
             Outcome::Unconfirmed(Verification::Unverified) => {
-                op == Operation::Resume && target.parked
+                op == Operation::Resume && target.parked > 0
             }
             Outcome::Verified(_)
             | Outcome::Skipped(Refusal::Exited)
@@ -201,7 +201,7 @@ impl Workspace {
         })
     }
     /// Drop the apps a new inventory shows are no longer suspended.
-    pub(crate) fn prune_suspended(&mut self, seen: impl Fn(Key) -> Option<(core::State, bool)>) {
+    pub(crate) fn prune_suspended(&mut self, seen: impl Fn(Key) -> Option<(core::State, usize)>) {
         self.suspended = self
             .suspended
             .iter()
@@ -209,7 +209,8 @@ impl Workspace {
                 let seen = seen(target.key);
                 // A suspend nobody saw take effect can still land after this
                 // reading. Only the end of the process settles it.
-                still_suspended(seen) || (seen.is_some() && self.unsettled.contains(&target.key))
+                still_suspended(seen, target.parked)
+                    || (seen.is_some() && self.unsettled.contains(&target.key))
             })
             .cloned()
             .collect();
@@ -276,11 +277,16 @@ impl Workspace {
 /// lifetime that is gone, or one that visibly runs again, leaves the list.
 /// One reading that is not "Suspended" can come from a suspend that has not
 /// settled, a new thread can run in an app whose own threads are still frozen
-/// (the flag beside the state), and leaving an app frozen when this app exits cannot be undone. A
+/// (the count beside the state, less the `parked` ones it keeps suspended
+/// itself), and leaving an app frozen when this app exits cannot be undone. A
 /// verified Resume, Close or Force end removes it through `track`.
 #[must_use]
-pub(crate) const fn still_suspended(seen: Option<(core::State, bool)>) -> bool {
-    !matches!(seen, None | Some((core::State::Running, false)))
+pub(crate) const fn still_suspended(seen: Option<(core::State, usize)>, parked: usize) -> bool {
+    match seen {
+        None => false,
+        Some((core::State::Running, frozen)) => frozen > parked,
+        Some(_) => true,
+    }
 }
 
 /// Compatibility projection for the existing evidence summary.
@@ -319,11 +325,15 @@ mod suspended_tests {
 
     #[test]
     fn only_a_gone_or_running_lifetime_leaves_the_exit_review() {
-        assert!(!still_suspended(None));
-        assert!(!still_suspended(Some((State::Running, false))));
+        assert!(!still_suspended(None, 0));
+        assert!(!still_suspended(Some((State::Running, 0)), 0));
         assert!(
-            still_suspended(Some((State::Running, true))),
+            still_suspended(Some((State::Running, 3)), 1),
             "a new thread runs, the others are frozen"
+        );
+        assert!(
+            !still_suspended(Some((State::Running, 1)), 1),
+            "only the thread it keeps suspended itself is left"
         );
         for state in [
             State::Suspended,
@@ -332,7 +342,7 @@ mod suspended_tests {
             State::Exiting,
             State::Unknown,
         ] {
-            assert!(still_suspended(Some((state, false))), "{state:?}");
+            assert!(still_suspended(Some((state, 0)), 0), "{state:?}");
         }
     }
 
@@ -356,7 +366,7 @@ mod suspended_tests {
                         name: "example.exe".into(),
                         hidden: false,
                         held: false,
-                        parked: false,
+                        parked: 0,
                     },
                     before: Err(Refusal::Already),
                 }]
@@ -375,7 +385,7 @@ mod suspended_tests {
         ));
         work.track(&already());
         assert!(work.same_suspended(&[key]), "it may still freeze");
-        work.prune_suspended(|_| Some((State::Running, false)));
+        work.prune_suspended(|_| Some((State::Running, 0)));
         assert!(work.same_suspended(&[key]), "one inventory proves no more");
         let mut ended = work.clone();
         ended.prune_suspended(|_| None);
@@ -390,14 +400,14 @@ mod suspended_tests {
         // An app that keeps a suspended thread of its own never reads as fully
         // running. A second Resume would wake that thread.
         let resumed = Outcome::Unconfirmed(Verification::Unverified);
-        for parked in [false, true] {
+        for parked in [0, 1] {
             let mut target = run(core::Operation::Resume, resumed.clone()).review.rows[0]
                 .target
                 .clone();
             target.parked = parked;
             assert_eq!(
                 work.settles(&target, core::Operation::Resume, &resumed),
-                parked
+                parked > 0
             );
             assert!(!work.settles(&target, core::Operation::Suspend, &resumed));
         }

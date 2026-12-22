@@ -54,7 +54,7 @@ fn candidate(i: u32) -> Candidate {
         name: "test".into(),
         hidden: i != 0,
         held: false,
-        parked: false,
+        parked: 0,
     }
 }
 fn preview(b: &mut ActionBroker, m: &Mock, admin: bool) -> Review {
@@ -236,7 +236,7 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
         fn observe(&self) -> Result<Observation, Refusal> {
             Ok(Observation {
                 access: Access::Owned,
-                state: Condition::PartlySuspended,
+                state: Condition::PartlySuspended(2),
             })
         }
         fn apply(&mut self, _: Permit) -> Result<(), Refusal> {
@@ -246,9 +246,10 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
             Verification::Unverified
         }
     }
-    let before = |operation, held| {
+    let before = |operation, held, parked| {
         let target = Candidate {
             held,
+            parked,
             ..candidate(0)
         };
         let review = ActionBroker::default()
@@ -262,18 +263,29 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
             )
             .unwrap();
         let row = &review.rows[0];
-        assert_eq!(row.target.parked, operation == Operation::Suspend && !held);
+        let own = operation == Operation::Suspend && !held;
+        assert_eq!(row.target.parked, if own { 2 } else { parked });
         row.before.clone().map(|seen| seen.state)
     };
-    assert_eq!(before(Operation::Suspend, true), Err(Refusal::Already));
+    assert_eq!(before(Operation::Suspend, true, 0), Err(Refusal::Already));
     assert_eq!(
-        before(Operation::Suspend, false),
+        before(Operation::Suspend, false, 0),
         Ok(Condition::Suspended(false)),
         "an app may keep a suspended thread of its own"
     );
     assert_eq!(
-        before(Operation::Resume, true),
-        Ok(Condition::PartlySuspended)
+        before(Operation::Resume, true, 0),
+        Ok(Condition::PartlySuspended(2))
     );
-    assert_eq!(before(Operation::Resume, false), Err(Refusal::Unverified));
+    assert_eq!(
+        before(Operation::Resume, false, 0),
+        Err(Refusal::Unverified)
+    );
+    // One more frozen thread than it kept itself: still suspended by this app.
+    assert!(before(Operation::Resume, true, 1).is_ok());
+    assert_eq!(
+        before(Operation::Resume, true, 2),
+        Err(Refusal::Already),
+        "another tool resumed it, and only its own threads are left"
+    );
 }
