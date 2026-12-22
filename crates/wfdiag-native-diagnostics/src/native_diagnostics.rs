@@ -194,8 +194,7 @@ impl NativeDiagnostics {
         Ok(rows)
     }
 
-    /// Windows records a choice only once one was made. No record for an
-    /// entry whose list could be read means it is on.
+    /// Whether a startup entry is turned on, or `None` when that is unknown.
     fn startup_choice(row: &Value) -> Option<bool> {
         const APPROVED: &str =
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
@@ -206,21 +205,21 @@ impl NativeDiagnostics {
             Some(account) => (RegKey::predef(HKEY_USERS), format!(r"{account}\{APPROVED}")),
             None => (RegKey::predef(HKEY_LOCAL_MACHINE), APPROVED.to_owned()),
         };
+        let mut lists = Vec::new();
         for list in key.lists {
             let choices = match hive.open_subkey(format!(r"{base}\{list}")) {
                 Ok(choices) => choices,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return None,
             };
-            let choice = choices
+            let recorded = choices
                 .enum_values()
                 .filter_map(std::result::Result::ok)
-                .find(|(recorded, _)| crate::readings::approval_names(name, recorded));
-            if let Some((_, value)) = choice {
-                return crate::readings::approved(&value.bytes);
-            }
+                .map(|(name, value)| (name, value.bytes.to_vec()))
+                .collect();
+            lists.push((*list, recorded));
         }
-        Some(true)
+        crate::readings::startup_state(name, &lists)
     }
 
     /// Every property of a class except the ones named, as a JSON array.
@@ -293,7 +292,7 @@ impl NativeDiagnostics {
             .or_else(|| out.get("CurrentBuildNumber"))
             .and_then(Value::as_str);
         if let Some(name) = out.get("ProductName").and_then(Value::as_str) {
-            let name = crate::readings::product_name(name, build);
+            let name = wfdiag_native_issues::evidence::product_name(name, build);
             out.insert("ProductName".to_string(), json!(name));
         }
         if let Ok(ubr) = key.get_value::<u32, _>("UBR") {
@@ -813,7 +812,8 @@ impl NativeDiagnostics {
                 }
                 if let Some(name) = version_info["ProductName"].as_str() {
                     let build = version_info["CurrentBuild"].as_str();
-                    version_info["ProductName"] = json!(crate::readings::product_name(name, build));
+                    version_info["ProductName"] =
+                        json!(wfdiag_native_issues::evidence::product_name(name, build));
                 }
                 if let Ok(ubr) = cv_key.get_value::<u32, _>("UBR") {
                     version_info["UBR"] = json!(ubr.to_string());
@@ -908,11 +908,21 @@ impl NativeDiagnostics {
     pub fn get_event_logs(&self) -> Result<Value> {
         use wfdiag_native_issues::evidence::{ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT};
         let mut all_events = Vec::new();
+        let mut unread = None;
 
         for log_file in ["System", "Application"] {
-            let (records, incomplete) =
-                Self::query_recent_error_events(log_file, ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT)?
-                    .readable()?;
+            // One log that cannot be read must not cost the other one.
+            let page =
+                Self::query_recent_error_events(log_file, ERROR_LOG_DAYS, ERROR_LOG_ROW_LIMIT)
+                    .and_then(EventBatch::readable);
+            let (records, incomplete) = match page {
+                Ok(page) => page,
+                Err(error) if unread.is_some() => return Err(error),
+                Err(error) => {
+                    unread = Some(error);
+                    (Vec::new(), true)
+                }
+            };
             all_events.extend(
                 records
                     .into_iter()
@@ -1159,7 +1169,8 @@ impl NativeDiagnostics {
                         Some(state) => state.as_u64().into_iter().collect(),
                         None => Vec::new(),
                     };
-                    let (operational_str, problem) = crate::readings::disk_operation(&states);
+                    let (operational_str, problem) =
+                        wfdiag_native_issues::issue_detector::disk_operation(&states);
                     if problem {
                         all_healthy = false;
                     }
@@ -1364,20 +1375,22 @@ impl NativeDiagnostics {
     }
 
     pub fn read_hosts_file(&self) -> Result<Value> {
-        let (path, content) = Self::hosts_file_text()?;
+        let (path, content, encoding) = Self::hosts_file_text()?;
         Ok(json!({
             "path": path,
+            "encoding": encoding,
             "content": content,
             "entries": Self::parse_hosts_file(&content)
         }))
     }
 
-    /// Where this PC keeps its hosts file, and its text.
-    pub(crate) fn hosts_file_text() -> Result<(PathBuf, String)> {
+    /// Where this PC keeps its hosts file, its text and its encoding.
+    pub(crate) fn hosts_file_text() -> Result<(PathBuf, String, &'static str)> {
         let path = wfdiag_native_core::security::windows_root().join(r"System32\drivers\etc\hosts");
         let bytes =
             fs::read(&path).map_err(|e| anyhow::anyhow!("Failed to read hosts file: {e}"))?;
-        Ok((path, crate::readings::hosts_text(&bytes)))
+        let (text, encoding) = crate::readings::hosts_text(&bytes);
+        Ok((path, text, encoding))
     }
 
     fn parse_hosts_file(content: &str) -> Vec<Value> {
@@ -2330,9 +2343,11 @@ impl NativeDiagnostics {
             TASK_STATE_DISABLED, TASK_STATE_QUEUED, TASK_STATE_READY, TASK_STATE_RUNNING,
         };
         use windows::Win32::System::Variant::VARIANT;
-        if depth > 3 || *budget == 0 {
+        // Limit recursion depth and total visited tasks.
+        if depth > 8 || *budget == 0 {
+            *complete = false;
             return;
-        } // Limit recursion depth and total visited tasks
+        }
 
         unsafe {
             // Get tasks in this folder
@@ -2345,6 +2360,7 @@ impl NativeDiagnostics {
             if let Ok((task_collection, count)) = listed {
                 for i in 1..=count {
                     if *budget == 0 {
+                        *complete = false;
                         break;
                     }
                     *budget -= 1;
@@ -2398,7 +2414,11 @@ impl NativeDiagnostics {
 
                         if task_info.contains_key("TaskName") {
                             tasks.push(Value::Object(task_info));
+                        } else {
+                            *complete = false;
                         }
+                    } else {
+                        *complete = false;
                     }
                 }
             }
@@ -2422,6 +2442,8 @@ impl NativeDiagnostics {
                             enabled_full_used,
                             complete,
                         );
+                    } else {
+                        *complete = false;
                     }
                 }
             }

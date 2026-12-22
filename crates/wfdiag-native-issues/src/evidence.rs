@@ -3,6 +3,15 @@
 //! this one) keeps one source of truth for what a code means and which
 //! vetted remediation answers it.
 
+/// The registry still names Windows 11 "Windows 10". The build decides.
+#[must_use]
+pub fn product_name(name: &str, build: Option<&str>) -> String {
+    match build.and_then(|build| build.trim().parse::<u32>().ok()) {
+        Some(22_000..) => name.replacen("Windows 10", "Windows 11", 1),
+        _ => name.to_owned(),
+    }
+}
+
 /// The System and Application queries are independently newest-first.
 pub const ERROR_LOG_ROW_LIMIT: usize = 50;
 /// The number of days requested for recent System and Application events.
@@ -462,5 +471,20 @@ pub mod windows_update {
                 serde_json::json!("service_disabled")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod product_tests {
+    use super::product_name;
+
+    #[test]
+    fn the_build_names_windows_11() {
+        let pro = "Windows 10 Pro";
+        assert_eq!(product_name(pro, Some("26100")), "Windows 11 Pro");
+        assert_eq!(product_name(pro, Some("19045")), pro);
+        assert_eq!(product_name(pro, None), pro);
+        let server = "Windows Server 2025 Standard";
+        assert_eq!(product_name(server, Some("26100")), server);
     }
 }

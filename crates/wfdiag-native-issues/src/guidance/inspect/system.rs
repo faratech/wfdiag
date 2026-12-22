@@ -80,8 +80,14 @@ fn manifest(out: &mut Dataset, id: &str, v: &Value) {
                     ("processor_level", "Level"),
                 ],
             );
+            let mut release = v["windows_version_details"].clone();
+            // Older scans kept the registry's name for Windows 11.
+            if let Some(name) = release["ProductName"].as_str() {
+                let build = release["CurrentBuild"].as_str();
+                release["ProductName"] = crate::evidence::product_name(name, build).into();
+            }
             section(
-                &v["windows_version_details"],
+                &release,
                 "Build",
                 &[
                     ("ProductName", "Windows"),
@@ -212,7 +218,9 @@ fn service(row: &Value) -> Option<Item> {
 }
 
 fn startup_group(row: &Value) -> &'static str {
-    if row["Enabled"] == false {
+    if !crate::issue_detector::registered_for_sign_in(row) {
+        "Windows service accounts"
+    } else if row["Enabled"] == false {
         "Turned off"
     } else {
         "At sign-in"

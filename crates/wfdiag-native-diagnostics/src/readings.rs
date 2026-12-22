@@ -62,39 +62,24 @@ fn section<'a>(output: &'a str, heading: &str) -> Option<Vec<&'a str>> {
 }
 
 /// The text of a hosts file. Editors save it with a byte-order mark or in an
-/// older code page. Neither may hide its entries or become part of one.
-pub(crate) fn hosts_text(bytes: &[u8]) -> String {
+/// older code page. Neither may hide its entries or become part of one. The
+/// encoding goes with it, because Windows may not read every one.
+pub(crate) fn hosts_text(bytes: &[u8]) -> (String, &'static str) {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|b| unit(*b)).collect();
-        String::from_utf16_lossy(&units)
+        (String::from_utf16_lossy(&units), "UTF-16")
     };
     match bytes {
         [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
-        [0xEF, 0xBB, 0xBF, rest @ ..] | rest => String::from_utf8_lossy(rest).into_owned(),
-    }
-}
-
-/// The state that matters most among a disk's `OperationalStatus` codes, and
-/// whether it is a problem.
-pub(crate) fn disk_operation(codes: &[u64]) -> (&'static str, bool) {
-    const PROBLEMS: [(u64, &str); 9] = [
-        (0xD004, "Failed Media"),
-        (7, "Non-Recoverable Error"),
-        (6, "Error"),
-        (13, "Lost Communication"),
-        (12, "No Contact"),
-        (5, "Predictive Failure"),
-        (4, "Stressed"),
-        (3, "Degraded"),
-        (16, "Supporting Entity in Error"),
-    ];
-    if let Some((_, name)) = PROBLEMS.iter().find(|(code, _)| codes.contains(code)) {
-        return (name, true);
-    }
-    match codes.first() {
-        Some(2) => ("OK", false),
-        _ => ("Unknown", false),
+        [0xEF, 0xBB, 0xBF, rest @ ..] | rest => (
+            String::from_utf8_lossy(rest).into_owned(),
+            if std::str::from_utf8(rest).is_ok() {
+                "UTF-8"
+            } else {
+                "ANSI"
+            },
+        ),
     }
 }
 
@@ -133,14 +118,6 @@ pub(crate) fn ole_date(days: f64) -> Option<String> {
         time % 60
     );
     Some(text)
-}
-
-/// The registry still names Windows 11 "Windows 10". The build decides.
-pub(crate) fn product_name(name: &str, build: Option<&str>) -> String {
-    match build.and_then(|build| build.trim().parse::<u32>().ok()) {
-        Some(22_000..) => name.replacen("Windows 10", "Windows 11", 1),
-        _ => name.to_owned(),
-    }
 }
 
 /// One reading for a PC with several processor packages: their mean load and
@@ -214,18 +191,33 @@ pub(crate) fn approval_key(location: &str, user_sid: Option<&str>) -> Option<App
     })
 }
 
-/// Whether the recorded choice belongs to this entry. Startup folder items
-/// are recorded by file name and listed without its extension.
-pub(crate) fn approval_names(entry: &str, recorded: &str) -> bool {
-    recorded.eq_ignore_ascii_case(entry)
-        || recorded
-            .rsplit_once('.')
-            .is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(entry))
-}
+/// A recorded choice: the entry's name, and the state Windows wrote for it.
+type Choice = (String, Vec<u8>);
 
-/// An odd first byte means the entry is turned off.
-pub(crate) fn approved(choice: &[u8]) -> Option<bool> {
-    choice.first().map(|state| state % 2 == 0)
+/// Whether a startup entry is turned on, from what each list in
+/// [`ApprovalKey::lists`] recorded. Windows records a choice only once one was
+/// made, so no record means on. `None` when two lists disagree: Windows' own
+/// entry does not say which of them it belongs to.
+pub(crate) fn startup_state(entry: &str, lists: &[(&str, Vec<Choice>)]) -> Option<bool> {
+    let mut states = lists.iter().filter_map(|(list, recorded)| {
+        let exact = |(name, _): &&Choice| name.eq_ignore_ascii_case(entry);
+        // Folder items are recorded by file name, but listed without the
+        // extension. Registry entries have the same name in both.
+        let stem = |(name, _): &&Choice| {
+            *list == "StartupFolder"
+                && name
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(entry))
+        };
+        let found = recorded.iter().find(exact);
+        let (_, choice) = found.or_else(|| recorded.iter().find(stem))?;
+        // An odd first byte means the entry is turned off.
+        Some(choice.first().map(|state| state % 2 == 0))
+    });
+    let Some(first) = states.next() else {
+        return Some(true);
+    };
+    first.filter(|_| states.all(|other| other == first))
 }
 
 #[cfg(test)]
@@ -278,27 +270,19 @@ mod tests {
     #[test]
     fn a_hosts_file_is_read_whatever_saved_it() {
         let line = "127.0.0.1 example.com";
-        assert_eq!(hosts_text(line.as_bytes()), line);
-        assert_eq!(hosts_text(format!("\u{feff}{line}").as_bytes()), line);
+        assert_eq!(hosts_text(line.as_bytes()), (line.into(), "UTF-8"));
+        let marked = format!("\u{feff}{line}");
+        assert_eq!(hosts_text(marked.as_bytes()).0, line);
         let wide: Vec<u8> = [0xFEFF]
             .into_iter()
             .chain(line.encode_utf16())
             .flat_map(u16::to_le_bytes)
             .collect();
-        assert_eq!(hosts_text(&wide), line);
+        assert_eq!(hosts_text(&wide), (line.into(), "UTF-16"));
         let old = [b"# caf\xE9\r\n".as_slice(), line.as_bytes()].concat();
-        assert!(hosts_text(&old).ends_with(line));
-    }
-
-    #[test]
-    fn the_worst_disk_state_wins_and_failures_are_problems() {
-        assert_eq!(disk_operation(&[2]), ("OK", false));
-        assert_eq!(disk_operation(&[]), ("Unknown", false));
-        assert_eq!(disk_operation(&[2, 5]), ("Predictive Failure", true));
-        assert_eq!(disk_operation(&[7]), ("Non-Recoverable Error", true));
-        assert_eq!(disk_operation(&[2, 13]), ("Lost Communication", true));
-        assert_eq!(disk_operation(&[0xD004, 3]), ("Failed Media", true));
-        assert_eq!(disk_operation(&[11]), ("Unknown", false));
+        let (text, encoding) = hosts_text(&old);
+        assert!(text.ends_with(line));
+        assert_eq!(encoding, "ANSI");
     }
 
     #[test]
@@ -312,21 +296,6 @@ mod tests {
         // 12:59:02 is not exact in days.
         let days = 46_354.0 + 46_742.0 / 86_400.0;
         assert_eq!(ole_date(days).unwrap(), "2026-11-28 12:59:02");
-    }
-
-    #[test]
-    fn the_build_names_windows_11() {
-        assert_eq!(
-            product_name("Windows 10 Pro", Some("26100")),
-            "Windows 11 Pro"
-        );
-        assert_eq!(
-            product_name("Windows 10 Pro", Some("19045")),
-            "Windows 10 Pro"
-        );
-        assert_eq!(product_name("Windows 10 Pro", None), "Windows 10 Pro");
-        let server = "Windows Server 2025 Standard";
-        assert_eq!(product_name(server, Some("26100")), server);
     }
 
     #[test]
@@ -363,14 +332,41 @@ mod tests {
             ["StartupFolder"]
         );
         assert_eq!(approval_key(&format!(r"HKLM\{run}Once"), None), None);
+    }
 
-        assert!(approval_names("Tool", "tool.lnk"));
-        assert!(approval_names("Tool", "Tool"));
-        assert!(!approval_names("Tool", "Tool Helper.lnk"));
-        assert_eq!(approved(&[2, 0]), Some(true));
-        assert_eq!(approved(&[6]), Some(true));
-        assert_eq!(approved(&[3]), Some(false));
-        assert_eq!(approved(&[1]), Some(false));
-        assert_eq!(approved(&[]), None);
+    #[test]
+    fn a_startup_entry_never_takes_the_choice_of_another_one() {
+        let list = |name, rows: &[(&str, &[u8])]| {
+            let rows = rows.iter().map(|(n, b)| ((*n).into(), b.to_vec()));
+            (name, rows.collect::<Vec<Choice>>())
+        };
+        let folder = list(
+            "StartupFolder",
+            &[("tool.lnk", &[3]), ("Tool Helper.lnk", &[2])],
+        );
+        assert_eq!(
+            startup_state("Tool", std::slice::from_ref(&folder)),
+            Some(false)
+        );
+        assert_eq!(startup_state("Tool Helper", &[folder]), Some(true));
+        // Registry entries are recorded under their full name.
+        let run = list("Run", &[("Tool.Updater", &[3]), ("Other", &[])]);
+        assert_eq!(
+            startup_state("Tool", std::slice::from_ref(&run)),
+            Some(true)
+        );
+        assert_eq!(
+            startup_state("Tool.Updater", std::slice::from_ref(&run)),
+            Some(false)
+        );
+        assert_eq!(startup_state("Other", std::slice::from_ref(&run)), None);
+        // The same name in the 64-bit and the 32-bit list.
+        let same = list("Run32", &[("Tool.Updater", &[1])]);
+        let differs = list("Run32", &[("Tool.Updater", &[6])]);
+        assert_eq!(
+            startup_state("Tool.Updater", &[run.clone(), same]),
+            Some(false)
+        );
+        assert_eq!(startup_state("Tool.Updater", &[run, differs]), None);
     }
 }

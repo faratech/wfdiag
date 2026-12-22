@@ -20,7 +20,6 @@ wfdiag-ui-core = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 wfdiag-native-monitor.workspace = true
-encoding_rs = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",

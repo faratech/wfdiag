@@ -1710,9 +1710,7 @@ fn get_pdh_stats(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // SAFETY: initialize provides an open query guarded by the mutex.
-    if !state.initialize(cpu_count) {
-        return state.without_counters(cpu_count);
-    }
+    let counters = state.initialize(cpu_count);
     // A rate covers the time since the last sample. After a pause or sleep
     // that is minutes or hours, not the present: start a fresh interval.
     if state
@@ -1720,10 +1718,15 @@ fn get_pdh_stats(
         .replace(Instant::now())
         .is_some_and(|at| at.elapsed() > RATE_MAX_AGE)
     {
-        // SAFETY: the query is open. A failure shows in the next collection.
-        let _ = unsafe { PdhCollectQueryData(state.query.as_query()) };
+        if counters {
+            // SAFETY: the query is open. A failure shows in the next collection.
+            let _ = unsafe { PdhCollectQueryData(state.query.as_query()) };
+        }
         state.system_times = system_times();
         std::thread::sleep(Duration::from_millis(100));
+    }
+    if !counters {
+        return state.without_counters(cpu_count);
     }
     // SAFETY: as above.
     if unsafe { PdhCollectQueryData(state.query.as_query()) } != 0 {
@@ -3300,6 +3303,10 @@ pub fn get_npu_diagnostic_info() -> serde_json::Value {
 /// Those give no figure rather than a wrong one.
 fn estimate_npu_tops(name: &str) -> Option<u32> {
     let name = name.to_lowercase();
+    // The second generation is faster, by how much depends on the model.
+    if name.split_whitespace().any(|word| word == "x2") {
+        return None;
+    }
     [
         (["snapdragon x", "x elite", "x plus"], 45),
         (["lunar lake"; 3], 48),
@@ -3787,6 +3794,7 @@ mod tests {
             "NPU Compute Accelerator Device",
             "AMD IPU Device",
             "Qualcomm(R) Hexagon(TM) NPU",
+            "Snapdragon X2 Elite NPU",
         ] {
             assert_eq!(estimate_npu_tops(name), None, "{name}");
         }

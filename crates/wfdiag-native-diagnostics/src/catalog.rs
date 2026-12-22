@@ -654,7 +654,7 @@ fn decode_command_output(bytes: &[u8]) -> String {
 #[cfg(windows)]
 fn read_hosts_file() -> TaskResult {
     match NativeDiagnostics::hosts_file_text() {
-        Ok((_, content)) => TaskResult {
+        Ok((_, content, _)) => TaskResult {
             success: true,
             output: content,
             error: None,

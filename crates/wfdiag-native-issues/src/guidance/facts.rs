@@ -839,7 +839,12 @@ fn software(out: &mut Vec<Datum>, id: &str, v: &Value) {
                 _ => "Device associations",
             };
             if let Some(records) = v.as_array() {
-                out.push(Datum::text(label, records.len().to_string()));
+                let count = if id == "startup_command" {
+                    records.iter().filter(|r| det::starts_at_sign_in(r)).count()
+                } else {
+                    records.len()
+                };
+                out.push(Datum::text(label, count.to_string()));
                 if id == "environment" {
                     let global = records
                         .iter()
@@ -1221,6 +1226,19 @@ fn compare_inventory(spec: &super::inspect::Spec, previous: &str, current: &str)
     items
 }
 
+/// Startup entries of two scans, counted by the same rule. Older scans do not
+/// say which entries are turned off, so then neither count leaves them out.
+fn startup_counts(old: &[Value], new: &[Value]) -> (usize, usize) {
+    let recorded = |rows: &[Value]| rows.iter().any(|row| row["Enabled"].is_boolean());
+    let counted = if recorded(old) && recorded(new) {
+        det::starts_at_sign_in
+    } else {
+        det::registered_for_sign_in
+    };
+    let count = |rows: &[Value]| rows.iter().filter(|row| counted(row)).count();
+    (count(old), count(new))
+}
+
 /// Compare only the original, usable scan outputs. A later case edit or
 /// recheck must never change the value beside a historical scan timestamp.
 #[must_use]
@@ -1283,7 +1301,7 @@ pub fn comparison(task: &str, previous: &str, current: &str) -> Vec<Datum> {
         if let Some((a, b)) = old
             .as_array()
             .zip(new.as_array())
-            .map(|(a, b)| (a.len(), b.len()))
+            .map(|(a, b)| startup_counts(a, b))
             && a != b
         {
             let peak = a.max(b) as u64;
@@ -1324,6 +1342,48 @@ pub fn comparison(task: &str, previous: &str, current: &str) -> Vec<Datum> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn turning_a_startup_entry_off_is_a_change() {
+        let scan = |second: Value| {
+            json!([{"Name":"a","Location":"Startup","Enabled":true}, second,
+                {"Name":"s","Location":r"HKU\S-1-5-19\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"}])
+            .to_string()
+        };
+        let on = scan(json!({"Name":"b","Location":"Startup","Enabled":true}));
+        let off = scan(json!({"Name":"b","Location":"Startup","Enabled":false}));
+        let old = json!([{"Name":"a","Location":"Startup"},{"Name":"b","Location":"Startup"}])
+            .to_string();
+        let change = comparison("startup_command", &on, &off);
+        let values: Vec<&str> = change.iter().map(|row| row.value.as_ref()).collect();
+        assert_eq!(values, ["2", "1"]);
+        assert!(
+            comparison("startup_command", &old, &off).is_empty(),
+            "an older scan does not say what was turned off"
+        );
+        let shown = rows("startup_command", &serde_json::from_str(&off).unwrap());
+        assert_eq!(shown[0].value, "1");
+    }
+
+    #[test]
+    fn an_older_scan_of_windows_11_is_not_a_different_windows() {
+        let scan = |name: &str| {
+            json!({"windows_version_details":{"ProductName":name,"CurrentBuild":"26100"}})
+                .to_string()
+        };
+        let change = comparison(
+            "systeminfo",
+            &scan("Windows 10 Pro"),
+            &scan("Windows 11 Pro"),
+        );
+        assert!(change.is_empty(), "{change:?}");
+        let other = comparison(
+            "systeminfo",
+            &scan("Windows 11 Pro"),
+            &scan("Windows 11 Home"),
+        );
+        assert_ne!(other, []);
+    }
 
     #[test]
     fn the_system_summary_reads_the_processor_where_it_is_collected() {

@@ -799,8 +799,43 @@ pub fn detect_dns_resolution_failing(ctx: &DetectCtx) -> Option<Detection> {
     })
 }
 
+/// `MSFT_PhysicalDisk.OperationalStatus` codes that report a problem, worst
+/// first.
+const DISK_STATES: [(u64, &str); 10] = [
+    (0xD004, "Failed Media"),
+    (7, "Non-Recoverable Error"),
+    (6, "Error"),
+    (0xD007, "IO Error"),
+    (13, "Lost Communication"),
+    (12, "No Contact"),
+    (5, "Predictive Failure"),
+    (4, "Stressed"),
+    (3, "Degraded"),
+    (16, "Supporting Entity in Error"),
+];
+
+fn disk_state(code: u64) -> Option<&'static str> {
+    let known = DISK_STATES.iter().find(|(known, _)| *known == code);
+    known.map(|(_, name)| *name)
+}
+
+/// The state that matters most among a disk's `OperationalStatus` codes, and
+/// whether it is a problem. A code that is not known here is never "OK".
+#[must_use]
+pub fn disk_operation(codes: &[u64]) -> (&'static str, bool) {
+    if let Some((_, name)) = DISK_STATES.iter().find(|(code, _)| codes.contains(code)) {
+        return (name, true);
+    }
+    if !codes.is_empty() && codes.iter().all(|code| *code == 2) {
+        return ("OK", false);
+    }
+    ("Unknown", false)
+}
+
 pub(crate) fn operational_status_known(disk: &Value) -> bool {
-    let known = |v: &Value| matches!(json_u64(v), Some(2..=7));
+    let known = |v: &Value| {
+        json_u64(v).is_some_and(|code| matches!(code, 2..=7) || disk_state(code).is_some())
+    };
     match &disk["OperationalStatus"] {
         Value::Array(states) => !states.is_empty() && states.iter().all(known),
         Value::Null => disk["OperationalStatusText"].as_str().is_some_and(|text| {
@@ -811,6 +846,11 @@ pub(crate) fn operational_status_known(disk: &Value) -> bool {
                     | "predictive failure"
                     | "error"
                     | "non-recoverable error"
+                    | "failed media"
+                    | "io error"
+                    | "lost communication"
+                    | "no contact"
+                    | "supporting entity in error"
             )
         }),
         other => known(other),
@@ -915,14 +955,20 @@ pub(crate) fn disk_warning(disk: &Value) -> Option<Detection> {
         Value::Array(states) => states.iter().filter_map(json_u64).collect(),
         other => json_u64(other).into_iter().collect(),
     };
-    // 6 Error, 7 Non-Recoverable Error.
-    if operational_codes.iter().any(|code| matches!(*code, 6 | 7)) {
+    // Errors, failed media, and a disk Windows can no longer reach.
+    if operational_codes
+        .iter()
+        .any(|code| matches!(*code, 6 | 7 | 12 | 13 | 0xD004 | 0xD007))
+    {
         return Some(Detection::with_severity(
             format!("Disk '{model}' reports an operational error. Back up your data immediately."),
             IssueSeverity::Critical,
         ));
     }
-    if operational_codes.iter().any(|code| matches!(*code, 3 | 4)) {
+    if operational_codes
+        .iter()
+        .any(|code| matches!(*code, 3 | 4 | 16))
+    {
         warning.get_or_insert_with(|| {
             Detection::new(format!(
                 "Disk '{model}' reports degraded operational status."
@@ -935,13 +981,24 @@ pub(crate) fn disk_warning(disk: &Value) -> Option<Detection> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if matches!(operational_text.as_str(), "error" | "non-recoverable error") {
+    if matches!(
+        operational_text.as_str(),
+        "error"
+            | "non-recoverable error"
+            | "failed media"
+            | "io error"
+            | "lost communication"
+            | "no contact"
+    ) {
         return Some(Detection::with_severity(
             format!("Disk '{model}' reports an operational error. Back up your data immediately."),
             IssueSeverity::Critical,
         ));
     }
-    if matches!(operational_text.as_str(), "degraded" | "stressed") {
+    if matches!(
+        operational_text.as_str(),
+        "degraded" | "stressed" | "supporting entity in error"
+    ) {
         warning.get_or_insert_with(|| {
             Detection::new(format!(
                 "Disk '{model}' reports degraded operational status."
@@ -1437,9 +1494,14 @@ pub fn detect_startup_bloat(ctx: &DetectCtx) -> Option<Detection> {
 }
 
 /// Whether a startup entry runs when a person signs in. Not one that was
-/// turned off, nor one registered for Windows' own service accounts, which
-/// never sign in. A scan without the on/off choice counts every entry.
+/// turned off. A scan without the on/off choice counts every entry.
 pub(crate) fn starts_at_sign_in(row: &Value) -> bool {
+    registered_for_sign_in(row) && row["Enabled"] != false
+}
+
+/// Windows' own service accounts never sign in, so entries registered for
+/// them never run.
+pub(crate) fn registered_for_sign_in(row: &Value) -> bool {
     const SERVICE_ACCOUNTS: [&str; 4] = ["S-1-5-18", "S-1-5-19", "S-1-5-20", ".DEFAULT"];
     let mut place = row["Location"].as_str().unwrap_or_default().split('\\');
     let service = place
@@ -1450,7 +1512,7 @@ pub(crate) fn starts_at_sign_in(row: &Value) -> bool {
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(account))
         });
-    !service && row["Enabled"] != false
+    !service
 }
 
 fn driver_age_applies(class: &str) -> bool {
@@ -1589,7 +1651,18 @@ pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
         let (Some(ip), Some(hostname)) = (entry["ip"].as_str(), entry["hostname"].as_str()) else {
             continue;
         };
-        if is_watched_host(hostname) {
+        if is_watched_host(hostname) && hosts["encoding"] == "UTF-16" {
+            // Windows is widely reported to ignore such a file, though that is
+            // not documented. Name the entry without claiming that it works.
+            loopback_warning.get_or_insert_with(|| {
+                Detection::with_severity(
+                    format!(
+                        "hosts file lists '{hostname}' ({ip}), but it is saved as UTF-16, which Windows may ignore. Review the entry and save the file as UTF-8."
+                    ),
+                    IssueSeverity::Warning,
+                )
+            });
+        } else if is_watched_host(hostname) {
             // Classify by target: loopback entries block a domain (the most
             // common ad/telemetry tweak, and not itself a hijack); an
             // entry pointing at a real remote address is the redirect
@@ -2548,6 +2621,31 @@ mod tests {
     }
 
     #[test]
+    fn every_disk_state_the_collector_calls_a_problem_names_the_disk() {
+        for (code, name) in DISK_STATES {
+            for text_only in [false, true] {
+                let codes = if text_only {
+                    serde_json::json!(null)
+                } else {
+                    serde_json::json!([2, code])
+                };
+                let disk = serde_json::json!({"Model":"M","HealthStatus":0,
+                    "OperationalStatus":codes,"OperationalStatusText":name});
+                assert!(operational_status_known(&disk), "{name}");
+                assert!(
+                    predictive_failure(&disk) || disk_warning(&disk).is_some(),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(disk_operation(&[2]), ("OK", false));
+        assert_eq!(disk_operation(&[]), ("Unknown", false));
+        assert_eq!(disk_operation(&[2, 0xD008]), ("Unknown", false));
+        assert_eq!(disk_operation(&[2, 0xD007]), ("IO Error", true));
+        assert_eq!(disk_operation(&[0xD004, 3]), ("Failed Media", true));
+    }
+
+    #[test]
     fn startup_bloat_threshold() {
         let many: Vec<String> = (0..20)
             .map(|i| format!(r#"{{"Name": "app{}"}}"#, i))
@@ -2669,6 +2767,18 @@ mod tests {
         ] {
             assert!(!is_watched_host(host), "{host}");
         }
+    }
+
+    #[test]
+    fn a_hosts_file_windows_may_ignore_is_not_called_a_redirect() {
+        let found = |encoding: &str| {
+            let hosts = serde_json::json!({"encoding":encoding,
+                "entries":[{"ip":"203.0.113.9","hostname":"www.google.com"}]});
+            let results = results_with("hosts_file", &hosts.to_string());
+            detect_hosts_file_hijack(&ctx(&results)).and_then(|found| found.severity)
+        };
+        assert_eq!(found("UTF-8"), Some(IssueSeverity::Critical));
+        assert_eq!(found("UTF-16"), Some(IssueSeverity::Warning));
     }
 
     #[test]

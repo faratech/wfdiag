@@ -104,6 +104,16 @@ pub struct Observation {
     pub state: Condition,
 }
 impl Observation {
+    /// Remember how many threads an app keeps suspended itself, before this
+    /// app suspends the rest.
+    fn note_parked(&self, operation: Operation, target: &mut Candidate) {
+        if operation == Operation::Suspend && !target.held {
+            target.parked = match self.state {
+                Condition::PartlySuspended(own) => own,
+                _ => 0,
+            };
+        }
+    }
     /// Read a partly suspended target by what this app did to it. Suspending
     /// an app that is still held would take two resumes to undo, and resuming
     /// one that was never suspended here would wake threads it parked itself.
@@ -374,14 +384,7 @@ impl ActionBroker {
                 Err(Refusal::Protected)
             } else {
                 inspect(key)
-                    .inspect(|v| {
-                        if operation == Operation::Suspend && !target.held {
-                            target.parked = match v.state {
-                                Condition::PartlySuspended(own) => own,
-                                _ => 0,
-                            };
-                        }
-                    })
+                    .inspect(|v| v.note_parked(operation, &mut target))
                     .and_then(|v| v.judged(operation, &target))
                     .and_then(|v| v.admissible(operation, admin).map(|()| v))
             };
@@ -444,13 +447,14 @@ impl Grant {
     /// successful API call is independently observed before reporting success.
     #[must_use]
     pub fn execute(
-        self,
+        mut self,
         backend: &dyn Backend,
         active: impl Fn() -> bool,
         mut progress: impl FnMut(usize),
     ) -> Run {
         let mut outcomes = Vec::with_capacity(self.review.rows.len());
-        for row in &*self.review.rows {
+        let mut rows = self.review.rows.to_vec();
+        for row in &mut rows {
             let result = if let Err(reason) = row.before {
                 Outcome::Skipped(reason)
             } else if !active() || self.started.elapsed() >= REVIEW_LIFETIME {
@@ -461,19 +465,31 @@ impl Grant {
             outcomes.push(result);
             progress(outcomes.len());
         }
+        self.review.rows = rows.into();
         Run {
             review: self.review,
             outcomes,
         }
     }
-    fn one(&self, backend: &dyn Backend, row: &Decision, active: &impl Fn() -> bool) -> Outcome {
+    fn one(
+        &self,
+        backend: &dyn Backend,
+        row: &mut Decision,
+        active: &impl Fn() -> bool,
+    ) -> Outcome {
         let key = row.target.key;
         let op = self.review.operation;
         let mut process = match backend.open(key, op) {
             Ok(p) => p,
             Err(e) => return Outcome::Skipped(e),
         };
-        let now = match process.observe().and_then(|v| v.judged(op, &row.target)) {
+        let seen = process.observe();
+        // An app can park or end threads after its review. Remember what it
+        // keeps suspended now, just before this app adds to it.
+        if let Ok(seen) = &seen {
+            seen.note_parked(op, &mut row.target);
+        }
+        let now = match seen.and_then(|v| v.judged(op, &row.target)) {
             Ok(v) => v,
             Err(r) => return Outcome::Skipped(r),
         };
