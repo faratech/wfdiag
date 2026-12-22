@@ -459,6 +459,7 @@ impl WfdiagShell {
                 }
                 self.about.check = wfdiag_app::domain::update::about_check(
                     snapshot.update.in_flight,
+                    snapshot.update.failed,
                     snapshot.update.last_outcome.as_ref(),
                 );
             }

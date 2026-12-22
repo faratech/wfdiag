@@ -57,7 +57,6 @@ impl Progress {
 }
 
 pub(super) struct ImageScan<'a> {
-    pub permitted: &'a dyn Fn() -> bool,
     pub report: &'a mut dyn FnMut(u16),
 }
 

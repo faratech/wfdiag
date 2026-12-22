@@ -575,12 +575,12 @@ pub(crate) async fn run_scoped_task(
             let fallback_id = task_id.to_string();
             let fallback_error = error_msg.clone();
             let fallback = tokio::task::spawn_blocking(move || match fallback_id.as_str() {
-                "ipconfig" => run_command("ipconfig", &["/all"]),
+                "ipconfig" => run_command("ipconfig", &["/all"], remaining),
                 "hosts_file" => read_hosts_file(),
-                "dsregcmd" => run_command("dsregcmd", &["/status"]),
-                // Neither image check may rerun its identical command or
-                // substitute unparsed output for a failed health verdict.
-                "driver_verifier" => run_command("verifier", &["/querysettings"]),
+                "dsregcmd" => run_command("dsregcmd", &["/status"], remaining),
+                // Neither an image check nor `driver_verifier` may rerun its
+                // identical command, or substitute unparsed output for a
+                // failed verdict.
                 // These now have native implementations, return detailed error
                 _ if get_all_tasks().iter().any(|task| task.id == fallback_id) => TaskResult {
                     success: false,
@@ -618,10 +618,12 @@ pub(crate) async fn run_scoped_task(
 }
 
 #[cfg(windows)]
-fn run_command(cmd: &str, args: &[&str]) -> TaskResult {
+fn run_command(cmd: &str, args: &[&str], remaining: std::time::Duration) -> TaskResult {
     // Use secure command execution
     let executor = wfdiag_native_core::security::SecureCommandExecutor::new();
-    match executor.execute_command(cmd, args) {
+    // The command may use only what its check has left.
+    let limit = remaining.min(wfdiag_native_core::security::command_timeout(cmd));
+    match executor.execute_command_within(cmd, args, limit, &|| true) {
         Ok(output) => {
             let output_str = decode_command_output(&output.stdout);
             let error_str = decode_command_output(&output.stderr);

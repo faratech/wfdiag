@@ -1041,6 +1041,7 @@ impl Component for WfdiagShell {
             &env,
             self.ai.provider_status.as_ref(),
             self.ai.status_loading,
+            &self.ai.remote_servers,
             self.app.is_some(),
             &self.diagnostics.catalog,
             context,

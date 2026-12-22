@@ -149,6 +149,7 @@ impl AiScreen {
             env.settings,
             self.provider_status.as_ref(),
             self.status_loading,
+            &self.remote_servers,
             &self.provider_catalogs,
             &self.chatgpt,
         );
@@ -668,6 +669,7 @@ pub(crate) fn build_provider_chip_menu_items(
     settings: &AppSettings,
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
+    remote_servers: &[AIProvider],
     provider_catalogs: &BTreeMap<String, CatalogState>,
     chatgpt: &wfdiag_native_chatgpt::AccountSnapshot,
 ) -> Vec<MenuItem> {
@@ -771,7 +773,7 @@ pub(crate) fn build_provider_chip_menu_items(
 
     // ---- Provider switcher ------------------------------------------------
     let mut providers = Vec::new();
-    let labels = provider_selector_labels(provider_status, provider_loading);
+    let labels = provider_selector_labels(provider_status, provider_loading, remote_servers);
     let selected_wire = match preferred {
         AIProviderPreference::Auto => "auto",
         AIProviderPreference::AionInstruct => "aion_instruct",
@@ -2820,17 +2822,24 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_ollama_server_is_not_shown_as_local() {
-        let status = provider_status(AIProvider::Ollama);
+    fn a_remote_foundry_server_is_not_shown_as_local() {
+        let status = provider_status(AIProvider::FoundryLocal);
         let pill = |remote: &[AIProvider]| {
-            let (_, place, _, _, cloud) =
-                ai_provider_pill_content("ollama", false, true, Some(&status), false, None, remote);
+            let (_, place, _, _, cloud) = ai_provider_pill_content(
+                "foundry_local",
+                false,
+                true,
+                Some(&status),
+                false,
+                None,
+                remote,
+            );
             (place, cloud)
         };
         assert_eq!(pill(&[]), ("·  Local server".to_string(), false));
         assert_eq!(
-            pill(&[AIProvider::Ollama]),
-            ("·  Remote server or cloud model".to_string(), true)
+            pill(&[AIProvider::FoundryLocal]),
+            ("·  Remote server".to_string(), true)
         );
     }
 
@@ -2909,6 +2918,7 @@ mod tests {
             &settings,
             Some(&status),
             false,
+            &[],
             &catalogs,
             &wfdiag_native_chatgpt::AccountSnapshot::default(),
         );

@@ -221,10 +221,11 @@ impl SecureCommandExecutor {
     /// entry's budget or fail its per-command validation, when the trusted
     /// executable cannot be resolved, or when the child fails or times out.
     pub fn execute_command(&self, cmd: &str, args: &[&str]) -> Result<std::process::Output> {
-        self.execute_command_within(cmd, args, command_timeout(cmd))
+        self.execute_command_within(cmd, args, command_timeout(cmd), &|| true)
     }
 
-    /// [`Self::execute_command`] for a caller that has less time left.
+    /// [`Self::execute_command`] for a caller that has less time left, or that
+    /// may withdraw its permission while the command runs.
     ///
     /// # Errors
     /// As [`Self::execute_command`].
@@ -233,9 +234,10 @@ impl SecureCommandExecutor {
         cmd: &str,
         args: &[&str],
         timeout: Duration,
+        permitted: &dyn Fn() -> bool,
     ) -> Result<std::process::Output> {
         let command = self.validated_command(cmd, args)?;
-        self.output_with_timeout(command, timeout, cmd, None)
+        self.output_with_timeout(command, timeout, cmd, permitted, None)
     }
 
     /// Run only the fixed, read-only Windows image scan. The callback
@@ -259,7 +261,8 @@ impl SecureCommandExecutor {
             command,
             IMAGE_SCAN_LIMIT,
             "dism",
-            Some(ImageScan { permitted, report }),
+            permitted,
+            Some(ImageScan { report }),
         )
     }
 
@@ -491,6 +494,7 @@ impl SecureCommandExecutor {
         mut command: Command,
         timeout: Duration,
         label: &str,
+        permitted: &dyn Fn() -> bool,
         mut scan: Option<ImageScan<'_>>,
     ) -> Result<std::process::Output> {
         let temp_files = TempOutputFiles {
@@ -538,7 +542,7 @@ impl SecureCommandExecutor {
             }
 
             let now = Instant::now();
-            let cancelled = scan.as_ref().is_some_and(|watch| !(watch.permitted)());
+            let cancelled = !permitted();
             let stalled = scan
                 .as_mut()
                 .is_some_and(|watch| meter.stalled(now, watch.report));
@@ -546,7 +550,11 @@ impl SecureCommandExecutor {
                 let _ = child.kill();
                 let _ = child.wait();
                 if cancelled {
-                    return Err(anyhow::anyhow!("Image scan cancelled."));
+                    return Err(if scan.is_some() {
+                        anyhow::anyhow!("Image scan cancelled.")
+                    } else {
+                        anyhow::anyhow!("Command '{label}' cancelled.")
+                    });
                 }
                 if stalled {
                     return Err(anyhow::anyhow!(
@@ -803,6 +811,16 @@ mod tests {
         let output = executor.execute_command("netstat", &["-an"]).unwrap();
         assert!(output.status.success());
         assert_ne!(output.stdout, Vec::<u8>::new());
+        let mut stop = 0;
+        let stop = std::cell::Cell::from_mut(&mut stop);
+        let started = Instant::now();
+        let limit = Duration::from_secs(30);
+        let refused = executor.execute_command_within("netstat", &["5"], limit, &|| {
+            stop.set(stop.get() + 1);
+            stop.get() < 3
+        });
+        assert!(refused.unwrap_err().to_string().contains("cancelled"));
+        assert!(started.elapsed() < limit);
         let mut child = executor
             .create_secure_command("netstat.exe")
             .unwrap()
@@ -810,10 +828,24 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let tied = console::end_with_this_app(&child);
+        // Windows closes the job's handle when the app ends.
+        let ended = console::ends_with_its_job(&mut child);
         let _ = child.kill();
         let _ = child.wait();
-        assert!(tied);
+        assert!(ended);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn console_text_is_read_in_its_own_code_page() {
+        for (page, bytes, text) in [
+            (437, &b"Pr\x81fung"[..], "Prüfung"),
+            (850, b"Pr\x81fung", "Prüfung"),
+            (866, b"\x8f\xe0\xae\xa2\xa5\xe0\xaa\xa0", "Проверка"),
+        ] {
+            assert_eq!(console::decode_page(page, bytes), text, "{page}");
+        }
+        assert_eq!(console::decode_oem(b"plain"), "plain");
     }
 
     use super::*;

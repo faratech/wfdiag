@@ -217,6 +217,9 @@ pub struct Candidate {
     pub hidden: bool,
     /// This app suspended it, and nothing has settled that yet.
     pub held: bool,
+    /// It kept a suspended thread of its own before this app suspended it. One
+    /// Resume undoes that, and a second would wake the app's own thread.
+    pub parked: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Decision {
@@ -350,7 +353,7 @@ impl ActionBroker {
         let inspect = backend.reviewer(operation, targets.len());
         let mut rows = Vec::with_capacity(targets.len());
         let mut eligible = 0;
-        for target in targets {
+        for mut target in targets {
             if !active() {
                 return Err("Review cancelled.");
             }
@@ -366,6 +369,11 @@ impl ActionBroker {
                 Err(Refusal::Protected)
             } else {
                 inspect(key)
+                    .inspect(|v| {
+                        if operation == Operation::Suspend && !target.held {
+                            target.parked = v.state == Condition::PartlySuspended;
+                        }
+                    })
                     .and_then(|v| v.judged(operation, target.held))
                     .and_then(|v| v.admissible(operation, admin).map(|()| v))
             };

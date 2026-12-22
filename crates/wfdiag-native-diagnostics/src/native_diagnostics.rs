@@ -1419,7 +1419,7 @@ impl NativeDiagnostics {
                     continue;
                 };
 
-                self.analyse_drive(drive_letter, left, &mut result_info);
+                self.analyse_drive(drive_letter, left, permitted, &mut result_info);
                 fragmentation_results.push(result_info);
             }
         }
@@ -1433,12 +1433,14 @@ impl NativeDiagnostics {
         &self,
         drive_letter: &str,
         limit: std::time::Duration,
+        permitted: &dyn Fn() -> bool,
         result_info: &mut Value,
     ) {
         match wfdiag_native_core::security::SecureCommandExecutor::new().execute_command_within(
             "defrag",
             &[drive_letter, "/A"],
             limit,
+            permitted,
         ) {
             Ok(output) => {
                 // Use the OEM-codepage decoder like every other command consumer

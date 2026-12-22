@@ -88,7 +88,8 @@ fn the_only_accepted_payload_is_a_bounded_unique_list_of_offered_numbers() {
     assert_eq!(menu.parse(1, "[3,2]").unwrap(), valid);
     let mark = wfdiag_native_core::ai_text::WATERMARK;
     assert_eq!(
-        menu.parse(1, &format!("{mark}[3,{mark}2]{mark}")).unwrap(),
+        menu.parse(1, &format!("{mark}[3,{mark}2]{}", mark.repeat(300)))
+            .unwrap(),
         valid
     );
     assert_eq!(

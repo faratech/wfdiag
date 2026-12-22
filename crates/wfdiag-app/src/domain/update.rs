@@ -70,20 +70,26 @@ pub struct AboutCheck {
 
 impl Default for AboutCheck {
     fn default() -> Self {
-        about_check(false, None)
+        about_check(false, false, None)
     }
 }
 
 /// Project the last check for About. An available release has its own line and
 /// download button there.
 #[must_use]
-pub const fn about_check(in_flight: bool, last: Option<&UpdateOutcome>) -> AboutCheck {
+pub const fn about_check(
+    in_flight: bool,
+    failed: bool,
+    last: Option<&UpdateOutcome>,
+) -> AboutCheck {
+    const FAILED: Option<&str> =
+        Some("Could not check for updates. Check your connection and try again.");
     let line = match last {
         _ if in_flight => Some("Checking for updates…"),
+        // An older answer must not pass for this one.
+        _ if failed => FAILED,
         Some(UpdateOutcome::UpToDate) => Some("This is the latest version."),
-        Some(UpdateOutcome::Failed(_)) => {
-            Some("Could not check for updates. Check your connection and try again.")
-        }
+        Some(UpdateOutcome::Failed(_)) => FAILED,
         Some(UpdateOutcome::Silent) => Some("The Microsoft Store keeps its copies up to date."),
         Some(UpdateOutcome::Available(_)) | None => None,
     };
@@ -103,12 +109,16 @@ mod tests {
     fn about_offers_a_check_only_where_one_can_answer() {
         use super::about_check;
         use wfdiag_native_update::UpdateOutcome;
-        let idle = about_check(false, None);
+        let idle = about_check(false, false, None);
         assert!(idle.offered && idle.ready && idle.line.is_none());
-        let busy = about_check(true, None);
+        let busy = about_check(true, false, None);
         assert!(busy.offered && !busy.ready && busy.line.is_some());
-        assert!(!about_check(false, Some(&UpdateOutcome::Silent)).offered);
-        assert!(about_check(false, Some(&UpdateOutcome::UpToDate)).offered);
+        assert!(!about_check(false, false, Some(&UpdateOutcome::Silent)).offered);
+        assert_ne!(
+            about_check(false, true, Some(&UpdateOutcome::UpToDate)).line,
+            about_check(false, false, Some(&UpdateOutcome::UpToDate)).line
+        );
+        assert!(about_check(false, false, Some(&UpdateOutcome::UpToDate)).offered);
     }
 
     use super::{START_DELAY, UpdateCheckReason, UpdateSchedule, schedule};

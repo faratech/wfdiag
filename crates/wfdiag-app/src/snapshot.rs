@@ -153,6 +153,8 @@ pub struct UpdateSnapshot {
     pub available: Option<UpdateInfo>,
     /// A check is in flight.
     pub in_flight: bool,
+    /// The latest check ended without an outcome.
+    pub failed: bool,
 }
 
 /// The complete application read model.

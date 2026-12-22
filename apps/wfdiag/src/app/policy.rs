@@ -138,8 +138,12 @@ pub(crate) fn ondevice_preference_gate(
 pub(crate) fn provider_selector_labels(
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
+    remote_servers: &[AIProvider],
 ) -> [String; AI_PROVIDER_IDS.len()] {
     let mut labels = AI_PROVIDER_LABELS.map(str::to_string);
+    for (label, id) in labels.iter_mut().zip(AI_PROVIDER_IDS) {
+        *label = located_label(label, id, remote_servers);
+    }
     for (label, id) in labels.iter_mut().zip(AI_PROVIDER_IDS) {
         let suffix = match id {
             "auto" => match provider_status {
@@ -171,12 +175,23 @@ pub(crate) fn provider_selector_labels(
     labels
 }
 
+/// A server named as local may be on another PC, or pass requests to a cloud
+/// model. The engine decides which are.
+fn located_label(label: &str, id: &str, remote_servers: &[AIProvider]) -> String {
+    if remote_servers.iter().any(|server| server.to_string() == id) {
+        label.replace("(local server)", "(remote server or cloud model)")
+    } else {
+        label.to_string()
+    }
+}
+
 /// One caption line for the selector: with Auto selected it names the
 /// provider the routing currently resolves to. `None` keeps the layout as
 /// it ships today.
 pub(crate) fn provider_selector_caption(
     preference: &str,
     provider_status: Option<&AIProviderStatus>,
+    remote_servers: &[AIProvider],
 ) -> Option<String> {
     if preference != "auto" {
         return None;
@@ -187,7 +202,7 @@ pub(crate) fn provider_selector_caption(
     let index = AI_PROVIDER_IDS.iter().position(|id| *id == active)?;
     Some(format!(
         "Auto currently resolves to {}.",
-        AI_PROVIDER_LABELS[index]
+        located_label(AI_PROVIDER_LABELS[index], &active, remote_servers)
     ))
 }
 
@@ -1874,7 +1889,7 @@ pub(crate) mod tests {
             selector_row(AIProvider::Anthropic, false, false),
         ];
 
-        let labels = provider_selector_labels(Some(&status), false);
+        let labels = provider_selector_labels(Some(&status), false, &[]);
 
         let label = |id| {
             &labels[AI_PROVIDER_IDS
@@ -1910,7 +1925,7 @@ pub(crate) mod tests {
 
     #[test]
     fn provider_selector_labels_without_status_stay_plain_or_checking() {
-        let checking = provider_selector_labels(None, true);
+        let checking = provider_selector_labels(None, true, &[]);
         assert!(checking[0].ends_with("— checking…"));
         assert!(
             checking
@@ -1919,7 +1934,10 @@ pub(crate) mod tests {
                 .all(|label| label.ends_with("checking") || label.ends_with("checking…"))
         );
 
-        let plain = provider_selector_labels(None, false);
+        let remote = provider_selector_labels(None, false, &[AIProvider::Ollama]);
+        assert!(remote.contains(&"Ollama (remote server or cloud model)".to_string()));
+        assert!(remote.contains(&"Foundry Local (local server)".to_string()));
+        let plain = provider_selector_labels(None, false, &[]);
         for (label, base) in plain.iter().zip(AI_PROVIDER_LABELS) {
             assert_eq!(label, base);
         }
@@ -1936,7 +1954,7 @@ pub(crate) mod tests {
         ];
         // Even when OpenAI is currently active, Auto resolves to Windows AI.
         assert_eq!(
-            provider_selector_caption("auto", Some(&phi_status)),
+            provider_selector_caption("auto", Some(&phi_status), &[]),
             Some("Auto currently resolves to Windows AI (on device).".to_string())
         );
 
@@ -1944,10 +1962,16 @@ pub(crate) mod tests {
         aion_status.aion_available = true;
         aion_status.aion_ready = true;
         aion_status.providers = vec![selector_row(AIProvider::AionInstruct, true, true)];
-        assert_eq!(provider_selector_caption("auto", Some(&aion_status)), None);
+        assert_eq!(
+            provider_selector_caption("auto", Some(&aion_status), &[]),
+            None
+        );
 
-        assert_eq!(provider_selector_caption("openai", Some(&phi_status)), None);
-        assert_eq!(provider_selector_caption("auto", None), None);
+        assert_eq!(
+            provider_selector_caption("openai", Some(&phi_status), &[]),
+            None
+        );
+        assert_eq!(provider_selector_caption("auto", None, &[]), None);
     }
 
     #[test]

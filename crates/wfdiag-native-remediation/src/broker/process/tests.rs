@@ -54,6 +54,7 @@ fn candidate(i: u32) -> Candidate {
         name: "test".into(),
         hidden: i != 0,
         held: false,
+        parked: false,
     }
 }
 fn preview(b: &mut ActionBroker, m: &Mock, admin: bool) -> Review {
@@ -260,7 +261,9 @@ fn a_partly_suspended_app_is_judged_by_who_suspended_it() {
                 || true,
             )
             .unwrap();
-        review.rows[0].before.clone().map(|seen| seen.state)
+        let row = &review.rows[0];
+        assert_eq!(row.target.parked, operation == Operation::Suspend && !held);
+        row.before.clone().map(|seen| seen.state)
     };
     assert_eq!(before(Operation::Suspend, true), Err(Refusal::Already));
     assert_eq!(

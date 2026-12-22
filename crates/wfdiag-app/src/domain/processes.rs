@@ -3,6 +3,7 @@
 use crate::ports::monitor::{ProcessPage, ProcessRow};
 use core::{Demand, Disclosure, Frame, Intent, Key, Operation, PrivateField, Scope};
 use std::{collections::HashSet, sync::Arc};
+use wfdiag_native_remediation::broker::process::Verification;
 pub use wfdiag_native_remediation::broker::process::{
     Candidate, Condition, Outcome, Refusal, Review, Run, Stage,
 };
@@ -168,6 +169,7 @@ impl Workspace {
                     name: Arc::clone(&data.get(key)?.sample.name.text),
                     hidden: !self.frame.list.matches_key(data, key),
                     held: false,
+                    parked: false,
                 })
             })
             .collect())
@@ -176,14 +178,27 @@ impl Workspace {
     /// lifetime ended, or it already runs again. "Already" proves nothing for a
     /// suspend that was never seen to take effect, because that one can still
     /// be on its way, and an app left frozen when this app exits stays frozen.
-    pub(crate) fn settles(&self, key: Key, outcome: &Outcome) -> bool {
+    /// An app with a suspended thread of its own never reads as fully running:
+    /// one completed Resume settles it.
+    pub(crate) fn settles(&self, target: &Candidate, op: Operation, outcome: &Outcome) -> bool {
         match outcome {
+            Outcome::Unconfirmed(Verification::Unverified) => {
+                op == Operation::Resume && target.parked
+            }
             Outcome::Verified(_)
             | Outcome::Skipped(Refusal::Exited)
             | Outcome::Failed(Refusal::Exited) => true,
-            Outcome::Skipped(Refusal::Already) => !self.unsettled.contains(&key),
+            Outcome::Skipped(Refusal::Already) => !self.unsettled.contains(&target.key),
             _ => false,
         }
+    }
+    /// Whether a prepared exit review has nothing left to resume.
+    pub(crate) fn nothing_to_resume(&self, review: &Review) -> bool {
+        review.rows.iter().all(|row| {
+            row.before.as_ref().err().is_some_and(|&reason| {
+                self.settles(&row.target, Operation::Resume, &Outcome::Skipped(reason))
+            })
+        })
     }
     /// Drop the apps a new inventory shows are no longer suspended.
     pub(crate) fn prune_suspended(&mut self, seen: impl Fn(Key) -> Option<(core::State, bool)>) {
@@ -227,7 +242,10 @@ impl Workspace {
                 if !self.suspended.is_empty() =>
             {
                 let removed: HashSet<_> = results
-                    .filter_map(|(t, o)| self.settles(t.target.key, o).then_some(t.target.key))
+                    .filter_map(|(t, o)| {
+                        self.settles(&t.target, run.review.operation, o)
+                            .then_some(t.target.key)
+                    })
                     .collect();
                 self.suspended = self
                     .suspended
@@ -338,6 +356,7 @@ mod suspended_tests {
                         name: "example.exe".into(),
                         hidden: false,
                         held: false,
+                        parked: false,
                     },
                     before: Err(Refusal::Already),
                 }]
@@ -367,5 +386,20 @@ mod suspended_tests {
         ));
         work.track(&already());
         assert!(work.suspended.is_empty());
+
+        // An app that keeps a suspended thread of its own never reads as fully
+        // running. A second Resume would wake that thread.
+        let resumed = Outcome::Unconfirmed(Verification::Unverified);
+        for parked in [false, true] {
+            let mut target = run(core::Operation::Resume, resumed.clone()).review.rows[0]
+                .target
+                .clone();
+            target.parked = parked;
+            assert_eq!(
+                work.settles(&target, core::Operation::Resume, &resumed),
+                parked
+            );
+            assert!(!work.settles(&target, core::Operation::Suspend, &resumed));
+        }
     }
 }
