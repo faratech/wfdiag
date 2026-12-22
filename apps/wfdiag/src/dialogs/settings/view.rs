@@ -563,7 +563,7 @@ pub(crate) fn provider_secret_key_row(
             .on_password_changed(move |value: std::rc::Rc<str>| {
                 draft_changed.call((key_index, value.to_string()));
             })
-            .automation_name(format!("{label} API key"))
+            .automation_name(label)
             .into(),
     );
     action_children.push(
@@ -573,7 +573,7 @@ pub(crate) fn provider_secret_key_row(
             .on_click(move || {
                 store.call(key_index);
             })
-            .automation_name(format!("Save {label} API key"))
+            .automation_name(format!("Save {label}"))
             .content("Save")
             .into(),
     );
@@ -584,7 +584,7 @@ pub(crate) fn provider_secret_key_row(
             .on_click(move || {
                 clear.call(key_index);
             })
-            .automation_name(format!("Remove {label} API key"))
+            .automation_name(format!("Remove {label}"))
             .content("Remove")
             .into(),
     );
