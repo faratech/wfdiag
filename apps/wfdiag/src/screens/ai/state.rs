@@ -73,6 +73,8 @@ pub(crate) struct AiScreen {
     pub(crate) pending_intent: Option<PendingAiIntent>,
     pub(crate) preparation_error: Option<String>,
     pub(crate) provider_status: Option<AIProviderStatus>,
+    /// "Local" servers that send requests off this PC, as the engine judges it.
+    pub(crate) remote_servers: Vec<wfdiag_native_ai_provider::AIProvider>,
     pub(crate) provider_catalogs: BTreeMap<String, CatalogState>,
     pub(crate) status_loading: bool,
     pub(crate) status_error: Option<String>,
@@ -125,6 +127,7 @@ impl Default for AiScreen {
             pending_intent: None,
             preparation_error: None,
             provider_status: None,
+            remote_servers: Vec::new(),
             provider_catalogs: BTreeMap::new(),
             status_loading: false,
             status_error: None,

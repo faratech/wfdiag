@@ -3091,7 +3091,7 @@ impl AppService {
                 self.processes.relaunch_pending = false;
                 let event = match result {
                     Ok(restarted) => SystemEvent::ElevationAttempted { restarted },
-                    Err(error) => SystemEvent::Failed { error },
+                    Err(error) => SystemEvent::ElevationFailed { error },
                 };
                 self.queue.push(AppEvent::System(event));
             }

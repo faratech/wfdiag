@@ -1,50 +1,86 @@
 use anyhow::Result;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod console;
 mod image_scan;
 pub use image_scan::IMAGE_SCAN_LIMIT;
 use image_scan::{ImageScan, MeterReader};
 
-const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the image scan may go without reported progress.
+const SCAN_STALL_LIMIT: Duration = Duration::from_secs(300);
 
-/// Decode Windows command output from OEM code page to UTF-8
-///
-/// Windows command-line tools (dism, verifier, etc.) output text in the OEM code page,
-/// which is typically Windows-1252 or similar on Western systems. This function:
-/// 1. First tries to decode as UTF-8 (for modern commands)
-/// 2. Falls back to Windows-1252 for OEM code page output
+/// How long one run of a listed command may take. Each limit is below the
+/// deadline of the check that runs it, so a slow tool ends with its check
+/// instead of running on beside a retry.
+#[must_use]
+pub fn command_timeout(cmd: &str) -> Duration {
+    Duration::from_secs(match cmd {
+        "dism" | "chkdsk" => 180,
+        "dxdiag" => 130,
+        "powercfg" => 100,
+        _ => 50,
+    })
+}
+
+/// The UTF-16LE units of `bytes`, if that is what a tool wrote (sfc.exe does).
+/// Text in any other encoding holds no NUL, while UTF-16 text in every script
+/// has spaces, digits and line ends whose high byte is one.
+#[cfg(any(windows, test))]
+fn utf16_units(bytes: &[u8]) -> Option<Vec<u16>> {
+    let nuls = |skip: usize| {
+        let odd = bytes.iter().skip(skip).step_by(2);
+        odd.filter(|byte| **byte == 0).count()
+    };
+    let marked = bytes.starts_with(&[0xFF, 0xFE]);
+    (bytes.len() >= 4 && bytes.len().is_multiple_of(2) && (marked || nuls(1) > nuls(0))).then(
+        || {
+            let units = bytes.as_chunks::<2>().0.iter();
+            units.map(|unit| u16::from_le_bytes(*unit)).collect()
+        },
+    )
+}
+
+/// Decode what a Windows command-line tool wrote: UTF-16 or UTF-8 when it is
+/// that, otherwise the OEM code page, which console programs use.
 #[cfg(windows)]
 #[must_use]
 pub fn decode_windows_output(bytes: &[u8]) -> String {
-    // UTF-16LE first: sfc.exe (and some other system tools) emit UTF-16,
-    // which the UTF-8/1252 paths would garble into interleaved NULs.
-    // Heuristic: even length + NULs dominating the odd byte positions.
-    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
-        let probe = &bytes[..bytes.len().min(64)];
-        let odd_nuls = probe.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-        if odd_nuls > probe.len() / 4 {
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .collect();
-            return String::from_utf16_lossy(&units)
-                .trim_start_matches('\u{feff}')
-                .to_string();
-        }
+    if let Some(units) = utf16_units(bytes) {
+        return String::from_utf16_lossy(&units)
+            .trim_start_matches('\u{feff}')
+            .to_string();
     }
-    // Try UTF-8 (modern tools may output UTF-8)
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
-    // Fall back to Windows-1252 for OEM code page output
-    encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
+    console::decode_oem(bytes)
+}
+
+/// Why a tool failed, in its own words. Many tools (DISM among them) write
+/// their errors to standard output and leave standard error empty.
+#[cfg(windows)]
+#[must_use]
+pub fn failure_text(output: &std::process::Output) -> String {
+    let written = [&output.stderr, &output.stdout]
+        .map(|bytes| decode_windows_output(bytes).trim().to_string())
+        .into_iter()
+        .find(|text| !text.is_empty());
+    let code = output.status.code().map_or_else(
+        || "no exit code".into(),
+        |code| format!("exit code {:#x}", code.cast_unsigned()),
+    );
+    match written {
+        Some(text) => format!("{text} ({code})"),
+        None => code,
+    }
 }
 
 /// Secure command execution with strict whitelisting
@@ -185,8 +221,21 @@ impl SecureCommandExecutor {
     /// entry's budget or fail its per-command validation, when the trusted
     /// executable cannot be resolved, or when the child fails or times out.
     pub fn execute_command(&self, cmd: &str, args: &[&str]) -> Result<std::process::Output> {
+        self.execute_command_within(cmd, args, command_timeout(cmd))
+    }
+
+    /// [`Self::execute_command`] for a caller that has less time left.
+    ///
+    /// # Errors
+    /// As [`Self::execute_command`].
+    pub fn execute_command_within(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<std::process::Output> {
         let command = self.validated_command(cmd, args)?;
-        self.output_with_timeout(command, DEFAULT_COMMAND_TIMEOUT, cmd, None)
+        self.output_with_timeout(command, timeout, cmd, None)
     }
 
     /// Run only the fixed, read-only Windows image scan. The callback
@@ -448,14 +497,12 @@ impl SecureCommandExecutor {
             stdout_path: unique_output_path(label, "stdout"),
             stderr_path: unique_output_path(label, "stderr"),
         };
-        let stdout_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_files.stdout_path)?;
-        let stderr_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_files.stderr_path)?;
+        let stdout_file = create_output_file(&temp_files.stdout_path)?;
+        let stderr_file = create_output_file(&temp_files.stderr_path)?;
+        // On Windows the files go when their last handle closes, also when
+        // this app is closed first. Hold one of each until they are read.
+        let (mut stdout_kept, mut stderr_kept) =
+            (stdout_file.try_clone()?, stderr_file.try_clone()?);
 
         let reader = scan
             .as_ref()
@@ -466,6 +513,10 @@ impl SecureCommandExecutor {
         let mut child = command
             .spawn()
             .map_err(|e| anyhow::anyhow!("Failed to execute command '{label}': {e}"))?;
+        // A diagnostic tool has no use without this app, which owns its
+        // timeout. Closing the app ends it.
+        #[cfg(windows)]
+        console::end_with_this_app(&child);
         // Release the parent's copies of the redirected handles before cleanup.
         drop(command);
         let started = Instant::now();
@@ -477,8 +528,8 @@ impl SecureCommandExecutor {
                 .try_wait()
                 .map_err(|e| anyhow::anyhow!("Failed while waiting for '{label}': {e}"))?
             {
-                let stdout = fs::read(&temp_files.stdout_path).unwrap_or_default();
-                let stderr = fs::read(&temp_files.stderr_path).unwrap_or_default();
+                let stdout = read_from_start(&mut stdout_kept);
+                let stderr = read_from_start(&mut stderr_kept);
                 return Ok(std::process::Output {
                     status,
                     stdout,
@@ -500,7 +551,7 @@ impl SecureCommandExecutor {
                 if stalled {
                     return Err(anyhow::anyhow!(
                         "The Windows image scan timed out after {} seconds without reported progress. Retry the deep check on its own.",
-                        DEFAULT_COMMAND_TIMEOUT.as_secs()
+                        SCAN_STALL_LIMIT.as_secs()
                     ));
                 }
                 return Err(anyhow::anyhow!(
@@ -567,6 +618,26 @@ impl Drop for TempOutputFiles {
         let _ = fs::remove_file(&self.stdout_path);
         let _ = fs::remove_file(&self.stderr_path);
     }
+}
+
+fn create_output_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_DELETE_ON_CLOSE
+        options.custom_flags(0x0400_0000);
+    }
+    options.open(path)
+}
+
+fn read_from_start(file: &mut fs::File) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = file.read_to_end(&mut bytes);
+    }
+    bytes
 }
 
 fn unique_output_path(label: &str, stream: &str) -> PathBuf {
@@ -689,6 +760,60 @@ mod tests {
         assert_eq!(decode_windows_output(&utf16), text);
         // Plain UTF-8 still passes through unchanged
         assert_eq!(decode_windows_output(b"plain ascii"), "plain ascii");
+    }
+
+    #[test]
+    fn utf16_is_recognised_in_any_script() {
+        let bytes =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        for text in [
+            "No violations.\r\n",
+            "Проверка завершена.\r\n",
+            "検査が完了しました\r\n",
+            "\u{feff}Готово",
+        ] {
+            let units = utf16_units(&bytes(text)).unwrap();
+            assert_eq!(String::from_utf16(&units).unwrap(), text);
+        }
+        for text in ["plain ascii.", "Prüfung läuft", ""] {
+            assert_eq!(utf16_units(text.as_bytes()), None, "{text}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_failure_is_explained_by_whichever_stream_has_text() {
+        use std::os::windows::process::ExitStatusExt;
+        let failed = |stdout: &str, stderr: &str| {
+            failure_text(&std::process::Output {
+                status: std::process::ExitStatus::from_raw(87),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        assert_eq!(failed("Error: 87", " \r\n"), "Error: 87 (exit code 0x57)");
+        assert_eq!(failed("progress", "denied"), "denied (exit code 0x57)");
+        assert_eq!(failed("", ""), "exit code 0x57");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_tool_is_tied_to_this_app_and_its_output_is_still_read() {
+        let executor = SecureCommandExecutor::new();
+        let output = executor.execute_command("netstat", &["-an"]).unwrap();
+        assert!(output.status.success());
+        assert_ne!(output.stdout, Vec::<u8>::new());
+        let mut child = executor
+            .create_secure_command("netstat.exe")
+            .unwrap()
+            .arg("5")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let tied = console::end_with_this_app(&child);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(tied);
     }
 
     use super::*;

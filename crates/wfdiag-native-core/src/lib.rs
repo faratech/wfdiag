@@ -20,6 +20,7 @@
 //! - `wmi` (Windows only) — the native WMI wrapper built on COM
 //!   (`IWbemLocator`/`IWbemServices`) rather than the `wmi` crate.
 
+pub mod ai_text;
 pub mod error;
 pub mod fs_atomic;
 pub mod security;

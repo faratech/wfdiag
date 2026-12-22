@@ -553,6 +553,7 @@ fn a_remote_probed_endpoint_needs_review_even_without_an_override() {
         assert_eq!(request.provider, expected);
         assert!(request.destination.contains("Remote server or cloud model"));
         assert!(request.disclosure.contains("outside this PC"));
+        assert_eq!(h.service.remote_local_servers(), [expected]);
         assert!(decide(&mut h, false));
         assert_eq!(h.mocks.ai.chat.resolved().len(), 0);
         h.shutdown(Duration::from_secs(2));
@@ -1338,5 +1339,33 @@ fn remembering_a_plan_does_not_share_prior_chat_or_approve_a_scan() {
     let requests = h.mocks.ai.chat.requests();
     assert_eq!(requests[1].messages.len(), 1);
     assert!(requests[1].tools.is_empty());
+    h.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn a_send_refused_after_review_says_why() {
+    let mut h = cloud();
+    h.commit_scan();
+    assert!(
+        h.service
+            .dispatch(AppCommand::ChatSend {
+                prompt: "Why is it slow?".into()
+            })
+            .is_accepted()
+    );
+    assert!(h.service.snapshot().ai.review.is_some());
+    // The provider status is being read again, so the review is out of date.
+    h.service.dispatch(AppCommand::RequestProviderStatus);
+    assert!(!decide(&mut h, true));
+    let events = h.pump_for("the refusal", |event| {
+        matches!(event, AppEvent::Chat(ChatEvent::Failed { message, refused: false })
+            if message.contains("Review the request again"))
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AppEvent::Chat(ChatEvent::Cancelled)))
+    );
+    assert_eq!(h.mocks.ai.chat.requests().len(), 0);
     h.shutdown(Duration::from_secs(2));
 }

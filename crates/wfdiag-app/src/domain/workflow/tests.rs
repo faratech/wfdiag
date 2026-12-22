@@ -86,6 +86,11 @@ fn the_only_accepted_payload_is_a_bounded_unique_list_of_offered_numbers() {
         [menu.choices[2].clone(), menu.choices[1].clone()]
     );
     assert_eq!(menu.parse(1, "[3,2]").unwrap(), valid);
+    let mark = wfdiag_native_core::ai_text::WATERMARK;
+    assert_eq!(
+        menu.parse(1, &format!("{mark}[3,{mark}2]{mark}")).unwrap(),
+        valid
+    );
     assert_eq!(
         menu.parse(1, "\u{60}\u{60}\u{60}json\n[3,2]\n\u{60}\u{60}\u{60}")
             .unwrap(),

@@ -579,12 +579,13 @@ pub(crate) fn latest_scan_offer(supports_tools: bool, messages: &[ChatMessage]) 
         .last()
         .filter(|message| message.role == ChatRole::Assistant && message.tool_calls.is_empty())
         .and_then(|message| {
-            parse_non_tool_full_scan_request(&message.content).or_else(|| {
+            let content = wfdiag_native_core::ai_text::without_watermark(&message.content);
+            parse_non_tool_full_scan_request(&content).or_else(|| {
                 // A provider without tools cannot run a scan and may not word
                 // the offer exactly. When its own answer brings up a Full
                 // Scan, the app offers it (the person still decides).
                 (!supports_tools)
-                    .then(|| mentions_full_scan(&message.content))
+                    .then(|| mentions_full_scan(&content))
                     .flatten()
             })
         })

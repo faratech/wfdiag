@@ -333,6 +333,7 @@ impl Menu {
         if answer.len() > 2048 {
             return Err(INVALID);
         }
+        let answer = wfdiag_native_core::ai_text::without_watermark(answer);
         let text = answer.trim();
         let json = if let Some(fenced) = text.strip_prefix("```") {
             let body = fenced.strip_suffix("```").ok_or(INVALID)?.trim();

@@ -328,12 +328,36 @@ impl Verified {
         // SAFETY: process and native are valid out parameters.
         unsafe { t::IsWow64Process2(self.handle(), &raw mut process, Some(&raw mut native)) }
             .ok()?;
-        match if process.0 == 0 { native } else { process } {
+        // ARM64 Windows runs x64 apps without WOW64, so "not a guest" does
+        // not name their machine.
+        let machine = if process.0 != 0 {
+            process
+        } else if native == si::IMAGE_FILE_MACHINE_ARM64 {
+            self.machine().unwrap_or(native)
+        } else {
+            native
+        };
+        match machine {
             si::IMAGE_FILE_MACHINE_AMD64 => Some("x64"),
             si::IMAGE_FILE_MACHINE_I386 => Some("x86"),
             si::IMAGE_FILE_MACHINE_ARM64 => Some("ARM64"),
             _ => None,
         }
+    }
+    /// The machine Windows says the process runs as (Windows 11 only).
+    fn machine(&self) -> Option<si::IMAGE_FILE_MACHINE> {
+        let mut info = t::PROCESS_MACHINE_INFORMATION::default();
+        // SAFETY: query only; the out value matches the requested class.
+        unsafe {
+            t::GetProcessInformation(
+                self.handle(),
+                t::ProcessMachineTypeInfo,
+                (&raw mut info).cast(),
+                size::<t::PROCESS_MACHINE_INFORMATION>(),
+            )
+        }
+        .ok()?;
+        (info.ProcessMachine.0 != 0).then_some(info.ProcessMachine)
     }
     #[must_use]
     pub fn priority(&self) -> Option<Priority> {

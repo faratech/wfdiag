@@ -611,6 +611,20 @@ impl std::fmt::Display for RejectReason {
 
 impl std::error::Error for RejectReason {}
 
+impl RejectReason {
+    /// The reason as shown to a person, without the kind of refusal.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Busy { detail }
+            | Self::Invalid { detail }
+            | Self::NotReady { detail }
+            | Self::WorkerUnavailable { detail, .. } => detail.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
 /// What [`crate::AppService::dispatch`] decided.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DispatchOutcome {

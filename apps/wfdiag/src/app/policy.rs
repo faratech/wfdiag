@@ -732,13 +732,7 @@ pub(crate) fn provider_from_wire(wire: &str) -> AIProvider {
 /// Settings before sending"), so the typed detail is the message; only the
 /// structural reasons get the enum's own prose.
 pub(crate) fn rejection_text(reason: &wfdiag_app::RejectReason) -> String {
-    match reason {
-        wfdiag_app::RejectReason::Busy { detail }
-        | wfdiag_app::RejectReason::Invalid { detail }
-        | wfdiag_app::RejectReason::NotReady { detail } => detail.clone(),
-        wfdiag_app::RejectReason::WorkerUnavailable { detail, .. } => detail.clone(),
-        other => other.to_string(),
-    }
+    reason.message()
 }
 
 /// Build the AI provider backend the engine probes through.

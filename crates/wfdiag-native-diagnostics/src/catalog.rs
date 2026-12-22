@@ -475,7 +475,7 @@ pub(crate) async fn run_scoped_task(
             "disk_drive" => diagnostics.run_wmi_query("Win32_DiskDrive", None),
             "disk_partition" => diagnostics.run_wmi_query("Win32_DiskPartition", None),
             "logical_disk" => diagnostics.get_native_disk_space(),
-            "disk_fragmentation" => diagnostics.get_disk_fragmentation(),
+            "disk_fragmentation" => diagnostics.get_disk_fragmentation(permitted.as_ref()),
             "system_devices" => diagnostics.system_devices(),
             "network_adapter" => NativeDiagnostics::network_adapters(adapter_fields),
             "printer" => diagnostics.run_wmi_query("Win32_Printer", None),

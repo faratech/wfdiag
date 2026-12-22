@@ -127,6 +127,7 @@ impl WfdiagShell {
                     self.monitor.set_motion_preference(new.reduce_motion);
                 }
                 self.shell.settings = snapshot.settings.clone();
+                self.ai.remote_servers = app.remote_local_servers();
                 self.settings.loading = snapshot.settings_loading;
                 self.settings.error = snapshot.settings_error.clone();
             }
@@ -313,6 +314,7 @@ impl WfdiagShell {
                     .local_setup
                     .clone_from(&snapshot.provider_setup.local_setup);
                 self.ai.provider_status = snapshot.provider_status.clone();
+                self.ai.remote_servers = app.remote_local_servers();
                 self.ai
                     .provider_catalogs
                     .clone_from(&snapshot.provider_setup.catalogs);
@@ -451,10 +453,14 @@ impl WfdiagShell {
             }
 
             // ---- updates ---------------------------------------------------
-            if changes.contains(wfdiag_app::SnapshotChanges::UPDATES)
-                && let Some(update) = snapshot.update.available.as_ref()
-            {
-                self.update_notice.info = Some(update.clone());
+            if changes.contains(wfdiag_app::SnapshotChanges::UPDATES) {
+                if let Some(update) = snapshot.update.available.as_ref() {
+                    self.update_notice.info = Some(update.clone());
+                }
+                self.about.check = wfdiag_app::domain::update::about_check(
+                    snapshot.update.in_flight,
+                    snapshot.update.last_outcome.as_ref(),
+                );
             }
         }
         self.app = Some(app);
@@ -530,7 +536,7 @@ impl WfdiagShell {
         let label = self.diagnostics.scan_label();
         match history {
             Some(Err(error)) => {
-                self.history.error = Some(format!("Scan history was not saved: {error}"));
+                self.history.save_error = Some(format!("Scan history was not saved: {error}"));
                 self.shell.status = scan_complete_text(
                     label,
                     self.diagnostics.completed,
@@ -543,7 +549,7 @@ impl WfdiagShell {
                 // was attempted, so it must not leave the *previous*
                 // scan's save failure on the History page (2026-09-03
                 // audit). Only a real save reloads the list.
-                self.history.error = None;
+                self.history.save_error = None;
                 if other.is_some() && self.shell.page == Page::History {
                     self.request_history_list(context);
                 }
@@ -609,6 +615,9 @@ impl WfdiagShell {
                     // Dismissed UAC prompt — keep running, no error.
                     self.shell.status = "Administrator relaunch was cancelled".to_string();
                 }
+            }
+            SystemEvent::ElevationFailed { error } => {
+                self.shell.status = format!("Could not restart as administrator · {error}");
             }
             SystemEvent::Failed { error } => {
                 self.shell.status = format!("Could not read native system identity · {error}");

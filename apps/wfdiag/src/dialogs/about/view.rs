@@ -8,6 +8,7 @@ use crate::widgets::icons;
 use crate::widgets::icons::FaIcon;
 use crate::widgets::palette_colors::Palette;
 use crate::widgets::typography::{BODY, CAPTION, DISPLAY, MONOSPACE_FONT, ROW_RADIUS};
+use wfdiag_app::domain::update::AboutCheck;
 use wfdiag_native_update::UpdateInfo;
 use windows_reactor::*;
 
@@ -17,10 +18,12 @@ pub(crate) fn about_dialog(
     open: bool,
     close_reference: &ElementRef<Button>,
     update: Option<&UpdateInfo>,
+    check: AboutCheck,
     action_error: Option<&str>,
     actions_enabled: bool,
     on_closed: Callback<ContentDialogResult>,
     on_download: Callback<()>,
+    on_check: Callback<()>,
     on_windowsforum: Callback<()>,
     on_github: Callback<()>,
     on_close: Callback<()>,
@@ -33,24 +36,27 @@ pub(crate) fn about_dialog(
                 .on_closed(on_closed),
         );
     }
-    let update_status: View = update.map_or_else(crate::widgets::chrome::empty_view, |update| {
-        Border::new()
-            .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
-            .content(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .spacing(6.0)
-                    .children((
-                        icons::path(FaIcon::CircleUp),
-                        TextBlock::new()
-                            .text(format!("Version {} is available.", update.version))
-                            .font_size(BODY)
-                            .foreground(palette.accent),
-                    )),
-            )
-            .into()
-    });
+    let update_status: View = update.map_or_else(
+        || check_status(palette, check),
+        |update| {
+            Border::new()
+                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .spacing(6.0)
+                        .children((
+                            icons::path(FaIcon::CircleUp),
+                            TextBlock::new()
+                                .text(format!("Version {} is available.", update.version))
+                                .font_size(BODY)
+                                .foreground(palette.accent),
+                        )),
+                )
+                .into()
+        },
+    );
 
     let action_error: View =
         action_error.map_or_else(crate::widgets::chrome::empty_view, |error| {
@@ -67,7 +73,20 @@ pub(crate) fn about_dialog(
     let header_close = on_close.clone();
     // The download button gets its own row: four buttons in one row are
     // wider than the dialog and clipped Close.
-    let download_row: View = update.map_or_else(crate::widgets::chrome::empty_view, |update| {
+    let check_row = || {
+        if !check.offered {
+            return crate::widgets::chrome::empty_view();
+        }
+        popup_button(palette, false)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .margin(Thickness::new(0.0, 12.0, 0.0, 0.0))
+            .automation_name("Check for updates")
+            .is_enabled(check.ready)
+            .on_click(on_check)
+            .content("Check for updates")
+            .into()
+    };
+    let download_row: View = update.map_or_else(check_row, |update| {
         popup_button(palette, true)
             .horizontal_alignment(HorizontalAlignment::Center)
             .margin(Thickness::new(0.0, 20.0, 0.0, 0.0))
@@ -213,6 +232,21 @@ pub(crate) fn about_dialog(
                 )),
             ),
     )
+}
+
+fn check_status(palette: Palette, check: AboutCheck) -> View {
+    check
+        .line
+        .map_or_else(crate::widgets::chrome::empty_view, |line| {
+            TextBlock::new()
+                .text(line)
+                .font_size(CAPTION)
+                .foreground(palette.muted)
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
+                .into()
+        })
 }
 
 pub(crate) fn about_icon_label(icon: FaIcon, label: &'static str) -> View {

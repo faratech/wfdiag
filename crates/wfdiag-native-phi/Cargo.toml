@@ -16,6 +16,7 @@ tokio-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["rt", "sync","macros"] }
 wfdiag-native-ai-chat = { workspace = true }
+wfdiag-native-core = { workspace = true }
 wfdiag-native-ai-provider = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

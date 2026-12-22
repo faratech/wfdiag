@@ -54,6 +54,7 @@ pub(crate) fn ai_provider_pill_content(
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
     error: Option<&str>,
+    remote_servers: &[AIProvider],
 ) -> (String, String, Option<String>, bool, bool) {
     if deterministic_visual {
         return (
@@ -100,10 +101,13 @@ pub(crate) fn ai_provider_pill_content(
     let active = provider_status.map_or(AIProvider::None, |status| {
         route_provider(preferred, status.availability())
     });
+    let remote = remote_servers.contains(&active);
     let (provider, execution, cloud) = match active {
         AIProvider::AionInstruct => ("Aion Instruct Preview", "·  On device", false),
         AIProvider::PhiSilica => ("Windows AI", "·  On device", false),
+        AIProvider::FoundryLocal if remote => ("Foundry Local", "·  Remote server", true),
         AIProvider::FoundryLocal => ("Foundry Local", "·  Local server", false),
+        AIProvider::Ollama if remote => ("Ollama", "·  Remote server or cloud model", true),
         AIProvider::Ollama => ("Ollama", "·  Local server", false),
         AIProvider::ChatGPT => ("Using ChatGPT plan", "·  Subscription cloud", true),
         AIProvider::CustomOpenAI => ("Custom endpoint", "·  API cloud", true),
@@ -183,6 +187,7 @@ impl AiScreen {
             self.provider_status.as_ref(),
             self.status_loading,
             self.status_error.as_deref(),
+            &self.remote_servers,
             AiPreparationUi {
                 intent: self.pending_intent.as_ref(),
                 error: self.preparation_error.as_deref(),
@@ -373,6 +378,7 @@ pub(crate) fn ai_page(
     provider_status: Option<&AIProviderStatus>,
     provider_loading: bool,
     provider_error: Option<&str>,
+    remote_servers: &[AIProvider],
     preparation: AiPreparationUi<'_>,
     stream_ui: AiStreamUi<'_>,
     assistant_mode: Callback<()>,
@@ -460,6 +466,7 @@ pub(crate) fn ai_page(
             provider_status,
             provider_loading,
             provider_error,
+            remote_servers,
         );
     let configure_ai = open_settings.clone();
     let locality = execution_label.trim_start_matches('·').trim().to_string();
@@ -2737,7 +2744,7 @@ mod tests {
     #[test]
     fn ai_provider_pill_is_fixture_exact_but_live_state_driven() {
         assert_eq!(
-            ai_provider_pill_content("auto", true, true, None, false, None),
+            ai_provider_pill_content("auto", true, true, None, false, None, &[]),
             (
                 "Windows AI".to_string(),
                 "·  On device".to_string(),
@@ -2747,7 +2754,7 @@ mod tests {
             )
         );
         assert_eq!(
-            ai_provider_pill_content("auto", false, true, None, true, None),
+            ai_provider_pill_content("auto", false, true, None, true, None, &[]),
             (
                 "Checking AI provider".to_string(),
                 "·  Please wait".to_string(),
@@ -2764,6 +2771,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 None,
+                &[]
             ),
             (
                 "AI disabled".to_string(),
@@ -2781,6 +2789,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 None,
+                &[]
             ),
             (
                 "OpenAI".to_string(),
@@ -2798,6 +2807,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 Some("worker stopped"),
+                &[]
             ),
             (
                 "AI unavailable".to_string(),
@@ -2806,6 +2816,21 @@ mod tests {
                 false,
                 false
             )
+        );
+    }
+
+    #[test]
+    fn a_remote_ollama_server_is_not_shown_as_local() {
+        let status = provider_status(AIProvider::Ollama);
+        let pill = |remote: &[AIProvider]| {
+            let (_, place, _, _, cloud) =
+                ai_provider_pill_content("ollama", false, true, Some(&status), false, None, remote);
+            (place, cloud)
+        };
+        assert_eq!(pill(&[]), ("·  Local server".to_string(), false));
+        assert_eq!(
+            pill(&[AIProvider::Ollama]),
+            ("·  Remote server or cloud model".to_string(), true)
         );
     }
 
@@ -2821,6 +2846,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 false,
                 None,
+                &[]
             ),
             (
                 "No provider".to_string(),
@@ -2840,6 +2866,7 @@ mod tests {
                 Some(&provider_status(AIProvider::OpenAI)),
                 true,
                 None,
+                &[]
             ),
             (
                 "OpenAI".to_string(),

@@ -9,6 +9,19 @@ pub struct SystemInfo {
     pub is_admin: bool,
 }
 
+/// The edition as people know it. Windows Home calls itself "Core" in the
+/// registry.
+#[cfg(any(windows, test))]
+fn edition_name(edition_id: &str) -> &str {
+    match edition_id {
+        "Core" => "Home",
+        "CoreN" => "Home N",
+        "CoreSingleLanguage" => "Home Single Language",
+        "CoreCountrySpecific" => "Home China",
+        other => other,
+    }
+}
+
 #[cfg(any(windows, test))]
 fn format_windows_version(
     product_name: &str,
@@ -32,6 +45,7 @@ fn format_windows_version(
     };
 
     let mut version_parts = Vec::new();
+    let short_name = is_windows_11 || product_name.contains("Windows 10");
     if is_windows_11 {
         version_parts.push("Windows 11".to_string());
     } else if product_name.contains("Windows 10") {
@@ -39,8 +53,9 @@ fn format_windows_version(
     } else {
         version_parts.push(product_name.to_string());
     }
-    if let Some(edition) = edition_id {
-        version_parts.push(edition.to_string());
+    // Any other name is the full product name, which holds the edition.
+    if let Some(edition) = edition_id.filter(|_| short_name) {
+        version_parts.push(edition_name(edition).to_string());
     }
     if let Some(display_version) = display_version {
         version_parts.push(format!("({display_version})"));
@@ -232,6 +247,29 @@ mod tests {
             format_windows_version("Windows Server 2025", None, None, None),
             "Windows Server 2025"
         );
+        assert_eq!(
+            format_windows_version(
+                "Windows Server 2022 Datacenter",
+                Some("21H2"),
+                Some("ServerDatacenter"),
+                Some("20348")
+            ),
+            "Windows Server 2022 Datacenter (21H2)"
+        );
+        for (id, name) in [
+            ("Core", "Windows 11 Home (25H2)"),
+            ("CoreN", "Windows 11 Home N (25H2)"),
+            (
+                "CoreSingleLanguage",
+                "Windows 11 Home Single Language (25H2)",
+            ),
+            ("Enterprise", "Windows 11 Enterprise (25H2)"),
+        ] {
+            assert_eq!(
+                format_windows_version("Windows 10 Home", Some("25H2"), Some(id), Some("26200")),
+                name
+            );
+        }
     }
 }
 
