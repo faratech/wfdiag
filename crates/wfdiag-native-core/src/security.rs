@@ -811,14 +811,16 @@ mod tests {
         let output = executor.execute_command("netstat", &["-an"]).unwrap();
         assert!(output.status.success());
         assert_ne!(output.stdout, Vec::<u8>::new());
-        let mut stop = 0;
-        let stop = std::cell::Cell::from_mut(&mut stop);
+        let stop = std::cell::Cell::new(0);
         let started = Instant::now();
         let limit = Duration::from_secs(30);
-        let refused = executor.execute_command_within("netstat", &["5"], limit, &|| {
+        let mut command = executor.create_secure_command("netstat.exe").unwrap();
+        command.arg("5");
+        let permitted = || {
             stop.set(stop.get() + 1);
             stop.get() < 3
-        });
+        };
+        let refused = executor.output_with_timeout(command, limit, "netstat", &permitted, None);
         assert!(refused.unwrap_err().to_string().contains("cancelled"));
         assert!(started.elapsed() < limit);
         let mut child = executor
