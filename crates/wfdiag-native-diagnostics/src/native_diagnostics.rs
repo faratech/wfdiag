@@ -186,8 +186,15 @@ impl NativeDiagnostics {
     /// Task Manager or Settings.
     pub fn get_startup_commands(&self) -> Result<Value> {
         let mut rows = self.run_wmi_query("Win32_StartupCommand", None)?;
+        let place = |row: &Value| {
+            let text = |key: &str| row[key].as_str().unwrap_or_default().to_lowercase();
+            (text("Name"), text("Location"))
+        };
+        let places: Vec<_> = rows.as_array().into_iter().flatten().map(place).collect();
         for row in rows.as_array_mut().into_iter().flatten() {
-            if let Some(enabled) = Self::startup_choice(row) {
+            let own = place(row);
+            let shared = places.iter().filter(|other| **other == own).count() > 1;
+            if let Some(enabled) = Self::startup_choice(row, shared) {
                 row["Enabled"] = Value::Bool(enabled);
             }
         }
@@ -195,7 +202,7 @@ impl NativeDiagnostics {
     }
 
     /// Whether a startup entry is turned on, or `None` when that is unknown.
-    fn startup_choice(row: &Value) -> Option<bool> {
+    fn startup_choice(row: &Value, shared: bool) -> Option<bool> {
         const APPROVED: &str =
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
         let name = row["Name"].as_str()?;
@@ -209,7 +216,10 @@ impl NativeDiagnostics {
         for list in key.lists {
             let choices = match hive.open_subkey(format!(r"{base}\{list}")) {
                 Ok(choices) => choices,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    lists.push((*list, Vec::new()));
+                    continue;
+                }
                 Err(_) => return None,
             };
             let recorded = choices
@@ -219,7 +229,7 @@ impl NativeDiagnostics {
                 .collect();
             lists.push((*list, recorded));
         }
-        crate::readings::startup_state(name, &lists)
+        crate::readings::startup_state(name, &lists, shared)
     }
 
     /// Every property of a class except the ones named, as a JSON array.
@@ -2245,7 +2255,7 @@ impl NativeDiagnostics {
         Ok(json!(filtered))
     }
 
-    /// Enumerate the scheduled-task tree (depth 3, budgeted) over one COM
+    /// Enumerate the scheduled-task tree (depth 8, budgeted) over one COM
     /// session.
     fn walk_scheduled_task_folders() -> Result<Vec<Value>> {
         use windows::core::BSTR;

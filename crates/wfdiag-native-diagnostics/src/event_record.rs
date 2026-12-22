@@ -157,7 +157,7 @@ pub(crate) fn unread_errors_row(log_file: &str) -> Value {
     serde_json::json!({
         "LogFile": log_file,
         "Type": "Information",
-        "SourceName": "Event log",
+        "SourceName": wfdiag_native_issues::evidence::ERROR_LOG_MARKER,
         "EventCode": 0,
         "Incomplete": true,
         "Message": "Some events in this log could not be read. The list may be missing events.",

@@ -814,11 +814,6 @@ const DISK_STATES: [(u64, &str); 10] = [
     (16, "Supporting Entity in Error"),
 ];
 
-fn disk_state(code: u64) -> Option<&'static str> {
-    let known = DISK_STATES.iter().find(|(known, _)| *known == code);
-    known.map(|(_, name)| *name)
-}
-
 /// The state that matters most among a disk's `OperationalStatus` codes, and
 /// whether it is a problem. A code that is not known here is never "OK".
 #[must_use]
@@ -833,9 +828,8 @@ pub fn disk_operation(codes: &[u64]) -> (&'static str, bool) {
 }
 
 pub(crate) fn operational_status_known(disk: &Value) -> bool {
-    let known = |v: &Value| {
-        json_u64(v).is_some_and(|code| matches!(code, 2..=7) || disk_state(code).is_some())
-    };
+    // Other states, such as a lost connection, say nothing about SMART.
+    let known = |v: &Value| matches!(json_u64(v), Some(2..=7));
     match &disk["OperationalStatus"] {
         Value::Array(states) => !states.is_empty() && states.iter().all(known),
         Value::Null => disk["OperationalStatusText"].as_str().is_some_and(|text| {
@@ -846,11 +840,6 @@ pub(crate) fn operational_status_known(disk: &Value) -> bool {
                     | "predictive failure"
                     | "error"
                     | "non-recoverable error"
-                    | "failed media"
-                    | "io error"
-                    | "lost communication"
-                    | "no contact"
-                    | "supporting entity in error"
             )
         }),
         other => known(other),
@@ -1657,7 +1646,7 @@ pub fn detect_hosts_file_hijack(ctx: &DetectCtx) -> Option<Detection> {
             loopback_warning.get_or_insert_with(|| {
                 Detection::with_severity(
                     format!(
-                        "hosts file lists '{hostname}' ({ip}), but it is saved as UTF-16, which Windows may ignore. Review the entry and save the file as UTF-8."
+                        "hosts file lists '{hostname}' ({ip}), but it is saved as UTF-16, which Windows may ignore. Remove the entry if you do not recognize it. Only then save the file as UTF-8, because that would turn its entries on."
                     ),
                     IssueSeverity::Warning,
                 )
@@ -2631,7 +2620,7 @@ mod tests {
                 };
                 let disk = serde_json::json!({"Model":"M","HealthStatus":0,
                     "OperationalStatus":codes,"OperationalStatusText":name});
-                assert!(operational_status_known(&disk), "{name}");
+                assert_eq!(operational_status_known(&disk), code <= 7, "{name}");
                 assert!(
                     predictive_failure(&disk) || disk_warning(&disk).is_some(),
                     "{name}"

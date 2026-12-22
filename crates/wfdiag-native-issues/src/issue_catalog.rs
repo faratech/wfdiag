@@ -901,6 +901,11 @@ fn can_clear(id: &str, ctx: &DetectCtx) -> bool {
                             .all(|item| item["truncated"] != true && item["access_denied"] != true)
                 })
         }),
+        // A log with unread events cannot show that there were no errors.
+        "event_log_errors" => ctx.cached_task_json("event_logs").is_some_and(|report| {
+            let rows = report.as_array();
+            rows.is_some_and(|rows| !rows.iter().any(crate::evidence::unread_error_log))
+        }),
         "smart_failure_predicted" | "disk_unhealthy" => {
             ctx.cached_task_json("chkdsk").is_some_and(|report| {
                 report["disks"].as_array().is_some_and(|disks| {
@@ -1554,6 +1559,35 @@ mod tests {
             assert_eq!(issue.status, IssueStatus::Unknown, "output: {output}");
             assert!(!issue.detected);
             assert!(issue.remediation.is_none());
+        }
+    }
+
+    #[test]
+    fn unread_evidence_never_gives_a_clean_verdict() {
+        let status = |task: &str, output: serde_json::Value, id: &str| {
+            let result = TaskResult {
+                success: true,
+                output: output.to_string(),
+                error: None,
+                duration_ms: 1,
+            };
+            issue_for(&HashMap::from([(task.to_string(), result)]), id).status
+        };
+        let marker = |source: &str| {
+            serde_json::json!([{"LogFile":"System","Type":"Information","SourceName":source,
+                "EventCode":0,"Incomplete":true,"Message":"m","EventData":{}}])
+        };
+        let errors = "event_log_errors";
+        let unread = marker(crate::evidence::ERROR_LOG_MARKER);
+        assert_eq!(status("event_logs", unread, errors), IssueStatus::Unknown);
+        assert_eq!(
+            status("event_logs", marker("Display"), errors),
+            IssueStatus::Ok
+        );
+        for (code, expected) in [(2, IssueStatus::Ok), (13, IssueStatus::Unknown)] {
+            let disk = serde_json::json!({"disks":[{"Model":"M","HealthStatus":0,
+                "OperationalStatus":[code]}]});
+            assert_eq!(status("chkdsk", disk, "smart_failure_predicted"), expected);
         }
     }
 

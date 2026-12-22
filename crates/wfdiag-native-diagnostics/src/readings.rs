@@ -196,10 +196,15 @@ type Choice = (String, Vec<u8>);
 
 /// Whether a startup entry is turned on, from what each list in
 /// [`ApprovalKey::lists`] recorded. Windows records a choice only once one was
-/// made, so no record means on. `None` when two lists disagree: Windows' own
-/// entry does not say which of them it belongs to.
-pub(crate) fn startup_state(entry: &str, lists: &[(&str, Vec<Choice>)]) -> Option<bool> {
-    let mut states = lists.iter().filter_map(|(list, recorded)| {
+/// made, so no record means on. `shared`: another entry has the same name and
+/// place, one of them in each list. Which is which is not known, so then the
+/// answer is `None` unless both have the same state.
+pub(crate) fn startup_state(
+    entry: &str,
+    lists: &[(&str, Vec<Choice>)],
+    shared: bool,
+) -> Option<bool> {
+    let states = lists.iter().map(|(list, recorded)| {
         let exact = |(name, _): &&Choice| name.eq_ignore_ascii_case(entry);
         // Folder items are recorded by file name, but listed without the
         // extension. Registry entries have the same name in both.
@@ -210,14 +215,19 @@ pub(crate) fn startup_state(entry: &str, lists: &[(&str, Vec<Choice>)]) -> Optio
                     .is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(entry))
         };
         let found = recorded.iter().find(exact);
-        let (_, choice) = found.or_else(|| recorded.iter().find(stem))?;
+        let found = found.or_else(|| recorded.iter().find(stem));
         // An odd first byte means the entry is turned off.
-        Some(choice.first().map(|state| state % 2 == 0))
+        found.map(|(_, choice)| choice.first().map(|state| state % 2 == 0))
     });
-    let Some(first) = states.next() else {
+    let states: Vec<Option<bool>> = if shared {
+        states.map(|state| state.unwrap_or(Some(true))).collect()
+    } else {
+        states.flatten().collect()
+    };
+    let Some(first) = states.first() else {
         return Some(true);
     };
-    first.filter(|_| states.all(|other| other == first))
+    first.filter(|_| states.iter().all(|other| other == first))
 }
 
 #[cfg(test)]
@@ -345,28 +355,36 @@ mod tests {
             &[("tool.lnk", &[3]), ("Tool Helper.lnk", &[2])],
         );
         assert_eq!(
-            startup_state("Tool", std::slice::from_ref(&folder)),
+            startup_state("Tool", std::slice::from_ref(&folder), false),
             Some(false)
         );
-        assert_eq!(startup_state("Tool Helper", &[folder]), Some(true));
+        assert_eq!(startup_state("Tool Helper", &[folder], false), Some(true));
         // Registry entries are recorded under their full name.
         let run = list("Run", &[("Tool.Updater", &[3]), ("Other", &[])]);
         assert_eq!(
-            startup_state("Tool", std::slice::from_ref(&run)),
+            startup_state("Tool", std::slice::from_ref(&run), false),
             Some(true)
         );
         assert_eq!(
-            startup_state("Tool.Updater", std::slice::from_ref(&run)),
+            startup_state("Tool.Updater", std::slice::from_ref(&run), false),
             Some(false)
         );
-        assert_eq!(startup_state("Other", std::slice::from_ref(&run)), None);
+        assert_eq!(
+            startup_state("Other", std::slice::from_ref(&run), false),
+            None
+        );
+        // Two entries with one name, of which only one was turned off.
+        let one = [list("Run", &[]), list("Run32", &[("Tool", &[3])])];
+        assert_eq!(startup_state("Tool", &one, false), Some(false));
+        assert_eq!(startup_state("Tool", &one, true), None);
+        assert_eq!(startup_state("Untouched", &one, true), Some(true));
         // The same name in the 64-bit and the 32-bit list.
         let same = list("Run32", &[("Tool.Updater", &[1])]);
         let differs = list("Run32", &[("Tool.Updater", &[6])]);
         assert_eq!(
-            startup_state("Tool.Updater", &[run.clone(), same]),
+            startup_state("Tool.Updater", &[run.clone(), same], false),
             Some(false)
         );
-        assert_eq!(startup_state("Tool.Updater", &[run, differs]), None);
+        assert_eq!(startup_state("Tool.Updater", &[run, differs], false), None);
     }
 }

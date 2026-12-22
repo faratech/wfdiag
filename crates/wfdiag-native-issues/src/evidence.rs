@@ -36,6 +36,16 @@ pub const APPLICATION_REPORTS: &[&str] =
 /// folder, which carry profile paths.
 pub const ERROR_REPORT_FIELDS: &[(&str, usize)] = &[("EventName", 3), ("P1", 6), ("P2", 7)];
 
+/// The source named by the row that stands for unread events of an error log.
+pub const ERROR_LOG_MARKER: &str = "Event log";
+
+/// Whether an `event_logs` row says that events of an error log are missing.
+/// The markers for supplementary pages do not affect the error count.
+#[must_use]
+pub fn unread_error_log(row: &serde_json::Value) -> bool {
+    row["Incomplete"] == true && row["SourceName"] == ERROR_LOG_MARKER
+}
+
 /// Whether an `event_logs` row came from the recent-error query. Supplementary
 /// rows carry their real, lower level. Every other row is an error row,
 /// including one saved before levels were recorded.
